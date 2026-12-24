@@ -50,7 +50,7 @@ export function StaticStatChip({
   contextClass(level: string): string;
   statDetails?: StatDetailRenderer;
   stop?: boolean;
-  // False inside a control whose panel hint carries the detail, so one hover opens one tooltip.
+  // False in a session list row and its hover box, where no part draws a native title.
   titled?: boolean;
 }) {
   const tone = stat.level ? contextClass(stat.level) : '';
@@ -77,21 +77,19 @@ export function StaticStatChip({
   );
 }
 
-// Draw the same cost, turns, and context line in Full rows and Compact row hover cards.
-// Hide the line when it has no figures. A row with a hint draws its figures without titles.
+// Draw the same cost, turns, and context line in Full rows and in a session list row's hover box.
+// Hide the line when it has no figures.
 export function RailStats({
   stats,
   contextClass,
-  titled = true,
 }: {
   stats: readonly StaticStatChip[];
   contextClass(level: string): string;
-  titled?: boolean;
 }): ComponentChildren {
   return h(
     'div',
     { class: 'railstats', hidden: !stats.length },
-    inlineText(stats.map((stat) => h(StaticStatChip, { stat, contextClass, titled, key: stat.metric }))),
+    inlineText(stats.map((stat) => h(StaticStatChip, { stat, contextClass, titled: false, key: stat.metric }))),
   );
 }
 

@@ -5,14 +5,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { FIXTURE_CLOCK, NOW, pageHtml, themed } from './panelfixture.ts';
-import {
-  RAIL_MIN_WIDTH,
-  RAIL_ROW_STEP,
-  railCacheState,
-  railCacheTitle,
-  subagentsHintDetail,
-  type RailCacheSpan,
-} from './view/rail.ts';
+import { RAIL_MIN_WIDTH, RAIL_ROW_STEP, railCacheFact, type RailCacheSpan } from './view/rail.ts';
 import { formatRelative, formatRelativeShort } from './view/time.ts';
 import { newSessionKeyshortcut } from './view/launcher.ts';
 import {
@@ -354,39 +347,10 @@ test(
   },
 );
 
-test('running rail cards show a minute duration with the recorded clock hover', { timeout: 60_000 }, async (t) => {
-  const browser = await browserOrNone();
-  if (!browser) {
-    t.skip('no installed Edge or Chrome, so the rail page was not measured');
-    return;
-  }
-  try {
-    const started = FIXTURE_CLOCK - 31 * 60_000;
-    const initial = payload([], [], [], [], [], [], new Map([['s2', 'running']]), new Map([['s2', started]]));
-    const card = initial.rail.find((candidate) => candidate.id === 's2') as RailCard & {
-      absolute: string;
-      runningSinceWhen: string;
-    };
-    const page = await browser.newPage();
-    await openPage(page, initial, FIXTURE_CLOCK);
-    const row = page.locator('[data-control="rail:s2"]');
-    assert.equal(await row.locator('.railstatus').innerText(), 'running 31m');
-    assert.match((await row.getAttribute('aria-label')) ?? '', /running for 31m/);
-    assert.equal(
-      await row.locator('.railfor').getAttribute('title'),
-      `Started ${card.runningSinceWhen}\nLast activity ${card.absolute}`,
-    );
-  } finally {
-    await browser.close();
-  }
-});
-
-// A compact row's time draws no native title, and a pointer over the row opens the row's hover
-// card. The card names the clock time and the cache time left. The panel clock keeps the card, the row
-// description and a Full row's hint detail and description current through the cache countdown
-// and its expiry.
+// One page shares its setup across the placement, the move between rows, the clock, the cut detection and the scroll.
+// s1 and s2 hold a cache. s3 has nothing to add until one of its lines is cut.
 test(
-  'a compact row opens one hover with its clock line, which the clock keeps current',
+  'a session list row opens one hover box beside the list, for what the row cuts or hides',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -398,98 +362,199 @@ test(
       const page = await browser.newPage();
       const failures: string[] = [];
       page.on('pageerror', (error) => failures.push(String(error)));
-      // s2 runs subagents, so its Full row carries a hint with its cache line in the detail and the description.
-      const shown = payload(
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        new Map([['s2', 'subagents']]),
-        new Map(),
-        [],
-        new Map([['s2', 2]]),
+      const shown = payload();
+      type CachedCard = RailCard & { at: number; cache: RailCacheSpan | null; name?: string };
+      const LABEL = 'a label for the narrow list';
+      const cards = (tidy: Partial<CachedCard> = {}) =>
+        shown.rail
+          .filter((card) => ['s1', 's2', 's3'].includes(card.id))
+          .map((card) =>
+            card.id === 's3'
+              ? {
+                  ...card,
+                  name: 'Tidy',
+                  label: 'Tidy',
+                  status: null,
+                  unsentWord: null,
+                  cache: null,
+                  labels: [LABEL],
+                  labelChips: [LABEL],
+                  labelsMore: null,
+                  ...tidy,
+                }
+              : card,
+          ) as unknown as CachedCard[];
+      const figure = (metric: string, label: string) => ({ metric, kind: 'plain', label, compactLabel: label });
+      const figures = [figure('cost', '$12.40'), figure('turns', '118 turns'), figure('context', '41% ctx')];
+      const message = (tidy?: Partial<CachedCard>) => ({
+        ...railMessage(shown, cards(tidy)),
+        stats: { ...shown.stats, s3: figures },
+      });
+      const [first, second] = ['s1', 's2'].map((id) => cards().find((card) => card.id === id)!);
+      await openPage(page, shown, FIXTURE_CLOCK, { railFilter: '', railWidth: 520 });
+      await postToPage(page, message());
+      const row = (id: string) => page.locator(`[data-control="rail:${id}"]`).first();
+      const read = () =>
+        page.evaluate(() => {
+          const pop = document.getElementById('hintpop')!;
+          const box = pop.getBoundingClientRect();
+          return {
+            open: !pop.hidden,
+            name: pop.querySelector('.hintname')?.textContent ?? null,
+            facts: [...pop.querySelectorAll('.hintfact > span:last-child')].map((node) => node.textContent),
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+            list: document.getElementById('rail')!.getBoundingClientRect().right,
+          };
+        });
+      const opens = async (card: CachedCard, fact: string | null) => {
+        await page.waitForFunction(
+          ([name, line]) => {
+            const pop = document.getElementById('hintpop')!;
+            return (
+              !pop.hidden &&
+              pop.querySelector('.hintname')?.textContent === name &&
+              (line === null) === !pop.querySelector('.hintfact > .railcache') &&
+              (line === null || [...pop.querySelectorAll('.hintfact')].some((node) => node.textContent === line))
+            );
+          },
+          [card.name ?? card.label, fact] as const,
+          { timeout: 5_000 },
+        );
+      };
+
+      // The pointer opens the box beside the list, level with the row.
+      await row('s1').hover({ position: { x: 60, y: 10 }, timeout: 5_000 });
+      await opens(first, railCacheFact(first.cache, FIXTURE_CLOCK));
+      const beside = await read();
+      assert.ok(beside.left >= beside.list, `the box opened at ${beside.left}, the list ends at ${beside.list}`);
+      assert.ok(Math.abs(beside.top - (await row('s1').boundingBox())!.y) < 1, 'the box is not level with its row');
+
+      // The next row opens its box at once, so the read after the move needs no wait.
+      await row('s2').hover({ position: { x: 60, y: 10 }, timeout: 5_000 });
+      const moved = await read();
+      assert.deepEqual(
+        [moved.open, moved.name],
+        [true, second.name ?? second.label],
+        'the next row did not open at once',
       );
-      type CachedCard = RailCard & { absolute: string; cache: RailCacheSpan };
-      const card = shown.rail.find((candidate) => candidate.id === 's1') as CachedCard;
-      const busy = shown.rail.find((candidate) => candidate.id === 's2') as CachedCard;
-      await openPage(page, shown, FIXTURE_CLOCK, { railFilter: '' });
-      // The pinned group and the time group both draw s1. Read the first occurrence.
-      const row = page.locator('[data-control="rail:s1"]').first();
-      const when = row.locator('.railwhen');
-      const density = async (value: string) => {
-        await page.locator('[data-control="railfilters"]').click();
-        await page.locator(`[data-control="raildensity:${value}"]`).click();
-        await page.keyboard.press('Escape');
-        await page.waitForFunction(`document.getElementById('rail').dataset.density === ${JSON.stringify(value)}`);
-      };
-      // Each clock step below stays inside every row's age band and cache state, so no row
-      // redraws and only the in-place cache writer can move the cache lines.
-      const cacheOnly = async (from: number, to: number) => {
-        for (const cached of [card, busy]) {
-          assert.notEqual(railCacheTitle(cached.cache, to), railCacheTitle(cached.cache, from));
-          assert.equal(railCacheState(cached.cache, to), railCacheState(cached.cache, from));
-        }
-        assert.equal(formatRelative(card.at, to), formatRelative(card.at, from));
-        await page.clock.setFixedTime(to);
-      };
-      assert.equal(await when.getAttribute('title'), card.absolute, 'a comfortable idle row lost its time title');
 
-      const fullLines = (at: number) =>
-        `[...document.querySelectorAll('[data-control="rail:s2"]')].every((node) =>
-          [node.dataset.hintDetail, node.dataset.hintDescription].every((text) =>
-            (text ?? '').split('\\n').includes(${JSON.stringify(railCacheTitle(busy.cache, at))})))`;
-      await page.waitForFunction(fullLines(FIXTURE_CLOCK), undefined, { timeout: 5_000 });
-      const step = FIXTURE_CLOCK + 30_000;
-      await cacheOnly(FIXTURE_CLOCK, step);
-      await page.waitForFunction(fullLines(step), undefined, { timeout: 5_000 });
-
-      // A whole minute moves the ages, so the list redraws at that clock time.
-      const minute = FIXTURE_CLOCK + 60_000;
-      await page.clock.setFixedTime(minute);
+      // The panel clock moves the time left in the open box, and the bolt line leaves with the cache.
+      // No age moves within this step, so no row redraws and only the clock reaches the box.
+      const later = FIXTURE_CLOCK + 30_000;
+      assert.notEqual(railCacheFact(second.cache, later), railCacheFact(second.cache, FIXTURE_CLOCK));
+      for (const card of cards()) {
+        assert.equal(formatRelative(card.at, later), formatRelative(card.at, FIXTURE_CLOCK));
+      }
+      await page.clock.setFixedTime(later);
+      await opens(second, railCacheFact(second.cache, later));
+      assert.ok(
+        (await page.locator('#hintdescription').textContent())?.includes(railCacheFact(second.cache, later)!),
+        'the description kept the earlier time left',
+      );
+      await page.clock.setFixedTime(second.cache!.expiresAt + 60_000);
+      // With its bolt gone, the row has nothing left to add, or a box without the bolt line.
       await page.waitForFunction(
-        `document.querySelector('[data-control="rail:s1"] .railwhen').textContent === ${JSON.stringify(formatRelative(card.at, minute))}`,
+        () => document.getElementById('hintpop')!.hidden || !document.querySelector('#hintpop .hintfact > .railcache'),
         undefined,
         { timeout: 5_000 },
       );
-      await density('compact');
-      assert.equal(
-        await when.evaluate((node) => (node as HTMLElement).title),
-        '',
-        'a compact row time kept its native title',
-      );
-      assert.equal(await page.locator('[data-control="rail:s1"] title').count(), 0, 'a compact bolt kept its title');
-      // A real pointer over the row name opens the card that carries the clock time.
-      await row.locator('.railname').hover({ timeout: 5_000 });
-      const hover = (line: string | null) =>
-        `(() => {
-        const pop = document.getElementById('hintpop');
-        const body = pop.querySelector('.hintbody');
-        return !pop.hidden && pop.classList.contains('hintcard') &&
-          body.querySelector('.hintname')?.textContent === ${JSON.stringify(card.name ?? card.label)} &&
-          body.querySelector('.hinttime')?.textContent === ${JSON.stringify(`Last active ${card.absolute}`)} &&
-          (body.querySelector('.hintcache')?.textContent ?? null) === ${JSON.stringify(line)};
-      })()`;
-      await page.waitForFunction(hover(railCacheTitle(card.cache, minute)), undefined, { timeout: 5_000 });
 
-      const later = minute + 30_000;
-      await cacheOnly(minute, later);
-      await page.waitForFunction(hover(railCacheTitle(card.cache, later)), undefined, { timeout: 5_000 });
+      // A complete row opens nothing on focus and has no description. The same row with a cut name opens.
+      await page.mouse.move(900, 500);
+      await row('s3').evaluate((node) => (node as HTMLElement).focus());
+      assert.equal((await read()).open, false, 'a row that cuts and hides nothing opened a box');
+      assert.equal(await row('s3').getAttribute('aria-describedby'), null);
+      await row('s3').evaluate((node) => (node as HTMLElement).blur());
+      const longName = 'a name that runs past the edge of its row '.repeat(3).trim();
+      await postToPage(page, message({ name: longName }));
+      await row('s3').evaluate((node) => (node as HTMLElement).focus());
+      const cut = await read();
+      assert.equal(cut.open, true, 'a cut name opened no box');
+      assert.deepEqual([cut.name, cut.facts], [longName, []]);
       assert.equal(
-        await row.getAttribute('data-hint-description'),
-        railCacheTitle(card.cache, later),
-        'the row description kept the earlier cache time',
+        await row('s3').getAttribute('aria-describedby'),
+        null,
+        'a box with only a name linked a description',
       );
-      await page.clock.setFixedTime(card.cache.expiresAt + 60_000);
-      await page.waitForFunction(hover(null), undefined, { timeout: 5_000 });
+      await row('s3').evaluate((node) => (node as HTMLElement).blur());
 
-      await density('comfortable');
-      assert.equal(
-        await when.getAttribute('title'),
-        card.absolute,
-        'a comfortable idle row did not regain its time title',
-      );
+      // The narrowest list cuts the figures and the only label of the row that was complete, and the box draws them whole.
+      await postToPage(page, message());
+      await page.locator('#railsash').focus();
+      await page.keyboard.press('Home');
+      await row('s3').evaluate((node) => (node as HTMLElement).focus());
+      const whole = await page.evaluate(() => {
+        const texts = (selector: string) =>
+          [...document.querySelectorAll<HTMLElement>(`#hintpop:not([hidden]) ${selector}`)].map((node) =>
+            node.scrollWidth > node.clientWidth ? `${node.textContent} is cut` : node.textContent,
+          );
+        return { figures: texts('.railstatchip'), labels: texts('.raillabel') };
+      });
+      assert.deepEqual(whole, { figures: figures.map((chip) => chip.label), labels: [LABEL] });
+
+      // On a short panel the box takes the whole height, and its name gives up lines before its facts do.
+      // The row is out of view, so the focus scrolls to it and that scroll leaves the box open. The next one closes it.
+      const tall = { name: 'one long first prompt '.repeat(24).trim(), status: 'running' as const, cache: first.cache };
+      await page.clock.setFixedTime(FIXTURE_CLOCK);
+      await postToPage(page, message(tall));
+      await page.setViewportSize({ width: 1350, height: 200 });
+      await page.waitForFunction(() => innerHeight === 200);
+      await page.evaluate(() => {
+        (document.activeElement as HTMLElement).blur();
+        const rail = document.getElementById('rail')!;
+        rail.scrollTop = 0;
+        document.addEventListener(
+          'scroll',
+          () => {
+            document.body.dataset.scrolled = String(rail.scrollTop);
+          },
+          { capture: true },
+        );
+      });
+      await page.evaluate(SETTLED);
+      await row('s3').evaluate((node) => (node as HTMLElement).focus());
+      await page.waitForFunction(() => Number(document.body.dataset.scrolled) > 0, undefined, { timeout: 5_000 });
+      const short = await read();
+      assert.equal(short.open, true, 'the scroll to the focused row closed its box');
+      assert.equal(short.facts.length, 2);
+      const inside = await page.evaluate(() => {
+        const pop = document.getElementById('hintpop')!.getBoundingClientRect();
+        const facts = document.querySelector('#hintpop .hintfacts')!.getBoundingClientRect();
+        const name = document.querySelector('#hintpop .hintname')!.getBoundingClientRect();
+        return {
+          box: pop.top >= 0 && pop.bottom <= innerHeight,
+          facts: facts.bottom <= pop.bottom,
+          name: name.height > 0,
+        };
+      });
+      assert.deepEqual(inside, { box: true, facts: true, name: true }, 'the short panel lost a fact line');
+      await page.evaluate(() => {
+        document.getElementById('rail')!.scrollTop -= 20;
+      });
+      await page.waitForFunction(() => document.getElementById('hintpop')!.hidden, undefined, { timeout: 5_000 });
+      await row('s3').evaluate((node) => (node as HTMLElement).blur());
+
+      // With under 16em beside the list, the box opens clear of its row, above or below it.
+      // The panel's own resize listeners run first, so none of them closes the box after this one runs.
+      await page.evaluate(() => {
+        window.addEventListener('resize', () => {
+          document.body.dataset.resized = String(innerWidth);
+        });
+      });
+      await page.setViewportSize({ width: 720, height: 900 });
+      await page.waitForFunction(() => document.body.dataset.resized === '720');
+      await page.locator('#railsash').focus();
+      await page.keyboard.press('End');
+      await row('s1').evaluate((node) => (node as HTMLElement).focus());
+      const narrow = await read();
+      const box = (await row('s1').boundingBox())!;
+      assert.equal(narrow.open, true);
+      assert.ok(narrow.left < narrow.list, 'the box opened in a space too narrow for it');
+      assert.ok(narrow.top >= box.y + box.height || narrow.bottom <= box.y, 'the box covers its own row');
+      assert.ok(narrow.right <= 720, 'the box runs past the panel');
       assert.deepEqual(failures, []);
     } finally {
       await browser.close();
@@ -891,13 +956,6 @@ test('the View menu owns rail order and closes on an outside press', { timeout: 
   }
 });
 
-// The bolt tooltip and the card name each word the cache lifetime. The name carries the words the tooltip shows in parentheses.
-function assertTitleWordsInName(face: { title: string | null; name: string }): void {
-  const words = /\(([^)]+)\)$/.exec(face.title ?? '')?.[1];
-  assert.ok(words, 'the bolt tooltip names the cache lifetime');
-  assert.ok(face.name.includes(words), 'the card name carries the cache lifetime the tooltip shows');
-}
-
 test('rail cache bolts show both faces and leave when the lifetime ends', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
@@ -915,14 +973,12 @@ test('rail cache bolts show both faces and leave when the lifetime ends', { time
       const style = mark ? getComputedStyle(mark) : null;
       return {
         state: mark ? mark.dataset.cacheState : null,
-        title: mark ? mark.querySelector('title')?.textContent ?? null : null,
         fill: style ? style.fill : null,
         stroke: style ? style.stroke : null,
         name: card.getAttribute('aria-label'),
       };
     }))()`)) as Array<{
       state: string | null;
-      title: string | null;
       fill: string | null;
       stroke: string | null;
       name: string;
@@ -930,40 +986,10 @@ test('rail cache bolts show both faces and leave when the lifetime ends', { time
     assert.equal(faces[0].state, 'warm', 'the ordinary warm bolt is absent');
     assert.equal(faces[0].fill, 'none', 'the ordinary warm bolt is filled');
     assert.ok(faces[0].stroke && faces[0].stroke !== 'none', 'the ordinary warm bolt has no stroke');
-    assertTitleWordsInName(faces[0]);
+    assert.match(faces[0].name, /cache warm/);
     assert.equal(faces[1].state, 'nearly-gone', 'the final-quarter bolt keeps the warm face');
     assert.notEqual(faces[1].fill, 'none', 'the final-quarter bolt stays hollow');
-    assertTitleWordsInName(faces[1]);
-
-    await page.evaluate(`(() => {
-      window.__railCacheTitle = document.querySelector('[data-control="rail:s1"] .railcache title');
-    })()`);
-    const titleOf = (id: string) =>
-      page.evaluate<string | null>(
-        `document.querySelector('[data-control="rail:${id}"] .railcache title')?.textContent ?? null`,
-      );
-    const warmTitle = faces[0].title;
-    await page.clock.setFixedTime(FIXTURE_CLOCK + 60_000);
-    await page.waitForFunction(
-      `(() => { const text = document.querySelector('[data-control="rail:s1"] .railcache title')?.textContent; return !!text && text !== ${JSON.stringify(warmTitle)}; })()`,
-      undefined,
-      { timeout: 5_000 },
-    );
-    assert.equal(
-      await page.evaluate(
-        `document.querySelector('[data-control="rail:s1"] .railcache title') === window.__railCacheTitle`,
-      ),
-      true,
-      'a cache tooltip minute change remounts the rail row instead of updating its mounted title',
-    );
-
-    const nearlyGoneTitle = await titleOf('s2');
-    await page.clock.setFixedTime(FIXTURE_CLOCK + 9 * 60_000);
-    await page.waitForFunction(
-      `(() => { const text = document.querySelector('[data-control="rail:s2"] .railcache title')?.textContent; return !!text && text !== ${JSON.stringify(nearlyGoneTitle)}; })()`,
-      undefined,
-      { timeout: 5_000 },
-    );
+    assert.match(faces[1].name, /cache nearly gone/);
 
     const literal = payload().rail.map((card) =>
       card.id === 's1'
@@ -1615,7 +1641,7 @@ test(
         [],
         new Map([['s7', 2]]),
       );
-      // The lower-bound cost fixture has a warning and a detailed explanation. Its hover omits the explanation.
+      // The lower-bound cost fixture has a warning and a detailed explanation. Its hover gives the short text alone.
 
       const partialDetail = 'Some usage could not be priced in 2 of 41 turns, so the estimated total may be low.';
       shown.stats = {
@@ -1629,6 +1655,7 @@ test(
             detail: partialDetail,
             partialDetail,
             warnings: [{ scope: 'main' }],
+            warningTexts: ['Low cache reuse in this session'],
           },
           ...(shown.stats.s2 as unknown[]),
         ],
@@ -1641,7 +1668,6 @@ test(
         saved: unknown;
         // The computed display of each drawn figure line, label line and agent word.
         dropped: Record<string, string[]>;
-        hint: string | null;
       };
       const read = async (on = page): Promise<Drawn> =>
         (await on.evaluate(`(() => ({
@@ -1657,7 +1683,6 @@ test(
           part,
           [...document.querySelectorAll('#rail .railcard ' + part + ':not([hidden])')].map((node) => getComputedStyle(node).display),
         ])),
-        hint: document.querySelector('[data-control="rail:s2"]').getAttribute('data-hint'),
       }))()`)) as Drawn;
       const checked = async (value: string, on = page) =>
         on.locator(`[data-control="raildensity:${value}"]`).getAttribute('aria-checked');
@@ -1666,32 +1691,24 @@ test(
           const card = document.querySelector('[data-control="rail:${session}"]');
           card.focus();
           const name = card.getAttribute('aria-label') || '';
-          const detail = card.getAttribute('data-hint-detail') || '';
           const ids = (card.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
           return {
             name,
-            detail,
             ids,
             described: ids.length ? ids.map((id) => document.getElementById(id)?.textContent || '').join(' ') : null,
           };
-        })()`)) as { name: string; detail: string; ids: string[]; described: string | null };
+        })()`)) as { name: string; ids: string[]; described: string | null };
 
       const comfortable = await read();
       assert.equal(comfortable.density, 'comfortable');
-      // Full rows link the visible subagent-state detail when no words are hidden.
-
+      // The accessible name already says that the subagents still run, so the row links no idle explanation.
       const comfortableSubagents = await described('s7');
-      assert.deepEqual(
-        comfortableSubagents.ids,
-        ['hintdetail'],
-        'a comfortable subagents card did not link its visible detail',
-      );
-      assert.equal(comfortableSubagents.described, subagentsHintDetail(2));
+      assert.ok(comfortableSubagents.name.includes('2 subagents still running'), comfortableSubagents.name);
+      assert.ok(!(comfortableSubagents.described ?? '').includes('idle'), comfortableSubagents.described ?? '');
       await page.evaluate('document.activeElement.blur()');
       for (const [part, displays] of Object.entries(comfortable.dropped)) {
         assert.ok(displays.length && !displays.includes('none'), `a comfortable row hid its ${part}`);
       }
-      assert.equal(comfortable.hint, null, 'a comfortable card in no special state gained a hover');
       await page.locator('[data-control="railfilters"]').click();
       await page.evaluate(SETTLED);
       assert.equal(await checked('comfortable'), 'true');
@@ -1710,19 +1727,15 @@ test(
       for (const [part, displays] of Object.entries(compact.dropped)) {
         assert.ok(displays.length && displays.every((display) => display === 'none'), `a compact row drew its ${part}`);
       }
-      assert.ok(compact.hint, 'a compact card had no hover for the figures, labels and agent word it drops');
 
-      // Compact rows link only descriptions absent from their accessible names. Plain rows link only their cache time left. Subagent rows retain their state explanation.
-
+      // A row links only the facts absent from its accessible name.
       const plainCard = await described('s2');
       const plainCache = (shown.rail.find((candidate) => candidate.id === 's2') as RailCard & { cache: RailCacheSpan })
         .cache;
-      assert.equal(
-        plainCard.described,
-        railCacheTitle(plainCache, FIXTURE_CLOCK),
-        'a compact card linked words its name already says, or lost its cache time left',
-      );
-      // Compact row hints show the row's figures and cost warning without the detailed cost explanation.
+      const plainText = plainCard.described ?? '';
+      assert.ok(plainText.startsWith(`${railCacheFact(plainCache, FIXTURE_CLOCK)}.`), plainText);
+      assert.ok(!plainText.includes('Claude'), plainText);
+      // The hover box of a compact row shows the row's figures and cost warning without the detailed cost explanation.
 
       const hoverCard = (await page.evaluate(`(() => {
         const pop = document.getElementById('hintpop');
@@ -1751,21 +1764,18 @@ test(
         tableNodes: number;
         text: string;
       };
-      assert.ok(hoverCard.open, 'a focused compact card did not open its hover card');
+      assert.ok(hoverCard.open, 'a focused compact row did not open its hover box');
       assert.equal(hoverCard.name, hoverCard.drawn);
-      assert.ok(hoverCard.titleHidden, 'the plain title showed beside the hover card');
+      assert.ok(hoverCard.titleHidden, 'the plain title showed beside the hover box');
       assert.equal(hoverCard.rowFigures, 2, 'the fixture row did not carry its cost and context figures');
-      assert.equal(hoverCard.figures, hoverCard.rowFigures, 'the hover card did not draw the row figure line');
-      assert.ok(hoverCard.signed, 'the hover card cost lost its warning sign');
-      assert.equal(hoverCard.tableNodes, 0, 'the hover card drew the figure table beside the figure line');
+      assert.equal(hoverCard.figures, hoverCard.rowFigures, 'the hover box did not draw the row figure line');
+      assert.ok(hoverCard.signed, 'the hover box cost lost its warning sign');
+      assert.equal(hoverCard.tableNodes, 0, 'the hover box drew the figure table beside the figure line');
       assert.ok(!hoverCard.text.includes(partialDetail), hoverCard.text);
 
       const busyCard = await described('s7');
       assert.ok(busyCard.name.includes('Claude'), busyCard.name);
-      assert.ok(busyCard.detail.includes('Claude'), busyCard.detail);
-      assert.deepEqual(busyCard.ids, ['hintdescription'], 'a compact subagents card did not link the hidden node');
-      assert.equal(busyCard.described, subagentsHintDetail(2), busyCard.described ?? '');
-      assert.ok(!(busyCard.described ?? '').includes('Claude'), busyCard.described ?? '');
+      assert.deepEqual([busyCard.ids, busyCard.described], [comfortableSubagents.ids, comfortableSubagents.described]);
 
       // Moving the hint to another control moves its description link. The hidden detail node clears when the new control uses visible detail.
 
@@ -1784,7 +1794,7 @@ test(
       assert.equal(
         movedHint.hiddenText,
         '',
-        'the hidden description node kept the previous card state explanation after the hint moved',
+        'the hidden description node kept the previous card description after the hint moved',
       );
 
       // Closing the hint removes the description link entirely.

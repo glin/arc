@@ -919,6 +919,45 @@ test('the session cost popover orders its warnings as wait, cache expiry, then c
   assert.deepEqual(warningKinds(heavy.name!.split('\n')), ['wait', 'cache-expiry', 'cache-write']);
 });
 
+// The hover box of a session list row gives one line to each reason for the sign on its cost figure.
+test('a session cost figure carries a short text for each warning it signs and for each reason it is partial', () => {
+  const costOf = (stats: readonly SessionStatChip[]) => stats.find((stat) => stat.metric === 'cost')!;
+  const payload = waitWarningPayload('five', true, true, true) as { stats: Record<string, SessionStatChip[]> };
+  assert.deepEqual(costOf(payload.stats.s1).warningTexts, [
+    'Waiting on subagents took $18',
+    '3 cache expiries added $4.75',
+  ]);
+  const usage = tokenUsage({ requests: 5, cacheWrite1h: 2_000_000, cacheRead: 100_000 });
+  const child = (scopeId: string) => ({ ...sonnetPart, role: 'delegated' as const, scopeId, usage });
+  const parts = [{ ...sonnetPart, usage }, child('one'), child('two')];
+  const writes = costOf(sessionCostProjection(parts).stats);
+  assert.equal(writes.warnings?.length, 3);
+  assert.deepEqual(writes.warningTexts, ['Low cache reuse in this session', 'Low cache reuse in delegated work']);
+  assert.equal(writes.incompleteTexts, undefined);
+  // Incomplete usage has its own text, with a warning on the figure and without one.
+  const delegated = ['Delegated work usage is incomplete'];
+  const short = costOf(sessionCostProjection(parts, true).stats);
+  assert.deepEqual([short.warningTexts, short.incompleteTexts], [writes.warningTexts, delegated]);
+  const plain = costOf(sessionCostProjection([{ ...sonnetPart, usage: tokenUsage({ input: 50_000 }) }], true).stats);
+  assert.equal(plain.partial, true);
+  assert.deepEqual([plain.warnings, plain.warningTexts, plain.incompleteTexts], [undefined, undefined, delegated]);
+  // Usage of a model with no price has its own text, with full coverage and beside an incomplete scope. A part whose
+  // record is incomplete adds none beside its scope's text, and gets that text when no scope is incomplete.
+  const main = { ...sonnetPart, usage: tokenUsage({ input: 50_000 }) };
+  const reasons = (part: Partial<SessionCostUsage>, short: boolean) => {
+    const cost = costOf(sessionCostProjection([main, { ...main, role: 'delegated', ...part }], short).stats);
+    assert.match(cost.compactLabel, /\+$/);
+    // The popover's footer names each fact once.
+    assert.equal(cost.detail.match(/Some usage could not be priced/g)?.length, 1);
+    return cost.incompleteTexts;
+  };
+  const unpriced = 'Some usage could not be priced';
+  assert.deepEqual(reasons({ model: 'unlisted-model' }, false), [unpriced]);
+  assert.deepEqual(reasons({ model: 'unlisted-model' }, true), [...delegated, unpriced]);
+  assert.deepEqual(reasons({ incomplete: true }, true), delegated);
+  assert.deepEqual(reasons({ incomplete: true }, false), [unpriced]);
+});
+
 // The low-cache warning marks the cached share on a section's fact line.
 test('a cost section fact line warns on a low cached share under the cache-rate rule', () => {
   const sessionFacts = (parts: SessionCostUsage[], coverage: Parameters<typeof sessionCostProjection>[1] = false) =>

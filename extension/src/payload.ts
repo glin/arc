@@ -112,7 +112,7 @@ export class RailPayloadRows {
     this.rows = previous?.rows.fork() ?? new PayloadRows();
   }
 
-  read(input: RailPayloadInput, build = railPayload, day = railWordingDay(input.now)): RailPayload {
+  read(input: RailPayloadInput, build = railPayload): RailPayload {
     const sessions = new Map(input.sessions.map((row) => [row.id, row]));
     if (sessions.size !== input.sessions.length) {
       this.rows.clear();
@@ -152,7 +152,6 @@ export class RailPayloadRows {
         input.lifetimeCacheExpiry?.[id],
         JSON.stringify(input.labels[id]),
         JSON.stringify(input.caches[id]),
-        input.statuses.get(id) === 'running' && input.runningSince.has(id) ? day : null,
       ];
       values.set(
         id,
@@ -402,7 +401,7 @@ export function railPayload(input: RailPayloadInput, rows?: ReadonlySet<string |
     input.backgroundCommands,
     input.lifetimeCacheExpiry,
   );
-  // Only the selected session opens stat popovers. Other sessions retain their native tooltip text.
+  // Only the selected session opens stat popovers. The other sessions keep the flat `detail` text.
   const headingStats = Object.fromEntries(
     Object.entries(stats).map(([id, chips]) => [
       id,

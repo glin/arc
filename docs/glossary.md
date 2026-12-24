@@ -10,6 +10,7 @@ A **read-only launch policy** retains launch restrictions through session contin
 | --- | --- | --- |
 | **Panel** | The complete Arc webview, containing the session list, session view, prompt box, and status surfaces. | Use for the complete extension surface, not only the transcript area. |
 | **Session list** | The navigation region that lists sessions. | Its heading and accessible landmark remain **Sessions**. Do not use **sidebar** unless referring to a VS Code sidebar. |
+| **Hover box** | The box that a session list row opens beside the list on pointer hover or keyboard focus. | It holds what the row cuts, hides, or marks without words. Do not call it a card, a tooltip, or a row hint. |
 | **Session view** | The selected session's main region, containing its heading, timeline, and prompt box. | Layout code also calls it the **session column**. Do not use **convo view** in code or documentation. |
 | **Timeline** | The review-oriented list of turns and related records inside the session view. | Do not use **timeline** for the session list, prompt box, or complete panel. |
 | **Chip** | A cost, context, files, commits, or other figure on a turn card or session heading. | Use **chip** for the pill in code, tests, and developer documentation. Name the figure when discussing its number. Reader-facing copy names the figure or the Card layout value **Compact**. |

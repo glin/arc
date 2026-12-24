@@ -2502,10 +2502,10 @@ test(
   },
 );
 
-// Subagent and background-command states use the busy card edge and text tone. Their hints and accessible names identify the running work.
+// Subagent and background-command states use the busy card edge and text tone. Their accessible names identify the running work.
 
 test(
-  'a session waiting on its subagents or a background command wears the busy edge, the busy word and its hint',
+  'a session waiting on its subagents or a background command wears the busy edge and the busy word',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -2559,7 +2559,6 @@ test(
               word: commandWord.textContent, wordColor: getComputedStyle(commandWord).color,
               edge: getComputedStyle(waiting).borderLeftColor, edgeWidth: getComputedStyle(waiting).borderLeftWidth,
               name: waiting.getAttribute('aria-label'),
-              hint: waiting.getAttribute('data-hint'), detail: waiting.getAttribute('data-hint-detail'),
             };
           })(),
         };
@@ -2577,8 +2576,6 @@ test(
             edge: string;
             edgeWidth: string;
             name: string;
-            hint: string;
-            detail: string;
           };
         };
         assert.equal(
@@ -2616,24 +2613,6 @@ test(
           /, Claude, 1 background command still running, Last activity /,
           `the ${kind} card is named ${JSON.stringify(command.name)}`,
         );
-        assert.deepEqual(
-          [command.hint, command.detail],
-          [
-            '1 background command still running',
-            'The agent is idle and will continue when it finishes. You can send a prompt now.',
-          ],
-        );
-
-        await page.locator('#rail .railcard[data-session="s3"]').first().focus();
-        await page.waitForFunction(`!document.getElementById('hintpop').hidden`);
-        const hint = (await page.evaluate(`(() => {
-        const pop = document.getElementById('hintpop');
-        return { title: pop.querySelector('.hinttitle')?.textContent, detail: pop.querySelector('.hintdetail')?.textContent };
-      })()`)) as { title: string; detail: string };
-        assert.deepEqual(hint, {
-          title: '2 subagents still running',
-          detail: 'The main agent is idle and will continue when they finish. You can send a prompt now.',
-        });
         await page.close();
       }
     } finally {

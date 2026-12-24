@@ -103,7 +103,7 @@ export const CARD_ACTIONS = {
   expandShownDetail: 'Shift+click or Shift+Enter expands every shown turn',
   collapseShownDetail: 'Shift+click or Shift+Enter collapses every shown turn',
   // Leads the heading hint's second line with the full local time of the session's last
-  // activity, since the heading draws no age.
+  // activity, since the heading draws no age. It also leads the age in a session list row's hover box.
   lastActive: 'Last active',
   startedIn: 'Started in',
   // The session heading's menu offers pin, archive, labels, rename and details actions.
@@ -146,11 +146,8 @@ export const CARD_ACTIONS = {
   railUnpinHint: 'Unpin',
   // Identify a session started by an agent. Use the agent-name slot, with the agent included in the accessible name.
   agentRun: 'run by an agent',
-  // Prefix the running duration in a compact row hover. hoverMore follows the folded-label count, as in +2 more.
-  hoverFor: 'for',
+  // Follows the folded-label count in a session list row's hover box, as in +2 more.
   hoverMore: 'more',
-  // Leads the start time of a running session in a session list row hint.
-  hoverStarted: 'Started',
   // The back-to-top control uses the same visible text and accessible name.
   toTop: 'Back to the top',
   hiddenEmpty: 'Every session is archived.',

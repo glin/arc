@@ -506,14 +506,10 @@ test('a card with more labels than it can draw folds the rest into a count', () 
   assert.deepEqual(three.chips, ['composer', 'release 0.4'], 'the card drew the wrong labels');
   assert.equal(three.chips.length, RAIL_LABELS_SHOWN, 'the fold drew a number of chips of its own');
   assert.equal(three.more, '+1', 'the labels the card left out are not counted anywhere on it');
-  // Return hidden labels beside their count so the fold figure and its accessible detail share one split.
-
-  assert.deepEqual(three.rest, ['perf'], 'the count came back without the labels it stands for');
   const two = railLabelChips(['composer', 'perf']);
   assert.deepEqual(two.chips, ['composer', 'perf']);
   assert.equal(two.more, null, 'a card whose labels all fit still draws a fold chip');
-  assert.deepEqual(two.rest, [], 'a card that folded nothing named something to hide');
-  assert.deepEqual(railLabelChips([]), { chips: [], more: null, rest: [] });
+  assert.deepEqual(railLabelChips([]), { chips: [], more: null });
   // And the count covers everything the row left out, however many that is.
   assert.deepEqual(
     railLabelChips(['a', 'b', 'c', 'd']).more,

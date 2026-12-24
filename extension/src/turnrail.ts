@@ -67,7 +67,7 @@ export type { RailBucket, RailStatus } from './view/rail.ts';
 export interface RailCacheMark {
   expiresAt: number;
   nearlyGoneAt: number | null;
-  // The lifetime the cache was bought for, which the bolt's tooltip and the card's accessible name word.
+  // The lifetime the cache was bought for, which the card's accessible name words.
   tier?: CacheTier | null;
 }
 
@@ -365,7 +365,7 @@ export function unsentBySession(
   return out;
 }
 
-// Accessible and tooltip wording for unsent input.
+// The clause of a card's accessible name for unsent input.
 export function unsentInputName(input: UnsentInput | undefined): string | null {
   if (!input || (!input.prompt && input.comments < 1)) {
     return null;
@@ -393,7 +393,7 @@ export interface RailCard {
   agent: string;
   // Relative activity age for the accessible name.
   // The panel formats visible age from `at` using its current clock.
-  // `absolute` supplies the full time tooltip.
+  // `absolute` supplies the full time for that name.
   relative: string;
   at: number;
   absolute: string;
@@ -420,7 +420,6 @@ export interface RailCard {
   // How many background commands still run, where the status is `background`, else null.
   commands: number | null;
   runningSince: number | null;
-  runningSinceWhen: string | null;
   // The prompt-cache mark's clock boundaries. The browser owns the current clock and turns
   // these into its two visual faces without asking the extension to refresh each minute.
   cache: RailCacheMark | null;
@@ -428,7 +427,7 @@ export interface RailCard {
   // `railCardName` prepends the card name. These clauses omit it to avoid duplicating the separate `name` field.
   nameBeforeAge: string;
   nameAfterAge: string;
-  // One compact word on the meta row, and the exact detail on its hover. Both are decided
+  // One compact word on the meta row, and the exact detail in the accessible name. Both are decided
   // here so the panel draws values rather than counting drafts or comments for itself.
   unsentWord: string | null;
   unsentName: string | null;
@@ -450,8 +449,6 @@ export interface RailCard {
   labelChips: string[];
   // Folded label count with a leading plus, or null when none are folded.
   labelsMore: string | null;
-  // Comma-separated folded label names for the count's tooltip.
-  labelsMoreName: string | null;
   // Unread indicator, or null for a known zero or unavailable count.
   // The accessible name distinguishes those two cases.
   indicator: string | null;
@@ -1328,7 +1325,6 @@ export function railSessions(
     const originRun = classified === true && !archived;
     const status = statuses.get(s.id) ?? null;
     const runningSince = status === 'running' ? (runningSinceById.get(s.id) ?? null) : null;
-    const runningSinceWhen = runningSince === null ? null : formatWhen(runningSince, now);
     const subagents = status === 'subagents' ? (openChildrenById.get(s.id) ?? null) : null;
     const commands = status === 'background' ? (commandsById.get(s.id) ?? null) : null;
     const unsentName = unsentInputName(unsent.get(s.id));
@@ -1361,7 +1357,7 @@ export function railSessions(
     // Keep the label clause last so later comma-separated text is not read as another label.
     const { labelClause, ...labelFields } = railLabelFields(labels, CARD_ACTIONS.railLabelled);
     // Use relative age in the accessible name. The panel formats visible age from the timestamp.
-    // Use the full clock time for the tooltip and shared status wording for the state.
+    // `absolute` carries the full clock time for that name. The state uses the shared status wording.
     const statusName =
       status === 'waiting'
         ? NEEDS_INPUT
@@ -1423,7 +1419,6 @@ export function railSessions(
       subagents,
       commands,
       runningSince,
-      runningSinceWhen,
       cache,
       nameBeforeAge,
       nameAfterAge,

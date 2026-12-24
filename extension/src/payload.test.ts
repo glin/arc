@@ -42,23 +42,23 @@ const SESSIONS = 1000;
 
 // Keep this name bound independent of RAIL_NAME_LIMIT so a production change does not resize the fixture automatically.
 
-const RAIL_NAME_BOUND = 200;
+const RAIL_NAME_BOUND = 560;
 
 // Byte ceilings bound each payload field. SLACK also limits excess room above the measured fixture.
 
 const CEILINGS = {
   // The render total includes session data and the fixed card fixture. Session names and unsent text each travel once per row.
 
-  renderTotal: 3_103_033,
-  renderRail: 1_146_658,
+  renderTotal: 3_418_545,
+  renderRail: 1_506_658,
   renderStats: 1_476_250,
   renderSessions: 305_000,
   // The card ceiling includes commit branches, repository paths, author sessions, and unavailable-pricing explanations.
 
   renderCards: 114_300,
-  selectionTotal: 9_400,
-  railMessageTotal: 2_676_966,
-  railRow: 1_255,
+  selectionTotal: 10_120,
+  railMessageTotal: 2_990_591,
+  railRow: 1_615,
   duplicateWaste: 243_665,
 };
 
@@ -181,7 +181,7 @@ function fixture(count = SESSIONS): Fixture {
       ...(index === 0 ? { fullLabel: `${label}, including its complete first prompt` } : {}),
       // Give every session a name at RAIL_NAME_BOUND to measure the maximum per-row name cost.
 
-      railName: shortenTo(`${label} ${label} ${label}`, RAIL_NAME_BOUND, '...'),
+      railName: shortenTo(`${label} `.repeat(12), RAIL_NAME_BOUND, '...'),
       agent: agentKey === 'codex' ? 'Codex' : 'Claude',
       agentKey,
       when: new Date(at).toISOString(),

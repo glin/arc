@@ -1,4 +1,4 @@
-import { element, placeFloat } from './dom.ts';
+import { element, placeBeside, placeFloat } from './dom.ts';
 import { appendNameText } from './inline-text.ts';
 
 export interface HintEvents {
@@ -10,22 +10,31 @@ export interface HintEvents {
   window(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
 }
 
+export interface HintBody {
+  card: HTMLElement;
+  // The anchor's accessible description. An empty text links none.
+  description: string;
+  // The box opens past this element's right edge, level with the anchor, or below or above the anchor when
+  // that space is too narrow.
+  beside: HTMLElement;
+}
+
 export interface HintService {
   readonly element: HTMLElement;
   hide(node?: HTMLElement | null): boolean;
   // Marks a control as pressed, so focus that a pointer press moves to it shows no hint.
   press(target: EventTarget | null): void;
   // Registers a body renderer for anchors whose data-hint-body names kind.
-  // Its element replaces title and detail. A null result closes the hint.
-  body(kind: string, draw: (anchor: HTMLElement) => HTMLElement | null): void;
+  // Its drawing replaces title and detail. A null result closes the hint.
+  body(kind: string, draw: (anchor: HTMLElement) => HintBody | null): void;
   // Redraws the open body of this kind after its contents change without an anchor attribute change.
   redraw(kind: string): void;
 }
 
 export const HINT_DELAY_MS = 300;
 export const CONTEXT_HOVER_DELAY_MS = 200;
-// Hover cards wait 500 ms on Windows and Linux, or 1500 ms on macOS.
-// Each row waits separately so pointer movement does not open every card it crosses.
+// Hover boxes wait 500 ms on Windows and Linux, or 1500 ms on macOS.
+// The next row's box opens at once while a hover box is open.
 export const HINT_BODY_DELAY_MS = 500;
 export const HINT_BODY_DELAY_MAC_MS = 1500;
 
@@ -51,10 +60,12 @@ export function createHints(options: {
   // Without an explicit description, aria-describedby uses nonempty visible detail.
   const description = element(options.document, 'div', 'sr-only');
   description.id = 'hintdescription';
-  // Body hints replace visible title and detail. The anchor still uses data-hint and the separate accessible description.
+  // Body hints replace visible title and detail, and supply the accessible description. Their anchors need no data-hint.
+  // The drawn body is hidden from assistive technology, because its figures carry their long detail as their names.
   const body = element(options.document, 'div', 'hintbody');
   body.hidden = true;
-  const bodies = new Map<string, (anchor: HTMLElement) => HTMLElement | null>();
+  body.setAttribute('aria-hidden', 'true');
+  const bodies = new Map<string, (anchor: HTMLElement) => HintBody | null>();
   popover.append(title, detail, body, description);
   options.document.body.appendChild(popover);
 
@@ -62,6 +73,8 @@ export function createHints(options: {
   let pendingFor: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pressedFor: HTMLElement | null = null;
+  // The top of a focused session list row when its hover box opened, until the first scroll after that.
+  let focusedTop: number | null = null;
 
   const clearPending = (): void => {
     if (timer !== null) {
@@ -84,6 +97,7 @@ export function createHints(options: {
     visibleFor?.removeAttribute('aria-describedby');
     visibleFor?.classList.remove('detail-pinned');
     visibleFor = null;
+    focusedTop = null;
     description.textContent = '';
     clearBody();
     popover.hidden = true;
@@ -105,24 +119,51 @@ export function createHints(options: {
     const part = element(options.document, 'span', 'hintkey', key[2]);
     title.appendChild(part);
   };
-  const place = (node: HTMLElement): void => {
+  // A hover box taller than its place takes lines from its name first. The styles then cut its labels, and keep its facts.
+  const fitBox = (height: number): void => {
+    const name = body.querySelector<HTMLElement>('.hintname');
+    const over = popover.getBoundingClientRect().height - height;
+    if (!name || over <= 0) {
+      return;
+    }
+    const line = Number.parseFloat(getComputedStyle(name).lineHeight);
+    const lines = Math.round(name.getBoundingClientRect().height / line) - Math.ceil(over / line);
+    popover.style.setProperty('--hint-name-lines', String(Math.max(1, lines)));
+    popover.style.maxHeight = `${height}px`;
+  };
+  const place = (node: HTMLElement, beside: HTMLElement | undefined): void => {
     const value = options.document.body.style.getPropertyValue('--statusbar-height');
     const statusHeight = Number.parseFloat(value) || 0;
-    placeFloat(options.window, popover, node, options.window.innerHeight - statusHeight - 6);
+    const bottom = options.window.innerHeight - statusHeight - 6;
+    popover.style.maxWidth = '';
+    popover.style.maxHeight = '';
+    popover.style.removeProperty('--hint-name-lines');
+    if (beside) {
+      placeBeside(options.window, popover, node, beside, bottom, fitBox);
+    } else {
+      placeFloat(options.window, popover, node, bottom);
+    }
   };
   const show = (node: HTMLElement): void => {
     const hint = node.dataset.hint ?? '';
     const hintDetail = node.dataset.hintDetail ?? '';
-    const hintDescription = node.dataset.hintDescription;
+    const draw = node.dataset.hintBody ? bodies.get(node.dataset.hintBody) : undefined;
     // An anchor whose own figure popover is pinned open shows no hint over it.
-    if (!hint || (node.classList.contains('has-detail') && node.getAttribute('aria-pressed') === 'true')) {
+    if ((!hint && !draw) || (node.classList.contains('has-detail') && node.getAttribute('aria-pressed') === 'true')) {
       hide();
       return;
     }
+    const drawn = draw?.(node);
+    if (draw && !drawn) {
+      hide();
+      return;
+    }
+    const hintDescription = drawn ? drawn.description : node.dataset.hintDescription;
     clearPending();
     if (visibleFor && visibleFor !== node) {
       visibleFor.removeAttribute('aria-describedby');
       visibleFor.classList.remove('detail-pinned');
+      focusedTop = null;
     }
     // Detail anchors retain their active styling while the hint is open. Other anchors keep their normal hover styling.
     if (node.classList.contains('has-detail')) {
@@ -136,14 +177,11 @@ export function createHints(options: {
     // data-hint-lines preserves line breaks. Other detail text wraps normally.
     detail.classList.toggle('lines', node.dataset.hintLines !== undefined);
     detail.hidden = !hintDetail;
-    const draw = node.dataset.hintBody ? bodies.get(node.dataset.hintBody) : undefined;
-    if (draw) {
-      const drawn = draw(node);
-      if (!drawn) {
-        hide();
-        return;
+    if (drawn) {
+      // A redraw on the panel clock usually repeats the same drawing, so keep the nodes in place.
+      if (!body.firstElementChild?.isEqualNode(drawn.card)) {
+        body.replaceChildren(drawn.card);
       }
-      body.replaceChildren(drawn);
       body.hidden = false;
       title.hidden = true;
       detail.hidden = true;
@@ -154,7 +192,9 @@ export function createHints(options: {
     }
     visibleFor = node;
     // Clear the hidden description on every show so it never retains another anchor's text.
-    description.textContent = hintDescription ?? '';
+    if (description.textContent !== (hintDescription ?? '')) {
+      description.textContent = hintDescription ?? '';
+    }
     if (hintDescription) {
       node.setAttribute('aria-describedby', description.id);
     } else if (hintDescription === undefined && hintDetail) {
@@ -163,13 +203,17 @@ export function createHints(options: {
       node.removeAttribute('aria-describedby');
     }
     popover.hidden = false;
-    place(node);
+    place(node, drawn?.beside);
   };
+  // An open plain hint hands over to the next plain hint at once, and an open hover box to the next anchor
+  // of its kind. A plain hint never opens a hover box without its delay.
+  const opensAtOnce = (node: HTMLElement): boolean =>
+    !popover.hidden && (!node.dataset.hintBody || node.dataset.hintBody === visibleFor?.dataset.hintBody);
   const schedule = (node: HTMLElement, immediate: boolean): void => {
     if (visibleFor === node && !popover.hidden) {
       return;
     }
-    // Close the previous hint during a card's hover delay. Redraws must preserve the pending pointer target.
+    // Close the previous hint during a hover box's delay. Redraws must preserve the pending pointer target.
     if (!immediate && node.dataset.hintBody) {
       hide();
     } else {
@@ -190,7 +234,7 @@ export function createHints(options: {
     }, delay);
   };
   const anchor = (target: EventTarget | null): HTMLElement | null =>
-    target instanceof Element ? target.closest<HTMLElement>('[data-hint]') : null;
+    target instanceof Element ? target.closest<HTMLElement>('[data-hint], [data-hint-body]') : null;
   const mutation = (records: MutationRecord[]): void => {
     if (visibleFor && !visibleFor.isConnected) {
       hide();
@@ -219,7 +263,7 @@ export function createHints(options: {
     if (!node || (event.relatedTarget instanceof Node && node.contains(event.relatedTarget))) {
       return;
     }
-    schedule(node, !popover.hidden && !node.dataset.hintBody);
+    schedule(node, opensAtOnce(node));
   });
   options.events.document('pointerout', (event) => {
     if (!(event instanceof PointerEvent)) {
@@ -231,7 +275,7 @@ export function createHints(options: {
     }
     const next = anchor(event.relatedTarget);
     if (next) {
-      schedule(next, !popover.hidden && !next.dataset.hintBody);
+      schedule(next, opensAtOnce(next));
       return;
     }
     hide(node);
@@ -240,6 +284,8 @@ export function createHints(options: {
     const node = anchor(event.target);
     if (node && node !== pressedFor) {
       schedule(node, true);
+      // Only session list rows draw a body. A plain hint can stand on a sticky control, whose top no scroll changes.
+      focusedTop = visibleFor === node && node.dataset.hintBody ? node.getBoundingClientRect().top : null;
     }
   });
   options.events.document('focusout', (event) => {
@@ -290,12 +336,18 @@ export function createHints(options: {
     hide();
   });
   // Hide hints when their containing scroller moves. Capture receives scroll events because they do not bubble.
+  // Focus scrolls a session list row into view before its hover box opens, and that scroll event arrives after it.
+  // The box stays through that event, because the row has not moved since.
   options.events.document(
     'scroll',
     (event) => {
       const anchorNode = visibleFor ?? pendingFor;
       if (anchorNode && event.target instanceof Node && event.target.contains(anchorNode)) {
-        hide();
+        const top = focusedTop;
+        focusedTop = null;
+        if (top === null || anchorNode.getBoundingClientRect().top !== top) {
+          hide();
+        }
       }
     },
     { capture: true },

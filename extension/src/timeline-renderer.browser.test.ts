@@ -5785,7 +5785,6 @@ test('cache-write warnings share cost faces and retain pinned detail through upd
           hidden: string;
           tabIndex: number;
           name: string;
-          title: string;
           overflow: number;
         }>
       >(`(() => {
@@ -5795,7 +5794,7 @@ test('cache-write warnings share cost faces and retain pinned detail through upd
           const sign = chip?.querySelector('.statwarningsign');
           return { text: chip?.textContent, signs: chip?.querySelectorAll('.statwarningsign').length,
             hidden: sign?.getAttribute('aria-hidden'), tabIndex: sign?.tabIndex,
-            name: chip?.getAttribute('aria-label'), title: chip?.getAttribute('title'),
+            name: chip?.getAttribute('aria-label'),
             overflow: chip ? chip.scrollWidth - chip.clientWidth : null };
         });
       })()`);
@@ -5808,8 +5807,6 @@ test('cache-write warnings share cost faces and retain pinned detail through upd
       }
       assert.match(faces[0].name, /Low cache reuse in this session/);
       assert.match(faces[1].name, /Low cache reuse in this session/);
-      assert.match(faces[2].title, /3% cached/);
-      assert.match(faces[2].title, /\$503 of \$508/);
       assert.match(
         (await page.locator('[data-control="rail:s1"]').getAttribute('aria-label')) || '',
         /Low cache reuse in this session/,

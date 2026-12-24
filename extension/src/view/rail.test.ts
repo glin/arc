@@ -41,19 +41,9 @@ import {
   railActiveEdgeCrossed,
   railQueryActiveWindows,
   railClockCards,
-  railCardHint,
-  railStatChips,
-  railHoverLines,
-  withRailCacheLine,
-  RAIL_GROUP_FOLD_PREFIX,
-  runningFor,
-  subagentsHintDetail,
-  subagentsStillRunning,
-  backgroundCommandsHintDetail,
-  type RailHintCard,
-  type RailHintRow,
+  railHoverBox,
   type RailHoverCard,
-  type RailHoverLines,
+  type RailHoverRow,
   railCountButtons,
   railNarrowToRow,
   railActiveWindowCaretName,
@@ -78,7 +68,8 @@ import {
   viewFoldId,
   railCacheState,
   railCacheName,
-  railCacheTitle,
+  railCacheFact,
+  railCardName,
   railDrawnRows,
   RAIL_ROW_STEP,
   railRowsDrawn,
@@ -90,7 +81,7 @@ import {
   type RailGroupBy,
   type RailGrouping,
   railQueryReadsCache,
-  railTickWork,
+  railTickRedraws,
   type RailSection,
   type RailSectionCard,
   type RailTickCard,
@@ -111,9 +102,6 @@ import {
   type RailActiveWindow,
 } from '../domain/rail-filters.ts';
 import { CARD_ACTIONS } from './card-words.ts';
-import { sessionCostProjection, sessionStats, sessionTurnStats } from '../turncard.ts';
-import { FIXTURE_TURNS } from '../panelfixture.ts';
-import { formatRelative } from './time.ts';
 
 // The hour `is:active` and the default Active window read.
 const ACTIVE_WINDOW_MS = 60 * 60 * 1000;
@@ -1369,367 +1357,122 @@ test('each density draws its own age, and the tick compares with it', () => {
   assert.equal(railAgeFormat('compact')(at, now), '2h');
   assert.equal(railAgeFormat('comfortable')(at, now), '2 hours ago');
   const rows = [{ id: 'railrow-a', card: { at: now - 59_000, cache: null, status: null, runningSince: null } }];
-  assert.equal(railTickWork(rows, now, now + 500, now, railAgeFormat('compact')).redraw, false);
-  assert.equal(railTickWork(rows, now, now + 1_000, now, railAgeFormat('compact')).redraw, true);
-});
-
-const HINT_NOW = Date.UTC(2026, 8, 26, 14, 42);
-const HINT_ROW: RailHintRow = { bucket: 'today', now: HINT_NOW, name: '', figures: [], words: CARD_ACTIONS };
-// A rail card in no state, with no cache, no unsent input and no labels, whose agent is its agent word.
-const hintCard = (
-  over: Partial<RailHintCard> & Pick<RailHintCard, 'label' | 'agentWord' | 'nameAfterAge'>,
-): RailHintCard => ({
-  agent: over.agentWord,
-  status: null,
-  runningSince: null,
-  runningSinceWhen: null,
-  unsentName: null,
-  cache: null,
-  labels: [],
-  labelChips: [],
-  ...over,
-});
-
-// A compact row drops the agent word, the figures and the labels from its drawing, so its
-// hover opens the card under the session's name. A comfortable row draws them and gains no
-// hover, and a state hint stays in both densities.
-test("a compact card's hover opens the card under its name, and a state hint stays in both densities", () => {
-  const card = {
-    label: 'Fix login (retry)',
-    agentWord: 'Codex',
-    nameAfterAge: '$1.20 estimated, 4 turns, labelled release',
-  };
-  const state = { hint: 'Subagents still running', detail: 'Takes a prompt now' };
-  assert.deepEqual(railCardHint(hintCard(card), 'comfortable', null, HINT_ROW), { lines: false });
-  assert.deepEqual(railCardHint(hintCard(card), 'comfortable', state, HINT_ROW), { ...state, lines: false });
-  const compact = railCardHint(hintCard(card), 'compact', null, HINT_ROW);
-  assert.equal(compact.body, 'railcard');
-  assert.equal(compact.hint, 'Fix login (retry)', 'the card did not lead with the whole name');
-  assert.equal(
-    railCardHint(hintCard({ ...card, name: 'A longer drawn name' }), 'compact', null, HINT_ROW).hint,
-    'A longer drawn name',
-  );
-  const both = railCardHint(hintCard(card), 'compact', state, HINT_ROW);
-  assert.equal(both.body, 'railcard');
-  assert.equal(both.hint, card.label, 'a compact state card led with its state rather than its name');
-  assert.ok(both.detail?.includes(state.detail) && both.detail.includes(card.nameAfterAge), both.detail);
-  const bare = railCardHint(
-    hintCard({ label: card.label, agentWord: '', nameAfterAge: '' }),
-    'compact',
-    state,
-    HINT_ROW,
-  );
-  assert.deepEqual(bare, { hint: card.label, detail: state.detail, lines: false, body: 'railcard' });
-});
-
-// Accessible names include the agent, figures and labels in both densities. Descriptions omit those repeated words and retain the state explanation.
-test("a compact card's linked description never repeats what the name already says", () => {
-  const card = { label: 'Fix login', agentWord: 'Codex', nameAfterAge: '$1.20 estimated, 4 turns, labelled release' };
-  assert.equal(railCardHint(hintCard(card), 'comfortable', null, HINT_ROW).description, undefined);
-  const compactPlain = railCardHint(hintCard(card), 'compact', null, HINT_ROW);
-  assert.equal(compactPlain.description, '', 'a compact card with only dropped words kept a linked description');
-  const state = { hint: 'Subagents still running', detail: 'Takes a prompt now' };
-  assert.equal(railCardHint(hintCard(card), 'comfortable', state, HINT_ROW).description, undefined);
-  const compactState = railCardHint(hintCard(card), 'compact', state, HINT_ROW);
-  assert.equal(compactState.description, state.detail);
-  assert.ok(!compactState.description!.includes(card.agentWord), compactState.description);
-  assert.ok(!compactState.description!.includes(card.nameAfterAge), compactState.description);
-});
-
-// A compact row with only an agent word needs no second detail line or linked description. Its hover still shows the card.
-test('a compact card with one dropped word carries no detail and no description', () => {
-  const hint = railCardHint(
-    hintCard({ label: 'Fix login', agentWord: 'Codex', nameAfterAge: '' }),
-    'compact',
-    null,
-    HINT_ROW,
-  );
-  assert.equal(hint.hint, 'Fix login');
-  assert.equal(hint.body, 'railcard');
-  assert.equal(hint.detail, undefined, 'a single dropped word wrote a second hover line');
-  assert.equal(hint.description, undefined, 'a single dropped word linked an empty description');
-});
-
-// A row with a hint draws no native titles. The compact description names the start time and
-// the cache time left, which the accessible name leaves out, and nothing the name already says.
-test('a compact row description names the running start time and the cache time left', () => {
-  const cache = { expiresAt: HINT_NOW + 25 * 60_000, nearlyGoneAt: null, tier: '1h' as const };
-  const running = hintCard({
-    label: 'Fix login',
-    agentWord: 'Codex',
-    nameAfterAge: '$1.20 estimated',
-    status: 'running',
-    runningSince: HINT_NOW - 31 * 60_000,
-    runningSinceWhen: '2:11 PM',
-    cache,
-  });
-  const hint = railCardHint(running, 'compact', null, HINT_ROW);
-  assert.equal(hint.detail, '$1.20 estimated', 'the hover detail changed with the description');
-  assert.equal(hint.description, `Started 2:11 PM\n${railCacheTitle(cache, HINT_NOW)}`);
-  const fresh = railCardHint({ ...running, runningSince: HINT_NOW - 30_000 }, 'compact', null, HINT_ROW);
-  assert.equal(fresh.description, railCacheTitle(cache, HINT_NOW), 'a run in its first minute named a start time');
-  const cold = railCardHint(running, 'compact', null, { ...HINT_ROW, now: cache.expiresAt });
-  assert.equal(cold.description, 'Started 2:11 PM', 'an expired cache kept its line');
-  const state = { hint: 'Subagents still running', detail: 'Takes a prompt now' };
-  const busy = railCardHint({ ...running, status: 'subagents' }, 'compact', state, HINT_ROW);
-  assert.equal(busy.description, `${state.detail}\n${railCacheTitle(cache, HINT_NOW)}`);
-});
-
-// A comfortable subagents or background row carries each title it would draw as one detail
-// line, under its state line. A screen reader hears the state, the cache time left and each
-// figure detail line, and nothing the accessible name already holds.
-test('a comfortable state row carries its titles in the hint detail, one line each', () => {
-  const cache = { expiresAt: HINT_NOW + 25 * 60_000, nearlyGoneAt: null, tier: null };
-  const labels = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
-  const card = hintCard({
-    label: 'Fix login',
-    agent: 'Claude',
-    agentWord: 'run by an agent',
-    nameAfterAge: '',
-    status: 'subagents',
-    unsentName: 'unsent prompt and 2 unsent comments',
-    cache,
-    labels,
-    labelChips: ['a'],
-  });
-  const state = { hint: 'Subagents still running', detail: 'Takes a prompt now' };
-  const row = {
-    ...HINT_ROW,
-    name: 'Fix login, whole session cost $1.20+, Some usage is unpriced',
-    figures: [{ detail: 'Cost detail\nSome usage is unpriced.' }, {}, { detail: 'Context detail' }],
-  };
-  const hint = railCardHint(card, 'comfortable', state, row);
-  assert.equal(hint.hint, state.hint);
-  assert.equal(hint.lines, true, 'the detail lines ran together');
-  assert.deepEqual(hint.detail?.split('\n'), [
-    state.detail,
-    'run by an agent',
-    'unsent prompt and 2 unsent comments',
-    railCacheTitle(cache, HINT_NOW),
-    'Cost detail',
-    'Some usage is unpriced.',
-    'Context detail',
-    'a, b, c, d, e, f, g, h, +2 more',
-  ]);
-  assert.deepEqual(
-    hint.description?.split('\n'),
-    [state.detail, railCacheTitle(cache, HINT_NOW), 'Cost detail', 'Context detail'],
-    'focus missed a figure detail or heard one the accessible name holds',
-  );
-  const grouped = railCardHint(card, 'comfortable', state, { ...row, bucket: `${RAIL_GROUP_FOLD_PREFIX}agent:claude` });
-  assert.ok(!grouped.detail?.includes('run by an agent'), 'a row under an agent heading named its agent word');
-  const plain = railCardHint(
-    { ...card, agentWord: 'Claude', unsentName: null, cache: null, labelChips: [] },
-    'comfortable',
-    state,
-    HINT_ROW,
-  );
-  assert.deepEqual(plain, { ...state, lines: false }, 'a row with no titles changed its hint');
-});
-
-test('a Full row description speaks each figure explanation once and no amount the name holds', () => {
-  const counts = {
-    requests: 40,
-    input: 120_000,
-    cacheWrite1h: 0,
-    cacheWrite5m: 0,
-    cacheWrite30m: 0,
-    cacheRead: 900_000,
-    output: 30_000,
-    thinking: 0,
-  };
-  const part = {
-    model: 'claude-sonnet-5',
-    provider: null,
-    contextWindow: null,
-    usage: counts,
-  };
-  const lifetime = railStatChips([
-    ...sessionCostProjection([part]).stats,
-    ...sessionTurnStats({
-      turnCount: 12,
-      firstTurnAt: HINT_NOW - 3_600_000,
-      lastTurnAt: HINT_NOW,
-      compactionCount: 1,
-    }),
-  ]);
-  const read = railStatChips(sessionStats(FIXTURE_TURNS, [])).filter((chip) => chip.metric === 'cost');
-  const state = {
-    hint: 'Subagents still running',
-    detail: 'Takes a prompt now',
-  };
-  const card = hintCard({
-    label: 'Fix login',
-    agentWord: 'Claude',
-    nameAfterAge: '',
-    status: 'subagents',
-  });
-  for (const figures of [lifetime, read]) {
-    const cost = figures.find((chip) => chip.metric === 'cost');
-    assert.ok(cost, 'a fixture drew no cost figure');
-    const turns = figures.find((chip) => chip.metric === 'turns');
-    // The session list names a cost as "whole session cost $1.20" and a turn count by its label.
-    const name = ['Fix login', `whole session cost ${cost.compactLabel}`, turns?.compactLabel]
-      .filter(Boolean)
-      .join(', ');
-    const hint = railCardHint(card, 'comfortable', state, {
-      ...HINT_ROW,
-      name,
-      figures,
-    });
-    const spoken = hint.description?.split('\n') ?? [];
-    const amount = cost.compactLabel.replace(/\+$/, '');
-    assert.ok(hint.detail?.includes(amount), 'the visible hint lost the cost amount');
-    assert.ok(!hint.description?.includes(amount), `focus heard ${amount} twice: ${hint.description}`);
-    assert.ok(!spoken.some((line) => line.endsWith(': 12')), `focus heard the turn count twice: ${hint.description}`);
-    const explanations = [
-      'Estimated from published model rates. Your actual charge may differ.',
-      ...(turns ? ['The turn count excludes delegated work.', 'Elapsed time includes gaps between turns.'] : []),
-    ];
-    for (const explanation of explanations) {
-      assert.equal(
-        spoken.filter((line) => line === explanation).length,
-        1,
-        `focus missed or repeated "${explanation}"`,
-      );
-    }
-    if (turns) {
-      assert.equal(
-        spoken.filter((line) => line.startsWith('First to last turn: ')).length,
-        1,
-        'focus missed the turn span',
-      );
-    }
-  }
-});
-
-test('the cache line swap keeps the lines around it and skips text without one', () => {
-  const cache = { expiresAt: HINT_NOW + 25 * 60_000, nearlyGoneAt: null };
-  const later = railCacheTitle(cache, HINT_NOW + 20 * 60_000);
-  assert.equal(withRailCacheLine(`A\n${railCacheTitle(cache, HINT_NOW)}\nB`, later), `A\n${later}\nB`);
-  assert.equal(withRailCacheLine('A\nB', later), null);
+  assert.equal(railTickRedraws(rows, now, now + 500, railAgeFormat('compact')), false);
+  assert.equal(railTickRedraws(rows, now, now + 1_000, railAgeFormat('compact')), true);
 });
 
 const HOVER_NOW = Date.UTC(2026, 8, 26, 14, 42);
-const hoverCard = (over: Partial<RailHoverCard> = {}): RailHoverCard => ({
-  label: 'Embedded agent input',
-  agent: 'Claude',
-  agentWord: 'Claude',
-  status: 'waiting',
-  subagents: null,
-  commands: null,
-  runningSince: null,
-  runningSinceWhen: null,
-  unsentName: null,
-  at: HOVER_NOW - 10 * 60_000,
-  absolute: '2:32 PM',
-  cache: null,
-  labels: ['composer', 'release 0.4', 'perf'],
-  ...over,
-});
-const hover = (card: RailHoverCard): RailHoverLines => railHoverLines(card, HOVER_NOW, CARD_ACTIONS);
-const partsOf = (lines: RailHoverLines): string[] => lines.meta.map((part) => `${part.kind}:${part.text}`);
-
-// The card a compact row opens on hover says, in full, what the row cut: the name, then a
-// meta line, then the labels. A waiting card's meta line is its agent, its state word and its
-// long age. The figures are the rail's own figure line, which the card draws beside these
-// words, so the words carry no figure at all.
-test('the compact hover card words a waiting session as its agent, state word and long age', () => {
-  const lines = hover(hoverCard({ name: 'Fix login (retry)' }));
-  assert.equal(lines.name, 'Fix login (retry)');
-  assert.deepEqual(partsOf(lines), [
-    'agent:Claude',
-    'state:needs input',
-    `age:${formatRelative(HOVER_NOW - 10 * 60_000, HOVER_NOW)}`,
-  ]);
-  assert.equal(lines.meta.find((part) => part.kind === 'state')?.className, 'railstatus waiting');
-  assert.equal(lines.meta.find((part) => part.kind === 'age')?.at, HOVER_NOW - 10 * 60_000);
-  assert.deepEqual(
-    Object.keys(lines).sort(),
-    ['cache', 'labels', 'meta', 'name', 'note', 'time'],
-    'the hover words carried figures',
+const HOVER_CACHE = { expiresAt: HOVER_NOW + 56 * 60_000, nearlyGoneAt: HOVER_NOW + 40 * 60_000, tier: '1h' as const };
+const NOTHING_CUT = { name: false, meta: false, figures: false, labels: false };
+// An idle session last active 10 minutes ago, with no bolt and no labels, in a Full row that cuts nothing.
+const hoverBox = (card: Partial<RailHoverCard> = {}, row: Partial<RailHoverRow> = {}, now = HOVER_NOW) =>
+  railHoverBox(
+    {
+      status: null,
+      unsentWord: null,
+      at: HOVER_NOW - 10 * 60_000,
+      cache: null,
+      labels: [],
+      labelsMore: null,
+      ...card,
+    },
+    { density: 'comfortable', name: 'Fix login', figures: [{}], cut: NOTHING_CUT, ...row },
+    now,
+    CARD_ACTIONS,
   );
-  assert.deepEqual(lines.labels, { shown: ['composer', 'release 0.4', 'perf'], more: null });
-  assert.equal(lines.note, null);
-  assert.ok(!lines.meta.some((part) => /showing now|nothing new/.test(part.text)), partsOf(lines).join());
+const factsOf = (box: ReturnType<typeof hoverBox>) => box?.facts.map((fact) => `${fact.kind}: ${fact.text}`);
+
+test('a Full row opens a hover box only for what it cuts, folds, hides or marks', () => {
+  const cut = (line: keyof typeof NOTHING_CUT) => ({ cut: { ...NOTHING_CUT, [line]: true } });
+  const labels = ['review', 'perf'];
+  assert.equal(hoverBox(), null, 'a complete row opened a box');
+  assert.equal(hoverBox({ labels }), null, 'a row that draws every label opened a box');
+  assert.equal(hoverBox({}, { figures: [], ...cut('figures') }), null, 'a row with no figures opened a box for them');
+  const parts = (box: ReturnType<typeof hoverBox>) => box && [box.meta, box.figures, !!box.labels, box.facts.length];
+  assert.deepEqual(
+    parts(hoverBox({ labels }, cut('name'))),
+    [false, false, false, 0],
+    'a cut name drew more than itself',
+  );
+  assert.deepEqual(parts(hoverBox({ labels }, cut('meta'))), [true, false, false, 0]);
+  assert.deepEqual(parts(hoverBox({ labels }, cut('figures'))), [false, true, false, 0]);
+  assert.deepEqual(parts(hoverBox({ labels }, cut('labels'))), [false, false, true, 0]);
+  assert.deepEqual(
+    parts(hoverBox({ labels, labelsMore: '+1' })),
+    [false, false, true, 0],
+    'folded labels stayed folded',
+  );
+  assert.deepEqual(parts(hoverBox({ cache: HOVER_CACHE })), [false, false, false, 1], 'the bolt went unexplained');
 });
 
-// The card names the clock times the row draws only as an age or a duration, and the cache
-// time left, each on its own line, because the row draws no native title beside the card.
-test('the compact hover card names the clock times, the unsent text and the cache time left', () => {
-  const cache = { expiresAt: HOVER_NOW + 25 * 60_000, nearlyGoneAt: null, tier: '5m' as const };
-  const idle = hover(hoverCard({ status: null, cache, unsentName: 'unsent prompt' }));
-  assert.equal(idle.time, 'Last active 2:32 PM');
-  assert.equal(idle.cache, railCacheTitle(cache, HOVER_NOW));
-  assert.ok(partsOf(idle).includes('unsent:unsent prompt'), partsOf(idle).join());
-  const since = HOVER_NOW - 31 * 60_000;
-  const running = hover(hoverCard({ status: 'running', runningSince: since, runningSinceWhen: '2:11 PM' }));
-  assert.equal(running.time, 'Started 2:11 PM, last active 2:32 PM');
-  assert.equal(running.cache, null);
-  const fresh = hover(hoverCard({ status: 'running', runningSince: HOVER_NOW - 30_000, runningSinceWhen: '2:41 PM' }));
-  assert.equal(fresh.time, 'Last active 2:32 PM', 'a run in its first minute named a start time');
-  const cold = railHoverLines(hoverCard({ cache }), cache.expiresAt, CARD_ACTIONS);
-  assert.equal(cold.cache, null, 'an expired cache kept its line');
+// A Compact row leaves the agent, the figures and the labels out, whatever its width.
+test('a Compact row box always holds the state line, and the figures and labels the session has', () => {
+  const compact = { density: 'compact' as const };
+  const full = hoverBox({ labels: ['perf'] }, compact);
+  assert.deepEqual([full?.meta, full?.figures, full?.labels], [true, true, { shown: ['perf'], more: null }]);
+  const bare = hoverBox({}, { ...compact, figures: [] });
+  assert.deepEqual([bare?.meta, bare?.figures, bare?.labels, bare?.facts], [true, false, null, []]);
 });
 
-test('the compact hover card leaves out labels a session does not have', () => {
-  const lines = hover(hoverCard({ labels: [], status: null }));
-  assert.deepEqual(lines.labels, { shown: [], more: null });
-  assert.equal(lines.note, null);
-  assert.ok(!lines.meta.some((part) => part.kind === 'state'), partsOf(lines).join());
+test('the hover box gives the last activity only where the row hides its age', () => {
+  const active = 'active: Last active 10 mins ago';
+  for (const status of ['running', 'subagents', 'background', 'waiting'] as const) {
+    assert.deepEqual(factsOf(hoverBox({ status })), [active], status);
+  }
+  assert.deepEqual(factsOf(hoverBox({ unsentWord: 'unsent' })), [active]);
+  for (const status of ['failed', 'done', null] as const) {
+    assert.equal(hoverBox({ status }), null, `a ${status} row said its drawn age twice`);
+  }
 });
 
-// A running session with a recorded start shows no age. Its state word gains how long it has
-// run after the first minute. The duration is the part the panel clock rewrites, so it
-// arrives apart from the words before it. A running session with no recorded start keeps its
-// age.
-test('a running session with a recorded start shows its duration and no age', () => {
-  const since = HOVER_NOW - 31 * 60_000;
-  const running = hover(hoverCard({ status: 'running', runningSince: since, labels: ['release 0.4'] }));
-  assert.deepEqual(partsOf(running), ['agent:Claude', 'state:running for 31m']);
-  const state = running.meta[1];
-  assert.equal(state.runningSince, since);
-  assert.equal(state.duration, runningFor(since, HOVER_NOW));
-  assert.ok(state.text.endsWith(`${state.lead}${state.duration}`), state.text);
-  const fresh = hover(hoverCard({ status: 'running', runningSince: HOVER_NOW - 30_000 }));
-  assert.deepEqual(partsOf(fresh), ['agent:Claude', 'state:running']);
-  assert.equal(fresh.meta[1].duration, '');
-  assert.equal(fresh.meta[1].runningSince, HOVER_NOW - 30_000, 'a run in its first minute carried no clock mark');
-  const unknown = hover(hoverCard({ status: 'running', runningSince: null }));
-  assert.equal(unknown.meta[1].runningSince, undefined, 'a run with no recorded start carried a clock mark');
-  assert.equal(unknown.meta.at(-1)?.kind, 'age', 'a run with no recorded start lost its age');
-});
-
-test('the compact hover card folds labels past eight into a count', () => {
-  const labels = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'hooks', 'composer'];
-  const lines = hover(hoverCard({ labels }));
-  assert.deepEqual(lines.labels.shown, labels.slice(0, 8));
-  assert.equal(lines.labels.more, '+2 more');
-});
-
-// A `subagents` or `background` card leads with its name like every other, and its state
-// explanation takes its own line under the meta line.
-test('a subagents or background card explains its state under the meta line', () => {
-  const subagents = hover(hoverCard({ status: 'subagents', subagents: 2, labels: [] }));
-  assert.deepEqual(partsOf(subagents), ['agent:Claude', `state:${subagentsStillRunning(2)}`]);
-  assert.equal(subagents.note, subagentsHintDetail(2));
-  const background = hover(hoverCard({ status: 'background', commands: 1, labels: ['perf'] }));
-  assert.deepEqual(partsOf(background), ['agent:Claude', 'state:1 background command still running']);
-  assert.equal(background.note, backgroundCommandsHintDetail(1));
-  assert.deepEqual(background.labels.shown, ['perf']);
-});
-
-test('the hover meta line names an agent run, a failure and an unsent draft', () => {
-  const run = hover(hoverCard({ agentWord: CARD_ACTIONS.agentRun, status: null }));
-  assert.deepEqual(partsOf(run).slice(0, 2), ['agent:Claude', 'agentRun:run by an agent']);
-  const failed = hover(hoverCard({ status: 'failed', unsentName: 'unsent prompt' }));
-  assert.deepEqual(partsOf(failed), [
-    'agent:Claude',
-    'state:failed',
-    'unsent:unsent prompt',
-    `age:${formatRelative(HOVER_NOW - 10 * 60_000, HOVER_NOW)}`,
+test('the hover box gives each warning its own line, and the description only what the name lacks', () => {
+  const expiry = '1 cache expiry added $1.08';
+  const wait = 'Waiting on subagents took $14';
+  const box = hoverBox(
+    { status: 'subagents', cache: HOVER_CACHE },
+    { name: `Fix login, Claude, whole session cost $35, ${expiry}`, figures: [{ warningTexts: [wait, expiry] }, {}] },
+  );
+  assert.deepEqual(factsOf(box), [
+    'active: Last active 10 mins ago',
+    'cache: Cache warm, 56m left',
+    `warning: ${wait}`,
+    `warning: ${expiry}`,
   ]);
-  assert.equal(failed.meta[1].className, 'railstatus failed');
+  assert.equal(box?.description, `Cache warm, 56m left. ${wait}.`);
+  assert.equal(hoverBox({ status: 'running' })?.description, '', 'the age the name dates was described again');
+  assert.ok(!JSON.stringify(box).includes('idle'), 'the box says the agent is idle');
+});
+
+// The `+` of a partial cost has no words on the row. The accessible name says that usage has no price, and never
+// which agent's usage is incomplete.
+test('the hover box explains a partial cost under the sign that the cost figure has', () => {
+  const unpriced = 'Some usage could not be priced';
+  const incompleteTexts = ['Delegated work usage is incomplete'];
+  const name = `Fix login, Claude, whole session cost $12.40+, ${unpriced}, so the estimated total may be low`;
+  const priced = hoverBox({}, { name, figures: [{ incompleteTexts: [unpriced] }] });
+  assert.deepEqual(factsOf(priced), [`incomplete: ${unpriced}`]);
+  assert.equal(priced?.description, '', 'the description repeated what the name says');
+  const bare = hoverBox({}, { name, figures: [{ incompleteTexts: [...incompleteTexts, unpriced] }] });
+  assert.deepEqual(factsOf(bare), ['incomplete: Delegated work usage is incomplete', `incomplete: ${unpriced}`]);
+  assert.equal(
+    bare?.description,
+    'Delegated work usage is incomplete.',
+    'the name does not say whose usage is missing',
+  );
+  const signed = hoverBox({}, { figures: [{ warnings: [{}], warningTexts: ['Low cache reuse'], incompleteTexts }] });
+  assert.deepEqual(factsOf(signed), ['warning: Low cache reuse', 'warning: Delegated work usage is incomplete']);
+  assert.equal(signed?.description, 'Low cache reuse. Delegated work usage is incomplete.');
+});
+
+test('the accessible name shortens a long session name that the hover box draws', () => {
+  const name = 'x'.repeat(300);
+  const parts = { name, label: 'x', nameBeforeAge: 'Claude', nameAfterAge: '', relative: 'just now', status: null };
+  assert.equal(railCardName(parts), `${'x'.repeat(197)}..., Claude, just now`);
+});
+
+test('the hover box folds labels past eight into a count', () => {
+  const labels = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'hooks', 'composer'];
+  assert.deepEqual(hoverBox({ labels, labelsMore: '+8' })?.labels, { shown: labels.slice(0, 8), more: '+2 more' });
 });
 
 test('rail sort comparators rank costs and attention deterministically', () => {
@@ -2086,14 +1829,14 @@ test('a clock tick reads the rows a draw put on screen and asks for one repaint'
     { id: 'railrow-fresh', card: card(drawnAt) },
     { id: 'railrow-old', card: card(drawnAt - 40 * minute) },
   ];
-  assert.deepEqual(railTickWork(rows, drawnAt, drawnAt + 1_000), { redraw: false, titles: [] });
+  assert.equal(railTickRedraws(rows, drawnAt, drawnAt + 1_000), false);
   assert.equal(
-    railTickWork(rows, drawnAt, drawnAt + minute).redraw,
+    railTickRedraws(rows, drawnAt, drawnAt + minute),
     true,
     'a card whose age wording moved asks for no repaint',
   );
   assert.equal(
-    railTickWork([], drawnAt, drawnAt + 10 * minute).redraw,
+    railTickRedraws([], drawnAt, drawnAt + 10 * minute),
     false,
     'a rail with no drawn row asks for a repaint of nothing',
   );
@@ -2221,15 +1964,15 @@ test('a running card asks for a repaint when its duration begins and grows', () 
     cache: null,
   };
   const rows = [{ id: 'railrow-running', card: running }];
-  assert.equal(railTickWork(rows, drawnAt, drawnAt + 10_000).redraw, false);
+  assert.equal(railTickRedraws(rows, drawnAt, drawnAt + 10_000), false);
   assert.equal(
-    railTickWork(rows, drawnAt, drawnAt + 31_000).redraw,
+    railTickRedraws(rows, drawnAt, drawnAt + 31_000),
     true,
     'the first minute of a run does not reach the card',
   );
 });
 
-test('a cache tooltip travels as a text to write, and its state change asks for a repaint', () => {
+test('a cache state change asks for a repaint, and a minute off the time left does not', () => {
   const drawnAt = 1_000_000;
   const cached: RailTickCard = {
     at: drawnAt - 3 * 24 * 60 * 60_000,
@@ -2238,47 +1981,36 @@ test('a cache tooltip travels as a text to write, and its state change asks for 
     cache: { expiresAt: drawnAt + 45 * 60_000, nearlyGoneAt: drawnAt + 40 * 60_000, tier: '1h' },
   };
   const rows = [{ id: 'railrow-cached', card: cached }];
-  assert.deepEqual(railTickWork(rows, drawnAt, drawnAt + 60_000), {
-    redraw: false,
-    titles: [{ id: 'railrow-cached', text: 'Cache warm for another 44m (1-hour cache)' }],
-  });
-  const written = railTickWork(rows, drawnAt, drawnAt + 50_000, drawnAt + 30_000);
-  assert.deepEqual(written.titles, [], 'a tooltip already written is written again every tick');
+  assert.equal(railTickRedraws(rows, drawnAt, drawnAt + 60_000), false);
   assert.equal(
-    railTickWork(rows, drawnAt, drawnAt + 41 * 60_000).redraw,
+    railTickRedraws(rows, drawnAt, drawnAt + 41 * 60_000),
     true,
     'a cache that has nearly gone keeps the face it was drawn with',
   );
   assert.equal(railCacheState(cached.cache, drawnAt + 46 * 60_000), null);
-  assert.equal(railCacheTitle(cached.cache!, drawnAt + 44 * 60_000), 'Cache expiring about now (1-hour cache)');
 });
 
-// The bolt hides from assistive technology, so the tooltip and the card name word the same cache lifetime.
-test('the cache bolt tooltip and accessible name word the cache lifetime after the time left', () => {
+// The bolt hides from assistive technology. The hover box words the time left, and the accessible name the lifetime.
+test('the hover box words the cache time left, and the accessible name its lifetime', () => {
   const expiresAt = 10_000_000;
-  const at = expiresAt - 3 * 60_000;
-  const lifetimes = [
+  const cache = { expiresAt, nearlyGoneAt: expiresAt - 12 * 60_000 };
+  assert.equal(railCacheFact(cache, expiresAt - 56 * 60_000), 'Cache warm, 56m left');
+  assert.equal(railCacheFact(cache, expiresAt - 3 * 60_000), 'Cache nearly gone, 3m left');
+  // The span formatter never goes under two minutes, so the last two name no figure.
+  assert.equal(railCacheFact(cache, expiresAt - 5_000), 'Cache expiring about now');
+  assert.equal(railCacheFact(cache, expiresAt), null, 'an expired cache kept its line');
+  assert.equal(railCacheFact(null, expiresAt), null);
+  for (const [tier, words] of [
     ['1h', '1-hour cache'],
     ['30m', '30-minute cache'],
     ['5m', '5-minute cache'],
-  ] as const;
-  for (const [tier, words] of lifetimes) {
-    const cache = { expiresAt, nearlyGoneAt: expiresAt - 120_000, tier };
-    assert.equal(railCacheTitle(cache, at), `Cache warm for another 3m (${words})`);
-    assert.equal(railCacheTitle(cache, expiresAt - 5_000), `Cache expiring about now (${words})`);
-    assert.equal(railCacheName(cache, at), `cache warm, ${words}`);
-    assert.equal(railCacheName(cache, expiresAt - 60_000), `cache nearly gone, ${words}`);
+  ] as const) {
+    assert.equal(railCacheName({ ...cache, tier }, expiresAt - 56 * 60_000), `cache warm, ${words}`);
+    assert.equal(railCacheName({ ...cache, tier }, expiresAt - 60_000), `cache nearly gone, ${words}`);
   }
-  for (const cache of [
-    { expiresAt, nearlyGoneAt: expiresAt - 120_000 },
-    { expiresAt, nearlyGoneAt: expiresAt - 120_000, tier: null },
-  ]) {
-    assert.equal(railCacheTitle(cache, at), 'Cache warm for another 3m');
-    assert.equal(railCacheTitle(cache, expiresAt - 5_000), 'Cache expiring about now');
-    assert.equal(railCacheName(cache, at), 'cache warm');
-    assert.equal(railCacheName(cache, expiresAt - 60_000), 'cache nearly gone');
-  }
-  assert.equal(railCacheName(null, at), null);
+  assert.equal(railCacheName(cache, expiresAt - 56 * 60_000), 'cache warm');
+  assert.equal(railCacheName({ ...cache, tier: null }, expiresAt - 60_000), 'cache nearly gone');
+  assert.equal(railCacheName(null, expiresAt), null);
   assert.equal(railCacheName({ expiresAt, nearlyGoneAt: null, tier: '1h' }, expiresAt), null);
 });
 

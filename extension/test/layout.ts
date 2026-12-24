@@ -524,7 +524,6 @@ export interface RailLabelLine {
   chips: [string, string][];
   chipLines: number[];
   chipTops: number[];
-  titles: string[];
   cutRule: string[];
   cut: boolean[];
   height: number;

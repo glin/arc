@@ -5,7 +5,6 @@ import { test } from 'vitest';
 import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS, type CardLayout } from '../view/timeline-layout.ts';
 import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
-import { railCacheTitle, withRailCacheLine } from '../view/rail.ts';
 import { createCardRenderer, recordSectionLabel, recordSections, shownTurnsDetail, type CardHost } from './card.ts';
 import { CHEVRONS, foldMark } from './icons.ts';
 import { LiveCard } from './queue-live.ts';
@@ -2003,7 +2002,7 @@ test('a turn card draws a comment that changes right after the card mounts', asy
 // titled element, named by its class. Either pair opens two tooltips from one hover.
 function titlesUnderHints(node: FakeElement, inHint = false, inTitle = false): string[] {
   const name = node.attributes.get('class') ?? node.tagName;
-  const hinted = inHint || node.attributes.has('data-hint');
+  const hinted = inHint || node.attributes.has('data-hint') || node.attributes.has('data-hint-body');
   const titled = inTitle || node.attributes.has('title');
   // An SVG title element is its parent's native tooltip.
   const own = [
@@ -2276,7 +2275,6 @@ function railCard(over: Partial<RailCardView> = {}): RailCardView {
     subagents: null,
     commands: null,
     runningSince: null,
-    runningSinceWhen: null,
     cache: { expiresAt: RAIL_NOW + 25 * 60_000, nearlyGoneAt: null, tier: '1h' },
     nameBeforeAge: '',
     nameAfterAge: '',
@@ -2290,7 +2288,6 @@ function railCard(over: Partial<RailCardView> = {}): RailCardView {
     labels: ['release', 'perf'],
     labelChips: ['release'],
     labelsMore: '+1',
-    labelsMoreName: '1 more label: perf',
     unread: false,
     newestTurnAt: null,
     menuSection: 'today',
@@ -2323,9 +2320,8 @@ function drawRailRow(
   return host;
 }
 
-// Every compact row, and a comfortable row in the subagents or background state, carries a panel
-// hint, so none of its parts may open a native tooltip beside it.
-test('nothing inside a session list row with a panel hint carries a native title', async () => {
+// A row in either density opens the hover box, so none of its parts may open a native tooltip beside it.
+test('nothing inside a session list row carries a native title', async () => {
   await withFakeDocument(async (doc) => {
     const rows = {
       'compact idle': drawRailRow(doc, railCard(), 'compact'),
@@ -2336,7 +2332,7 @@ test('nothing inside a session list row with a panel hint carries a native title
       ),
       'compact running': drawRailRow(
         doc,
-        railCard({ status: 'running', runningSince: RAIL_NOW - 31 * 60_000, runningSinceWhen: '11:39 AM' }),
+        railCard({ status: 'running', runningSince: RAIL_NOW - 31 * 60_000 }),
         'compact',
       ),
       'comfortable subagents': drawRailRow(
@@ -2344,79 +2340,27 @@ test('nothing inside a session list row with a panel hint carries a native title
         railCard({ status: 'subagents', subagents: 2, unsentWord: 'unsent', unsentName: 'unsent prompt' }),
         'comfortable',
       ),
+      'comfortable idle with unsent input': drawRailRow(
+        doc,
+        railCard({ unsentWord: 'unsent', unsentName: 'unsent prompt' }),
+        'comfortable',
+      ),
       'comfortable background': drawRailRow(doc, railCard({ status: 'background', commands: 1 }), 'comfortable'),
     };
     for (const [name, host] of Object.entries(rows)) {
-      assert.ok(host.querySelector('.railcard[data-hint]'), `the ${name} row carries no panel hint`);
+      assert.ok(host.querySelector('.railcard[data-hint-body]'), `the ${name} row opens no hover box`);
       assert.ok(host.querySelector('.railcache'), `the ${name} row drew no cache bolt`);
       assert.deepEqual(titlesUnderHints(host), [], `the ${name} row opens a native tooltip beside its hint`);
     }
-    assert.ok(rows['compact running'].querySelector('.railfor'), 'the running row drew no duration');
   });
 });
 
-// A comfortable row in no special state has no panel hint, so its titles stay its only tooltips.
-test('a session list row with no panel hint keeps its native titles', async () => {
+test('a running session list row draws and names a minute duration', async () => {
   await withFakeDocument(async (doc) => {
-    const host = drawRailRow(
-      doc,
-      railCard({
-        unsentWord: 'unsent',
-        unsentName: 'unsent prompt',
-        status: 'running',
-        runningSince: RAIL_NOW - 31 * 60_000,
-        runningSinceWhen: '11:39 AM',
-      }),
-      'comfortable',
-    );
-    assert.equal(host.querySelector('.railcard')?.hasAttribute('data-hint'), false);
-    assert.equal(host.querySelector('.railwhen')?.getAttribute('title'), '6:10 AM');
-    assert.equal(host.querySelector('.railfor')?.getAttribute('title'), 'Started 11:39 AM\nLast activity 6:10 AM');
-    assert.equal(host.querySelector('.railunsent')?.getAttribute('title'), 'unsent prompt');
-    assert.equal(host.querySelector('.railagent')?.getAttribute('title'), 'run by an agent');
-    assert.equal(host.querySelector('.raillabelmore')?.getAttribute('title'), '1 more label: perf');
-    assert.equal(host.querySelector('.railstatchip')?.getAttribute('title'), 'Estimated at list prices');
-    assert.ok(host.querySelector('.railcache title'), 'the bolt lost its native title');
-  });
-});
-
-// The panel clock rewrites the cache line in a hinted row between renders. A cache renewal can
-// render the same text the row drew before the clock wrote, and the row must show that text.
-test('a session list row render restores the hint text the clock rewrote', async () => {
-  await withFakeDocument(async (doc) => {
-    const cache = { expiresAt: RAIL_NOW + 25 * 60_000, nearlyGoneAt: null, tier: '1h' as const };
-    const later = railCacheTitle(cache, RAIL_NOW + 60_000);
-    const renewed = { ...cache, expiresAt: cache.expiresAt + 1 };
-    const rows = {
-      compact: [railCard({ cache }), railCard({ cache: renewed }), 'compact'],
-      'comfortable subagents': [
-        railCard({ cache, status: 'subagents', subagents: 2 }),
-        railCard({ cache: renewed, status: 'subagents', subagents: 2 }),
-        'comfortable',
-      ],
-    } as const;
-    for (const [name, [first, renewal, density]] of Object.entries(rows)) {
-      const host = drawRailRow(doc, first, density);
-      const button = host.querySelector('.railcard')!;
-      const drawn = ['data-hint-detail', 'data-hint-description'].map((key) => button.getAttribute(key));
-      assert.ok(
-        drawn.some((text) => text?.includes(railCacheTitle(cache, RAIL_NOW))),
-        `the ${name} row has no cache line`,
-      );
-      for (const key of ['data-hint-detail', 'data-hint-description']) {
-        const text = button.getAttribute(key);
-        const moved = text === null ? null : withRailCacheLine(text, later);
-        if (moved !== null) {
-          button.setAttribute(key, moved);
-        }
-      }
-      drawRailRow(doc, renewal, density, host);
-      assert.deepEqual(
-        ['data-hint-detail', 'data-hint-description'].map((key) => button.getAttribute(key)),
-        drawn,
-        `the ${name} row kept the cache line the clock wrote`,
-      );
-    }
+    const card = railCard({ status: 'running', runningSince: RAIL_NOW - 31 * 60_000 });
+    const row = drawRailRow(doc, card, 'comfortable').querySelector('.railcard')!;
+    assert.equal(fakeText(row.querySelector('.railstatus')!), 'running 31m');
+    assert.match(row.getAttribute('aria-label') ?? '', /running for 31m/);
   });
 });
 

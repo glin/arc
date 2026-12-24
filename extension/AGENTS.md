@@ -58,7 +58,7 @@ Size text-related elements in `em`. Use `px` for hairlines, radii, and decorativ
 
 Use the `panel-mockup` skill for a mockup or panel review. It starts with headless shots of the built panel and uses the panel stylesheet.
 
-Use the shared relative-age formatter. Show full local time in a native tooltip and accessible name, or in the panel hint of a control that holds the time. Show time for today and a short date for earlier days when calendar context matters.
+Use the shared relative-age formatter. Show full local time in a native tooltip and accessible name, or in the panel hint of a control that holds the time. A session list row gives that time in its accessible name alone. Show time for today and a short date for earlier days when calendar context matters.
 
 Order and word a context menu entry by the convention in `docs/panel-navigation.md`'s "Context menus and copy" section.
 

@@ -723,9 +723,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     onLabelEditorChange() {
       if (timelineRenderer) timelineRenderer.refreshHeadings();
     },
-    dismissHint() {
-      hints.hide();
-    },
     quietHint(target) {
       hints.press(target);
     },

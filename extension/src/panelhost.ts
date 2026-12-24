@@ -1115,7 +1115,7 @@ const LIVE_ACTIVITY_STALE_MS = 30 * 60 * 1000;
 
 // Bound the session list's displayed name because every row travels in each
 // render and session list post. Other surfaces retain their separate labels.
-const RAIL_NAME_LIMIT = 200;
+const RAIL_NAME_LIMIT = 560;
 // Compressed backfill batches that arrive within this time apply as one.
 const COMPRESSED_ROWS_APPLY_MS = 2_000;
 
@@ -15225,7 +15225,7 @@ export class PanelProvider implements vscode.Disposable {
                 heldRail = new RailPayloadRows(this.heldRailPayloads.values().next().value);
                 this.heldRailPayloads.set(hostSession, heldRail);
               }
-              return heldRail.read(hostInput, railPayload, wordingDay);
+              return heldRail.read(hostInput, railPayload);
             })();
         const selectedSession = sessions.find((session) => session.sessionId === hostSession);
         const loadingNewest = selectedSession ? !this.progressiveCurrent(selectedSession) : false;
@@ -17400,7 +17400,7 @@ export class PanelProvider implements vscode.Disposable {
     const buildRail = (hostInput: RailPayloadInput) => {
       const held = heldPayloads?.get(hostInput.showing) ?? new RailPayloadRows(heldPayloads?.values().next().value);
       this.heldRailPayloads!.set(hostInput.showing, held);
-      return held.read(hostInput, railPayload, day);
+      return held.read(hostInput, railPayload);
     };
     const sharedRail = buildRail(input);
     let largestRailBytes: number | null = null;

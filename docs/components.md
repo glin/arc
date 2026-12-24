@@ -38,7 +38,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/composer.ts` | Preact Prompt box owner for the stable shell, live prompt text field, native-menu selection highlight, inline skill and Claude-command detail controls, host-activation focus recovery, drafts, submitted-prompt recall, editing history, completion, the page-level send chord, and later-owner slots | no |
 | `webview/attachments.ts` | Preact owner for Prompt box attachment chips, browser file reads, staging tokens, paste and drop handling including editor URI drags posted to the host, attachment and submission-refusal notices, and both removable Prompt box chips and non-removable transient-card chips | no |
 | `webview/dom.ts` | Authoritative browser DOM lookups, shared editable-target checks, float placement, accessibility wiring, and selected DOM conversion to Markdown | no |
-| `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of a session name hint, the drawn body an anchor names with `data-hint-body` and its redraw port, and hint cleanup when anchors leave | no |
+| `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of a session name hint, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
 | `webview/history-control.ts` | Typed owner for empty and archived timeline presentation, semantic footer reuse, older-history requests, and viewport prefetch | no |
 | `webview/host.ts` | Private VS Code API closure, host posting, and browser state ports | no |
 | `webview/layout-dialog.ts` | Page-lifetime Timeline layout dialog, gear anchoring, keyboard and focus handling, and host setting requests | no |
@@ -57,12 +57,13 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/requests.ts` | Preact owner for agent requests, request-local answers and disclosure state, announcements, focus continuation, and nested scroll identity | no |
 | `webview/read-state.ts` | Page-lifetime read keys, session watermarks, subscriptions, bulk read notifications and saves, and host state updates | no |
 | `webview/stat-detail.ts` | Page-lifetime chip popovers, nested instances, pinning, keyboard access, shared notes disclosure state, and selection-deferred updates | no |
-| `webview/stat-chip.ts` | Browser-safe interactive card and session chips, static session list and subagent-row figures with the popover a figure's record opens, the figure line `RailStats` that a session list card and a compact row's hover both draw, and diff-pair rendering | no |
+| `webview/stat-chip.ts` | Browser-safe interactive card and session chips, static session list and subagent-row figures with the popover a figure's record opens, the figure line `RailStats` that a session list row and its hover box both draw, and diff-pair rendering | no |
 | `webview/summary.ts` | Shared Markdown actions with effect cleanup, plus mounted response disclosure identity, open state, and focus restoration | no |
 | `webview/search.ts` | Preact owner for the pending content-search query, the reply it accepts, and the results list with its scoped wording | no |
 | `webview/session-state.ts` | Saved open, selected, archived, pinned, read, session list, and comment state assembly plus native session-menu context | no |
-| `webview/rail-hover.ts` | Builds the hint card for a compact session list row. Uses `railHoverLines` in `view/rail.ts` for text and `RailStats` for figures | no |
-| `webview/rail.ts` | Page-lifetime Preact session list, group headings, navigation and focus recovery, hover cards, queries, View menu, naming editors, folds, selection deferral, and width resizing | no |
+| `webview/rail-hover.ts` | Measures the lines a session list row cuts and builds the row's hover box. Uses `railHoverBox` in `view/rail.ts` for its contents, and `webview/rail-lines.ts` and `RailStats` to draw them | no |
+| `webview/rail-lines.ts` | The state line, the cache bolt and the labels that a session list row and its hover box both draw | no |
+| `webview/rail.ts` | Page-lifetime Preact session list, group headings, navigation and focus recovery, hover boxes, queries, View menu, naming editors, folds, selection deferral, and width resizing | no |
 | `webview/session-rename.ts` | Session rename editor form, and the rule that lets only the answer to the waiting request change it | no |
 | `webview/text-field.ts` | Shared single-line text box with a clear button | no |
 | `webview/protocol.ts` | The message contract both sides read: one union and one parser for each direction, and a dispatcher that names every message | no |
@@ -241,7 +242,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/launcher.ts` | Browser-safe launcher contracts, compact CLI setup projection from exact supported launch choices, and accessible names for Create draft and the field pin | no |
 | `view/panel-usage-keys.ts` | Browser-safe closed lists of the panel usage category keys, and the usage category of a session list query | no |
 | `view/projectspend.ts` | Browser-safe Project cost display contracts, projections, ordering, and indexing timing | no |
-| `view/rail.ts` | Browser-safe session list preferred width, effective viewport bounds, keyboard resize decisions, group-list identities, bucket, section, grouping, sort, density, time-slot, count, label-chip count, cache-mark, figure, drawn-row, row-id, and clock-tick projections, and the pin and archive glyphs the session list card and the session heading share, with the pencil glyph beside them | no |
+| `view/rail.ts` | Browser-safe session list preferred width, effective viewport bounds, keyboard resize decisions, group-list identities, bucket, section, grouping, sort, density, time-slot, count, label-chip count, cache-mark, figure, hover-box, drawn-row, row-id, and clock-tick projections, and the pin and archive glyphs the session list card and the session heading share, with the pencil glyph beside them | no |
 | `view/session-query.ts` | Browser-safe label suggestions, unknown search-area wording, identity resolution notes, and the cost and cache-expiry invalid-value notes | no |
 | `view/stat-detail.ts` | Browser-safe cost-line suffix shared by host and panel renderers, including cached-input share and request scale. Selects which line-count figures appear. Defines the subagent-row figures sent over the wire | no |
 | `view/export-facts.ts` | Browser-safe readable labels and exact captured values with shared figure formatting | no |

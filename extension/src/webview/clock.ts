@@ -13,7 +13,6 @@ export const TICK_MS = 1000;
 const DURATIONS = '[data-since]';
 
 // Running session and subagent durations use whole minutes and stay empty during the first minute.
-// `data-running-lead` appears only with a nonempty duration.
 const RUNNING = '[data-running-since]';
 
 // Update relative ages and remaining cache lifetimes.
@@ -43,8 +42,7 @@ export function writeRelativeTimes(document: Document, now: number): void {
     }
   }
   for (const node of Array.from(document.querySelectorAll<HTMLElement>(RUNNING))) {
-    const duration = runningFor(Number(node.dataset.runningSince), now);
-    const next = duration && node.dataset.runningLead ? `${node.dataset.runningLead}${duration}` : duration;
+    const next = runningFor(Number(node.dataset.runningSince), now);
     if (node.textContent !== next) {
       node.textContent = next;
     }

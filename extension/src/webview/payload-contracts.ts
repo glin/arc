@@ -177,6 +177,9 @@ export interface RailStat {
   detail?: string;
   level?: string | null;
   warnings?: readonly unknown[];
+  // The short text of each warning and of each reason the cost is partial, for the row's hover box.
+  warningTexts?: readonly string[];
+  incompleteTexts?: readonly string[];
 }
 
 export interface RailCacheMark {
@@ -208,7 +211,6 @@ export interface RailCardView extends Record<string, unknown> {
   subagents: number | null;
   commands: number | null;
   runningSince: number | null;
-  runningSinceWhen: string | null;
   cache: RailCacheMark | null;
   nameBeforeAge: string;
   nameAfterAge: string;
@@ -225,7 +227,6 @@ export interface RailCardView extends Record<string, unknown> {
   labels: string[];
   labelChips: string[];
   labelsMore: string | null;
-  labelsMoreName: string | null;
   unread: boolean | null;
   newestTurnAt: number | null;
   menuSection: string;

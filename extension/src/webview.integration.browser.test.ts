@@ -422,7 +422,11 @@ test('session selection reuses unchanged mounted rows at 100 and 1000 sessions',
       initial.views = [{ id: 'all', name: 'All sessions', query: '', archived: false }];
       initial.rail = initial.rail.map((row) => ({ ...row, pinnedTop: true }));
       initial.pinnedTop = initial.rail.map((row) => row.id);
-      initial.rail.find((row) => row.id === 'bulk2')!.agentWord = 'Started by agent';
+      // A card with no agent draws its agent word.
+      Object.assign(
+        initial.rail.find((row) => row.id === 'bulk2')!,
+        { agent: '', agentWord: 'Started by agent' },
+      );
       await page.evaluate((payload) => window.postMessage(payload, '*'), initial);
       await page.waitForFunction(() => document.querySelectorAll('.railrow').length > 0);
       await page.waitForFunction(() => (window as any).__arcDrawCounts.rail > 0);
@@ -510,9 +514,7 @@ test('session selection reuses unchanged mounted rows at 100 and 1000 sessions',
         selected,
       );
       assert.deepEqual(
-        await page
-          .locator('.railcard[data-session="bulk2"] .railagent')
-          .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('title'))),
+        await page.locator('.railcard[data-session="bulk2"] .railagent').allTextContents(),
         Array(selected).fill('Started by agent'),
       );
       const mutationBefore = await constructed();
@@ -539,9 +541,7 @@ test('session selection reuses unchanged mounted rows at 100 and 1000 sessions',
         Array(selected).fill('Mutated label'),
       );
       assert.deepEqual(
-        await page
-          .locator('.railcard[data-session="bulk2"] .railagent')
-          .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('title'))),
+        await page.locator('.railcard[data-session="bulk2"] .railagent').allTextContents(),
         Array(selected).fill('Started by another agent'),
       );
       const costs = page.locator('.railcard[data-session="bulk2"] [data-metric="cost"]');

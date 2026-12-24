@@ -4334,10 +4334,11 @@ summary:hover code:not(a code) {
 #hintpop.hintprose {
   max-width: min(56ch, calc(100vw - 12px));
 }
-.hintprose .hinttitle {
+.hintprose .hinttitle,
+.hintname {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 8;
+  -webkit-line-clamp: var(--hint-name-lines, 8);
   overflow: hidden;
   overflow-wrap: break-word;
   font-weight: 400;
@@ -4358,53 +4359,73 @@ summary:hover code:not(a code) {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
-/* The card a compact rail row shows on hover, drawn into the hint box in place of its title
-   and detail. Wider than a plain hint so a name wraps at a readable measure, and never wider
-   than the chip popover. */
+/* The hover box of a session list row, drawn into the hint box in place of its title and detail.
+   It reads at the measure of a session name. `hints.ts` caps it at the height its place has and
+   lowers the name's line count. Its parts then form one shrinking column, where only the labels
+   can give up height. */
 #hintpop.hintcard {
-  min-width: 16em;
-  max-width: min(24em, calc(100vw - 12px));
-  padding: 0.55em 0.9em 0.7em;
+  max-width: min(56ch, calc(100vw - 12px));
+  max-height: none;
+  padding: 0.55em 0.9em 0.65em;
   overflow-wrap: anywhere;
+}
+#hintpop.hintcard:not([hidden]),
+.hintcard .hintbody,
+.hintcard .hintbody > div,
+.hintcard .hintlines {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.hintcard .hintname,
+.hintfacts {
+  flex: none;
 }
 .hintbody[hidden] {
   display: none;
 }
-.hintname {
-  font-weight: 600;
-}
-/* The meta line, the figure line and the labels sit under the name at the gaps a comfortable
-   rail card uses, with no rule between them, so the card reads as the row it stands in for. */
-.hintmeta {
-  margin-top: 2px;
-  font-size: var(--t-small);
-  color: var(--idle);
-}
-.hintnote {
-  margin-top: 0.35em;
-  color: var(--idle);
-}
-/* The card has a set width, so its figure line wraps rather than cutting a figure. */
-.hintcard .railstats {
+/* The row's own lines come back whole here, so each one wraps and cuts nothing. */
+.hintcard .railmeta,
+.hintcard .railstats,
+.hintcard .raillabels {
   flex-wrap: wrap;
 }
-/* A context figure keeps the hint box's own foreground over its level wash. The tone carries
-   the ground alone, so the word clears 4.5 to 1 on every theme's widget background. */
-.hintcard .railstats .ctx-filling,
-.hintcard .railstats .ctx-getting-full,
+.hintcard .railmeta {
+  row-gap: 0;
+}
+.hintcard .railmeta > * {
+  overflow: visible;
+}
+.hintcard .railstatchip {
+  flex-shrink: 0;
+  overflow: visible;
+}
+.hintcard .raillabel {
+  white-space: normal;
+  overflow: visible;
+}
+/* A nearly full context figure takes the box's own foreground over its red wash, because the red
+   word reads under 4.5 to 1 on the widget ground. */
 .hintcard .railstats .ctx-nearly-full {
   color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
 }
-.hintlabels {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
+/* One line of words for each fact the row hides or marks without words. A line that explains a
+   mark starts with that mark, in a column of its own. */
+.hintfacts {
+  margin-top: 0.5em;
+  color: var(--idle);
 }
-.hintlabels .raillabel {
-  white-space: normal;
-  overflow: visible;
-  overflow-wrap: anywhere;
+.hintfact {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45em;
+}
+.hintfact > .railcache,
+.hintfact > .statwarningsign {
+  flex: none;
+  width: 1em;
+  margin-inline-end: 0;
+  text-align: center;
 }
 .chippopline {
   white-space: pre-wrap;
@@ -6568,7 +6589,7 @@ body {
 
    One line and never two. A card wearing labels is taller than one without by exactly that
    line, whatever the labels say, and no label can make it taller again. A label too long for
-   the room it has is cut where it stands, and its own hover carries the whole of it. The
+   the room it has is cut where it stands, and the row's hover box draws the whole of it. The
    folded count is held at its full width, because it is the piece that says the line is
    showing less than the card carries. */
 .raillabels {
@@ -6587,8 +6608,8 @@ body {
 }
 /* Compact rows: each card on one line, the name then the state slot, the age and the cache
    mark. The card markup is the same in both densities, so the figure line, the label line and
-   the agent word leave the drawing here. The accessible name still says them, and the renderer
-   gives a compact card a hover that says them too. The state slot never shrinks, so the name
+   the agent word leave the drawing here. The accessible name still says them, and the row's
+   hover box draws them whole. The state slot never shrinks, so the name
    gives way to a running phrase. The controls cover the metadata rather than the name. While
    they are drawn, the hidden metadata keeps at least the room the comfortable name gives up
    for them, so a short age and a cache mark still leave the name ending before the controls

@@ -24,7 +24,7 @@ export const LABELLED_SESSION_LIMIT = 500;
 
 // Maximum labels drawn on a session list card before remaining labels become a count.
 // The fixed limit preserves the displayed list during resizing.
-// Clipped labels remain available through tooltips and the card's full accessible name.
+// The row's hover box and its accessible name hold the labels that the card cuts or folds.
 // This display limit never changes stored labels.
 export const RAIL_LABELS_SHOWN = 2;
 
@@ -188,12 +188,12 @@ export function adoptLabelSession(
 }
 
 // Returns visible session list label names and the folded remainder.
-// `more` is null when no names are folded. `rest` supplies the folded names for the tooltip.
+// `more` is null when no names are folded.
 // Accessible names use the full label list independently of this display limit.
-export function railLabelChips(names: readonly string[]): { chips: string[]; more: string | null; rest: string[] } {
+export function railLabelChips(names: readonly string[]): { chips: string[]; more: string | null } {
   const chips = names.slice(0, RAIL_LABELS_SHOWN);
-  const rest = names.slice(chips.length);
-  return { chips, more: rest.length ? `+${rest.length}` : null, rest };
+  const folded = names.length - chips.length;
+  return { chips, more: folded ? `+${folded}` : null };
 }
 
 // Prepares session list label fields and the full accessible-name clause.
@@ -205,15 +205,13 @@ export function railLabelFields(
   labels: string[];
   labelChips: string[];
   labelsMore: string | null;
-  labelsMoreName: string | null;
   labelClause: string | null;
 } {
-  const { chips, more, rest } = railLabelChips(names);
+  const { chips, more } = railLabelChips(names);
   return {
     labels: [...names],
     labelChips: chips,
     labelsMore: more,
-    labelsMoreName: rest.length ? rest.join(', ') : null,
     labelClause: names.length ? `${labelled} ${names.join(', ')}` : null,
   };
 }

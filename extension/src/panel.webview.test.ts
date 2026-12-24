@@ -13,6 +13,7 @@ import {
 } from './repositoryscope';
 import { RepositoryCommits, nodeGitRunner } from './gitcommits';
 import { commitCard, diffTitle, landingCard, turnFileContributors } from './turncard';
+import { formatWhen } from './turnformat';
 import { groupCommitRows } from './view/card-presentation';
 import { candidateGitRunner } from './turnfixtures';
 import { compressedPairKey } from './compressedstore';
@@ -3934,6 +3935,7 @@ import {
 } from './domain/session-query.ts';
 import { labelSuggestions, whereNote } from './view/session-query.ts';
 import { RAIL_FOLDS, railBuckets, railCountButtons, railCounts, railTimeSlot, sessionCount } from './view/rail.ts';
+import { RailMeta } from './webview/rail-lines.ts';
 import { formatRelative } from './view/time.ts';
 import { outsideCommentMarks } from './webview/comments.ts';
 import { detailRowsFor } from './webview/card-rows.ts';
@@ -13260,12 +13262,6 @@ test('the rail counts an Active window choice once, only after the choice change
 });
 
 test('pinned agent-run session cards keep the provider visible and the run by an agent word', () => {
-  const [source] = sourceNodes(railSource, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'RailRow');
-  assert.ok(source, 'the session list row renderer is missing');
-  // The renderer runs as a function body, so its export keyword goes.
-  const compiled = ts.transpileModule(source.replace(/^export /, ''), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
   for (const agent of ['Codex', 'Claude', '']) {
     const [card] = railSessions(
       [{ id: 'run', label: 'Agent work', agent, when: '2:32 PM', at: 4200, relative: 'now', agentRun: true }],
@@ -13279,51 +13275,20 @@ test('pinned agent-run session cards keep the provider visible and the run by an
       {},
       {},
     );
-    const elements: Array<{ tag: string; props: Record<string, unknown>; text: unknown }> = [];
-    const h = (tag: string, props: Record<string, unknown>, text: unknown) => {
-      elements.push({ tag, props, text });
-      return { tag, props, text };
+    const drawn: { props: Record<string, unknown> }[] = [];
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+      } else if (node && typeof node === 'object' && 'props' in node) {
+        const found = node as { props: Record<string, unknown> };
+        drawn.push(found);
+        walk(found.props.children);
+      }
     };
-    const dependencies = {
-      isCompressedRollout,
-      h,
-      railTimeSlot,
-      railCacheState: () => null,
-      railCacheLine: () => null,
-      railHintTexts: () => () => {},
-      railCardHint: () => ({}),
-      railRowId: () => 'row',
-      railRowKey: () => 'row',
-      railCardClass: () => 'railcard',
-      drawnRailCardName: () => card.nameBeforeAge,
-      inlineText: (parts: unknown) => parts,
-      railAgentWordShown: () => true,
-      railStatusClass: () => 'railstatus',
-      railAgeFormat: () => () => 'now',
-      RailStats: () => null,
-      RailLabels: () => null,
-      actionProps: () => ({}),
-      labelIcon: () => null,
-      archiveIcon: () => null,
-      pinIcon: () => null,
-    };
-    const draw = new Function(...Object.keys(dependencies), `${compiled}\nreturn RailRow;`)(
-      ...Object.values(dependencies),
-    );
-    draw({
-      card,
-      stats: [],
-      bucket: 'pinned',
-      owner: {},
-      options: { platform: 'Win32', words: {}, rowContext: () => '' },
-      now: 4200,
-      density: 'comfortable',
-      labelsOpen: null,
-    });
-    const provider = elements.find((element) => element.props?.class === 'railagent');
+    walk(RailMeta({ card: { ...card }, agent: true, density: 'comfortable', now: 4200 }));
+    const provider = drawn.find((element) => element.props.class === 'railagent');
     assert.ok(provider);
-    assert.equal(provider.text, agent || 'run by an agent');
-    assert.equal(provider.props.title, 'run by an agent');
+    assert.equal(provider.props.children, agent || 'run by an agent');
     // The pin files the session as the reader's own, and the drawn word keeps the classification.
     assert.equal(card.runByAgent, false);
     assert.equal(card.agentRun, false);
@@ -13333,8 +13298,9 @@ test('pinned agent-run session cards keep the provider visible and the run by an
   }
 });
 const sessionRenameSource = fs.readFileSync(path.join(__dirname, 'webview', 'session-rename.ts'), 'utf8');
-// view/rail.ts supplies the text for compact-row hover cards.
+// view/rail.ts supplies the text for session list row hover boxes.
 const railHoverSource = fs.readFileSync(path.join(__dirname, 'view', 'rail.ts'), 'utf8');
+const railLinesSource = fs.readFileSync(path.join(__dirname, 'webview', 'rail-lines.ts'), 'utf8');
 const cardSource = fs.readFileSync(path.join(__dirname, 'webview', 'card.ts'), 'utf8');
 // Record-row source supplies file, subagent, and commit rendering.
 const cardRowsSource = fs.readFileSync(path.join(__dirname, 'webview', 'card-rows.ts'), 'utf8');
@@ -13423,6 +13389,7 @@ const panelSource = [
   outerPanelHostSource,
   chromeSource,
   railSource,
+  railLinesSource,
   browserComposerSource,
   requestsSource,
   composerControlsSource,
@@ -38735,41 +38702,47 @@ const relativeChangeAt = () => 0;
 class Rows {
 noteRailInstant() {}
 ${member}
-assign() {
+assign(wordingDay) {
 ${assignment}
 return sessionRows;
 }
 }
-return Object.assign(new Rows(), fields).assign();
+return Object.assign(new Rows(), fields);
 }`,
     { loader: 'ts', format: 'cjs' },
   ).code;
   const builtModule = {
-    exports: {} as { build: (...args: unknown[]) => { label: string; railName?: string }[] },
+    exports: {} as {
+      build: (...args: unknown[]) => {
+        assign(day: string): { label: string; railName?: string; when: string }[];
+      };
+    },
   };
-  new Function('module', 'exports', 'PayloadRows', 'railWordingDay', 'wordingDay', built)(
+  new Function('module', 'exports', 'PayloadRows', 'railWordingDay', built)(
     builtModule,
     builtModule.exports,
     PayloadRows,
     railWordingDay,
-    railWordingDay(0),
   );
-  const rows = builtModule.exports.build(
+  const at = new Date(2026, 8, 16, 23, 0).getTime();
+  let now = new Date(2026, 8, 16, 23, 30).getTime();
+  const provider = builtModule.exports.build(
     [{ sessionId: 's1', agent: 'claude' }],
     [],
     { edges: new Map() },
     new Map(),
     { claude: 'Claude' },
-    () => '',
+    (instant: number) => formatWhen(instant, now),
     () => '',
     shortenTo,
     200,
     {
-      activityFor: () => 0,
+      activityFor: () => at,
       sessionLabel: () => ({ label: capped, fullLabel: full }),
       panelAgentRunFor: () => false,
     },
   );
+  const rows = provider.assign(railWordingDay(now));
   assert.equal(
     rows[0].label,
     capped,
@@ -38786,6 +38759,11 @@ return Object.assign(new Rows(), fields).assign();
     full,
     'a rail row carries its complete, unbounded name rather than a bound past any rail width',
   );
+  // The calendar day is an input of the held row, so midnight words the time of the last activity again.
+  assert.equal(rows[0].when, '11:00 PM');
+  assert.equal(provider.assign(railWordingDay(now))[0], rows[0], 'the same day built the row again');
+  now = new Date(2026, 8, 17, 0, 10).getTime();
+  assert.equal(provider.assign(railWordingDay(now))[0].when, 'Sep 16 11:00 PM');
 });
 
 // Supply metadata, parsed-name, and rename inputs to the provider's naming methods.
@@ -41478,10 +41456,10 @@ test('the name hint fits the panel, reads at regular weight, and clamps a long n
   const box = /(?:^|\n)#hintpop\.hintprose \{([^}]*)\}/.exec(css);
   assert.ok(box, 'panel.css has no rule for the name hint box');
   assert.match(box[1], /max-width:\s*min\(\d+ch, calc\(100vw - 12px\)\)/, 'the name hint can run past a narrow panel');
-  const name = /(?:^|\n)\.hintprose \.hinttitle \{([^}]*)\}/.exec(css);
+  const name = /(?:^|\n)\.hintprose \.hinttitle,\n\.hintname \{([^}]*)\}/.exec(css);
   assert.ok(name, 'panel.css has no rule for the name hint title');
   assert.match(name[1], /font-weight:\s*400/, 'the name hint draws the name bold');
-  assert.match(name[1], /-webkit-line-clamp:\s*\d+/, 'the name hint shows a long name whole');
+  assert.match(name[1], /-webkit-line-clamp:\s*var\(--hint-name-lines, \d+\)/, 'the name hint shows a long name whole');
   assert.match(name[1], /overflow:\s*hidden/, 'the clamped name runs out of the box');
   const anchors = [...outerPanelHostSource.matchAll(/'data-hint-kind': 'name'/g)].length;
   assert.equal(anchors, 1, 'a control other than the session heading draws its hint as a name');

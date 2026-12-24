@@ -1242,7 +1242,6 @@ export function firstProjectPayload(draft: boolean): Record<string, unknown> {
     labels: [],
     labelChips: [],
     labelsMore: 0,
-    labelsMoreName: null,
     name: 'New session, Claude, just now, showing now',
   }));
   // An unsubmitted draft has no session figures. Deleting its keyed stats clears the card and heading.

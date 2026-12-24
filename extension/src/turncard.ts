@@ -312,6 +312,12 @@ export interface SessionStatChip extends StatChip {
   metric: SessionMetric;
   compactLabel: string;
   partialDetail?: string;
+  // One short text for each reason the figure draws the warning sign, for the session list row's hover box.
+  // Present whenever `warnings` is.
+  warningTexts?: string[];
+  // One short text for each reason the figure is a lower bound: each agent scope with incomplete usage, and usage
+  // that could not be priced. The hover box draws them, with or without a warning. Present whenever `partial` is true.
+  incompleteTexts?: string[];
   // Unrounded cost estimate for sums across sessions.
   // Only cost chips carry it. Summing formatted labels would round twice.
   dollars?: number;
@@ -6300,7 +6306,9 @@ function sortedUnavailableUsage(identities: ReadonlyMap<string, UnavailableUsage
   return [...identities.values()].sort((left, right) => left.label.localeCompare(right.label));
 }
 
-const UNAVAILABLE_COST_NOTE = 'Some usage could not be priced, so the estimated total may be low.';
+const UNPRICED_USAGE = 'Some usage could not be priced';
+const UNAVAILABLE_COST_NOTE = `${UNPRICED_USAGE}, so the estimated total may be low.`;
+const INCOMPLETE_RECORD = 'usage record incomplete';
 
 function unavailableReasonText(identity: UnavailableUsageIdentity): string {
   return [...identity.reasons].sort().join('; ');
@@ -6384,7 +6392,7 @@ function priceSessionCost(part: SessionCostUsage): PricedSessionCost {
 function unavailableReasons(cost: PricedSessionCost): string[] {
   const reasons: string[] = [];
   if (cost.part.incomplete === true) {
-    reasons.push('usage record incomplete');
+    reasons.push(INCOMPLETE_RECORD);
   }
   if (cost.dollars === null && spentTokens(cost.part.usage)) {
     if (
@@ -7290,8 +7298,8 @@ function sessionCacheExpiryLead(
   };
 }
 
-// The short wait line a cost popover leads with: the dollars, then the share in the quiet tone.
-// Its title holds the counts.
+// The short wait line. A cost popover leads with the dollars, then the share in the quiet tone, and its title
+// holds the counts. A session list row's hover box gives the dollars alone.
 function waitShareLead(
   warning: WaitShareWarning,
   basis: 'session' | 'turn',
@@ -7526,6 +7534,18 @@ export function sessionCostProjection(
   // The main session's and its children's expiries together reach the warning floor, so the
   // warning area names them and "Included above" does not.
   const expiryLead = expiryWarned ? sessionCacheExpiryLead(expiryCount, expiryWarned, total) : null;
+  const waitLeads = waitWarnings.map((warning) => waitShareLead(warning, 'session'));
+  const incompleteTexts = [
+    ...(mainShort ? ['Main agent usage is incomplete'] : []),
+    ...(short ? ['Delegated work usage is incomplete'] : []),
+  ];
+  if (chip.partial) {
+    // An incomplete record is already named by its scope's text. Any other reason has no price for some usage.
+    const unpriced = [...unavailable.values()].some(({ reasons }) =>
+      [...reasons].some((reason) => reason !== INCOMPLETE_RECORD),
+    );
+    chip.incompleteTexts = [...incompleteTexts, ...(unpriced || !incompleteTexts.length ? [UNPRICED_USAGE] : [])];
+  }
   const included = includedAboveEntries(
     compactionCount > 0 ? { count: compactionCount, cost: compactionOverheadCost(compactionCount, main) } : null,
     expiryCost && !expiryLead ? { count: expiryCount, cost: expiryCost } : null,
@@ -7557,8 +7577,7 @@ export function sessionCostProjection(
     footer: [
       // The compaction note says part of the total is a modelled estimate, so it stays visible.
       ...compactionNotes,
-      ...(mainShort ? ['Main agent usage is incomplete.'] : []),
-      ...(short ? ['Delegated work usage is incomplete.'] : []),
+      ...incompleteTexts.map((text) => `${text}.`),
       ...(unavailable.size > 0 || incomplete ? [UNAVAILABLE_COST_NOTE] : []),
     ],
     notes: [
@@ -7643,7 +7662,7 @@ export function sessionCostProjection(
         : [];
     detailList.cost = {
       warnings: [
-        ...waitWarnings.map((warning) => waitShareLead(warning, 'session')),
+        ...waitLeads,
         ...(expiryLead ? [{ ...expiryLead, title: CACHE_EXPIRY_COST_ADDED_HINT }] : []),
         ...warnings.map((warning) => ({
           text: `${warning.scope === 'main' ? '' : `${scopeNames.get(warning.id ?? '') ?? 'Delegated work'}: `}${cacheWriteWarningText(warning)}`,
@@ -7735,6 +7754,14 @@ export function sessionCostProjection(
       : [];
   if (warnings.length || waitWarnings.length || expiryWarning.length) {
     chip.warnings = [...waitWarnings, ...expiryWarning, ...warnings];
+    // Delegated work can give one cache-write warning for each child, all with the same words.
+    chip.warningTexts = [
+      ...new Set([
+        ...waitLeads.map((lead) => lead.text),
+        ...(expiryLead ? [expiryLead.text] : []),
+        ...warnings.map(cacheWriteWarningCondition),
+      ]),
+    ];
     chip.name = chip.detail;
     chip.headDetail = true;
   }

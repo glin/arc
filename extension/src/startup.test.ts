@@ -41529,46 +41529,6 @@ test('running agents that only grow their transcripts start no refresh from a sp
   }
 });
 
-test('a rail post words the rail again when midnight moves a running start to yesterday', () => {
-  vi.useFakeTimers();
-  try {
-    vi.setSystemTime(new Date(2026, 8, 16, 23, 30));
-    const provider = railPostHarness([]);
-    provider.useRailPayload(railPayload);
-    const start = new Date(2026, 8, 16, 23, 0).getTime();
-    provider.sessionRows = [
-      {
-        id: 'session-a',
-        label: 'A',
-        agent: 'Claude',
-        agentKey: 'claude',
-        when: '',
-        shown: true,
-        at: start,
-        relative: '',
-        agentRun: false,
-      },
-    ];
-    provider.runningSince = () => new Map([['session-a', start]]);
-    const gather = provider.railInputFor.bind(provider);
-    provider.railInputFor = (counts: unknown) => gather(counts, new Map([['session-a', 'running']]));
-    const since = () => provider.rails().at(-1).rail[0].runningSinceWhen;
-    provider.postRail(false);
-    assert.equal(since(), '11:00 PM');
-
-    vi.setSystemTime(new Date(2026, 8, 16, 23, 45));
-    provider.postRail(false);
-    assert.equal(provider.rails().length, 1, 'the same day worded the rail again over unmoved inputs');
-
-    vi.setSystemTime(new Date(2026, 8, 17, 0, 10));
-    provider.postRail(false);
-    assert.equal(provider.rails().length, 2, 'a running start kept reading as today after midnight');
-    assert.equal(since(), 'Sep 16 11:00 PM');
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 const costQueueEffects = { recordChanged() {}, sourcesChanged() {}, withheld() {} };
 
 test('the Claude cost-state queue reads and orders owners by dependency count', () => {

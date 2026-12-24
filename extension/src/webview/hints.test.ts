@@ -1,6 +1,6 @@
 import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert';
-import { createHints, HINT_BODY_DELAY_MAC_MS, HINT_BODY_DELAY_MS, HINT_DELAY_MS } from './hints.ts';
+import { createHints, HINT_BODY_DELAY_MAC_MS, HINT_BODY_DELAY_MS, HINT_DELAY_MS, type HintBody } from './hints.ts';
 
 // Implements the element members the hint service uses. Disconnected anchors skip placement, leaving only hint contents under test.
 class FakeElement {
@@ -10,7 +10,7 @@ class FakeElement {
   isConnected = false;
   dataset: Record<string, string> = {};
   children: (FakeElement | { textContent: string })[] = [];
-  style = { getPropertyValue: (): string => '' };
+  style = { getPropertyValue: (): string => '', removeProperty: (): string => '' };
   private text = '';
   private attributes = new Map<string, string>();
   readonly classList = {
@@ -78,7 +78,7 @@ class FakeElement {
   }
 
   closest(): FakeElement | null {
-    return this.dataset.hint === undefined ? null : this;
+    return this.dataset.hint === undefined && this.dataset.hintBody === undefined ? null : this;
   }
 }
 
@@ -88,6 +88,7 @@ afterEach(() => {
 
 function service() {
   vi.stubGlobal('Element', FakeElement);
+  vi.stubGlobal('Node', FakeElement);
   let observed: { callback: MutationCallback; filter: string[] } | null = null;
   const listeners = new Map<string, (event: unknown) => void>();
   const body = new FakeElement();
@@ -115,6 +116,12 @@ function service() {
   const popover = hints.element as unknown as FakeElement;
   const [title, detail, hintBody] = popover.children as FakeElement[];
   const focus = (anchor: FakeElement): void => listeners.get('focusin')!({ target: anchor });
+  // Scroll a scroller that holds the node, and leave the node in its place.
+  const scroll = (node: FakeElement): void => {
+    const scroller = new FakeElement();
+    scroller.contains = (held) => held === node;
+    listeners.get('scroll')!({ target: scroller });
+  };
   // Report an attribute change on a node the way the browser does: only for an attribute the service observes.
   const changed = (node: FakeElement, attribute: string): void => {
     if (observed?.filter.includes(attribute)) {
@@ -122,8 +129,12 @@ function service() {
       observed.callback([record], {} as MutationObserver);
     }
   };
-  return { hints, popover, title, detail, hintBody, focus, changed };
+  return { hints, popover, title, detail, hintBody, focus, scroll, changed };
 }
+
+// A drawn body whose list is off the page, so the box takes the plain placement.
+const bodyOf = (card: FakeElement, description = ''): HintBody =>
+  ({ card, description, beside: new FakeElement() }) as unknown as HintBody;
 
 function anchor(dataset: Record<string, string>): FakeElement {
   const node = new FakeElement();
@@ -136,12 +147,13 @@ test('the hint box shows a drawn body for an anchor that names one, and the plai
   const { hints, popover, title, detail, hintBody, focus } = service();
   const drawn = new FakeElement();
   drawn.textContent = 'Fix login (retry)';
-  hints.body('railcard', () => drawn as unknown as HTMLElement);
-  focus(anchor({ hint: 'Fix login (retry)', hintDetail: 'Codex, $1.20', hintBody: 'railcard' }));
+  hints.body('railcard', () => bodyOf(drawn));
+  focus(anchor({ hintBody: 'railcard' }));
   assert.equal(popover.hidden, false);
   assert.ok(popover.classList.contains('hintcard'), popover.className);
   assert.equal(hintBody.hidden, false);
   assert.deepEqual(hintBody.children, [drawn]);
+  assert.equal(hintBody.getAttribute('aria-hidden'), 'true', 'the drawn body stayed in the accessibility tree');
   assert.equal(title.hidden, true, 'the title showed beside the body');
   assert.equal(detail.hidden, true, 'the detail showed beside the body');
 
@@ -160,7 +172,7 @@ test('a redraw rebuilds an open body of its kind and nothing else', () => {
   let draws = 0;
   hints.body('railcard', () => {
     draws += 1;
-    return new FakeElement() as unknown as HTMLElement;
+    return bodyOf(new FakeElement());
   });
   focus(anchor({ hint: 'Fix login', hintBody: 'railcard' }));
   assert.equal(draws, 1);
@@ -177,15 +189,40 @@ test('a redraw rebuilds an open body of its kind and nothing else', () => {
 test('a body drawn for a subject that is gone closes the box', () => {
   const { hints, popover, focus } = service();
   let gone = false;
-  hints.body('railcard', () => (gone ? null : (new FakeElement() as unknown as HTMLElement)));
-  const card = anchor({ hint: 'Fix login', hintDescription: 'Takes a prompt now', hintBody: 'railcard' });
+  let description = 'Cache warm, 56m left.';
+  hints.body('railcard', () => (gone ? null : bodyOf(new FakeElement(), description)));
+  const card = anchor({ hintBody: 'railcard' });
   focus(card);
   assert.equal(card.getAttribute('aria-describedby'), 'hintdescription');
+  description = '';
+  hints.redraw('railcard');
+  assert.equal(card.getAttribute('aria-describedby'), null, 'a body with nothing to add linked an empty description');
   gone = true;
   hints.redraw('railcard');
   assert.equal(popover.hidden, true, 'the box stayed open over a session the rail no longer holds');
   assert.equal(card.getAttribute('aria-describedby'), null);
 });
+
+// Focus scrolls a row into view before its box opens, and that scroll event arrives after it. A control in the
+// sticky list header keeps its place through every scroll, so an unchanged place cannot tell the two apart.
+test('only the hover box of a focused row stays through the first scroll', () => {
+  const { hints, popover, focus, scroll } = service();
+  hints.body('railcard', () => bodyOf(new FakeElement()));
+  const row = anchor({ hintBody: 'railcard' });
+  focus(row);
+  scroll(row);
+  assert.equal(popover.hidden, false, 'the scroll to the focused row closed its box');
+  scroll(row);
+  assert.equal(popover.hidden, true, 'the next scroll left the box open');
+  const filters = anchor({ hint: 'Filters' });
+  focus(filters);
+  assert.equal(popover.hidden, false);
+  scroll(filters);
+  assert.equal(popover.hidden, true, 'a sticky control kept its hint through a scroll');
+});
+
+// A row with nothing to add, which draws no body.
+const COMPLETE = 'Complete';
 
 // Pointer and focus events use a fake clock. Cleared delays never run. Advance runs due delays in order.
 function pointerService(platform: string) {
@@ -242,7 +279,7 @@ function pointerService(platform: string) {
     drawn.push(card.dataset.hint ?? '');
     const node = new FakeElement();
     node.textContent = card.dataset.hint ?? '';
-    return node as unknown as HTMLElement;
+    return card.dataset.hint === COMPLETE ? null : bodyOf(node);
   });
   const pointer = (type: string, target: FakeElement, relatedTarget: FakeElement | null) =>
     listeners.get(type)!(Object.assign(new FakePointerEvent(), { target, relatedTarget }));
@@ -255,53 +292,61 @@ function pointerService(platform: string) {
   return { hints, popover, hintBody, timers, advance, pointer, focus, row, drawn };
 }
 
-// Each compact row waits its own hover delay. Passing rows closes the previous card without opening intermediate cards.
-test('a pointer sweeping down compact rows from an open card opens no card until it rests', () => {
+// A pointer that crosses the list opens nothing until it rests. An open card then moves with the pointer.
+test('a pointer sweeping down rows opens no card until it rests, and an open card follows it at once', () => {
   const { popover, hintBody, advance, pointer, row, drawn } = pointerService('Win32');
   const rows = Array.from({ length: 40 }, (_, index) => row({ hint: `Session ${index}`, hintBody: 'railcard' }));
   pointer('pointerover', rows[0], null);
-  assert.equal(popover.hidden, true, 'a rail card opened the moment the pointer arrived');
-  advance(HINT_BODY_DELAY_MS);
-  assert.equal(hintBody.textContent, 'Session 0');
-
-  for (let index = 1; index < rows.length; index += 1) {
-    pointer('pointerout', rows[index - 1], rows[index]);
-    pointer('pointerover', rows[index], rows[index - 1]);
-    assert.equal(popover.hidden, true, `the card stood open over the rows at Session ${index}`);
+  const sweep = (from: number, to: number) => {
+    pointer('pointerout', rows[from], rows[to]);
+    pointer('pointerover', rows[to], rows[from]);
+  };
+  for (let index = 1; index < 20; index += 1) {
     advance(20);
+    sweep(index - 1, index);
+    assert.equal(popover.hidden, true, `a card opened over the rows at Session ${index}`);
   }
   advance(HINT_BODY_DELAY_MS);
+  assert.deepEqual(drawn, ['Session 19'], 'the sweep drew a card for a row it only crossed');
+  sweep(19, 20);
   assert.equal(popover.hidden, false);
-  assert.equal(hintBody.textContent, 'Session 39');
-  assert.deepEqual(drawn, ['Session 0', 'Session 39'], 'the sweep drew a card for a row it only crossed');
+  assert.equal(hintBody.textContent, 'Session 20', 'the open card did not follow the pointer to the next row');
 });
 
-// Pointer entry closes another row's keyboard-opened card during the hover delay.
-test('a pointer entering a compact row closes the card keyboard focus opened on another row', () => {
+test('a row with nothing to add closes the open card, and the row after it waits its delay', () => {
   const { popover, hintBody, advance, pointer, focus, row } = pointerService('Win32');
+  const complete = row({ hint: COMPLETE, hintBody: 'railcard' });
+  const next = row({ hint: 'Ship the rail', hintBody: 'railcard' });
   focus(row({ hint: 'Fix login', hintBody: 'railcard' }));
-  assert.equal(hintBody.textContent, 'Fix login');
-  pointer('pointerover', row({ hint: 'Ship the rail', hintBody: 'railcard' }), null);
-  assert.equal(popover.hidden, true, "the focused row's card stood open over the row the pointer entered");
+  pointer('pointerover', complete, null);
+  assert.equal(popover.hidden, true, 'the card stayed open over a row that has none');
+  pointer('pointerover', next, complete);
   advance(HINT_BODY_DELAY_MS - 1);
-  assert.equal(popover.hidden, true, 'the card opened before the pointer rested for the full delay');
+  assert.equal(popover.hidden, true, 'a closed card opened again before the pointer rested');
   advance(1);
-  assert.equal(popover.hidden, false);
   assert.equal(hintBody.textContent, 'Ship the rail');
 });
 
-// Session list updates during a hover delay preserve the pending pointer target and keep the previous card closed.
+// A row's own controls show plain hints. Leaving one for the next row must not open a card at once.
+test('an open plain hint does not open a card before its delay', () => {
+  const { popover, advance, pointer, focus, row } = pointerService('Win32');
+  focus(row({ hint: 'Archive' }));
+  pointer('pointerover', row({ hint: 'Fix login', hintBody: 'railcard' }), null);
+  assert.equal(popover.hidden, true);
+  advance(HINT_BODY_DELAY_MS);
+  assert.equal(popover.hidden, false);
+});
+
+// Session list updates during a hover delay preserve the pending pointer target.
 test('a rail update during the wait still opens the card the pointer rests on', () => {
-  const { hints, popover, hintBody, advance, pointer, focus, row, drawn } = pointerService('MacIntel');
-  focus(row({ hint: 'Fix login', hintBody: 'railcard' }));
+  const { hints, popover, hintBody, advance, pointer, row, drawn } = pointerService('MacIntel');
   pointer('pointerover', row({ hint: 'Ship the rail', hintBody: 'railcard' }), null);
   advance(HINT_BODY_DELAY_MAC_MS / 2);
   hints.redraw('railcard');
-  assert.equal(popover.hidden, true, "the rail update brought back the focused row's card");
+  assert.equal(popover.hidden, true, 'the rail update opened the card before the pointer rested');
   advance(HINT_BODY_DELAY_MAC_MS / 2);
-  assert.equal(popover.hidden, false, 'the rail update cancelled the card the pointer rests on');
-  assert.equal(hintBody.textContent, 'Ship the rail');
-  assert.deepEqual(drawn, ['Fix login', 'Ship the rail']);
+  assert.equal(hintBody.textContent, 'Ship the rail', 'the rail update cancelled the card the pointer rests on');
+  assert.deepEqual(drawn, ['Ship the rail']);
 });
 
 // Hover cards wait 500 ms on Windows and Linux, or 1500 ms on macOS. Plain hints use the shorter shared delay.

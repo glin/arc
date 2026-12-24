@@ -861,8 +861,6 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.headline a strong { color: inherit }',
   '.headline a { color: var(--vscode-textLink-foreground) }',
   '.headline strong { color: var(--vscode-foreground) }',
-  '.hintcard .railstats .ctx-filling { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
-  '.hintcard .railstats .ctx-getting-full { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
   '.hintcard .railstats .ctx-nearly-full { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
   '.interrupted .glyph { color: var(--idle) }',
   '.linemark { color: var(--idle) }',

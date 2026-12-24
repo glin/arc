@@ -194,6 +194,49 @@ export function placeFloat(
   host.style.left = `${Math.max(4, Math.min(rect.left, view.innerWidth - width - 4))}px`;
 }
 
+// The space between a float and the box it opens beside, and the least width it takes there.
+const BESIDE_GAP = 8;
+const BESIDE_MIN_EM = 16;
+
+// Places a fixed float past the right edge of `beside`, level with the anchor's top, and narrows it to
+// the space left there. The float moves up to stay above `bottom`.
+// When that space is under `BESIDE_MIN_EM`, the float opens below the anchor, or above it when it does not
+// fit below and above has room for it or more room than below.
+// `fit` receives the height that the chosen place has, before the float's own height places it.
+export function placeBeside(
+  view: Pick<Window, 'innerWidth'>,
+  host: HTMLElement,
+  anchor: HTMLElement,
+  beside: HTMLElement,
+  bottom: number,
+  fit: (height: number) => void,
+): void {
+  const rect = anchorRect(anchor);
+  const edge = anchorRect(beside);
+  if (!rect || !edge) {
+    return;
+  }
+  const left = edge.right + BESIDE_GAP;
+  const room = view.innerWidth - FLOAT_EDGE - left;
+  if (room >= BESIDE_MIN_EM * Number.parseFloat(getComputedStyle(host).fontSize)) {
+    if (host.getBoundingClientRect().width > room) {
+      host.style.maxWidth = `${room}px`;
+    }
+    fit(bottom - FLOAT_EDGE);
+    host.style.left = `${left}px`;
+    host.style.top = `${Math.max(FLOAT_EDGE, Math.min(rect.top, bottom - host.getBoundingClientRect().height))}px`;
+    return;
+  }
+  const below = bottom - rect.bottom - FLOAT_GAP;
+  const above = rect.top - FLOAT_GAP - FLOAT_EDGE;
+  const height = host.getBoundingClientRect().height;
+  const under = height <= below || (height > above && below >= above);
+  fit(under ? below : above);
+  const box = host.getBoundingClientRect();
+  host.style.left = `${Math.max(FLOAT_EDGE, Math.min(rect.left, view.innerWidth - box.width - FLOAT_EDGE))}px`;
+  host.style.top = `${under ? rect.bottom + FLOAT_GAP : rect.top - FLOAT_GAP - box.height}px`;
+}
+
 const NEWLINE = String.fromCharCode(10);
 const TICK = String.fromCharCode(96);
 const FENCE = TICK.repeat(3);

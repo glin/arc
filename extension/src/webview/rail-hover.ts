@@ -1,86 +1,92 @@
-// Compact session list rows open one hover card in the shared hint box.
-// It shows the full name, agent, clock times, cache time left, figures, and labels from the last drawn row.
-// RailStats supplies the same figures as Full rows. The hint box accepts no pointer actions.
-// Build only the open hover card rather than storing one inside every row.
+// Session list rows open one hover box in the shared hint box, beside the list.
+// `railHoverBox` in `view/rail.ts` decides what the box holds. The box draws the row's own lines.
+// The box is built when it opens, so a row stores none. The hint box accepts no pointer actions.
 
 import { h, render } from 'preact';
 import { contextClass } from '../view/card-presentation.ts';
-import type { RailHoverLines, RailHoverPart } from '../view/rail.ts';
+import {
+  railCacheState,
+  railHoverBox,
+  type RailDensity,
+  type RailHoverRow,
+  type RailHoverWords,
+} from '../view/rail.ts';
 import { element } from './dom.ts';
-import { RailStats, type StaticStatChip } from './stat-chip.ts';
+import type { HintBody } from './hints.ts';
+import { appendNameText } from './inline-text.ts';
+import type { RailCardView, RailStat } from './payload-contracts.ts';
+import { RailCacheBolt, RailLabels, RailMeta } from './rail-lines.ts';
+import { RailStats, WarningSign } from './stat-chip.ts';
 
-function metaPart(document: Document, part: RailHoverPart): HTMLElement {
-  if (part.kind === 'state') {
-    const node = element(document, 'span', part.className ?? '');
-    if (part.runningSince !== undefined) {
-      // The clock replaces the duration span's text. Keep the state word outside it.
-      // The span contains the lead and duration, and stays empty during the first minute.
-      const lead = part.lead ?? '';
-      const clocked = part.duration ? `${lead}${part.duration}` : '';
-      node.append(document.createTextNode(part.text.slice(0, part.text.length - clocked.length)));
-      const duration = element(document, 'span', '', clocked);
-      duration.dataset.runningSince = String(part.runningSince);
-      if (lead) {
-        duration.dataset.runningLead = lead;
-      }
-      node.append(duration);
-      return node;
-    }
-    node.textContent = part.text;
-    return node;
-  }
-  const node = element(document, 'span', part.kind === 'unsent' ? 'railunsent' : '', part.text);
-  if (part.at !== undefined) {
-    node.dataset.at = String(part.at);
-  }
-  return node;
+// Whether an element cuts its own text. A range measures the whole text in fractional pixels.
+// `scrollWidth` rounds, and misses a cut under one pixel.
+function cutsText(node: Element): boolean {
+  const range = node.ownerDocument.createRange();
+  range.selectNodeContents(node);
+  const style = getComputedStyle(node);
+  const sides = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth];
+  const room = sides.reduce((left, side) => left - Number.parseFloat(side), node.getBoundingClientRect().width);
+  return range.getBoundingClientRect().width > room + 0.05;
 }
 
-export function railHoverCard(
+// Whether a drawn line cuts one of its parts, or runs past its own edge.
+function cutsLine(row: Element, line: string): boolean {
+  const node = row.querySelector(line);
+  return !!node && [node, ...node.querySelectorAll(':scope > span')].some(cutsText);
+}
+
+export function railRowCuts(row: Element): RailHoverRow['cut'] {
+  return {
+    name: cutsLine(row, '.railname'),
+    meta: cutsLine(row, '.railmeta'),
+    figures: cutsLine(row, '.railstats'),
+    labels: cutsLine(row, '.raillabels'),
+  };
+}
+
+export function railHoverBody(
   document: Document,
-  lines: RailHoverLines,
-  stats: readonly StaticStatChip[],
-): HTMLElement {
+  card: RailCardView,
+  row: Omit<RailHoverRow, 'figures'> & {
+    figures: readonly RailStat[];
+    // Whether the row's state line names the agent.
+    agent: boolean;
+    list: HTMLElement;
+  },
+  now: number,
+  words: RailHoverWords,
+): HintBody | null {
+  const box = railHoverBox(card, row, now, words);
+  if (!box) {
+    return null;
+  }
+  const cache = railCacheState(card.cache, now);
+  const full: RailDensity = 'comfortable';
   const root = element(document, 'div');
-  root.append(element(document, 'div', 'hintname', lines.name));
-  const meta = element(document, 'div', 'hintmeta');
-  lines.meta.forEach((part, index) => {
-    if (index) {
-      meta.append(document.createTextNode(' · '));
-    }
-    meta.append(metaPart(document, part));
-  });
-  root.append(meta);
-  // The row draws these facts with no native title, so the card is their only hover.
-  root.append(element(document, 'div', 'hintmeta hinttime', lines.time));
-  if (lines.cache) {
-    root.append(element(document, 'div', 'hintmeta hintcache', lines.cache));
-  }
-  if (lines.note) {
-    root.append(element(document, 'div', 'hintnote', lines.note));
-  }
-  if (stats.length) {
-    // panel.css gives context figures the hint box foreground over their level background.
-    const figures = element(document, 'div');
-    render(h(RailStats, { stats, contextClass }), figures);
-    root.append(figures);
-  }
-  if (lines.labels.shown.length || lines.labels.more) {
-    const labels = element(document, 'div', 'hintlabels');
-    lines.labels.shown.forEach((label, index) => {
-      if (index) {
-        labels.append(document.createTextNode(' '));
-      }
-      labels.append(element(document, 'span', 'raillabel', label));
-    });
-    if (lines.labels.more) {
-      const more = element(document, 'span', 'raillabel raillabelmore', lines.labels.more);
-      if (lines.labels.shown.length) {
-        labels.append(document.createTextNode(' '));
-      }
-      labels.append(more);
-    }
-    root.append(labels);
-  }
-  return root;
+  const name = element(document, 'div', 'hintname');
+  appendNameText(document, name, card.name ?? card.label);
+  const lines = element(document, 'div', 'hintlines');
+  root.append(name, lines);
+  render(
+    [
+      box.meta ? h(RailMeta, { card, agent: row.agent || row.density !== full, density: full, now }) : null,
+      box.figures ? h(RailStats, { stats: row.figures, contextClass }) : null,
+      box.labels ? h(RailLabels, { names: box.labels.shown, more: box.labels.more }) : null,
+      box.facts.length
+        ? h(
+            'div',
+            { class: 'hintfacts' },
+            box.facts.map((fact) =>
+              h('div', { class: 'hintfact', key: fact.text }, [
+                fact.kind === 'cache' && cache ? h(RailCacheBolt, { state: cache }) : null,
+                fact.kind === 'warning' ? h(WarningSign, {}) : null,
+                h('span', null, fact.text),
+              ]),
+            ),
+          )
+        : null,
+    ],
+    lines,
+  );
+  return { card: root, description: box.description, beside: row.list };
 }

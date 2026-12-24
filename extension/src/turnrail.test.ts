@@ -1854,28 +1854,23 @@ test('a rail card shows the labels it has room for, counts the rest, and says al
   // The full label list supplies filtering and the session heading independently of the row's display limit.
 
   assert.deepEqual(rail[0].labels, ['composer', 'release 0.4', 'perf']);
-  // The fold count carries the names it hides.
-
-  assert.equal(rail[0].labelsMoreName, 'perf');
   // The accessible name ends with every label so later comma-separated fields cannot read as more labels.
 
   assert.equal(
     railCardName(rail[0]),
     'Session a, Claude, 3 hours ago, showing now, labelled composer, release 0.4, perf',
   );
-  // Labels that fit produce no fold count or hidden-label name.
+  // Labels that fit produce no fold count.
 
   assert.deepEqual(rail[1].labelChips, ['release 0.4']);
   assert.deepEqual(rail[1].labels, ['release 0.4']);
   assert.equal(rail[1].labelsMore, null);
-  assert.equal(rail[1].labelsMoreName, null, 'a card that folded nothing named something to hide');
   assert.equal(railCardName(rail[1]), 'Session b, Claude, 3 hours ago, labelled release 0.4');
   // Unlabelled sessions omit label wording.
 
   assert.deepEqual(rail[2].labelChips, []);
   assert.deepEqual(rail[2].labels, []);
   assert.equal(rail[2].labelsMore, null);
-  assert.equal(rail[2].labelsMoreName, null);
   assert.doesNotMatch(railCardName(rail[2]), /labelled/);
 });
 

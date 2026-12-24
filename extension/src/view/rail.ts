@@ -43,6 +43,7 @@ import {
   type RailActiveWindow,
   type RailLens,
 } from '../domain/rail-filters.ts';
+import { shortenTo } from '../domain/text.ts';
 import type { SavedView } from '../domain/views.ts';
 import { labelKey, sessionsCarrying } from '../domain/labels.ts';
 import type { RailSort } from '../domain/rail-sort.ts';
@@ -94,18 +95,9 @@ export function childrenOutliveTurn(status: string): boolean {
   return status === 'done' || status === 'failed' || status === 'interrupted';
 }
 
-// What a session in the `subagents` state says about its children. It is a comfortable card's
-// hint title, the state on a compact card's hover card, and the end of its accessible name.
+// What a session in the `subagents` state says about its children, at the end of its accessible name.
 export function subagentsStillRunning(count: number): string {
   return `${subagentsWord(count)} still running`;
-}
-
-// The hint detail under that title: why the state is not `running`, and what the reader can do.
-export function subagentsHintDetail(count: number): string {
-  return (
-    `The main agent is idle and will continue when ${count === 1 ? 'it finishes' : 'they finish'}. ` +
-    'You can send a prompt now.'
-  );
 }
 
 // The word a session in the `background` state draws where `running` sits. A count the card
@@ -117,18 +109,9 @@ export function backgroundCommandsWord(count: number): string {
   return `${count} background command${count === 1 ? '' : 's'}`;
 }
 
-// What a session in the `background` state says about its commands. It is a comfortable card's
-// hint title, the state on a compact card's hover card, and the end of its accessible name.
+// What a session in the `background` state says about its commands, at the end of its accessible name.
 export function backgroundCommandsStillRunning(count: number): string {
   return `${backgroundCommandsWord(count)} still running`;
-}
-
-// The hint detail under that title: why the state is not `running`, and what the reader can do.
-export function backgroundCommandsHintDetail(count: number): string {
-  return (
-    `The agent is idle and will continue when ${count === 1 ? 'it finishes' : 'they finish'}. ` +
-    'You can send a prompt now.'
-  );
 }
 
 // Fields used to assemble a session list card accessible name.
@@ -142,18 +125,22 @@ export interface RailCardNameParts {
   status: string | null;
   subagents?: number | null;
   commands?: number | null;
-  // The unsent-input clause, separate from nameBeforeAge. railCardName appends it once, and the card hint reads the same field.
+  // The unsent-input clause, separate from nameBeforeAge. railCardName appends it once.
   unsentName?: string | null;
 }
 
-// Compose the accessible name from the card name, metadata and unsent-input clause.
+// The most characters of the session name that the accessible name holds. The row's hover box draws more of it.
+const RAIL_SPOKEN_NAME_LIMIT = 200;
+
+// Compose the accessible name from the shortened card name, metadata and unsent-input clause.
 // The caller supplies cache and running-duration clauses using its clock.
 // Subagents and background statuses omit the age and end with their state explanation.
 export function railCardName(
   card: RailCardNameParts,
   clauses: { running?: string | null; cache?: string | null } = {},
 ): string {
-  const before = [card.name ?? card.label, card.nameBeforeAge, card.unsentName].filter(Boolean).join(', ');
+  const name = shortenTo(card.name ?? card.label, RAIL_SPOKEN_NAME_LIMIT, '...');
+  const before = [name, card.nameBeforeAge, card.unsentName].filter(Boolean).join(', ');
   const parts =
     card.status === 'subagents'
       ? [before, clauses.cache, card.nameAfterAge, subagentsStillRunning(card.subagents ?? 0)]
@@ -204,35 +191,18 @@ export function railCacheState(cache: RailCacheSpan | null, now: number): RailCa
   return cache.nearlyGoneAt !== null && now >= cache.nearlyGoneAt ? 'nearly-gone' : 'warm';
 }
 
-const CACHE_EXPIRING = 'Cache expiring about now';
-const CACHE_WARM_FOR = 'Cache warm for another ';
-
-// The bolt's native tooltip, or its line in the row's hint when the row carries one. The cache
-// lifetime follows the time left in parentheses, so the two figures do not read as one.
-export function railCacheTitle(cache: RailCacheSpan, now: number): string {
-  const words = railCacheLifetimeWords(cache);
-  const suffix = words ? ` (${words})` : '';
-  if (cache.expiresAt - now <= CACHE_SPAN_MINIMUM_SECONDS * 1000) {
-    return `${CACHE_EXPIRING}${suffix}`;
-  }
-  return `${CACHE_WARM_FOR}${formatCacheSpan(cache.expiresAt - now)}${suffix}`;
-}
-
-// The cache line of a row hint while the bolt shows, or null once the cache is cold.
-export function railCacheLine(cache: RailCacheSpan | null, now: number): string | null {
-  return cache && railCacheState(cache, now) ? railCacheTitle(cache, now) : null;
-}
-
-// Swaps the cache line of a multiline hint text for the line at a later clock time and keeps
-// the lines around it. Returns null when the text holds no cache line.
-export function withRailCacheLine(text: string, line: string): string | null {
-  const lines = text.split('\n');
-  const at = lines.findIndex((part) => part.startsWith(CACHE_EXPIRING) || part.startsWith(CACHE_WARM_FOR));
-  if (at < 0) {
+// The time left in words beside the bolt. Within `CACHE_SPAN_MINIMUM_SECONDS` of the expiry it
+// names no figure, because the span formatter never goes under that minimum.
+export function railCacheFact(cache: RailCacheSpan | null, now: number): string | null {
+  const state = railCacheState(cache, now);
+  if (!cache || !state) {
     return null;
   }
-  lines[at] = line;
-  return lines.join('\n');
+  const left = cache.expiresAt - now;
+  if (left <= CACHE_SPAN_MINIMUM_SECONDS * 1000) {
+    return 'Cache expiring about now';
+  }
+  return `${state === 'nearly-gone' ? 'Cache nearly gone' : 'Cache warm'}, ${formatCacheSpan(left)} left`;
 }
 
 // The cache clause of a card's accessible name, because the bolt is hidden from assistive technology.
@@ -384,41 +354,24 @@ export function railRepeatRows(
   return out;
 }
 
-export interface RailTickWork {
-  redraw: boolean;
-  titles: readonly { id: string; text: string }[];
-}
-
 function tickRunningWord(card: RailTickCard, now: number): string | null {
   return card.status === 'running' && card.runningSince !== null ? railRunningWord(card.runningSince, now) : null;
 }
 
-// Compare drawn rows with their wording at the new clock time. Folded rows are absent from the input.
-// Return changed cache line text separately so the existing row's title or hint can receive it without a redraw.
-export function railTickWork(
+// Whether any drawn row's age, running duration or cache state reads differently at the new clock
+// time. Folded rows are absent from the input.
+export function railTickRedraws(
   rows: readonly RailTickRow[],
   drawnAt: number,
   at: number,
-  titlesAt: number = drawnAt,
   age: (at: number, now: number) => string = formatRelative,
-): RailTickWork {
-  let redraw = false;
-  const titles: { id: string; text: string }[] = [];
-  for (const { id, card } of rows) {
-    const state = railCacheState(card.cache, at);
-    if (
+): boolean {
+  return rows.some(
+    ({ card }) =>
       age(card.at, at) !== age(card.at, drawnAt) ||
       tickRunningWord(card, at) !== tickRunningWord(card, drawnAt) ||
-      state !== railCacheState(card.cache, drawnAt)
-    ) {
-      redraw = true;
-      continue;
-    }
-    if (card.cache && state && railCacheTitle(card.cache, at) !== railCacheTitle(card.cache, titlesAt)) {
-      titles.push({ id, text: railCacheTitle(card.cache, at) });
-    }
-  }
-  return { redraw, titles };
+      railCacheState(card.cache, at) !== railCacheState(card.cache, drawnAt),
+  );
 }
 // The browser and stylesheet read this breakpoint from the same source so hidden rail
 // controls cannot remain in the keyboard walk.
@@ -1509,250 +1462,109 @@ export function railAgeFormat(density: RailDensity): (at: number, now: number) =
 // Whether a row leaves the agent word, the figures and the labels out of its drawing.
 const RAIL_DENSITY_DROPS: Record<RailDensity, boolean> = { comfortable: false, compact: true };
 
-// What a row hint reads off the rail card.
-export interface RailHintCard {
-  name?: string;
-  label: string;
-  agent: string;
-  agentWord: string;
-  nameAfterAge: string;
-  status: RailStatus | null;
-  runningSince: number | null;
-  runningSinceWhen: string | null;
-  unsentName: string | null;
-  cache: RailCacheSpan | null;
-  labels: readonly string[];
-  labelChips: readonly string[];
-}
-
-// What a row hint reads off the row: its group, its clock time, its accessible name, its figures and the panel words.
-export interface RailHintRow {
-  bucket: string;
-  now: number;
-  name: string;
-  figures: readonly RailHintFigure[];
-  words: RailHoverWords;
-}
-
-// A session list figure as a row hint reads it. The accessible name holds its compactLabel.
-export interface RailHintFigure {
-  compactLabel?: string;
-  detail?: string | null;
-}
-
-// The detail lines of a figure without the amount the accessible name already holds. The amount
-// is the compactLabel up to its first space, with or without a trailing +. A label and value line
-// such as "Estimated total: $1.20" leaves. A line that opens with the amount, such as
-// "$1.20 estimated from published model rates.", keeps the words after the amount.
-export function railFigureExplanation(figure: RailHintFigure): string[] {
-  const lead = figure.compactLabel?.split(' ')[0] ?? '';
-  const amounts = lead ? [...new Set([lead, lead.replace(/\+$/, '')])] : [];
-  return (figure.detail ?? '').split('\n').flatMap((line) => {
-    if (amounts.some((amount) => line.endsWith(`: ${amount}`))) {
-      return [];
-    }
-    const opening = amounts.find((amount) => line.startsWith(`${amount} `));
-    if (opening === undefined) {
-      return [line];
-    }
-    const rest = line.slice(opening.length + 1);
-    return [`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`];
-  });
-}
-
-// The start time of a running session while its row draws a duration, or null. The first
-// minute has no duration, so it has no start time either.
-function railRunningStart(card: Pick<RailHintCard, 'status' | 'runningSince' | 'runningSinceWhen'>, now: number) {
-  return card.status === 'running' && card.runningSince !== null && railRunningWord(card.runningSince, now)
-    ? card.runningSinceWhen
-    : null;
-}
-
-// Full rows show state hints for subagents and background commands. Other full rows have no hint.
-// Compact rows show a hover card named for the session, including their hidden metadata.
-// A row with a hint draws no native titles, so its hint carries what those titles held.
-// Accessible descriptions omit metadata already present in the accessible name. They retain the state explanation,
-// the running start time, the cache time left and, in a Full row, what each figure detail adds to the name.
-// `description` overrides `detail` for screen readers. Without `description`, `detail` supplies the linked description.
-export function railCardHint(
-  card: RailHintCard,
-  density: RailDensity,
-  state: { hint: string; detail: string } | null,
-  row: RailHintRow,
-): { hint?: string; detail?: string; description?: string; lines: boolean; body?: 'railcard' } {
-  const cache = railCacheLine(card.cache, row.now);
-  if (!RAIL_DENSITY_DROPS[density]) {
-    if (!state) {
-      return { lines: false };
-    }
-    // One line for each title the row draws, in drawing order. The labels line names every
-    // label up to the hover card's limit, whatever the row width cuts.
-    const folded = card.labels.length - RAIL_HOVER_LABELS;
-    const labels = card.labelChips.length
-      ? [...card.labels.slice(0, RAIL_HOVER_LABELS), ...(folded > 0 ? [`+${folded} ${row.words.hoverMore}`] : [])]
-      : [];
-    const detail = [
-      state.detail,
-      railAgentWordShown(row.bucket) && card.agentWord !== card.agent ? card.agentWord : null,
-      card.unsentName,
-      cache,
-      ...row.figures.map((figure) => figure.detail),
-      labels.join(', '),
-    ]
-      .filter(Boolean)
-      .join('\n');
-    // Focus reads the state line, the cache time left and each figure detail line, without the
-    // amounts and the lines the accessible name already holds.
-    const figureLines = row.figures
-      .flatMap(railFigureExplanation)
-      .filter((line) => line && !row.name.includes(line.replace(/\.$/, '')));
-    const spoken = [state.detail, cache, ...figureLines].filter(Boolean).join('\n');
-    return detail === state.detail
-      ? { hint: state.hint, detail, lines: false }
-      : { hint: state.hint, detail, ...(spoken === detail ? {} : { description: spoken }), lines: true };
-  }
-  const hint = card.name ?? card.label;
-  const dropped = [card.agentWord, card.nameAfterAge].filter(Boolean);
-  const start = railRunningStart(card, row.now);
-  const spoken = [state?.detail, start ? `${row.words.hoverStarted} ${start}` : null, cache].filter(Boolean).join('\n');
-  const said = (detail: string | undefined) =>
-    spoken ? (spoken === detail ? {} : { description: spoken }) : detail ? { description: '' } : {};
-  if (state) {
-    return dropped.length
-      ? {
-          hint,
-          detail: `${state.detail}\n${dropped.join(', ')}`,
-          ...said(undefined),
-          lines: true,
-          body: 'railcard',
-        }
-      : { hint, detail: state.detail, ...said(state.detail), lines: false, body: 'railcard' };
-  }
-  const detail = dropped.slice(1).join(', ') || undefined;
-  return { hint, detail, ...said(detail), lines: false, body: 'railcard' };
-}
-
 // The class list of a card's status word, which carries the word's tone.
 export function railStatusClass(status: RailStatus | null): string {
   return `railstatus${status ? ` ${status}` : ''}`;
 }
 
-// What the card a compact row opens on hover reads off the rail card.
+// How many labels the hover box draws before it folds the rest into one `+N more` chip.
+export const RAIL_HOVER_LABELS = 8;
+
+// What a row's hover box reads off the rail card.
 export interface RailHoverCard {
-  name?: string;
-  label: string;
-  agent: string;
-  agentWord: string;
   status: RailStatus | null;
-  subagents: number | null;
-  commands: number | null;
-  runningSince: number | null;
-  runningSinceWhen: string | null;
-  unsentName: string | null;
+  unsentWord: string | null;
   at: number;
-  absolute: string;
   cache: RailCacheSpan | null;
   labels: readonly string[];
+  labelsMore: string | null;
+}
+
+// What a row's hover box reads off the drawn row: its density, its accessible name, its figures, and
+// the lines whose text the row cuts at its current width.
+export interface RailHoverRow {
+  density: RailDensity;
+  name: string;
+  figures: readonly {
+    warnings?: readonly unknown[];
+    warningTexts?: readonly string[];
+    incompleteTexts?: readonly string[];
+  }[];
+  cut: { name: boolean; meta: boolean; figures: boolean; labels: boolean };
 }
 
 export interface RailHoverWords {
-  hoverFor: string;
   hoverMore: string;
-  hoverStarted: string;
   lastActive: string;
 }
 
-export interface RailHoverPart {
-  kind: 'agent' | 'agentRun' | 'state' | 'unsent' | 'age';
+// One line of words for a fact the row hides or marks without words. A `warning` line draws the warning sign, and an
+// `incomplete` line explains the `+` of a partial cost figure that has no sign.
+export interface RailHoverFact {
+  kind: 'active' | 'cache' | 'warning' | 'incomplete';
   text: string;
-  // The status word's class list, for a `state` part.
-  className?: string;
-  // The instant behind an `age` part, which the panel clock rewords.
-  at?: number;
-  // Running-state start time, duration prefix and formatted duration. The clock updates the prefix and duration together.
-  // The first minute has no duration or prefix.
-  runningSince?: number;
-  lead?: string;
-  duration?: string;
 }
 
-export interface RailHoverLines {
-  name: string;
-  meta: RailHoverPart[];
-  // The clock times the row draws only as an age or a duration.
-  time: string;
-  // The cache time left while the bolt shows. The panel clock rewrites it in an open card.
-  cache: string | null;
-  note: string | null;
-  labels: { shown: string[]; more: string | null };
+export interface RailHoverBox {
+  // Whether the box draws the state line and the figures again, whole.
+  meta: boolean;
+  figures: boolean;
+  labels: { shown: readonly string[]; more: string | null } | null;
+  facts: RailHoverFact[];
+  // The facts the accessible name lacks. Empty when the name holds them all.
+  description: string;
 }
 
-// How many labels the hover card draws before it folds the rest into one `+N more` chip.
-export const RAIL_HOVER_LABELS = 8;
-
-// Compact hover cards show the name, metadata, clock times, cache time left, state explanation and labels beside the shared session figures.
-// Metadata includes the agent, agent-run label, status, what is unsent and age.
-// The clock line names the last activity, and the start time too while the row draws a duration.
-// Running sessions with a start time replace age with duration after the first minute. Those without a start retain age.
-// Subagents and background statuses omit age. Format ages using now because the host-supplied relative text has a fixed clock.
-export function railHoverLines(card: RailHoverCard, now: number, words: RailHoverWords): RailHoverLines {
-  const meta: RailHoverPart[] = [{ kind: 'agent', text: card.agent }];
-  if (card.agentWord && card.agentWord !== card.agent) {
-    meta.push({ kind: 'agentRun', text: card.agentWord });
+// The box completes the row. It names each line that the row cuts or leaves out, then gives a line
+// of words to a hidden age, the cache bolt, each reason for the cost figure's warning sign and each reason it is partial.
+// Returns null for a row with nothing to complete.
+export function railHoverBox(
+  card: RailHoverCard,
+  { density, name, figures, cut }: RailHoverRow,
+  now: number,
+  words: RailHoverWords,
+): RailHoverBox | null {
+  const drops = RAIL_DENSITY_DROPS[density];
+  const facts: RailHoverFact[] = [];
+  // The name holds the clock time of the last activity, so the description leaves the age out.
+  const described: string[] = [];
+  if (!railTimeSlot(card.status, !!card.unsentWord).time) {
+    facts.push({ kind: 'active', text: `${words.lastActive} ${formatRelative(card.at, now)}` });
   }
-  const className = railStatusClass(card.status);
-  let note: string | null = null;
-  let aged = card.status !== 'subagents' && card.status !== 'background';
-  if (card.status === 'subagents') {
-    meta.push({ kind: 'state', text: subagentsStillRunning(card.subagents ?? 0), className });
-    note = subagentsHintDetail(card.subagents ?? 0);
-  } else if (card.status === 'background') {
-    meta.push({ kind: 'state', text: backgroundCommandsStillRunning(card.commands ?? 0), className });
-    note = backgroundCommandsHintDetail(card.commands ?? 0);
-  } else if (card.status === 'running') {
-    const since = card.runningSince;
-    if (since === null) {
-      meta.push({ kind: 'state', text: 'running', className });
-    } else {
-      // Keep the running start time during the first minute so the clock can add a duration without a host update.
-      const lead = ` ${words.hoverFor}`;
-      const duration = runningFor(since, now);
-      meta.push({
-        kind: 'state',
-        text: duration ? `running${lead}${duration}` : 'running',
-        className,
-        runningSince: since,
-        lead,
-        duration,
-      });
+  const cache = railCacheFact(card.cache, now);
+  if (cache) {
+    facts.push({ kind: 'cache', text: cache });
+    described.push(cache);
+  }
+  for (const figure of figures) {
+    for (const text of figure.warningTexts ?? []) {
+      facts.push({ kind: 'warning', text });
+      if (!name.includes(text)) {
+        described.push(text);
+      }
     }
-    aged = since === null;
-  } else {
-    const word = railTimeSlot(card.status).word;
-    if (word) {
-      meta.push({ kind: 'state', text: word, className });
+    for (const text of figure.incompleteTexts ?? []) {
+      facts.push({ kind: figure.warnings?.length ? 'warning' : 'incomplete', text });
+      if (!name.includes(text)) {
+        described.push(text);
+      }
     }
   }
-  if (card.unsentName) {
-    meta.push({ kind: 'unsent', text: card.unsentName });
-  }
-  if (aged) {
-    meta.push({ kind: 'age', text: formatRelative(card.at, now), at: card.at });
+  const meta = drops || cut.meta;
+  const drawsFigures = figures.length > 0 && (drops || cut.figures);
+  const drawsLabels = card.labels.length > 0 && (drops || cut.labels || card.labelsMore !== null);
+  if (!cut.name && !meta && !drawsFigures && !drawsLabels && !facts.length) {
+    return null;
   }
   const folded = card.labels.length - RAIL_HOVER_LABELS;
-  const start = railRunningStart(card, now);
   return {
-    name: card.name ?? card.label,
     meta,
-    time: start
-      ? `${words.hoverStarted} ${start}, ${words.lastActive.toLowerCase()} ${card.absolute}`
-      : `${words.lastActive} ${card.absolute}`,
-    cache: railCacheLine(card.cache, now),
-    note,
-    labels: {
-      shown: card.labels.slice(0, RAIL_HOVER_LABELS),
-      more: folded > 0 ? `+${folded} ${words.hoverMore}` : null,
-    },
+    figures: drawsFigures,
+    labels: drawsLabels
+      ? { shown: card.labels.slice(0, RAIL_HOVER_LABELS), more: folded > 0 ? `+${folded} ${words.hoverMore}` : null }
+      : null,
+    facts,
+    description: described.map((text) => `${text}.`).join(' '),
   };
 }
 

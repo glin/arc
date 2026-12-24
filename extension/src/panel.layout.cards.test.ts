@@ -358,7 +358,6 @@ test(
             chips: chips.map((chip) => [chip.className, chip.textContent]),
             chipLines: chips.map(textLines),
             chipTops: boxes.map((chip) => chip.top),
-            titles: chips.map((chip) => chip.title),
             cutRule: chips.map((chip) => {
               const style = getComputedStyle(chip);
               return style.overflow + ' ' + style.textOverflow;
@@ -408,27 +407,10 @@ test(
           [['raillabel', 'release 0.4']],
           `the session carrying one label drew a fold beside it at ${width}px`,
         );
-        // Label tooltips retain complete labels. The folded count's tooltip names hidden labels.
-
-        assert.deepEqual(
-          measured.folded.titles,
-          ['composer', 'release 0.4', 'perf'],
-          `a chip on the folded card hovers with something other than the label it draws at ${width}px`,
-        );
-        assert.deepEqual(
-          measured.single.titles,
-          ['release 0.4'],
-          `the single card's chip lost its hover at ${width}px`,
-        );
         assert.equal(
           measured.long.chips[0][1].length,
           LABEL_NAME_LIMIT,
           `the fixture's longest label is not as long as a label may be, at ${width}px`,
-        );
-        assert.deepEqual(
-          measured.long.titles,
-          [measured.long.chips[0][1]],
-          `the longest label lost the hover that is the only way to read the part the row cut`,
         );
         for (const [which, line] of [
           ['folded', measured.folded],

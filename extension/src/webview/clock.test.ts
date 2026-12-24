@@ -2,9 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import { createClock, TICK_MS, writeRelativeTimes } from './clock.ts';
 import { formatCacheSpan, formatDuration, formatRelative } from '../view/time.ts';
-import { railHoverLines, railRunningWord, type RailHoverCard } from '../view/rail.ts';
-import { CARD_ACTIONS } from '../view/card-words.ts';
-import { railHoverCard } from './rail-hover.ts';
+import { railRunningWord } from '../view/rail.ts';
 
 // Count text writes to detect updates that replace selected text without changing its wording.
 class FakeNode {
@@ -166,76 +164,4 @@ test('a tick with no instant reads the clock once for every listener', () => {
 
   assert.equal(reads, 1, 'the clock was read more than once inside one tick');
   assert.deepEqual(seen, [NOW + 1, NOW + 1]);
-});
-
-// Minimal element members for hover-card rendering and clock updates.
-class CardElement {
-  className = '';
-  title = '';
-  dataset: Record<string, string> = {};
-  children: (CardElement | { textContent: string })[] = [];
-  private text = '';
-
-  get textContent(): string {
-    return this.text + this.children.map((child) => child.textContent).join('');
-  }
-
-  set textContent(value: string) {
-    this.children = [];
-    this.text = value;
-  }
-
-  append(...nodes: (CardElement | { textContent: string })[]): void {
-    this.children.push(...nodes);
-  }
-
-  setAttribute(): void {}
-}
-
-function cardPage(): Document {
-  const created: CardElement[] = [];
-  return {
-    createElement() {
-      const node = new CardElement();
-      created.push(node);
-      return node;
-    },
-    createTextNode(textContent: string) {
-      return { textContent };
-    },
-    querySelectorAll(selector: string) {
-      return selector === '[data-running-since]' ? created.filter((node) => node.dataset.runningSince) : [];
-    },
-  } as unknown as Document;
-}
-
-// A compact row's hover card opened in a run's first minute says `running`. No host update
-// arrives when the minute passes, so the clock alone moves the open card to `running for 1m`.
-test('an open hover card gains its running duration when the first minute passes', () => {
-  const document = cardPage();
-  const card: RailHoverCard = {
-    label: 'Fix login',
-    agent: 'Claude',
-    agentWord: 'Claude',
-    status: 'running',
-    subagents: null,
-    commands: null,
-    runningSince: NOW - 30_000,
-    runningSinceWhen: '5:01 AM',
-    unsentName: null,
-    at: NOW - 30_000,
-    absolute: '5:01 AM',
-    cache: null,
-    labels: [],
-  };
-  const drawn = railHoverCard(document, railHoverLines(card, NOW, CARD_ACTIONS), []) as unknown as CardElement;
-  const meta = drawn.children[1];
-  assert.equal(meta.textContent, 'Claude · running');
-
-  writeRelativeTimes(document, NOW + 20_000);
-  assert.equal(meta.textContent, 'Claude · running');
-  writeRelativeTimes(document, NOW + 31_000);
-  assert.equal(meta.textContent, 'Claude · running for 1m');
-  writeRelativeTimes(document, NOW + 91_000);
-  assert.equal(meta.textContent, 'Claude · running for 2m');
 });
