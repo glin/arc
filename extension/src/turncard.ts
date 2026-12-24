@@ -7925,7 +7925,7 @@ function sessionFigureStats(
     const share = contextShare(contextTurn);
     const detailList = ctx.detailList!;
     const contextEntry = detailList.entries.find((entry) => entry.label === contextLabel)!;
-    const facts = contextDetailFacts(newest, !current.afterCompaction, quotedAt);
+    const facts = contextDetailFacts(measured, !current.afterCompaction, quotedAt);
     if (facts.entries.length) {
       facts.entries[0].separateBefore = true;
     }
@@ -8038,12 +8038,12 @@ export function sessionStats(turns: Turn[], compactions: Compaction[]): SessionS
   return chips;
 }
 
-// Supporting context facts retain the scope of the loaded history and the latest priced turn.
-function contextDetailFacts(newest: SessionFigureTurn, includeReread = true, quotedAt?: number): StatDetailList {
+// Supporting context facts price the cached input reads of the turn that the current context is read from.
+function contextDetailFacts(measured: SessionFigureTurn, includeReread = true, quotedAt?: number): StatDetailList {
   const entries: StatDetailEntry[] = [];
   const notes: string[] = [];
   if (includeReread) {
-    const reread = formatCost(cacheReadCostOf(newest, quotedAt));
+    const reread = formatCost(cacheReadCostOf(measured, quotedAt));
     if (reread) {
       entries.push({ label: 'Latest turn cached input reads', value: reread });
       notes.push(COST_ESTIMATE_NOTE);

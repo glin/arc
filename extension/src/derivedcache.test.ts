@@ -274,6 +274,7 @@ import {
   carryDerivedTitleFacts,
   derivedTitleCacheCurrent,
   derivedTitleCacheRevision,
+  derivedTitleCacheStats,
   derivedTitleNeedsRailFacts,
   derivedTitleStats,
   enrichDerivedTitleEntry,
@@ -954,6 +955,7 @@ import {
 } from './turnfixtures.ts';
 import { estimateCost } from './pricing.ts';
 import { averageContextPerRequest, sessionStatsFromFacts } from './turncard.ts';
+import { railCacheMarkOf, railCachesOf } from './turnrail.ts';
 import { railBuckets } from './view/rail.ts';
 
 const folder = () => tempDir('derived-cache-');
@@ -999,6 +1001,9 @@ const stats: SessionStatFacts = {
   ],
   compactions: [],
 };
+type StatTurn = SessionStatFacts['turns'][number];
+const contextLabel = (entry: DerivedTitleEntry) =>
+  sessionStatsFromFacts(derivedTitleStats(entry)).find((chip) => chip.metric === 'context')?.compactLabel;
 const title: DerivedTitleEntry = {
   mtimeMs: 10,
   size: 20,
@@ -2563,12 +2568,20 @@ test('a turn that has not reported its context draws the figures the session las
     turns: [...stats.turns, { ...stats.turns[0], startedAt: 30, endedAt: 30, contextTokens: 0 }],
     compactions: [],
   };
+  const drawn = contextLabel(title);
+  assert.ok(drawn);
   const boundary = carryDerivedTitleFacts(title, { ...title, mtimeMs: 11, size: 40, stats: started });
-  assert.deepEqual(derivedTitleStats(boundary), stats, 'the context chip leaves the card at every turn boundary');
-  const reported = carryDerivedTitleFacts(boundary, {
+  assert.equal(contextLabel(boundary), drawn, 'the context chip leaves the card at every turn boundary');
+  const waiting = { ...started, turns: started.turns.slice(1) };
+  const held = carryDerivedTitleFacts(boundary, { ...title, mtimeMs: 12, size: 50, stats: waiting });
+  assert.deepEqual(held.heldStats, started, 'a read with only the waiting turn holds no earlier facts');
+  assert.equal(contextLabel(held), drawn);
+  const reread = carryDerivedTitleFacts(held, { ...title, mtimeMs: 13, size: 60, stats: started });
+  assert.equal(reread.heldStats, undefined, 'a read with the measured turn keeps earlier facts beside its own');
+  const reported = carryDerivedTitleFacts(held, {
     ...title,
-    mtimeMs: 12,
-    size: 50,
+    mtimeMs: 13,
+    size: 60,
     stats: {
       ...started,
       turns: [...stats.turns, { ...stats.turns[0], startedAt: 30, endedAt: 30, contextTokens: 300 }],
@@ -2576,6 +2589,175 @@ test('a turn that has not reported its context draws the figures the session las
   });
   assert.equal(reported.heldStats, undefined, 'the first usage record of a turn does not end the hold');
   assert.equal(derivedTitleStats(reported)?.turns.length, 2);
+});
+
+test('a waiting turn draws the newest level or compaction result that a read with a measured turn found', () => {
+  const measured = (contextTokens: number, startedAt: number, requestAt = startedAt): StatTurn => ({
+    ...stats.turns[0],
+    startedAt,
+    endedAt: requestAt,
+    contextTokens,
+    contextRequest: { ...stats.turns[0].contextRequest!, at: requestAt },
+  });
+  const waiting = (startedAt: number): StatTurn => ({ ...measured(0, startedAt), contextRequest: null });
+  const compaction = (at: number, contextAfter: number) => ({
+    at,
+    contextAfter,
+    trigger: 'auto' as const,
+    model: null,
+  });
+  const reads: [name: string, stats: SessionStatFacts, label: string | undefined][] = [
+    ['a reply', { turns: [measured(370_000, 10)], compactions: [] }, '37% ctx'],
+    [
+      'a compaction with its size after the next prompt',
+      { turns: [measured(370_000, 10), waiting(30)], compactions: [compaction(40, 60_000)] },
+      '6% ctx',
+    ],
+    ['only the waiting turn', { turns: [waiting(30)], compactions: [] }, '6% ctx'],
+    [
+      'a newer compaction without a size',
+      { turns: [measured(370_000, 10), waiting(30)], compactions: [compaction(40, 60_000), compaction(50, 0)] },
+      undefined,
+    ],
+    [
+      'the size of that compaction',
+      { turns: [measured(370_000, 10), waiting(30)], compactions: [compaction(40, 60_000), compaction(50, 50_000)] },
+      '5% ctx',
+    ],
+    [
+      'a request of the same turn after the compaction, then another prompt',
+      { turns: [measured(80_000, 30, 60), waiting(70)], compactions: [compaction(50, 50_000)] },
+      '8% ctx',
+    ],
+    [
+      'a compaction before the measured turn',
+      { turns: [measured(90_000, 80), waiting(90)], compactions: [compaction(75, 50_000)] },
+      '9% ctx',
+    ],
+    [
+      'a compaction after that turn',
+      { turns: [measured(90_000, 80), waiting(90)], compactions: [compaction(95, 40_000)] },
+      '4% ctx',
+    ],
+    [
+      'the same turns without the compaction',
+      { turns: [measured(90_000, 80), waiting(90)], compactions: [] },
+      '9% ctx',
+    ],
+  ];
+  let entry: DerivedTitleEntry | undefined;
+  const drawn = reads.map(([name, found], index) => {
+    entry = carryDerivedTitleFacts(entry, { ...title, mtimeMs: 10 + index, size: 20 + index, stats: found });
+    return [name, contextLabel(entry)];
+  });
+  assert.deepEqual(
+    drawn,
+    reads.map(([name, , label]) => [name, label]),
+  );
+});
+
+test('a loaded entry with a measured turn beside held facts draws its own facts', () => {
+  const file = path.join(folder(), 'cache.json');
+  const own: SessionStatFacts = {
+    turns: [
+      { ...stats.turns[0], contextTokens: 370_000 },
+      { ...stats.turns[0], startedAt: 30, endedAt: 30, contextTokens: 0, contextRequest: null },
+    ],
+    compactions: [{ at: 40, contextAfter: 60_000, trigger: 'auto', model: null }],
+  };
+  const saved = {
+    ...title,
+    stats: own,
+    heldStats: { ...own, compactions: [] },
+    heldRevision: { mtimeMs: 9, size: 10 },
+  };
+  saveClaudeCache(file, [['/session.jsonl', saved]]);
+  const loaded = loadClaudeCache(file).titles.get('/session.jsonl')!;
+  assert.ok(loaded.heldStats);
+  assert.equal(contextLabel(loaded), '6% ctx');
+  // Without the compaction, only the measured turn selects the entry's own cache facts.
+  const uncompacted: DerivedTitleEntry = { ...loaded, stats: { ...own, compactions: [] } };
+  assert.equal(derivedTitleCacheStats(uncompacted), uncompacted.stats);
+});
+
+test('a Codex retained-context record releases the facts held over a compaction', () => {
+  const source = path.join(folder(), 'compacted.jsonl');
+  const row = (second: number, type: string, payload: object) =>
+    JSON.stringify({ type, timestamp: `2026-01-01T00:00:0${second}Z`, payload }) + '\n';
+  const usage = (input: number, output: number, total: number) =>
+    ({ input_tokens: input, cached_input_tokens: 0, output_tokens: output, total_tokens: total }) as const;
+  const tokens = (second: number, last: ReturnType<typeof usage>) =>
+    row(second, 'event_msg', {
+      type: 'token_count',
+      info: { last_token_usage: last, total_token_usage: usage(100_000, 10, 100_010), model_context_window: 200_000 },
+    });
+  let entry: DerivedTitleEntry | undefined;
+  const read = (...rows: string[]) => {
+    fs.appendFileSync(source, rows.join(''));
+    const { size } = fs.statSync(source);
+    const facts = readCodexSessionActivity(source, 256 * 1024, {
+      sessionId: 'compacted',
+      meta: readCodexSessionMeta(source),
+    }).stats!;
+    entry = carryDerivedTitleFacts(entry, { ...title, mtimeMs: size, size, stats: facts });
+    return { label: contextLabel(entry), held: entry.heldStats !== undefined };
+  };
+  assert.deepEqual(
+    read(
+      row(0, 'session_meta', { id: 'compacted' }),
+      row(1, 'event_msg', { type: 'task_started', turn_id: 'turn', model_context_window: 200_000 }),
+      row(1, 'event_msg', { type: 'user_message', message: 'work' }),
+      row(2, 'turn_context', { turn_id: 'turn', model: 'gpt-6.1-sol' }),
+      tokens(3, usage(100_000, 10, 100_010)),
+    ),
+    { label: '50% ctx', held: false },
+  );
+  assert.deepEqual(
+    read(row(4, 'compacted', { message: '', replacement_history: [] })),
+    { label: '50% ctx', held: true },
+    'the compaction of the only measured turn holds no earlier facts',
+  );
+  assert.deepEqual(read(tokens(5, usage(0, 0, 20_000))), { label: '10% ctx', held: false }, 'the retained estimate');
+  assert.deepEqual(read(tokens(6, usage(30_000, 10, 30_010))), { label: '15% ctx', held: false }, 'the next request');
+});
+
+test('a compaction ends the cache mark of a waiting turn, and a short read does not bring it back', () => {
+  const now = 1_000_000;
+  const priced: StatTurn = {
+    ...stats.turns[0],
+    startedAt: now - 1_000,
+    endedAt: now,
+    contextTokens: 300_000,
+    contextRequest: { ...stats.turns[0].contextRequest!, at: now },
+  };
+  const waiting: StatTurn = { ...priced, startedAt: now + 1, endedAt: now + 1, contextTokens: 0, contextRequest: null };
+  const compactions = [{ at: now + 2, contextAfter: 3, trigger: 'auto' as const, model: null }];
+  const read = (previous: DerivedTitleEntry | undefined, mtimeMs: number, found: SessionStatFacts) =>
+    carryDerivedTitleFacts(previous, { ...title, mtimeMs, size: mtimeMs, stats: found });
+  const markOf = (entry: DerivedTitleEntry) => railCacheMarkOf(derivedTitleCacheStats(entry), now + 3);
+  const replied = read(undefined, 100, { turns: [priced], compactions: [] });
+  const warm = markOf(replied);
+  assert.ok(warm);
+  const prompted = read(replied, 200, { turns: [priced, waiting], compactions: [] });
+  assert.deepEqual(markOf(prompted), warm);
+  assert.equal(
+    markOf(read(prompted, 300, { turns: [waiting], compactions })),
+    null,
+    'a short read with the compaction dated the held request by the waiting turn',
+  );
+  const compacted = read(prompted, 300, { turns: [priced, waiting], compactions });
+  assert.equal(markOf(compacted), null);
+  const short = read(compacted, 400, { turns: [waiting], compactions: [] });
+  assert.equal(markOf(short), null, 'a short read brought back the mark from before the compaction');
+
+  const shown = (timeline: { mtimeMs: number; size: number }) =>
+    railCachesOf(
+      { session: { mark: warm, ...timeline } },
+      { session: markOf(short) },
+      { session: derivedTitleCacheRevision(short) },
+    ).session;
+  assert.equal(shown({ mtimeMs: 200, size: 200 }), null, 'a timeline read from before the compaction kept its mark');
+  assert.deepEqual(shown({ mtimeMs: 500, size: 500 }), warm, 'a later timeline read lost its mark');
 });
 
 test('cache facts rest on the revision of the read that found them', () => {
@@ -2595,6 +2777,11 @@ test('cache facts rest on the revision of the read that found them', () => {
   const held = { heldStats: stats, heldRevision: heldAt };
   const cases: [name: string, entry: DerivedTitleEntry, revision: typeof own | null][] = [
     ['current context', entry, own],
+    [
+      'a measured turn before a pending turn',
+      { ...entry, stats: { ...pending, turns: [...stats.turns, ...pending.turns] } },
+      own,
+    ],
     ['held facts beside a pending turn', { ...entry, stats: pending, ...held }, heldAt],
     ['held facts without a revision', { ...entry, stats: pending, heldStats: stats }, null],
     ['held facts beside a tail with no prompt', { ...entry, stats: null, ...held }, heldAt],

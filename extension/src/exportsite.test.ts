@@ -1161,7 +1161,7 @@ test('an exported page names a model outside the family pattern with the display
   }
 });
 
-test('a saved session keeps subagent wait usage and shows the wait-share line', async () => {
+test('a saved session keeps subagent wait usage and the cached input reads of its measured turn', async () => {
   const writer = await ExportTransaction.create(tempDir('arc-site-wait-share-'));
   try {
     const model = await sessionSiteFixture(writer);
@@ -1192,6 +1192,15 @@ test('a saved session keeps subagent wait usage and shows the wait-share line', 
       combined: { dollars: 4, partial: false },
       coverage: { usage: 'complete', cost: 'complete' },
     };
+    const session = model.sessions[0];
+    const cached = { ...usage(1, 0), cacheRead: 1_000_000 };
+    const measured = turn({ startedAt: 1_000, endedAt: 2_000, contextTokens: 200_000, usage: cached });
+    const waiting = turn({ startedAt: 3_000, endedAt: 3_000, contextTokens: 0, finished: false });
+    const turns = [
+      projectTurn(measured, 'measured', {}, [], session.key, new Map()),
+      projectTurn(waiting, 'waiting', {}, [], session.key, new Map()),
+    ];
+    session.pages = [await writer.spool({ key: 'page', session: session.key, turns, compactions: [] })];
     await projectSessionSite(model, writer, { script: '', stylesheet: '' });
     const { manifest } = exportedSiteData((await writer.publish(async () => {})).directory);
     const cost = manifest.stats[model.sessions[0].key].find((stat) => stat.metric === 'cost') as unknown as {
@@ -1202,6 +1211,9 @@ test('a saved session keeps subagent wait usage and shows the wait-share line', 
         "Waiting on subagents took 50% of the main agent's cost: $2.00 of $4.00 went to 5 waits, 2 of them timed out",
       warning: true,
     });
+    // The newest turn waits, so the line prices the measured turn before it.
+    const contextStat = manifest.stats[session.key].find((stat) => stat.metric === 'context')!;
+    assert.match(String(contextStat.detail), /^Latest turn cached input reads: \$0\.50$/m);
   } finally {
     await writer.dispose();
   }

@@ -12753,6 +12753,13 @@ test('the context hover says what the newest turn paid for cached input reads', 
   assert.match(ctxDetail([turn({ contextTokens: 200_000, usage: reread })]), /Estimated from published model rates\./);
   // A fact about the turn that ran, never a rate for the ones to come.
   assert.doesNotMatch(ctxDetail([turn({ contextTokens: 200_000, usage: reread })]), /per turn|turns? (left|remaining)/);
+  assert.ok(
+    hoverLines([
+      turn({ contextTokens: 200_000, usage: reread, startedAt: 1_000, endedAt: 2_000 }),
+      turn({ contextTokens: 0, finished: false, startedAt: 3_000, endedAt: 3_000 }),
+    ]).includes(said),
+    'a turn that waits for its first reply removes the line of the measured turn',
+  );
   // No cached input reads produce no cached-read cost line.
 
   assert.doesNotMatch(ctxDetail([turn({ contextTokens: 200_000 })]), /cached input reads/);

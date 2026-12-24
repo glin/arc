@@ -60,7 +60,7 @@ export interface DerivedTitleEntry {
   // `outcome` can still hold the lifetime outcome of that turn.
   backgroundCommands?: BackgroundCommand[];
   stats: SessionStatFacts | null;
-  // Displays earlier facts while current stats lack positive context usage.
+  // Displays earlier facts while no turn of the current stats has positive context usage.
   heldStats?: SessionStatFacts;
   // The transcript revision whose read found `heldStats`.
   heldRevision?: Pick<FileRevision, 'mtimeMs' | 'size'>;
@@ -139,6 +139,7 @@ export function carryAgentRunScan(
 
 // Reports whether the newest stat turn has positive context usage.
 // A tail without a prompt supplies no stats. A new turn has no usage before its first response.
+// Metadata recovery reads this, so a turn that waits for its first response asks for the wide read beside a measured turn.
 export function statsHaveContext(stats: SessionStatFacts | null): boolean {
   const newest = newestStatTurn(stats);
   if (!newest) {
@@ -154,6 +155,18 @@ function newestStatTurn(stats: SessionStatFacts | null) {
   return stats.turns.reduce((latest, turn) => (turn.startedAt > latest.startedAt ? turn : latest));
 }
 
+// Returns the newest stat turn with positive context usage, or null when no turn has any.
+// Facts with such a turn supply the session list figures. The turn can be older than one that waits for its first response.
+function measuredStatTurn(stats: SessionStatFacts | null) {
+  let measured: SessionStatFacts['turns'][number] | null = null;
+  for (const turn of stats?.turns ?? []) {
+    if (turn.contextTokens > 0 && (!measured || turn.startedAt > measured.startedAt)) {
+      measured = turn;
+    }
+  }
+  return measured;
+}
+
 function released(entry: DerivedTitleEntry): DerivedTitleEntry {
   if (entry.heldStats === undefined && entry.heldRevision === undefined) {
     return entry;
@@ -166,14 +179,15 @@ function released(entry: DerivedTitleEntry): DerivedTitleEntry {
 
 // Carries context facts across incomplete reads to keep the session list figures visible.
 // `stats` stays unchanged so missing facts still request recovery.
-// Current context, a complete negative read, shrinkage, or detected replacement releases held facts.
+// A turn with positive context usage, a complete negative read, shrinkage, or detected replacement releases held facts.
+// The held facts are those of the newest read with such a turn, including the compactions that read found.
 export function carryDerivedTitleFacts(
   previous: DerivedTitleEntry | undefined,
   next: DerivedTitleEntry,
   session?: { agent: string; size: number; childTranscript?: boolean },
 ): DerivedTitleEntry {
   const carried = carryTurnStarts(previous, carryAgentRunScan(previous, carrySessionName(previous, next), session));
-  if (statsHaveContext(next.stats)) {
+  if (measuredStatTurn(next.stats)) {
     return released(carried);
   }
   if (next.stats === null && next.expandedStatsRead === true) {
@@ -182,7 +196,7 @@ export function carryDerivedTitleFacts(
   if (!previous || next.size < previous.size || replacedMetadataSource(previous, next)) {
     return released(carried);
   }
-  if (previous.stats && statsHaveContext(previous.stats)) {
+  if (previous.stats && measuredStatTurn(previous.stats)) {
     return {
       ...carried,
       heldStats: previous.stats,
@@ -299,26 +313,26 @@ export function withSessionName(entry: DerivedTitleEntry, name: SessionName): De
   };
 }
 
-// Returns current session facts, or held facts when current context is unavailable.
+// Returns current session facts, or held facts when no current turn has positive context usage.
 export function derivedTitleStats(entry: DerivedTitleEntry): SessionStatFacts | null {
-  if (entry.heldStats && !statsHaveContext(entry.stats)) {
+  if (entry.heldStats && !measuredStatTurn(entry.stats)) {
     return entry.heldStats;
   }
   return entry.stats;
 }
 
-// Preserves held cache metadata during an incomplete turn.
-// A current failure or compaction after the held request takes precedence.
+// Preserves held cache metadata while no current turn has positive context usage.
+// A current failure or a compaction after the request of the newest measured held turn takes precedence.
 export function derivedTitleCacheStats(entry: DerivedTitleEntry): SessionStatFacts | null {
   const current = entry.stats;
   const held = entry.heldStats;
-  if (!current || !held || statsHaveContext(current)) {
+  if (!current || !held || measuredStatTurn(current)) {
     return derivedTitleStats(entry);
   }
   if (newestStatTurn(current)?.error) {
     return current;
   }
-  const heldRequestAt = newestStatTurn(held)?.contextRequest?.at;
+  const heldRequestAt = measuredStatTurn(held)?.contextRequest?.at;
   if (heldRequestAt !== undefined && current.compactions.some((compaction) => compaction.at > heldRequestAt)) {
     return current;
   }
@@ -326,13 +340,14 @@ export function derivedTitleCacheStats(entry: DerivedTitleEntry): SessionStatFac
 }
 
 // Reports whether the entry's own read supplies its cache facts.
-// Current context, a current failure, or a current compaction count. Held facts and a tail without context do not.
+// A current turn with positive context usage, a current failure, or a current compaction count.
+// Held facts and a tail without context do not.
 export function derivedTitleCacheCurrent(entry: DerivedTitleEntry): boolean {
   const current = entry.stats;
   if (!current) {
     return false;
   }
-  if (statsHaveContext(current) || newestStatTurn(current)?.error) {
+  if (measuredStatTurn(current) || newestStatTurn(current)?.error) {
     return true;
   }
   if (!entry.heldStats) {
