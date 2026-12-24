@@ -961,7 +961,7 @@ function BucketHead({
     [
       h('span', { class: 'twist', 'aria-hidden': 'true' }, foldMark(!folded)),
       h('span', { class: 'railbucketname' }, bucket.label),
-      h('span', { class: 'railbucketcount' }, `· ${bucket.count}`),
+      h('span', { class: 'railbucketcount' }, `${bucket.count}`),
     ],
   );
   if (!view) {

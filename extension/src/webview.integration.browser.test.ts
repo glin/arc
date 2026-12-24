@@ -1410,7 +1410,7 @@ test('a query over 1000 sessions draws 200 rows and offers the rest a step a pre
       rows: 200,
       more: ['Show 200 more'],
       names: ['Show 200 more in Sessions'],
-      heading: '· 1000',
+      heading: '1000',
       focus: 'railfilter',
     });
     await page.locator('.railmore').focus();
@@ -1422,7 +1422,7 @@ test('a query over 1000 sessions draws 200 rows and offers the rest a step a pre
         rows: 400,
         more: ['Show 200 more'],
         names: ['Show 200 more in Sessions'],
-        heading: '· 1000',
+        heading: '1000',
         focus: 'railmore:railgroup:all',
       },
       'a press that leaves rows undrawn keeps the focus on the press',
@@ -1449,7 +1449,7 @@ test('a query over 1000 sessions draws 200 rows and offers the rest a step a pre
     await drawn(1000);
     assert.deepEqual(
       await state(),
-      { rows: 1000, more: [], names: [], heading: '· 1000', focus: 'rail:bulk999' },
+      { rows: 1000, more: [], names: [], heading: '1000', focus: 'rail:bulk999' },
       'the press that draws the last row moves the focus to that row',
     );
     assert.deepEqual(

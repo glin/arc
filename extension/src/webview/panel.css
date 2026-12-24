@@ -5981,10 +5981,13 @@ body {
   color: var(--idle);
   line-height: 1.4;
 }
-/* One row of running text, so the two facts share a line rather than each holding one. The
-   dot between them is written into the text, behind a space that cannot break, so no line can
-   open with it. */
+/* The record coverage sits at the left and the update age at the right. Where the row cannot
+   hold both, the age takes the next line. One part alone sits at the left. */
 .projectspendmeta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 1.5em;
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--edge);
@@ -5992,14 +5995,21 @@ body {
   line-height: 1.4;
 }
 /* The indexing word stands in the place of the update age, and one is shorter than the other.
-   Held to one width, the row is the same width whichever of them is in it, so it wraps at the
-   same point and the box keeps its height as the index starts and stops. The two sit at the
-   end of the row, so the slack behind the shorter one falls where nothing follows it. The
-   width takes the longest age the ladder writes, `Updated 12mo ago`, and a little air. */
+   Held to one width, the row wraps at the same point whichever of them is in it, so the box
+   keeps its height as the index starts and stops. The words stay on one line for the same
+   reason. The width takes the longest age the ladder writes, `Updated 12mo ago`, and a little
+   air. */
 .projectspendupdated,
 .projectspendupdating {
-  display: inline-block;
-  min-width: 9.5em;
+  min-width: min(9.5em, 100%);
+  white-space: nowrap;
+}
+/* Beside the coverage, the words end at the right edge of the row, on its first line or its
+   second, and the slack of the held width falls before them. */
+.projectspendcoverage ~ .projectspendupdated,
+.projectspendcoverage ~ .projectspendupdating {
+  margin-left: auto;
+  text-align: right;
 }
 .projectspendpricing,
 .context-measurement {
@@ -6152,7 +6162,9 @@ body {
 .railbucketcount {
   flex: none;
   font-weight: 400;
+  margin-left: 2px;
   letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
   opacity: 0.75;
 }
 /* The line under a view whose query reaches nothing. It sits where the cards would be. */

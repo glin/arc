@@ -152,7 +152,7 @@
   "extension/src/projectspend.browser.test.ts": {
     "reason": "Project spend controls must preserve rendered interaction, session navigation, and keyboard access. A selected 7-day view must keep its pricing disclosures tied to calendar usage. Expired hourly figures must clear while the dialog holds a text selection.",
     "cases": 12,
-    "matricesSha256": "5e48cd0cce245d1fa44c56425e14fc4af854d2e3f0d516376bd03961ae462049"
+    "matricesSha256": "99320f31a3ab7bf62ecc870517c22422503b601736a5d726ca135142a7e3421e"
   },
   "extension/src/rail.editors.browser.test.ts": {
     "reason": "Session-list editors must preserve browser focus, submission, and keyboard cancellation.",

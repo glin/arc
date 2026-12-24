@@ -335,7 +335,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     })()`)) as { text: string; title: string; name: string | null };
     assert.match(
       wideAge.text,
-      /^updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
+      /^Updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
       'the opened Project cost age is not relative',
     );
     assert.ok(
@@ -904,7 +904,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       })()`)) as { text: string; title: string; name: string | null };
       assert.match(
         age.text,
-        /^updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
+        /^Updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
         `the compact Project cost age is not relative at ${width}px`,
       );
       assert.ok(
@@ -1260,46 +1260,25 @@ test('the compact Project cost face shows the figure alone and keeps its name', 
   }
 });
 
-// Measure text and pseudo-elements to identify line-opening separators and the metadata row's reserved height.
+// Count the lines of the metadata row and measure its reserved height.
 
 const METALINES = `(() => {
   const meta = document.querySelector('#projectspendpop .projectspendmeta');
   if (!meta) return null;
-  const style = getComputedStyle(meta);
-  const edge = meta.getBoundingClientRect().left
-    + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
-  const pieces = [];
+  const tops = new Set();
   const walker = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
-    const text = node.textContent;
-    for (let i = 0; i < text.length; i++) {
-      const range = document.createRange();
-      range.setStart(node, i);
-      range.setEnd(node, i + 1);
-      const rect = range.getBoundingClientRect();
-      if (!rect.width && !rect.height) continue;
-      pieces.push({ text: text[i], top: rect.top, left: rect.left });
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) {
+      if (rect.width) tops.add(Math.round(rect.top));
     }
   }
-  for (const part of meta.querySelectorAll('*')) {
-    const before = getComputedStyle(part, '::before').content;
-    if (before === 'none' || before === 'normal') continue;
-    const rect = part.getClientRects()[0];
-    if (!rect) continue;
-    pieces.push({ text: before, top: rect.top, left: rect.left });
-  }
-  return {
-    opens: pieces.filter(function (piece) { return piece.left <= edge + 1; })
-      .sort(function (a, b) { return a.top - b.top; })
-      .map(function (piece) { return piece.text; }),
-    separator: pieces.some(function (piece) { return piece.text.indexOf('\\u00B7') >= 0; }),
-    height: meta.getBoundingClientRect().height,
-  };
+  return { lines: tops.size, height: meta.getBoundingClientRect().height };
 })()`;
 interface MetaLines {
-  opens: string[];
-  separator: boolean;
+  lines: number;
   height: number;
 }
 
@@ -1419,18 +1398,13 @@ test('the indexing word waits for a run worth reading and then holds the box sti
         'be worth reading is never reported',
     );
 
-    // The metadata separator must not start a line. At the default font, coverage and the indexing word share one line.
+    // At the default font, coverage and the indexing word share one line.
 
     const meta = (await page.evaluate(METALINES)) as MetaLines;
     assert.equal(
-      meta.separator,
-      true,
-      'the meta line draws no separator at all, so nothing below measures where one lands',
-    );
-    assert.equal(
-      meta.opens.length,
+      meta.lines,
       1,
-      `the meta row opens ${meta.opens.length} lines at the page font with the word up, so the word and the ` +
+      `the meta row takes ${meta.lines} lines at the page font with the word up, so the word and the ` +
         'coverage do not share one line',
     );
 
@@ -1438,7 +1412,6 @@ test('the indexing word waits for a run worth reading and then holds the box sti
 
     interface Row {
       lines: number;
-      opens: string[];
       height: number;
     }
     const rowsAtEachFont = async (): Promise<Record<number, Row>> => {
@@ -1451,8 +1424,7 @@ test('the indexing word waits for a run worth reading and then holds the box sti
         await page.evaluate(SETTLED);
         const row = (await page.evaluate(METALINES)) as MetaLines;
         read[size] = {
-          lines: row.opens.length,
-          opens: row.opens,
+          lines: row.lines,
           height: ((await page.evaluate(READ)) as Meta).height,
         };
       }
@@ -1511,14 +1483,6 @@ test('the indexing word waits for a run worth reading and then holds the box sti
         `the popover is drawn ${wordUp[size].height}px tall with the indexing word and ${wordGone[size].height}px ` +
           `without it at a ${size}px editor font, so it moves under the reader`,
       );
-      for (const opening of wordUp[size].opens.concat(wordGone[size].opens)) {
-        assert.doesNotMatch(
-          opening,
-          /·/,
-          `a line of the meta row opens with ${JSON.stringify(opening)} at a ${size}px editor font, ` +
-            'which divides nothing in front of it',
-        );
-      }
     }
     // At least one tested font size must wrap the metadata row.
 
@@ -1549,7 +1513,7 @@ test('the indexing word waits for a run worth reading and then holds the box sti
     const oldest = (await page.evaluate(SLOT)) as Slot;
     assert.match(
       oldest.text,
-      /^updated \d+(?:w|mo|y) ago$/,
+      /^Updated \d+(?:w|mo|y) ago$/,
       `the row says ${JSON.stringify(oldest.text)} for an index run of nearly a year ago, ` +
         'so nothing here measures a long age against the slot',
     );
@@ -1658,7 +1622,7 @@ test('a Project cost message that moved nothing leaves both surfaces standing', 
     );
     assert.match(
       after.text,
-      /^updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
+      /^Updated (?:now|\d+(?:m|h|d|w|mo|y) ago)$/,
       `the age reads "${after.text}" after an index time arrived on a box that was not rebuilt`,
     );
 

@@ -341,14 +341,13 @@ function ProjectSpendDialog({ owner }: { owner: ProjectSpendRenderer }): Compone
         );
       }
       if ((word || spend.lastIndexedAt) && meta.length) {
-        meta.push('\u00a0· ');
+        meta.push(' ');
       }
       if (word && !spend.lastIndexedAt) {
         meta.push(h('span', { class: 'projectspendupdating', key: 'status' }, word));
       } else if (spend.lastIndexedAt) {
         const at = spend.lastIndexedAt;
-        // Lowercase after the middle dot.
-        const age = `${meta.length ? 'updated' : 'Updated'} ${snapshot.age}`;
+        const age = `Updated ${snapshot.age}`;
         const full = new Date(at).toLocaleString();
         meta.push(
           h(

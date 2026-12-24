@@ -1400,7 +1400,7 @@ test('saved-view headings retain identity, hints and valid list references', { t
         assert.equal(head.cost, false);
         assert.match(head.name, /, \d+ session/);
         assert.equal(head.label.length > 0, true);
-        assert.match(head.count, /^· \d+$/);
+        assert.match(head.count, /^\d+$/);
         assert.ok(head.expanded === 'true' || head.expanded === 'false');
       }
       assert.deepEqual(failures, []);
