@@ -20,6 +20,11 @@ test('the browser bundle carries the panel and the page fixture embeds it', { ta
     bundle.inputs.some((file) => file.endsWith(path.join('webview', 'panel.ts'))),
     `panel.ts is not among the bundle's inputs: ${bundle.inputs.join(', ')}`,
   );
+  // The host colors commands, so the tokenizer stays out of the webview.
+  assert.deepEqual(
+    bundle.inputs.filter((file) => file.includes('@pierre') || file.endsWith('codehighlight.ts')),
+    [],
+  );
   assert.equal(fs.existsSync(path.join(__dirname, 'webview', ['panel', 'js'].join('.'))), false);
   assert.equal(
     fs.existsSync(path.join(__dirname, 'webview', 'page.ts')),

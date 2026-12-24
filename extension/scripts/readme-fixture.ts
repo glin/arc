@@ -27,6 +27,7 @@ import type { CacheExpiryCarry, ProjectUsageBucket, SpendFileIndex } from '../sr
 import { usageBar } from '../src/usageview.ts';
 import type { AgentUsage } from '../src/usageview.ts';
 import { renderRichMarkdown } from '../src/richtext.ts';
+import { colorActivityCommands } from '../src/codehighlight.ts';
 import { counts, skillUse, subagent, turn } from '../src/turnfixtures.ts';
 import {
   SKILL_STEP_KIND,
@@ -2132,7 +2133,7 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
             ...message,
             summaryHtml: renderRichMarkdown(message.text),
           })),
-          activity: card.activity.map((row) =>
+          activity: colorActivityCommands(card.activity, process.platform).map((row) =>
             row.kind === 'message'
               ? { ...row, summaryHtml: renderRichMarkdown(row.text!, undefined, false, 'highlighted') }
               : row,
@@ -2363,12 +2364,20 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
   return {
     type: 'render',
     cards: [
-      { ...card, summaryHtml: renderRichMarkdown(selected.summary, undefined, false, 'highlighted') },
+      {
+        ...card,
+        activity: colorActivityCommands(card.activity, process.platform),
+        summaryHtml: renderRichMarkdown(selected.summary, undefined, false, 'highlighted'),
+      },
       ...(scene === 'cache-expiry'
-        ? expiryHistory.slice(1).map((item) => ({
-            ...toCard(item, true, CAPTURE_TIME, [], null, false, new Set(), [], null, DEMO_MODEL_LABELS),
-            summaryHtml: renderRichMarkdown(item.summary, undefined, false, 'highlighted'),
-          }))
+        ? expiryHistory.slice(1).map((item) => {
+            const earlier = toCard(item, true, CAPTURE_TIME, [], null, false, new Set(), [], null, DEMO_MODEL_LABELS);
+            return {
+              ...earlier,
+              activity: colorActivityCommands(earlier.activity, process.platform),
+              summaryHtml: renderRichMarkdown(item.summary, undefined, false, 'highlighted'),
+            };
+          })
         : []),
     ],
     sessions: rows.map((row) => ({ ...row, shown: row.id === selected.sessionId })),

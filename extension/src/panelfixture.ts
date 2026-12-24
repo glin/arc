@@ -50,6 +50,7 @@ import { composerView, pickMenu, sessionLauncherView } from './composerview.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
 import { browserBundle, browserStylesheet } from './panelbundle.ts';
 import { renderRichMarkdown } from './richtext.ts';
+import { colorActivityCommands } from './codehighlight.ts';
 import type { Compaction, TurnUsage } from './transcript.ts';
 import type { CacheExpiryWarning } from './turncard.ts';
 import type { SubagentContextFigure } from './subagentcontext.ts';
@@ -1312,13 +1313,17 @@ export function renderPayload(
   const cards = FIXTURE_TURNS.map((turn, index) => {
     const card = toCard(turn, index === 0, NOW);
     if (index !== LONG_TURN_INDEX) {
-      return { ...card, summaryHtml: `<p>${HEADLINE}</p>` };
+      return {
+        ...card,
+        activity: colorActivityCommands(card.activity, process.platform),
+        summaryHtml: `<p>${HEADLINE}</p>`,
+      };
     }
     return {
       ...card,
       summaryHtml: renderRichMarkdown(turn.summary, undefined, false, 'highlighted'),
       // Render Markdown for Activity message rows beside their source text.
-      activity: card.activity.map((row) =>
+      activity: colorActivityCommands(card.activity, process.platform).map((row) =>
         row.kind === 'message'
           ? { ...row, summaryHtml: renderRichMarkdown(row.text ?? '', undefined, false, 'highlighted') }
           : row,

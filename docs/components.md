@@ -28,7 +28,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/panel.ts` | Typed page-lifetime owner composition, cross-owner coordination, exhaustive host-message dispatch, and production message boundary | no |
 | `webview/selection-paint.ts` | Selection timing in the panel: the receipt and settled paint stamps of the selected session's render, one reply to the host per selection, and the abandonment reasons | no |
 | `webview/payload-contracts.ts` | Complete browser-safe card and session list-row contracts shared by protocol parsing and renderers | no |
-| `webview/card.ts` | Preact turn-card renderer, card-local disclosures and Activity filters, actions, clock updates, and read and comment subscriptions | no |
+| `webview/card.ts` | Preact turn-card renderer, card-local disclosures and Activity filters, the colored pieces of an opened command, actions, clock updates, and read and comment subscriptions | no |
 | `webview/card-rows.ts` | Shared Preact file, child-session, and commit rows for card sections and chip popovers, with scoped records and repository and branch grouping | no |
 | `webview/choice-picker.ts` | Shared select-only combobox with tentative selection, non-tabbable options, keyboard navigation, and owned popup dismissal | no |
 | `webview/chrome.ts` | Preact renderer for the compact controls and the New session menu, with its setup list, custom fields and field pin, composing the compact Project cost face | no |
@@ -81,7 +81,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `paneldevelopment.ts` | Validates the loopback development origin and component updates, then builds production or development panel HTML and CSP | no |
 | `paneltext.ts` | Replaces named panel tokens with values prepared by tested modules | no |
 | `payload.ts` | Shapes the render, selection, and session list messages, retains row projections against per-session inputs, keeps the clock of row wording and cache-mark instants, and weighs messages by field, session list row, and repeated long string | no |
-| `codehighlight.ts` | Fence names, tokenizer setup, code color classes, diff line classes, fence and message limits, and the highlighted code cache. It is the only importer of `@pierre/highlights` | no |
+| `codehighlight.ts` | Fence names, tokenizer setup, token color classes, diff line classes, fence, message, command, and turn limits, the colored pieces of Activity commands, and the highlighted fence and command caches. It is the only importer of `@pierre/highlights` | no |
 | `richtext.ts` | Safe block and noninteractive inline Markdown, named response session anchors, literal file citations, validated disclosure structure, host-only content references, local picture rules, fallback text, and the stored HTML of turn messages | no |
 | `uris.ts` | Read-only URI schemes used by diff editors | yes |
 | `externalopen.ts` | Binary-document eligibility for external opening, executable and text exclusions, and bounded regular-file sampling | no |
@@ -89,7 +89,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `store.ts` | Snapshot manifests, path matching, current-file comparison, expiry, lazy cache partition ownership, and conservative folderless retention | no |
 | `agentpaths.ts` | Resolves the Claude Code and Codex homes from their process environment and home-directory fallbacks | no |
 | `claudeskillpath.ts` | Finds a Claude skill's `SKILL.md` in the session's project skills folder, then the reader's Claude skills folder | no |
-| `transcript.ts` | Shared transcript byte windows, Claude records, consumed-prefix evidence and read accounting, resumable parent-owned relationship reduction, subagent sidecar parsing by file stamp, shell receipt validation, local link candidates for opening and copying paths, the tool-result kinds each Claude request read, and local video classification | no |
+| `transcript.ts` | Shared transcript byte windows, Claude records, consumed-prefix evidence and read accounting, resumable parent-owned relationship reduction, subagent sidecar parsing by file stamp, shell receipt validation, local link candidates for opening and copying paths, the tool-result kinds each Claude request read, the heredoc and here-string regions of a command, and local video classification | no |
 | `filerevision.ts` | Converts filesystem stats into file revisions, preserves bigint physical identities, and validates identity values | no |
 | `readmeter.ts` | Counts the bytes and distinct files that synchronous transcript reads return while one measurement window is open | no |
 | `codex.ts` | Watches exact accepted-session metadata independently of panel visibility, reads Codex rollouts into shared values, indexes descendant ownership by semantic catalog revision for turn cost and revision keys, scans shell launches with a resumable cursor, reads dispatched figures with native descendants through resumable source quanta and one retained aggregate fold, keeps retained-context estimates separate from billed usage, and marks each usage event with the kinds of the tool results it read and any wait return among them | no |
@@ -166,7 +166,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `agentspend.ts` | Reads and caches child-transcript usage and direct-source measurements with measured model identity, shares aggregate refresh bands, defines the verified child-session target lookup boundary, and holds the rule that places a child request in one turn | no |
 | `childartifacts.ts` | Reduces a child's recorded files and commits to one record per file, with its line counts, and to distinct commit ids, with completeness and the child revision. Counts the child's tool calls and failed calls by tool name, keeps when its turns started and ended, and counts its turns where it ran more than one | no |
 | `settings.ts` | Setting names, defaults, and compatibility aliases | no |
-| `activitydetail.ts` | Shared activity subject policies and safe tool-input presentation | no |
+| `activitydetail.ts` | Shared activity subject policies, safe tool-input presentation, and the shell name that selects the grammar for a command tool's row | no |
 | `agentwire.ts` | Shared asks, answers, events, settings, and turn outcomes | no |
 | `commandcatalog.ts` | Scopes ordinary catalogs and bounded recovery, excludes restricted catalog sources, retains child-specific supplied commands, rejects superseded reads, and skips unchanged Prompt box payloads | no |
 | `promptassets.ts` | Prompt asset limits, descriptor normalization, media-type decisions including the plain-text check for unlisted extensions, staging paths, integrity validation, and staged-copy lifecycle | no |
@@ -205,6 +205,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/claude-skills.ts` | Browser-safe Claude skill-highlight decision, the per-working-directory skill-list cache reducer, and the safe-folder-name check the host skill-path lookup runs first | no |
 | `domain/tool-kinds.ts` | Browser-safe tool-result kinds that `arc cost --by-tool` and the cost popover's Tools tab share, and the even split of a request's cost between the results it read | no |
 | `domain/commit-sha.ts` | Browser-safe commit identity: two recorded shas name one commit when either is the prefix of the other, and the lower-case hex pattern that tells a commit hash from a ref name | no |
+| `domain/code-classes.ts` | Browser-safe ordered list of code color classes and the shell names of command rows | no |
 | `domain/keys.ts` | Browser-safe platform rules for modifiers, Mac caret and menu keys, and Mac key words | no |
 | `domain/composer-editing.ts` | Browser-safe prompt-history key decisions, the platform send chord, completion token parsing, command matching, and Remote Control command recognition | no |
 | `pathcompletion.ts` | Host-safe immediate directory resolution, filtering, ordering, and completion bounds | no |

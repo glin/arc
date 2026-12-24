@@ -2,6 +2,8 @@
 // Protocol adapters retain their wire formats. Equivalent operations share detail policies and field-selection rules.
 // Unknown tools use safe scalar fields. Arbitrary input objects can contain file contents, patches, or credentials.
 
+import type { CommandShell } from './domain/code-classes';
+
 export type ActivityDetailPolicy = 'required' | 'optional' | 'none';
 export type ActivityDetailFormat = 'command' | 'path' | 'url' | 'query' | 'prose' | 'none';
 
@@ -112,6 +114,7 @@ const RULES: Record<string, DetailRule> = {
   shell: { policy: 'required', format: 'command', read: commandText },
   exec: { policy: 'required', format: 'command', read: commandText },
   exec_command: { policy: 'required', format: 'command', read: commandText },
+  shell_command: { policy: 'required', format: 'command', read: commandText },
   read: { policy: 'required', format: 'path', read: filesText },
   edit: { policy: 'required', format: 'path', read: filesText },
   write: { policy: 'required', format: 'path', read: filesText },
@@ -179,6 +182,13 @@ export function activityDetail(toolName: string, input: Record<string, unknown>)
   }
   const exact = rule.read ? rule.read(input) : text(input, rule.fields ?? []);
   return { policy: rule.policy, format: rule.format, exact };
+}
+
+// The grammar that colors a tool's command, or undefined for a tool that runs none.
+export function commandShellOf(toolName: string): CommandShell | undefined {
+  const normalized = toolName.toLowerCase();
+  if (RULES[normalized]?.format !== 'command') return undefined;
+  return normalized === 'bash' || normalized === 'powershell' ? normalized : 'host';
 }
 
 // Compatibility entrypoint for callers that do not know the tool name, such as a generic

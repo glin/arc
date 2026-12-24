@@ -1,6 +1,14 @@
 import { beforeAll, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
-import { CODE_LIMITS, createCodeHighlighter, loadCodeTokenizer, type CodeTokenizer } from './codehighlight';
+import {
+  CODE_LIMITS,
+  colorActivityCommands,
+  createCodeHighlighter,
+  createCommandColorer,
+  loadCodeTokenizer,
+  type CodeTokenizer,
+} from './codehighlight';
+import { CODE_CLASSES, type CommandShell } from './domain/code-classes';
 import { visibleTextOf } from './richtext';
 
 let tokenize: CodeTokenizer;
@@ -271,4 +279,142 @@ test('setup runs once, and a failed setup resolves, warns once and leaves code p
   assert.equal(load.mock.calls.length, 1);
   assert.equal(warn.mock.calls.length, 1);
   assert.doesNotMatch(renderRichMarkdown('```ts\nconst a = 1;\n```', undefined, false, 'highlighted'), /<span/);
+});
+
+// Lists each colored piece of a command as `class:text`.
+function pieces(command: string, colors: number[] | undefined): string[] {
+  assert.ok(colors, `plain: ${command}`);
+  const found: string[] = [];
+  let reached = 0;
+  for (let i = 0; i < colors.length; i += 3) {
+    const start = reached + colors[i];
+    reached = start + colors[i + 1];
+    found.push(`${CODE_CLASSES[colors[i + 2]]}:${command.slice(start, reached).trim()}`);
+  }
+  return found;
+}
+
+const commandPiecesOf = (command: string, grammar: 'bash' | 'powershell' = 'bash') =>
+  pieces(command, createCommandColorer(tokenize).turn()(command, grammar));
+
+test('a command colors its names, keywords, strings, numbers and comments', () => {
+  const found = commandPiecesOf('if true; then\n  grep -m 5 "x" file # why\nfi');
+  for (const piece of ['keyword:if', 'name:grep', 'string:"x"', 'comment:# why']) {
+    assert.ok(found.includes(piece), `${piece} in ${found}`);
+  }
+  assert.ok(commandPiecesOf('$n = 42').includes('number:42'));
+});
+
+test('heredoc and here-string text is plain, and color starts again after it', () => {
+  const body = 'echo "it\'s $x" # 1';
+  for (const [opener, word] of [
+    ["<<'EOF'", "'EOF'"],
+    ['<<EOF', 'EOF'],
+    ['<<-EOF', 'EOF'],
+    ['<<\\EOF', '\\EOF'],
+    ['<<E"OF"', 'E"OF"'],
+  ]) {
+    const found = commandPiecesOf(`cat ${opener}\n${body}\nEOF\ngrep "z" f`);
+    assert.deepEqual(found, ['name:cat', `string:${word}`, 'name:grep', 'string:"z"'], opener);
+  }
+  assert.deepEqual(commandPiecesOf('cat <<A <<B\nif\nA\n"b"\nB\nls'), ['name:cat', 'string:A', 'string:B', 'name:ls']);
+  assert.deepEqual(commandPiecesOf('cat <<EOF\nif "x"'), ['name:cat', 'string:EOF']);
+  const rest = commandPiecesOf('cat <<EOF | grep x && echo "y"\nif\nEOF');
+  for (const piece of ['name:grep', 'name:echo', 'string:"y"']) assert.ok(rest.includes(piece), `${piece} in ${rest}`);
+  const commit = commandPiecesOf("git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\" && ls");
+  assert.ok(commit.includes('name:ls') && !commit.some((piece) => /done|EOF\n/.test(piece)), String(commit));
+  const here = commandPiecesOf('$a = @"\nif "x" 1\n"@\nWrite-Host "z"', 'powershell');
+  assert.ok(here.includes('string:"z"') && !here.some((piece) => /if|"x"|@/.test(piece)), String(here));
+});
+
+test('a command at each limit gets color, one past it is plain, and a later smaller one still gets color', () => {
+  const { commandSource, commandSpans, turnSource, turnSpans } = CODE_LIMITS;
+  const color = () => createCommandColorer(letters).turn();
+  assert.ok(color()('k'.padEnd(commandSource, 'x'), 'bash'));
+  assert.equal(color()('k'.padEnd(commandSource + 1, 'x'), 'bash'), undefined);
+  assert.equal(color()('kx'.repeat(commandSpans), 'bash')?.length, commandSpans * 3);
+  assert.equal(color()('kx'.repeat(commandSpans + 1), 'bash'), undefined);
+
+  const bySource = color();
+  const full = 'k'.padEnd(commandSource, 'x');
+  for (let index = 0; index < turnSource / commandSource - 1; index++) assert.ok(bySource(full, 'bash'));
+  assert.equal(bySource(full + 'x', 'bash'), undefined);
+  assert.ok(bySource(full.slice(0, -1), 'bash'));
+  assert.equal(bySource('kk', 'bash'), undefined);
+  assert.ok(bySource('k', 'bash'));
+  assert.equal(bySource('k', 'bash'), undefined);
+
+  const bySpans = color();
+  assert.ok(bySpans('kx'.repeat(commandSpans), 'bash'));
+  assert.ok(bySpans('kx'.repeat(turnSpans - commandSpans - 1), 'bash'));
+  assert.equal(bySpans('kxk', 'bash'), undefined);
+  assert.ok(bySpans('k', 'bash'));
+});
+
+test('a command that fails to tokenize is plain and still spends the turn source', () => {
+  const failing = vi.fn<CodeTokenizer>(() => {
+    throw new Error('no grammar');
+  });
+  const color = createCommandColorer(failing).turn();
+  const { commandSource, turnSource } = CODE_LIMITS;
+  for (let index = 0; index <= turnSource / commandSource; index++) {
+    assert.equal(color(`${index}`.padEnd(commandSource, 'x'), 'bash'), undefined);
+  }
+  assert.equal(failing.mock.calls.length, turnSource / commandSource);
+});
+
+test('Activity commands get color on direct rows and run steps, and a host shell follows the platform', () => {
+  const counted = vi.fn<CodeTokenizer>(letters);
+  type Row = { title: string; shell?: CommandShell; commandColors?: number[]; steps?: Row[] };
+  const rows: Row[] = [
+    { title: 'k one', shell: 'host' },
+    { title: '', steps: [{ title: 'two k', shell: 'bash' }, { title: 'k' }] },
+  ];
+  for (const [platform, grammar] of [
+    ['win32', 'powershell'],
+    ['darwin', 'bash'],
+    ['linux', 'bash'],
+  ] as const) {
+    counted.mockClear();
+    const [direct, run] = colorActivityCommands(rows, platform, createCommandColorer(counted));
+    assert.equal(counted.mock.calls[0][1], grammar, platform);
+    assert.deepEqual(direct.commandColors, [0, 1, 0]);
+    assert.deepEqual(run.steps![0].commandColors, [4, 1, 0]);
+    assert.equal(run.steps![1].commandColors, undefined);
+  }
+  assert.equal(rows[0].commandColors, undefined);
+  assert.equal(colorActivityCommands(rows, 'linux', undefined), rows);
+});
+
+test('the command cache drops its least recently used command and leaves the fence cache alone', () => {
+  const counted = vi.fn<CodeTokenizer>(letters);
+  const fences = createCodeHighlighter(counted);
+  draw('k', 'bash', fences);
+  const held = fences.cacheSize();
+  const colorer = createCommandColorer(counted);
+  const color = (command: string) => colorer.turn()(command, 'bash');
+  for (let index = 0; index < CODE_LIMITS.commandCacheEntries; index++) color(`k${index}`);
+  color('k0');
+  color('new k');
+  assert.equal(colorer.cacheSize().entries, CODE_LIMITS.commandCacheEntries);
+  counted.mockClear();
+  color('k0');
+  assert.equal(counted.mock.calls.length, 0, 'a used command was dropped');
+  color('k1');
+  assert.equal(counted.mock.calls.length, 1, 'the oldest command was kept');
+  assert.deepEqual(fences.cacheSize(), held);
+
+  const large = createCommandColorer(letters);
+  const { commandCacheCharacters, commandSource } = CODE_LIMITS;
+  for (let index = 0; index * commandSource <= commandCacheCharacters; index++) {
+    large.turn()(`k${index}`.padEnd(commandSource, 'x'), 'bash');
+  }
+  assert.ok(large.cacheSize().characters <= commandCacheCharacters);
+});
+
+test('a fence with a heredoc keeps the string color on its body', () => {
+  assert.equal(
+    draw("cat <<'EOF'\nif x\nEOF\nls", 'bash'),
+    '<span class="tok-name">cat </span>&lt;&lt;<span class="tok-string">&#39;EOF&#39;\nif x\nEOF</span>\n<span class="tok-name">ls</span>',
+  );
 });

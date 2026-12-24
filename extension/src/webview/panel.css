@@ -2601,7 +2601,7 @@ button.sha:focus-visible {
   background: none;
   padding: 0;
 }
-/* Fenced code colors. The editor gives a webview no syntax colors, so these come from its debug token colors and from the
+/* Fenced code and command colors. The editor gives a webview no syntax colors, so these come from its debug token colors and from the
    added and removed tones. Each mix toward the text color keeps the class at 4.5:1 on the code ground and under the
    comment tint. */
 .tok-keyword {

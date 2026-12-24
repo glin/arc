@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
-import { activityDetail, describeToolInput } from './activitydetail.ts';
+import { activityDetail, commandShellOf, describeToolInput } from './activitydetail.ts';
 
 test('captured built-in inputs have an explicit subject contract', () => {
   const cases: Array<[string, Record<string, unknown>, string, string, string]> = [
@@ -47,4 +47,13 @@ test('unknown tools use safe subject fields without dumping arbitrary input', ()
   assert.equal(activityDetail('new_tool', { query: 'readable', secret: 'hidden' }).exact, 'readable');
   assert.equal(activityDetail('new_tool', { secret: 'hidden', patch: 'large' }).exact, '');
   assert.equal(describeToolInput({ paths: ['a.ts', 'b.ts'] }), 'a.ts\nb.ts');
+});
+
+test('a command tool names the grammar of its command, and no other tool does', () => {
+  assert.equal(commandShellOf('Bash'), 'bash');
+  assert.equal(commandShellOf('PowerShell'), 'powershell');
+  for (const name of ['Shell', 'Shell_Command', 'EXEC', 'exec_command'])
+    assert.equal(commandShellOf(name), 'host', name);
+  for (const name of ['Read', 'write_stdin', 'new_tool']) assert.equal(commandShellOf(name), undefined, name);
+  assert.equal(activityDetail('shell_command', { command: ' ls  -a\n' }).exact, ' ls  -a\n');
 });

@@ -8,6 +8,8 @@ import { outputRateFigure, outputRateText, type OutputRate } from './outputrate'
 
 import { mayHaveUnrecordedEdits, TOOL_KIND as CODEX_TOOL_KIND } from './codex';
 import { TOOL_KIND as CLAUDE_TOOL_KIND } from './transcript';
+import { commandShellOf } from './activitydetail';
+import type { CommandShell } from './domain/code-classes';
 import type { SubagentContextFigure } from './subagentcontext';
 import { FileIcon, iconFor } from './fileicons';
 import {
@@ -493,6 +495,10 @@ export interface ActivityRow {
   title: string;
   // Everything the focused row draws, with the exact subject in place of its preview.
   name?: string;
+  // The grammar of the command in `title`, on a command row.
+  shell?: CommandShell;
+  // Colored pieces of `title`, which the host adds. `colorActivityCommands` in `codehighlight.ts` sets the format.
+  commandColors?: number[];
 }
 
 export interface ToolTallyRow {
@@ -5339,26 +5345,31 @@ export function logOf(
   labels?: ModelLabels,
 ): { rows: ActivityRow[]; messages: SaidCard[]; counts: string[] } {
   const launches = agentLaunches(turn);
-  const stepRow = (step: TurnStep): ActivityRow => ({
-    id: `step:${step.ordinal}`,
-    at: step.at,
-    hintDetail: [step.at ? formatWhen(step.at, now) : '', CARD_ACTIONS.logRowsDetail].filter(Boolean).join('. '),
-    ...(step.sourceId ? { sourceId: step.sourceId } : {}),
-    kind: 'step',
-    status: step.status,
-    line: stepLine(step),
-    code: stepCode(step),
-    figure:
-      stepFigure(step) ||
-      (() => {
-        const launch = step.id ? launches.get(step.id) : undefined;
-        return launch?.step === step ? agentOutcome(launch.agent, labels) : '';
-      })(),
-    // Start the elapsed clock only for a running step on a running turn.
-    since: running && step.status === 'running' ? step.at : null,
-    title: step.fullDetail ?? (stepCode(step) ? step.detail : ''),
-    ...(step.fullDetail || stepCode(step) ? { name: activityStepName(step) } : {}),
-  });
+  const stepRow = (step: TurnStep): ActivityRow => {
+    const title = step.fullDetail ?? (stepCode(step) ? step.detail : '');
+    const shell = title ? commandShellOf(step.name) : undefined;
+    return {
+      id: `step:${step.ordinal}`,
+      at: step.at,
+      hintDetail: [step.at ? formatWhen(step.at, now) : '', CARD_ACTIONS.logRowsDetail].filter(Boolean).join('. '),
+      ...(step.sourceId ? { sourceId: step.sourceId } : {}),
+      kind: 'step',
+      status: step.status,
+      line: stepLine(step),
+      code: stepCode(step),
+      figure:
+        stepFigure(step) ||
+        (() => {
+          const launch = step.id ? launches.get(step.id) : undefined;
+          return launch?.step === step ? agentOutcome(launch.agent, labels) : '';
+        })(),
+      // Start the elapsed clock only for a running step on a running turn.
+      since: running && step.status === 'running' ? step.at : null,
+      title,
+      ...(shell ? { shell } : {}),
+      ...(step.fullDetail || stepCode(step) ? { name: activityStepName(step) } : {}),
+    };
+  };
   const askRow = (ask: TurnAsk): ActivityRow => ({
     kind: 'ask',
     // Prompt rows represent completed submissions and carry no elapsed clock.

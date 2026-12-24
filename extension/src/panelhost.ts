@@ -630,7 +630,7 @@ import {
   VISUALIZATION_SCHEME,
   visualizationPath,
 } from './richtext';
-import { startCodeHighlighting } from './codehighlight';
+import { colorActivityCommands, startCodeHighlighting } from './codehighlight';
 import {
   SessionSpendSource,
   NewSessionSpendSources,
@@ -23927,7 +23927,7 @@ export class PanelProvider implements vscode.Disposable {
         ...said,
         summaryHtml: renderStoredMarkdown(said.text),
       })),
-      activity: card.activity.map((row) =>
+      activity: colorActivityCommands(card.activity, process.platform).map((row) =>
         row.kind === 'message' ? { ...row, summaryHtml: renderStoredMarkdown(row.text!, 'highlighted') } : row,
       ),
       summaryHtml: renderStoredMarkdown(turn.summary, 'highlighted'),

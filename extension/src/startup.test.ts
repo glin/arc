@@ -124,6 +124,7 @@ import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import * as zlib from 'node:zlib';
+import { colorActivityCommands } from './codehighlight.ts';
 import { compressedRolloutsReadable, isCompressedRollout, streamCompressedRollout } from './compressedrollouts.ts';
 import { CompressedBackfill, RolloutDerivation, compressedFactsFromDerivation } from './compressedbackfill.ts';
 import { compressedSpendDisplayFiles, projectSpendWorkspace, spendRecordTotal } from './projectspend.ts';
@@ -33073,6 +33074,7 @@ test('a process exit refreshes a background subagent row without a transcript wr
     runningSessions,
     pressOfKind,
     toCard,
+    colorActivityCommands,
     renderStoredMarkdown: (text: string) => text,
   });
   provider.cardCacheExpiryWarning = () => null;

@@ -1,11 +1,18 @@
 import assert from 'node:assert';
 import { Fragment, h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS, type CardLayout } from '../view/timeline-layout.ts';
 import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
-import { createCardRenderer, recordSectionLabel, recordSections, shownTurnsDetail, type CardHost } from './card.ts';
+import {
+  commandPieces,
+  createCardRenderer,
+  recordSectionLabel,
+  recordSections,
+  shownTurnsDetail,
+  type CardHost,
+} from './card.ts';
 import { CHEVRONS, foldMark } from './icons.ts';
 import { LiveCard } from './queue-live.ts';
 import { RailRow, type RailRowProps } from './rail.ts';
@@ -2648,4 +2655,68 @@ test('a turn head puts one space between each part it draws and no space at eith
     const noModel = await head({ headingAgent: 'Claude', model: '', speed: '' });
     assert.match(noModel, / Claude high$/);
   });
+});
+
+test('an open command row colors its exact text, and a closed or one-line row draws none', async () => {
+  const command = 'grep -n "x"  src';
+  const colored = (node: FakeNode): string[] =>
+    node instanceof FakeElement
+      ? [
+          ...((node.attributes.get('class') ?? '').startsWith('tok-') ? [fakeText(node)] : []),
+          ...node.children.flatMap(colored),
+        ]
+      : [];
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false }, 'compact', true);
+    const step = {
+      kind: 'step' as const,
+      id: 'step:1',
+      status: 'done' as const,
+      line: 'Ran',
+      code: 'grep -n "x" src',
+      figure: '',
+      since: null,
+      title: command,
+      commandColors: [0, 4, 3, 4, 3, 1],
+    };
+    const host = await draw(headCard({ activity: [step] }));
+    await act(() =>
+      host
+        .querySelectorAll('button')
+        .find((button) => fakeText(button) === 'Show all activity')!
+        .press(),
+    );
+    const block = () => findByClass(host, 'actfull')!;
+    assert.equal(fakeText(block()), command);
+    assert.deepEqual(colored(host), [], 'a closed row drew color');
+    await act(() => host.querySelectorAll('.actrow.step')[0].press());
+    assert.deepEqual(colored(block()), ['grep', '"x"']);
+    assert.deepEqual(colored(host), ['grep', '"x"'], 'the one-line row drew color');
+    assert.equal(fakeText(block()), command);
+    render(null, host as unknown as Element);
+  });
+  vi.unstubAllGlobals();
+});
+
+test('command colors that do not fit the text draw it plain', () => {
+  assert.deepEqual(commandPieces('ab cd', [3, 2, 0]), [{ text: 'ab ' }, { text: 'cd', name: 'keyword' }]);
+  for (const colors of [
+    [0, 1],
+    [0.5, 1, 0],
+    [0, 1.5, 0],
+    [-1, 1, 0],
+    [0, 0, 0],
+    [0, 1, 7],
+    [0, 1, 0, 3, 2, 0],
+  ]) {
+    assert.deepEqual(commandPieces('ab cd', colors), [{ text: 'ab cd' }], String(colors));
+  }
+  assert.deepEqual(commandPieces('ab cd'), [{ text: 'ab cd' }]);
 });

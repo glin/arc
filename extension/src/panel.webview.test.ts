@@ -3849,7 +3849,7 @@ import { parsePanelToHost } from './webview/protocol.ts';
 import { normalizeSetupValues, type PinnedSetup } from './domain/session-setups.ts';
 import { railSessions, sessionStatusOf, syntheticDraftRows, openChildrenKey } from './turnrail.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
-import { startCodeHighlighting } from './codehighlight.ts';
+import { colorActivityCommands, startCodeHighlighting } from './codehighlight.ts';
 import { marked } from 'marked';
 import { hasImageReference, renderRichMarkdown, renderStoredMarkdown } from './richtext.ts';
 import { inventorySourceTree } from '../test/source-tree.ts';
@@ -12687,7 +12687,8 @@ test('dispatch figure posts retain pending revisions until the captured payload 
   assert.equal(restarted.dispatchFiguresRevision, 2, 'changed artifact content changes rendered figures');
 });
 
-test('the host payload keeps dispatched artifacts on the child card', () => {
+test('the host payload keeps dispatched artifacts on the child card', async () => {
+  await startCodeHighlighting();
   const start = panelHostSource.indexOf('private renderTurnCard(');
   const end = start + memberFrom(panelHostSource, start).length;
   assert.ok(start >= 0 && end > start);
@@ -12705,6 +12706,7 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
     'countedDispatchedCosts',
     'dispatchedCostPrint',
     'dispatchedRowReferences',
+    'colorActivityCommands',
     `${compiled}\nreturn renderTurnCard;`,
   )(
     toCard,
@@ -12718,8 +12720,16 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
     countedDispatchedCosts,
     dispatchedCostPrint,
     dispatchedRowReferences,
+    colorActivityCommands,
   ) as Function;
-  const parent = turn({ sessionId: 'parent', files: [], commits: [], agents: [], dispatchToolUseIds: ['launch'] });
+  const parent = turn({
+    sessionId: 'parent',
+    files: [],
+    commits: [],
+    agents: [],
+    dispatchToolUseIds: ['launch'],
+    steps: [{ ordinal: 1, name: 'Bash', detail: 'echo "a"', fullDetail: 'echo "a"', at: NOW, status: 'done' }],
+  });
   const childId = '4f4bf298-958f-4751-8782-d8688ff808a6';
   const childFile = 'C:/repo/child-only.ts';
   const childSha = '9f8e7d6c5b4a3210';
@@ -12763,6 +12773,7 @@ test('the host payload keeps dispatched artifacts on the child card', () => {
   const statuses = new Map([[childId, 'done']]);
   const card = renderTurnCard.call(provider, parent, false, 'Parent', NOW, ['C:/repo'], new Set(), new Map(), statuses);
   assert.deepEqual([card.files, card.commits], [[], []]);
+  assert.ok(card.activity[0].commandColors?.length, 'the card draws the command of an Activity row plain');
   assert.deepEqual(
     card.dispatched[0].files.map((file: { path: string }) => file.path),
     [childFile],

@@ -1,5 +1,6 @@
 import type { AgentFigureFacts } from '../view/stat-detail.ts';
 import type { CardChip } from './stat-chip.ts';
+import type { CommandShell } from '../domain/code-classes.ts';
 
 export interface CardIcon {
   label: string;
@@ -18,6 +19,8 @@ export interface ActivityRow {
   since: number | null;
   title: string;
   name?: string;
+  shell?: CommandShell;
+  commandColors?: number[];
   id?: string;
   at?: number;
   messageKind?: string;

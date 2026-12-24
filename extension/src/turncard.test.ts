@@ -15821,3 +15821,18 @@ test('an uncertain request count is named, and never reads as usage without a pr
   assert.ok(own.record?.footer?.includes(countedNote), own.detail);
   assert.doesNotMatch(own.detail!, falseWords);
 });
+
+test('a command step names its grammar on its Activity row, and another step names none', () => {
+  const step = (name: string, ordinal: number): TurnStep => ({
+    ordinal,
+    name,
+    detail: 'ls',
+    at: 0,
+    status: 'done',
+  });
+  const { rows } = logOf(turn({ stepCount: 2, steps: [step('Bash', 1), step('Read', 2)] }));
+  assert.deepEqual(
+    rows[0].steps!.map((row) => row.shell),
+    ['bash', undefined],
+  );
+});

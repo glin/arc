@@ -3,6 +3,7 @@ import { claudeLoopWake, claudeWakeupCall, claudeWakeupSequence } from './turnfi
 import { beforeAll, describe, test, vi } from 'vitest';
 import { agentRunAnswer } from './turnrail';
 import {
+  commandTextRegions,
   readClaudeSubagentMetas,
   enumerateClaudeChildSources,
   enumerateClaudeChildSourceSteps,
@@ -20200,4 +20201,31 @@ test('claude relationship pending records read only appended bytes and validatio
     assert.equal(meter.claudeRelationshipBoundaryBytes ?? 0, 0);
     assert.ok(meter.readBytes <= 8192 + 8191);
   }
+});
+
+test('the scan reports the heredoc and here-string text of a command', () => {
+  const found = (command: string, shell: 'bash' | 'powershell' = 'bash') =>
+    commandTextRegions(command, shell).map(({ start, end, word }) =>
+      word === undefined ? command.slice(start, end) : [command.slice(start, end), command.slice(word, end)],
+    );
+  for (const [opener, word] of [
+    ["<<'EOF'", "'EOF'"],
+    ['<<EOF', 'EOF'],
+    ['<<- EOF', 'EOF'],
+    ['<<\\EOF', '\\EOF'],
+    ['<<E"OF"', 'E"OF"'],
+  ]) {
+    assert.deepEqual(found(`cat ${opener} | wc\nit's\nEOF\nls`), [[opener, word], "\nit's\nEOF"], opener);
+  }
+  assert.deepEqual(found('cat <<A <<B\na\nA\nb\nB\nls'), [['<<A', 'A'], ['<<B', 'B'], '\na\nA\nb\nB']);
+  assert.deepEqual(found('cat <<EOF\nnever closed'), [['<<EOF', 'EOF'], '\nnever closed']);
+  assert.deepEqual(found("git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\""), [
+    ["<<'EOF'", "'EOF'"],
+    "\nit's done\nEOF",
+  ]);
+  // Comments and extended globs do not hide a later heredoc.
+  assert.deepEqual(found("# don't\nls !(a)\ncat <<E\nx\nE"), [['<<E', 'E'], '\nx\nE']);
+  assert.deepEqual(found('cat <<<word\necho $((1 << 2))\n(( n <<= 1 ))'), []);
+  assert.deepEqual(found("$a = @'\nit's <<EOF\n'@\nls", 'powershell'), ["@'\nit's <<EOF\n'@"]);
+  assert.deepEqual(found("echo x@'\ncat <<E\nx\nE"), []);
 });

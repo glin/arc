@@ -78,6 +78,19 @@ The extension host colors fenced code in turn responses, Activity messages, and 
 - Highlighting adds only `<span class="tok-...">` elements. The text of the block does not change, and its final newline stays outside every span.
 - Highlighting is an argument of `renderRichMarkdown`. `richtext.ts` holds the registered highlighter and never imports `codehighlight.ts`, because the worker and CLI bundles include `richtext.ts`.
 
+## Command colors
+
+The extension host colors the exact command that an Activity step row opens to, with the colors of fenced code. The one-line row, a folded card's running command, and permission cards stay plain.
+
+- A `Bash` command uses the Bash grammar and a `PowerShell` command uses the PowerShell grammar. A `shell`, `shell_command`, `exec`, or `exec_command` step records no shell, so it uses the PowerShell grammar on Windows and the Bash grammar on macOS and Linux.
+- The Bash grammar leaves heredoc bodies and their closing lines plain. The opener's `<<` is plain, its delimiter word gets the string color, and the rest of its line keeps its color. The PowerShell grammar leaves a here-string plain from its `@` to its closing `@`.
+- The scan for these regions does not recognize an escaped quote in Bash `$'...'`, a Bash comment inside a double-quoted substitution, a backtick-escaped quote in PowerShell, or CRLF line ends in a Bash heredoc. With these, heredoc or here-string text can get color, or later text can stay plain.
+- A command stays plain when it has more than 32,768 UTF-16 code units or needs more than 2,048 colored spans.
+- One turn colors at most 262,144 code units and 4,096 spans, counted in row order. A command that passes either count stays plain, and a later smaller command can still get color.
+- A command that fails to scan or tokenize stays plain. When tokenizer setup fails, every command stays plain.
+- A row carries `commandColors`. For each colored piece of its exact text, it holds the gap since the end of the previous colored piece, the length, and the class index. The panel draws the pieces only while the row is open. Saved session pages do not carry them.
+- Command colors have their own cache, apart from the fence cache. It holds at most 8,192 commands and 16,000,000 units of keys and positions, and drops the least recently used command first.
+
 ## Stored Markdown
 
 `renderStoredMarkdown` in [`richtext.ts`](../extension/src/richtext.ts) keeps the HTML of turn responses, earlier answers, and mid-turn messages in extension host memory. `renderTurnCard` reads it for each loaded turn in every collection, so an unchanged message reuses its HTML while the store holds it. Compaction summaries, agent questions, and saved session pages do not use the store.

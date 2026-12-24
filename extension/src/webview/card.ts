@@ -13,6 +13,7 @@ import {
 } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
 import { keyText, opensBeside } from '../domain/keys.ts';
+import { CODE_CLASSES, type CodeClass } from '../domain/code-classes.ts';
 import { quotesPromptHeading } from '../view/comments.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import type { CommentRenderer } from './comments.ts';
@@ -856,6 +857,27 @@ function SaidBlock({
   );
 }
 
+// The exact command cut into the pieces that `colorActivityCommands` marked. Colors that do not fit the text leave all of
+// it plain.
+export function commandPieces(title: string, colors: readonly number[] = []): { text: string; name?: CodeClass }[] {
+  const plain = [{ text: title }];
+  if (colors.length % 3) return plain;
+  const pieces: { text: string; name?: CodeClass }[] = [];
+  let reached = 0;
+  for (let i = 0; i < colors.length; i += 3) {
+    const [gap, length, index] = colors.slice(i, i + 3);
+    const name = CODE_CLASSES[index];
+    const start = reached + gap;
+    const whole = Number.isInteger(gap) && Number.isInteger(length);
+    if (!whole || gap < 0 || length < 1 || !name || start + length > title.length) return plain;
+    if (gap) pieces.push({ text: title.slice(reached, start) });
+    reached = start + length;
+    pieces.push({ text: title.slice(start, reached), name });
+  }
+  if (reached < title.length) pieces.push({ text: title.slice(reached) });
+  return pieces;
+}
+
 // A cut call opens its exact text without putting a control on a line that already fits.
 function ActivityStep({
   row,
@@ -957,7 +979,19 @@ function ActivityStep({
     ),
     cut
       ? row.kind === 'step' && !!row.code
-        ? h('pre', { class: 'actfull', id: detailId, hidden: !open }, h('code', {}, row.title))
+        ? h(
+            'pre',
+            { class: 'actfull', id: detailId, hidden: !open },
+            h(
+              'code',
+              {},
+              open
+                ? commandPieces(row.title, row.commandColors).map(({ text, name }) =>
+                    name ? h('span', { class: `tok-${name}` }, text) : text,
+                  )
+                : row.title,
+            ),
+          )
         : h('div', { class: 'actfull', id: detailId, hidden: !open }, row.title)
       : null,
   ]);

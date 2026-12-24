@@ -7159,7 +7159,8 @@ const FILL = '\u0001';
 // Heredoc bodies follow the next script newline in opener order and end at their delimiters or command end.
 // `<<-` allows leading delimiter tabs. Arithmetic shifts and `<<<` do not open heredocs.
 // Launch discovery also tracks comments, parameter expansions, and conditional operands.
-function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
+// With `regions`, the scan also reports heredoc or here-string text, and an extended glob does not end it.
+function maskQuoted(command: string, shell?: ClaudeShellDialect, regions?: CommandRegion[]): string {
   const launchSyntax = shell !== undefined;
   const out = command.split('');
   const open: { kind: string; word: boolean }[] = [];
@@ -7224,6 +7225,7 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
     if (launchSyntax && quotes === 0) {
       // Parameter text and conditional patterns need no extglob option. Nested scripts do.
       if (
+        !regions &&
         shell === 'bash' &&
         !arithmetic &&
         top !== '${' &&
@@ -7399,6 +7401,8 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
     // Mask the body and terminator so their contents cannot supply later command boundaries.
     if (
       c === '@' &&
+      // `@'` is an ordinary Bash word, so a Bash report reads past it.
+      !(regions && shell === 'bash') &&
       (open.length === 0 || (launchSyntax && top !== '${')) &&
       (command[i + 1] === "'" || command[i + 1] === '"')
     ) {
@@ -7425,6 +7429,7 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
           k = command.indexOf('\n', k + 1);
         }
         mask(i, end);
+        if (shell === 'powershell') regions?.push({ start: i, end });
         i = end;
         continue;
       }
@@ -7437,6 +7442,7 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
       const heredoc = heredocOpener(command, i, backtick?.end);
       if (heredoc.delim !== null) {
         pending.push({ delim: heredoc.delim, tabs: heredoc.tabs });
+        if (shell === 'bash') regions?.push({ start: i, end: heredoc.after, word: heredoc.word });
       }
       i = pass(i, heredoc.after);
       continue;
@@ -7459,6 +7465,7 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
       }
       pending = [];
       mask(i, k);
+      if (shell === 'bash') regions?.push({ start: i, end: k });
       i = k;
       continue;
     }
@@ -7490,13 +7497,28 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect): string {
   return out.join('');
 }
 
+// One heredoc opener, one run of heredoc bodies with their closing lines, or one PowerShell here-string. `word` is where
+// an opener's delimiter word starts.
+export interface CommandRegion {
+  start: number;
+  end: number;
+  word?: number;
+}
+
+// The heredoc and here-string text of a command, in command order.
+export function commandTextRegions(command: string, shell: ClaudeShellDialect): CommandRegion[] {
+  const regions: CommandRegion[] = [];
+  maskQuoted(command, shell, regions);
+  return regions;
+}
+
 // The heredoc opener whose `<<` sits at `at`. `delim` is its delimiter word after quote
-// removal, or null when no word follows. `after` is the index just past that word.
+// removal, or null when no word follows. `word` is where that word starts, and `after` is the index just past it.
 function heredocOpener(
   command: string,
   at: number,
   boundary = command.length,
-): { delim: string | null; tabs: boolean; after: number } {
+): { delim: string | null; tabs: boolean; word: number; after: number } {
   let j = at + 2;
   const tabs = command[j] === '-';
   if (tabs) {
@@ -7522,7 +7544,7 @@ function heredocOpener(
       j++;
     }
   }
-  return { delim: j > start ? delim : null, tabs, after: j };
+  return { delim: j > start ? delim : null, tabs, word: start, after: j };
 }
 
 // Segments split on unquoted logical operators, semicolons, and newlines.

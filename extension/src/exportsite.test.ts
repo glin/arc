@@ -300,7 +300,9 @@ test('an admitted 150000-command source retains every command through card proje
   const original = reducer.read().turns[0];
   assert.equal(original.steps.length, 150000);
   const captured = projectTurn(original, 'large', { cwd: '/project' }, [], 'root', new Map());
-  const card = exportCard(toCard(exportTurn(captured, 'claude', 'root'), false, 10000));
+  const drawn = toCard(exportTurn(captured, 'claude', 'root'), false, 10000);
+  drawn.activity[0].steps![0].commandColors = [0, 4, 3];
+  const card = exportCard(drawn);
   const commands = card.activity!.flatMap((row) =>
     row.kind === 'run' ? row.steps! : row.kind === 'step' ? [row] : [],
   );
@@ -308,6 +310,8 @@ test('an admitted 150000-command source retains every command through card proje
   assert.equal(commands[0].id, 'step:1');
   assert.equal(commands.at(-1)!.id, 'step:150000');
   assert.ok(commands.every((row) => row.code === 'true'));
+  // A saved page draws plain code, so it carries no command colors.
+  assert.ok(commands.every((row) => !('commandColors' in row)));
 }, 60000);
 
 test('recorded aborted and failed unfinished children retain terminal figures', async () => {

@@ -1,11 +1,14 @@
-// Colors fenced code for the timeline.
+// Colors fenced code and Activity commands for the timeline.
 //
-// The extension host tokenizes each fence and wraps the colored text in class-only spans. The panel stylesheet maps each
-// class to an editor theme color. A fence without a supported language, or over a limit, stays plain.
+// The extension host tokenizes each fence and wraps the colored text in class-only spans. For a command row it sends the
+// positions of the colored text instead. The panel stylesheet maps each class to an editor theme color. A fence without
+// a supported language, or code over a limit, stays plain.
 // This module is the only importer of the tokenizer. richtext.ts holds the registered highlighter instead of importing
 // this module, because the worker and CLI bundles include richtext.ts.
 
+import { CODE_CLASSES, type CodeClass, type CommandShell } from './domain/code-classes';
 import { escapeHtml, registerFenceHighlighter, type FenceHighlighter } from './richtext';
+import { commandTextRegions, type CommandRegion } from './transcript';
 
 // Sizes count UTF-16 code units.
 export const CODE_LIMITS = {
@@ -17,9 +20,13 @@ export const CODE_LIMITS = {
   messageSpans: 4_096,
   cacheEntries: 2_048,
   cacheCharacters: 16_000_000,
+  commandSource: 32_768,
+  commandSpans: 2_048,
+  turnSource: 262_144,
+  turnSpans: 4_096,
+  commandCacheEntries: 8_192,
+  commandCacheCharacters: 16_000_000,
 } as const;
-
-type CodeClass = 'keyword' | 'string' | 'number' | 'name' | 'comment' | 'add' | 'del';
 
 // `diff` uses the line classifier in this module. Every other grammar is a language name of the tokenizer.
 const GRAMMAR_FENCES = {
@@ -264,6 +271,136 @@ export function createCodeHighlighter(tokenize: CodeTokenizer): CodeHighlighter 
   };
 }
 
+type CommandGrammar = Exclude<CommandShell, 'host'>;
+
+// Removes the text inside `regions` from runs. Both are in source order.
+function cutRuns(runs: readonly CodeRun[], regions: readonly CommandRegion[]): CodeRun[] {
+  const kept: CodeRun[] = [];
+  let first = 0;
+  for (const run of runs) {
+    while (first < regions.length && regions[first].end <= run.start) first++;
+    let start = run.start;
+    for (let i = first; i < regions.length && regions[i].start < run.end; i++) {
+      if (regions[i].start > start) kept.push({ start, end: regions[i].start, name: run.name });
+      start = Math.max(start, regions[i].end);
+    }
+    if (start < run.end) kept.push({ start, end: run.end, name: run.name });
+  }
+  return kept;
+}
+
+// Triplets of the gap from the previous colored piece, the length, and the index in `CODE_CLASSES`. The tokenizer reads
+// a copy with heredoc and here-string text blanked, so that text neither takes color nor changes the color after it.
+function drawCommand(source: string, grammar: CommandGrammar, tokenize: CodeTokenizer): number[] | undefined {
+  const regions = commandTextRegions(source, grammar);
+  let blanked = '';
+  let copied = 0;
+  for (const { start, end } of regions) {
+    blanked += source.slice(copied, start) + source.slice(start, end).replace(/[^\r\n]/g, ' ');
+    copied = end;
+  }
+  blanked += source.slice(copied);
+  const found = tokenRuns(blanked, tokenize(blanked, grammar), TOKEN_CLASSES);
+  if (!found) return undefined;
+  const words = regions.flatMap(({ word, end }): CodeRun[] =>
+    word === undefined ? [] : [{ start: word, end, name: 'string' }],
+  );
+  const runs = mergedRuns(
+    source,
+    [...cutRuns(found, regions).filter(({ start, end }) => source.slice(start, end).trim()), ...words].sort(
+      (one, other) => one.start - other.start,
+    ),
+  );
+  if (!runs.length || runs.length > CODE_LIMITS.commandSpans) return undefined;
+  const colors: number[] = [];
+  let reached = 0;
+  for (const run of runs) {
+    colors.push(run.start - reached, run.end - run.start, CODE_CLASSES.indexOf(run.name));
+    reached = run.end;
+  }
+  return colors;
+}
+
+export interface CommandColorer {
+  // Starts one turn with its own counts. Pass every command of the turn in row order.
+  turn(): (command: string, grammar: CommandGrammar) => number[] | undefined;
+  cacheSize(): { entries: number; characters: number };
+}
+
+// A cache apart from the fence cache, so turns with many commands leave the fences in theirs.
+export function createCommandColorer(tokenize: CodeTokenizer): CommandColorer {
+  const cache = new Map<string, number[] | undefined>();
+  let characters = 0;
+  const sizeOf = (key: string, colors: number[] | undefined) => key.length + (colors?.length ?? 0);
+  const colorsOf = (command: string, grammar: CommandGrammar): number[] | undefined => {
+    const key = `${grammar}\n${command}`;
+    if (cache.has(key)) {
+      const held = cache.get(key);
+      cache.delete(key);
+      cache.set(key, held);
+      return held;
+    }
+    let colors: number[] | undefined;
+    try {
+      colors = drawCommand(command, grammar, tokenize);
+    } catch {
+      // The command stays plain, and the rest of its card draws.
+    }
+    cache.set(key, colors);
+    characters += sizeOf(key, colors);
+    for (const [oldest, value] of cache) {
+      if (cache.size <= CODE_LIMITS.commandCacheEntries && characters <= CODE_LIMITS.commandCacheCharacters) break;
+      cache.delete(oldest);
+      characters -= sizeOf(oldest, value);
+    }
+    return colors;
+  };
+  return {
+    turn() {
+      let sourceLeft: number = CODE_LIMITS.turnSource;
+      let spansLeft: number = CODE_LIMITS.turnSpans;
+      return (command, grammar) => {
+        if (command.length > CODE_LIMITS.commandSource || command.length > sourceLeft) return undefined;
+        // The charge comes before the work, so commands that fail cannot add unlimited work.
+        sourceLeft -= command.length;
+        const colors = colorsOf(command, grammar);
+        if (!colors || colors.length / 3 > spansLeft) return undefined;
+        spansLeft -= colors.length / 3;
+        return colors;
+      };
+    },
+    cacheSize: () => ({ entries: cache.size, characters }),
+  };
+}
+
+let commandColorer: CommandColorer | undefined;
+
+interface CommandRow<Row> {
+  title: string;
+  shell?: CommandShell;
+  commandColors?: number[];
+  steps?: Row[];
+}
+
+// Adds `commandColors` to the command rows of one turn's Activity, including the steps of each run. Before setup ends,
+// and after it fails, the rows come back unchanged.
+export function colorActivityCommands<Row extends CommandRow<Row>>(
+  rows: Row[],
+  platform: NodeJS.Platform,
+  colorer: CommandColorer | undefined = commandColorer,
+): Row[] {
+  const color = colorer?.turn();
+  if (!color) return rows;
+  const paint = (row: Row): Row => {
+    if (row.steps) return { ...row, steps: row.steps.map(paint) };
+    if (!row.shell) return row;
+    const grammar = row.shell === 'host' ? (platform === 'win32' ? 'powershell' : 'bash') : row.shell;
+    const commandColors = color(row.title, grammar);
+    return commandColors ? { ...row, commandColors } : row;
+  };
+  return rows.map(paint);
+}
+
 // The package ships only ES modules, and TypeScript rejects a static import of one from this CommonJS package.
 // The build bundles these dynamic imports into the extension host file.
 export async function loadCodeTokenizer(): Promise<CodeTokenizer> {
@@ -315,7 +452,10 @@ let setup: Promise<void> | undefined;
 // once and leaves every fence plain.
 export function startCodeHighlighting(load: () => Promise<CodeTokenizer> = loadCodeTokenizer): Promise<void> {
   return (setup ??= load().then(
-    (tokenize) => registerFenceHighlighter(createCodeHighlighter(tokenize).message),
+    (tokenize) => {
+      commandColorer = createCommandColorer(tokenize);
+      registerFenceHighlighter(createCodeHighlighter(tokenize).message);
+    },
     (error) => console.warn('Arc: code highlighting is unavailable.', error),
   ));
 }
