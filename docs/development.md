@@ -26,6 +26,12 @@ npm run format
 
 With upstream access and authorization, use the [GitHub tests workflow](../.github/workflows/tests.yml) for heavy test lanes and the full suite. Use [perf-compare](performance.md#github-workflow) under the same conditions for supported startup comparisons. Prefer these workflows even when local memory is available.
 
+The GitHub tests workflow skips the host work check, which runs only on Windows with Node 25. On such a machine, run it before a landing on `main`, from `extension/`:
+
+```bash
+npx --no-install vitest run src/startup.host-work.budget.test.ts
+```
+
 Only the repository owner authorizes publishing candidates upstream. Check that `origin` points to the upstream repository before pushing an authorized candidate there on a temporary branch. External contributors use local checks. Use the [local commands](testing.md#checks-and-lanes) when you lack access or authorization. Use them for checks outside workflow coverage. Follow [Handoff checks](testing.md#handoff-checks) and run any local checks that a landing gate requires.
 
 Record the full tested commit SHA and results. List unrun checks as pending in the handoff. Preserve the tested commit elsewhere. Delete only the temporary local and remote branches you created for these checks.
