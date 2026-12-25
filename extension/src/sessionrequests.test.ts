@@ -201,7 +201,7 @@ test(
   'unread requires window support and fits two thousand marks within the channel allowance',
   { tags: ['subprocess'] },
   async () => {
-    const { home, channel, entry } = await fixture();
+    const { home, channel, entry, file } = await fixture();
     const query = () => requestWindow('session-unread', { token: 'b'.repeat(32) }, channel.hostId, home);
     await assert.rejects(query(), /Update and reload this Arc window/);
     const data = {
@@ -221,7 +221,7 @@ test(
       agentRead: [] as [number, string][],
     };
     channel.setUnreadHandler(() => data);
-    assert.ok((await pingWindow(entry))?.capabilities?.includes(SESSION_UNREAD_CAPABILITY));
+    assert.ok((await pingWindow(entry, 1_000, file))?.capabilities?.includes(SESSION_UNREAD_CAPABILITY));
     assert.deepEqual(await query(), data);
     data.agentRead.push(...data.read.map((time): [number, string] => [time, 'p'.repeat(64)]));
     await assert.rejects(query(), /exceeds the reply limit/);
@@ -451,13 +451,13 @@ test(
     assert.equal(hidden.panelReady, true);
     assert.equal(hidden.panelVisible, false);
     await channel.update({ ...state, panelReady: true, panelVisible: true });
-    assert.equal((await pingWindow(entry))?.panelVisible, true);
+    assert.equal((await pingWindow(entry, 1_000, file))?.panelVisible, true);
     const socket = await connect(entry.address);
     const ended = closed(socket);
     await channel.dispose();
     await ended;
     assert.equal(fs.existsSync(file), false);
-    assert.equal(await pingWindow(entry), null);
+    assert.equal(await pingWindow(entry, 1_000, file), null);
     assert.deepEqual(await discoverWindows(home), { windows: [], complete: true });
     if (process.platform !== 'win32') assert.equal(fs.existsSync(entry.address), false);
   },
@@ -476,7 +476,7 @@ test(
     assert.deepEqual(await received, { id: 'request-1', error: 'Access denied.' });
     assert.equal(handler.mock.calls.length, 0);
     assert.deepEqual(fs.readFileSync(file), before);
-    assert.equal((await pingWindow(entry))?.hostId, entry.hostId);
+    assert.equal((await pingWindow(entry, 1_000, file))?.hostId, entry.hostId);
   },
 );
 
@@ -556,7 +556,7 @@ test.each([0, 50])(
 );
 
 test('open connection bounds refuse excess clients and release closed clients', { tags: ['subprocess'] }, async () => {
-  const { entry } = await fixture({ ...SESSION_REQUEST_LIMITS, connections: 1 });
+  const { entry, file } = await fixture({ ...SESSION_REQUEST_LIMITS, connections: 1 });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const first = await connect(entry.address);
@@ -579,7 +579,7 @@ test('open connection bounds refuse excess clients and release closed clients', 
     first.destroy();
     await firstClosed;
     vi.useRealTimers();
-    await vi.waitFor(async () => assert.equal((await pingWindow(entry))?.hostId, entry.hostId));
+    await vi.waitFor(async () => assert.equal((await pingWindow(entry, 1_000, file))?.hostId, entry.hostId));
   } finally {
     vi.useRealTimers();
   }
@@ -629,14 +629,14 @@ test(
   { tags: ['subprocess'] },
   async () => {
     const { home, file, entry } = await fixture(undefined, (info) => ({ ...info, pid: info.pid + 1 }));
-    assert.equal(await pingWindow(entry), null);
+    assert.equal(await pingWindow(entry, 1_000, file), null);
     assert.deepEqual(await discoverWindows(home), { windows: [], complete: false });
     assert.equal(fs.existsSync(file), true);
   },
 );
 
 test('an endpoint without server knowledge receives no token or requester', { tags: ['subprocess'] }, async () => {
-  const { entry } = await fixture();
+  const { entry, file } = await fixture();
   const otherId = 'd'.repeat(24);
   const address = hostAddress(tempDir('window-forged-'), otherId);
   if (process.platform !== 'win32') fs.mkdirSync(path.dirname(address), { recursive: true });
@@ -654,7 +654,7 @@ test('an endpoint without server knowledge receives no token or requester', { ta
     await server.listen(address);
   } else await new Promise<void>((resolve) => server.listen(address, resolve));
   try {
-    assert.equal(await pingWindow({ ...entry, hostId: otherId, address }), null);
+    assert.equal(await pingWindow({ ...entry, hostId: otherId, address }, 1_000, file), null);
     assert.equal(inputs.join('').includes(entry.token), false);
     assert.equal(inputs.join('').includes('requester'), false);
     assert.equal(inputs.length, 1);
@@ -669,7 +669,7 @@ test.skipIf(process.platform !== 'win32')(
   'Windows rejects a forged endpoint before any bytes reach it',
   { tags: ['subprocess', 'platform'] },
   async () => {
-    const { entry } = await fixture();
+    const { entry, file } = await fixture();
     const hostId = 'c'.repeat(24);
     const address = hostAddress('', hostId);
     const inputs: Buffer[] = [];
@@ -682,7 +682,7 @@ test.skipIf(process.platform !== 'win32')(
     });
     await new Promise<void>((resolve) => server.listen(address, resolve));
     try {
-      assert.equal(await pingWindow({ ...entry, hostId, address }), null);
+      assert.equal(await pingWindow({ ...entry, hostId, address }, 1_000, file), null);
       assert.equal(inputs.length, 0);
     } finally {
       for (const socket of sockets) socket.destroy();
@@ -1257,7 +1257,7 @@ test(
   { tags: ['subprocess'] },
   async () => {
     const requests: any[] = [];
-    const { entry } = await fixture();
+    const { entry, file } = await fixture();
     const otherId = 'e'.repeat(24);
     const address = hostAddress(tempDir('window-requester-'), otherId);
     if (process.platform !== 'win32') fs.mkdirSync(path.dirname(address), { recursive: true });
@@ -1297,7 +1297,7 @@ test(
       for (const [claude, codex, expected] of cases) {
         vi.stubEnv('CLAUDE_CODE_SESSION_ID', claude);
         vi.stubEnv('CODEX_THREAD_ID', codex);
-        const result = await pingWindow({ ...entry, hostId: otherId, address });
+        const result = await pingWindow({ ...entry, hostId: otherId, address }, 1_000, file);
         assert.equal(result?.hostId, otherId);
         assert.equal('token' in result, false);
         assert.equal('address' in result, false);
@@ -1954,7 +1954,7 @@ test(
   'the CLI checks window support before sending a rename and binds one name to the request ID',
   { tags: ['subprocess'] },
   async () => {
-    const { channel, home, entry } = await fixture();
+    const { channel, home, entry, file } = await fixture();
     const params = { sessionId: 'worker', action: 'rename' as const, name: 'Review', dryRun: false, force: false };
     const wire = request(entry, { method: 'curate', params });
     assert.deepEqual(parseSessionRequest(wire), wire);
@@ -1978,7 +1978,7 @@ test(
       name: incoming.params.name,
     }));
     channel.setRequestHandler(rename);
-    assert.ok((await pingWindow(entry))?.capabilities?.includes(SESSION_RENAME_CAPABILITY));
+    assert.ok((await pingWindow(entry, 1_000, file))?.capabilities?.includes(SESSION_RENAME_CAPABILITY));
     const id = `${channel.hostId}:rename`;
     const call = (name: string) => requestWindow('curate', { ...params, name }, channel.hostId, home, id);
     const result = await call('Review');

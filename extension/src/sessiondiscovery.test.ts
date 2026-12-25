@@ -125,13 +125,13 @@ test.each([undefined, ['sessionRead', 'dispatchResults', 'dispatchNotices']] as 
   'authenticated discovery retains optional capabilities %j without reply secrets',
   { tags: ['subprocess'] },
   async (capabilities) => {
-    const { home, entry } = await fixture(undefined, (info) => {
+    const { home, entry, file } = await fixture(undefined, (info) => {
       const reply = { ...info, token: 'private-token', address: 'private-address', stack: 'private-stack' };
       if (capabilities === undefined) delete reply.capabilities;
       else reply.capabilities = [...capabilities];
       return reply;
     });
-    const ping = await pingWindow(entry);
+    const ping = await pingWindow(entry, 1_000, file);
     assert.ok(ping);
     assert.deepEqual(ping.capabilities, capabilities);
     assert.equal(Object.hasOwn(ping, 'capabilities'), capabilities !== undefined);
@@ -147,8 +147,8 @@ test.each([null, [1], Array(17).fill('read'), ['x'.repeat(65)]])(
   'authenticated discovery rejects malformed capabilities %j without diagnosing access denial',
   { tags: ['subprocess'] },
   async (capabilities) => {
-    const { home, entry } = await fixture(undefined, (info) => ({ ...info, capabilities }) as WindowInfo);
-    assert.equal(await pingWindow(entry), null);
+    const { home, entry, file } = await fixture(undefined, (info) => ({ ...info, capabilities }) as WindowInfo);
+    assert.equal(await pingWindow(entry, 1_000, file), null);
     assert.deepEqual(await discoverWindows(home), { windows: [], complete: false });
   },
 );

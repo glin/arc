@@ -13,6 +13,8 @@ import { Duplex } from 'node:stream';
 export const state: WindowState = { folders: [], scopeReady: true, panelReady: false, panelVisible: false };
 
 export function createWindowFixtures(channels: WindowChannel[], sockets: Duplex[]) {
+  // Pass the returned `file` to `pingWindow`. Windows can make the Administrators group the owner of what an elevated
+  // process creates. The pipe then matches the owner of the registration file, not the user of the host process.
   async function fixture(
     limits = { ...SESSION_REQUEST_LIMITS } as {
       lineBytes: number;

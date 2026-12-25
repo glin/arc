@@ -416,6 +416,9 @@ test.skipIf(process.platform !== 'win32')(
   async () => {
     const native = nativeFixture(gatedNativeSource());
     const address = hostAddress('', crypto.randomBytes(12).toString('hex'));
+    // The connection check compares the owner of the pipe with the owner of this file.
+    const ownerFile = path.join(tempDir('window-owner-'), 'host.json');
+    fs.writeFileSync(ownerFile, '');
     try {
       native.send(`listen:1:${Buffer.from(address).toString('base64')}`);
       await native.wait(/listen:1/);
@@ -424,7 +427,7 @@ test.skipIf(process.platform !== 'win32')(
       early.destroy();
       await ended;
       native.send('resume:0');
-      const next = await WindowsPipeServer.connect(address, process.pid, native.child.pid!);
+      const next = await WindowsPipeServer.connect(address, process.pid, native.child.pid!, ownerFile);
       sockets.push(next);
       await new Promise<void>((resolve, reject) => {
         next.once('connect', resolve);
@@ -477,10 +480,10 @@ test.skipIf(process.platform !== 'win32')(
   'Windows excludes the machine-name UNC pipe route on each instance',
   { tags: ['subprocess', 'platform'] },
   async () => {
-    const { entry } = await fixture();
+    const { entry, file } = await fixture();
     const unc = entry.address.replace('\\\\.\\pipe\\', `\\\\${process.env.COMPUTERNAME}\\pipe\\`);
     for (let index = 0; index < 2; index++) {
-      assert.equal((await pingWindow(entry))?.hostId, entry.hostId);
+      assert.equal((await pingWindow(entry, 1_000, file))?.hostId, entry.hostId);
       const socket = net.createConnection(unc);
       sockets.push(socket);
       const result = await new Promise<string>((resolve) => {
