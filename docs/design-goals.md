@@ -25,7 +25,11 @@ These examples show how a reader uses Arc today. They change often, and none is 
 
 Arc must stay simple and composable within VS Code. It must fit existing tools without requiring a new workflow. Each feature must remain useful independently.
 
-Arc must not prescribe branching, worktrees, planning, or handoff formats. Features must work without naming conventions for plans, handoffs, or repository files. The reader and agents choose handoff content and workflow. Arc supplies primitives they can combine.
+Arc must not prescribe branching, worktrees, planning, or handoff formats. Features must work without naming conventions for plans, handoffs, or repository files. The reader and agents choose handoff content and workflow.
+
+Prefer primitives that readers and agents can combine. Name the decision that will vary. What facts or actions must Arc supply? Can the reader or agent change the workflow in a skill or short script without waiting for an Arc release?
+
+For example, a reader wants to know whether a narrower review saves money without missing bugs. An agent needs each review's findings and estimated cost to compare both approaches on the same change. The reader decides which tradeoffs matter and which findings warrant an interruption.
 
 ## First-class agents
 
