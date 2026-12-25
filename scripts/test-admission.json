@@ -27,7 +27,7 @@
   "cli/test/smoke.test.mjs": {
     "reason": "Installed skill directories must preserve foreign files and ownership across executable command and filesystem boundaries. Bundled commands must update personal copies from every supported artifact layout. A detached run started through the editor launcher must run arc from its worker.",
     "cases": 41,
-    "matricesSha256": "9b60c3d2c70f500b38e3a94a92c2cb5666b25228d79d3c19a919db45a39b54cc"
+    "matricesSha256": "c24063d2527c8255fc0cb0009187003a0317d5d67aab1d2decd1d14218a38c00"
   },
   "cli/test/stream-fixtures.test.mjs": {
     "reason": "The audit executable must print stream mismatches and return a failing process status.",
@@ -340,14 +340,14 @@
     "matricesSha256": "d8f469b1be1e7ce2e1a3fa46468f1703be6c94abdb205d67bbfa9d4ce480dc4a"
   },
   "scripts/test-lanes.test.js": {
-    "reason": "Public commands must report independent failures, block lanes with missing compilers, preserve cancellation, and reject stale or incomplete landing evidence. Direct cases guard category and admission drift. Machine load cases admit lanes by load class, serialize each heavy lane in arrival order, wait for per-lane free memory, and cap Vitest workers. One added case reads the three package manifests and starts no process. A type check must exit with a failure on a platform without a tsrs executable. One Node process covers it. One added case reads the tests workflow and the budget file and starts no process.",
-    "cases": 51,
-    "matricesSha256": "3d66aec611aac86883951358f02558e9a94cd5fab5496f5c0a82a65821a7577a"
+    "reason": "Public commands must report independent failures, block lanes with missing compilers, preserve cancellation, and reject stale or incomplete landing evidence. Direct cases guard category and admission drift. Machine load cases admit lanes by load class, serialize each heavy lane in arrival order, wait for per-lane free memory, and cap Vitest workers. One added case reads the three package manifests and starts no process. A type check must exit with a failure on a platform without a tsrs executable. One Node process covers it. One added case reads the tests workflow and the budget file and starts no process. Two added cases start one short Node process for each lane to check that a platform run fails when a package runs no tagged test. One added case reads the workflow and test files and starts no process.",
+    "cases": 53,
+    "matricesSha256": "7eaba601707ba8bdecbebd4a82c2c846e07bd49c29bcb8cf61cdace936e3280f"
   },
   "scripts/tool-scope.test.js": {
-    "reason": "Real tool commands must respect repository scope and reject external configuration or stale packaged content. Three added cases run the commit hook to check the environment that Oxlint receives, missing package dependencies, and tool versions. The version case runs for borrowed tools and for linked tools. One added case compares the files of the TypeScript projects with the files of lint. It starts Git twice, tsrs once for each tsconfig.json, and Oxlint once to list files.",
-    "cases": 17,
-    "matricesSha256": "f0e7b56e6f8e7714710d31b9a78c34746253743fb58efdf474e401dfa9552ab1"
+    "reason": "Real tool commands must respect repository scope and reject external configuration or stale packaged content. Three added cases run the commit hook to check the environment that Oxlint receives, missing package dependencies, and tool versions. The version case runs for borrowed tools and for linked tools. One added case compares the files of the TypeScript projects with the files of lint. It starts Git twice, tsrs once for each tsconfig.json, and Oxlint once to list files. One added case runs Oxlint once over small files to check that the platform tag rule reports each form of platform condition.",
+    "cases": 18,
+    "matricesSha256": "85d3b41ee54049bc68169ae44d1c807348b24726a7b9b606aedc80b6c9cd01bd"
   },
   "scripts/typecheck-parallel.test.js": {
     "reason": "Concurrent check child processes must preserve exit status, spawn errors, and grouped output.",

@@ -347,7 +347,7 @@ test.each(['linux', 'darwin'] as const)(
 
 test.skipIf(process.platform === 'win32')(
   'POSIX registry and long-path fallback directories and files are private',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const home = path.join(tempDir('long-window-home-'), 'LongMixedCase'.repeat(15));
     const channel = new WindowChannel(home);

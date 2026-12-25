@@ -16,11 +16,12 @@ export const SUBPROCESS_CONCURRENCY = 2;
 // The smoke lane owns this file.
 export const SMOKE_TEST_FILE = 'test/hooks-smoke.test.js';
 
-export function subprocessVitestArgs(testRoot = root, extraArgs = []) {
+// The platform lane takes the same limits and leaves out the same file.
+export function subprocessVitestArgs(testRoot = root, extraArgs = [], filter = 'subprocess') {
   return [
     join(testRoot, 'node_modules', 'vitest', 'vitest.mjs'),
     'run',
-    '--tags-filter=subprocess',
+    `--tags-filter=${filter}`,
     `--maxWorkers=${SUBPROCESS_WORKERS}`,
     `--maxConcurrency=${SUBPROCESS_CONCURRENCY}`,
     '--exclude',

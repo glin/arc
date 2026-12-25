@@ -698,6 +698,65 @@ describe('pre-commit resolves main-worktree tools', () => {
   );
 });
 
+test('lint requires the platform tag on each test that a system never runs', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-platform-tag-'));
+  const cases = {
+    skipIf: "test.skipIf(process.platform !== 'win32')('a', () => {});",
+    runIf: "test.runIf(os.platform() === 'darwin')('a', () => {});",
+    option: "test('a', { tags: ['subprocess'], skip: process.platform === 'win32' }, () => {});",
+    if: "if (process.platform === 'win32') test('a', () => {});",
+    conditional: "process.platform === 'win32' ? test('a', () => {}) : null;",
+    logical: "process.platform !== 'linux' && describe('a', () => {});",
+    constant: "const windows = process.platform === 'win32';\ntest.skipIf(!windows)('a', () => {});",
+    loop: "for (const name of process.platform === 'win32' ? ['drive'] : []) test(name, () => {});",
+    return: "test('a', () => {\n  if (process.platform !== 'win32') return;\n});",
+    ternary: "const windows = process.platform === 'win32';\ntest('a', { skip: windows ? 'no' : false }, () => {});",
+    list: "const drives = process.platform === 'win32' ? ['drive'] : [];\nfor (const d of drives) test(d, () => {});",
+    destructured:
+      "test('a', ({ skip }) => {\n  if (process.platform !== 'win32') {\n    skip();\n    return;\n  }\n});",
+    hole: "test.skipIf([, 'win32'].includes(process.platform))('a', () => {});",
+    held: "const TAGS = ['platform'];\ntest.runIf(process.platform === 'win32')('a', { tags: TAGS }, () => {});",
+    spread:
+      "const TAGS = ['platform'];\ntest.runIf(process.platform === 'win32')('a', { tags: ['subprocess', ...TAGS] }, () => {});",
+    tagged: "test.skipIf(process.platform !== 'win32')('a', { tags: ['subprocess', 'platform'] }, () => {});",
+    described:
+      "describe('a', { tags: ['platform'] }, () => {\n  test.runIf(process.platform === 'win32')('b', () => {});\n});",
+    module: '// @module-' + "tag platform\ntest.runIf(process.platform === 'win32')('a', () => {});",
+    other: "test.skipIf(!zstd)('a', () => {});",
+    undecided: "test.skipIf(process.platform === 'win32' && !process.env.SystemRoot)('a', () => {});",
+    data: "test('a', () => {\n  if (process.platform === 'win32') run();\n});",
+    nowhere: "test.runIf(process.platform === 'aix')('a', { tags: ['platform'] }, () => {});",
+  };
+  try {
+    for (const [name, source] of Object.entries(cases))
+      fs.writeFileSync(path.join(root, `${name}.test.js`), `${source}\n`);
+    fs.writeFileSync(
+      path.join(root, '.oxlintrc.json'),
+      JSON.stringify({
+        plugins: [],
+        categories: { correctness: 'off' },
+        jsPlugins: [path.join(repositoryRoot, 'scripts', 'lint', 'arc-plugin.mjs')],
+        rules: { 'arc/platform-tag': 'error' },
+      }),
+    );
+    const result = runOxlint(['--format', 'unix', '.'], root);
+    const reported = [...result.stdout.matchAll(/([\w-]+)\.test\.js:\d+:\d+: (\w+)/g)].map((match) => match.slice(1));
+    assert.deepEqual(
+      reported.sort(),
+      [
+        ...[
+          ...['conditional', 'constant', 'destructured', 'hole', 'if', 'list', 'logical', 'loop', 'option'],
+          ...['return', 'runIf', 'skipIf', 'ternary'],
+        ].map((name) => [name, 'A']),
+        ['nowhere', 'Windows'],
+      ].sort(),
+      result.stdout + result.stderr,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the maintained hook filenames are discovered by Oxfmt and Oxlint', () => {
   for (const name of ['pretooluse-snapshot.cjs', 'stop-manifest.cjs']) {
     assert.equal(fs.existsSync(path.join(repositoryRoot, 'plugins', 'arc-hooks', 'scripts', name)), true);

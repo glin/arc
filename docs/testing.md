@@ -152,6 +152,14 @@ Run the full suite on the final candidate after any rebase or merge. A full CI p
 
 Record the checkout path, command, and exit status for local runs. After landing, run `npm run format:check` and `npm run lint` in the main checkout.
 
+## Platform tests
+
+A test that Windows, macOS, or Linux never runs carries the `platform` tag. The lint rule `arc/platform-tag` requires it where a `process.platform` or `os.platform()` condition skips the test through `skipIf`, `runIf`, the `skip` option, code around the registration, or a first statement that returns. It does not see every form of platform condition, such as a list of shells that other code computes for each system. The weekly run of the platform-full workflow covers those.
+
+`npm run test:platform` builds the CLI and runs the tagged tests of the three packages. The run fails when a package runs none of them. The `platform` job of the [GitHub tests workflow](../.github/workflows/tests.yml) runs it on Windows and macOS. A tag push skips the job.
+
+The [platform-full workflow](../.github/workflows/platform-full.yml) runs the unit and integration lanes on Windows and macOS each week and on demand. It finds a failure in a test that carries no tag. No other run waits for it.
+
 ## Test command implementation
 
 The runner starts independent categories even if an earlier category fails. It runs the CLI smoke tests only after the CLI build succeeds. Cancellation stops further launches and terminates the active child tree. Nested Vitest owners escalate after one second and retain their resources until child closure. On macOS and Linux, the collector escalates its own process group after five seconds. Windows terminates the owned tree with taskkill. The runner exits nonzero if a test fails or the run is incomplete.

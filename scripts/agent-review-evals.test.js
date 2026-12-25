@@ -670,32 +670,35 @@ describe('frozen continuation', { tags: ['subprocess'] }, () => {
     assert(fs.existsSync(path.join(out, 'retired-owner-dead.json')));
   });
 
-  test('Windows aliases share ownership and cannot use the original as output', () => {
-    if (process.platform !== 'win32') return;
-    const fixture = frozenContinuationFixture(path.join(temp, 'resume-path-alias'));
-    assert.equal(
-      continuation.continuationControl(fixture.folder.toUpperCase()).toLowerCase(),
-      continuation.continuationControl(fixture.folder.toLowerCase()).toLowerCase(),
-    );
-    assert.throws(
-      () =>
-        continuation.prepareContinuation({
-          original: fixture.folder,
-          out: fixture.folder.toUpperCase(),
-          expected: fixture.expected,
-        }),
-      /outside original/,
-    );
-    const release = continuation.acquireBlock(path.dirname(fixture.folder), () => 'current');
-    try {
-      assert.throws(
-        () => continuation.acquireBlock(path.dirname(fixture.folder).toUpperCase(), () => 'current'),
-        /already running/,
+  test.skipIf(process.platform !== 'win32')(
+    'Windows aliases share ownership and cannot use the original as output',
+    { tags: ['platform'] },
+    () => {
+      const fixture = frozenContinuationFixture(path.join(temp, 'resume-path-alias'));
+      assert.equal(
+        continuation.continuationControl(fixture.folder.toUpperCase()).toLowerCase(),
+        continuation.continuationControl(fixture.folder.toLowerCase()).toLowerCase(),
       );
-    } finally {
-      release();
-    }
-  });
+      assert.throws(
+        () =>
+          continuation.prepareContinuation({
+            original: fixture.folder,
+            out: fixture.folder.toUpperCase(),
+            expected: fixture.expected,
+          }),
+        /outside original/,
+      );
+      const release = continuation.acquireBlock(path.dirname(fixture.folder), () => 'current');
+      try {
+        assert.throws(
+          () => continuation.acquireBlock(path.dirname(fixture.folder).toUpperCase(), () => 'current'),
+          /already running/,
+        );
+      } finally {
+        release();
+      }
+    },
+  );
 
   test('new fabricated executions and added workspace files fail before launch', async () => {
     const fixture = frozenContinuationFixture(path.join(temp, 'resume-fabricated'));
@@ -1173,63 +1176,70 @@ describe('frozen continuation', { tags: ['subprocess'] }, () => {
     }
   });
 
-  test('native host waits for authorization and kills descendants after runner death', HEAVY, async () => {
-    if (process.platform !== 'win32') return;
-    const { spawn } = require('node:child_process');
-    const attempt = path.join(temp, 'resume-native-host');
-    fs.mkdirSync(attempt);
-    const worker = path.join(attempt, 'fake-worker.cjs');
-    const descendant = path.join(attempt, 'descendant.cjs');
-    fs.writeFileSync(descendant, 'setInterval(() => {}, 2 ** 30);\n');
-    fs.writeFileSync(
-      worker,
-      `const fs=require('node:fs');const {spawn}=require('node:child_process');const child=spawn(process.execPath,[${JSON.stringify(descendant)}],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(path.join(attempt, 'descendant.json.tmp'))},JSON.stringify({pid:child.pid,workerPid:process.pid}));fs.renameSync(${JSON.stringify(path.join(attempt, 'descendant.json.tmp'))},${JSON.stringify(path.join(attempt, 'descendant.json'))});setInterval(() => {}, 2 ** 30);`,
-    );
-    const runnerFile = path.join(attempt, 'runner.mjs');
-    fs.writeFileSync(
-      runnerFile,
-      `import fs from 'node:fs'; import {spawn} from 'node:child_process'; import {processIdentity} from ${JSON.stringify(pathToFileURL(path.join(root, 'evals/agent-review/portable/resume.mjs')).href)};
+  test.skipIf(process.platform !== 'win32')(
+    'native host waits for authorization and kills descendants after runner death',
+    { ...HEAVY, tags: ['platform'] },
+    async () => {
+      const { spawn } = require('node:child_process');
+      const attempt = path.join(temp, 'resume-native-host');
+      fs.mkdirSync(attempt);
+      const worker = path.join(attempt, 'fake-worker.cjs');
+      const descendant = path.join(attempt, 'descendant.cjs');
+      fs.writeFileSync(descendant, 'setInterval(() => {}, 2 ** 30);\n');
+      fs.writeFileSync(
+        worker,
+        `const fs=require('node:fs');const {spawn}=require('node:child_process');const child=spawn(process.execPath,[${JSON.stringify(descendant)}],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(path.join(attempt, 'descendant.json.tmp'))},JSON.stringify({pid:child.pid,workerPid:process.pid}));fs.renameSync(${JSON.stringify(path.join(attempt, 'descendant.json.tmp'))},${JSON.stringify(path.join(attempt, 'descendant.json'))});setInterval(() => {}, 2 ** 30);`,
+      );
+      const runnerFile = path.join(attempt, 'runner.mjs');
+      fs.writeFileSync(
+        runnerFile,
+        `import fs from 'node:fs'; import {spawn} from 'node:child_process'; import {processIdentity} from ${JSON.stringify(pathToFileURL(path.join(root, 'evals/agent-review/portable/resume.mjs')).href)};
 const log=fs.openSync(${JSON.stringify(path.join(attempt, 'host.log'))},'wx');
 spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',${JSON.stringify(path.join(root, 'evals/agent-review/portable/resume-host.ps1'))},'-Attempt',${JSON.stringify(attempt)},'-Node',process.execPath,'-Worker',${JSON.stringify(worker)},'-OwnerPid',String(process.pid),'-OwnerStarted',processIdentity(process.pid)],{windowsHide:true,stdio:['ignore',log,log]});`,
-    );
-    const runner = spawn(process.execPath, [runnerFile], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let errors = '';
-    runner.stderr.on('data', (chunk) => {
-      errors += chunk;
-    });
-    try {
-      await vi.waitFor(() => assert(fs.existsSync(path.join(attempt, 'host-ready.json')), errors), { timeout: 15000 });
-      assert(!fs.existsSync(path.join(attempt, 'descendant.json')));
-      const ready = JSON.parse(fs.readFileSync(path.join(attempt, 'host-ready.json')));
-      assert.equal(ready.job, 'kill-on-close');
-      continuation.writeOnce(path.join(attempt, 'authorize.json'), { host: ready });
-      await vi.waitFor(() => assert(fs.existsSync(path.join(attempt, 'descendant.json')), errors), { timeout: 15000 });
-      const child = JSON.parse(fs.readFileSync(path.join(attempt, 'descendant.json')));
-      const started = continuation.processIdentity(child.pid);
-      const workerStarted = continuation.processIdentity(child.workerPid);
-      assert(started);
-      assert(workerStarted);
-      assert.equal(continuation.processIdentity(ready.pid), ready.started);
-      const exited = new Promise((resolve) => runner.once('close', resolve));
-      const killed = spawnSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', `Stop-Process -Id ${runner.pid} -Force -ErrorAction Stop`],
-        { windowsHide: true, encoding: 'utf8' },
       );
-      assert.equal(killed.status, 0, killed.stderr);
-      await exited;
-      await vi.waitFor(() => assert.notEqual(continuation.processIdentity(ready.pid), ready.started), {
-        timeout: 10000,
+      const runner = spawn(process.execPath, [runnerFile], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let errors = '';
+      runner.stderr.on('data', (chunk) => {
+        errors += chunk;
       });
-      await vi.waitFor(() => assert.notEqual(continuation.processIdentity(child.workerPid), workerStarted), {
-        timeout: 10000,
-      });
-      await vi.waitFor(() => assert.notEqual(continuation.processIdentity(child.pid), started), { timeout: 10000 });
-    } finally {
-      if (runner.exitCode === null) runner.kill();
-      continuation.stopHost(attempt);
-    }
-  });
+      try {
+        await vi.waitFor(() => assert(fs.existsSync(path.join(attempt, 'host-ready.json')), errors), {
+          timeout: 15000,
+        });
+        assert(!fs.existsSync(path.join(attempt, 'descendant.json')));
+        const ready = JSON.parse(fs.readFileSync(path.join(attempt, 'host-ready.json')));
+        assert.equal(ready.job, 'kill-on-close');
+        continuation.writeOnce(path.join(attempt, 'authorize.json'), { host: ready });
+        await vi.waitFor(() => assert(fs.existsSync(path.join(attempt, 'descendant.json')), errors), {
+          timeout: 15000,
+        });
+        const child = JSON.parse(fs.readFileSync(path.join(attempt, 'descendant.json')));
+        const started = continuation.processIdentity(child.pid);
+        const workerStarted = continuation.processIdentity(child.workerPid);
+        assert(started);
+        assert(workerStarted);
+        assert.equal(continuation.processIdentity(ready.pid), ready.started);
+        const exited = new Promise((resolve) => runner.once('close', resolve));
+        const killed = spawnSync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', `Stop-Process -Id ${runner.pid} -Force -ErrorAction Stop`],
+          { windowsHide: true, encoding: 'utf8' },
+        );
+        assert.equal(killed.status, 0, killed.stderr);
+        await exited;
+        await vi.waitFor(() => assert.notEqual(continuation.processIdentity(ready.pid), ready.started), {
+          timeout: 10000,
+        });
+        await vi.waitFor(() => assert.notEqual(continuation.processIdentity(child.workerPid), workerStarted), {
+          timeout: 10000,
+        });
+        await vi.waitFor(() => assert.notEqual(continuation.processIdentity(child.pid), started), { timeout: 10000 });
+      } finally {
+        if (runner.exitCode === null) runner.kill();
+        continuation.stopHost(attempt);
+      }
+    },
+  );
 });
 
 function oldRunId(folder) {

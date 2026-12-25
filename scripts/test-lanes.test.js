@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
-const { testFiles, classification, caseBudget } = require('./test-classification.js');
+const { testFiles, classification, caseBudget, hasTag, hasSubprocessTag } = require('./test-classification.js');
 const { runChecks } = require('./typecheck-parallel.js');
 const ts = require('../extension/test/source-parser.mjs');
 
@@ -64,10 +64,6 @@ function reachesChildProcess(file, visited = new Set()) {
     if (dependency && reachesChildProcess(dependency, visited)) return true;
   }
   return false;
-}
-
-function hasSubprocessTag(text) {
-  return /\/\/\s*@module-tag\s+subprocess\b/.test(text) || /tags:\s*\[\s*'subprocess'/.test(text);
 }
 
 function readScripts() {
@@ -444,6 +440,7 @@ test('every untagged process file is still listed for a reason', () => {
 });
 
 test('process discovery follows unnamed relative helpers through another helper', () => {
+  assert.ok(hasSubprocessTag("{ tags: [...(junction ? ['platform'] : []), 'subprocess'] }"));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-helper-discovery-'));
   try {
     fs.writeFileSync(path.join(root, 'ordinary.test.js'), "require('./ordinary.js');");
@@ -495,7 +492,10 @@ test('GitHub workflows retain complete categories and pin each action', () => {
   assert.match(workflow, /node scripts\/test-suite.mjs browser/);
   const candidate = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/vsix-candidate.yml'), 'utf8');
   assert.match(candidate, /^\s*- run: npm run test:all\s*$/m);
-  for (const file of [workflow, candidate])
+  const full = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/platform-full.yml'), 'utf8');
+  assert.match(full, /^\s*run: npm run test:unit$/m);
+  assert.match(full, /^\s*run: npm run test:integration$/m);
+  for (const file of [workflow, candidate, full])
     assert.match(file, /^env:\n {2}ARC_TEST_MEMORY_FLOOR_GB: '0'$/m, 'CI runners must not wait for free memory.');
   const directory = path.join(repositoryRoot, '.github', 'workflows');
   const unpinned = fs
@@ -518,6 +518,59 @@ test('the GitHub host work job runs on the platform and Node version that the co
   assert.match(job, /^ {4}runs-on: windows-latest$/m);
   assert.match(job, new RegExp(`^ {10}node-version: ${nodeMajor}$`, 'm'));
   assert.match(job, /vitest run src\/startup\.host-work\.budget\.test\.ts$/m);
+});
+
+test('the platform mode runs a tagged lane of every package on Windows and macOS', async () => {
+  const { isBrowserTest } = await import('../extension/test.mjs');
+  const lanes = suite.suiteLanes(repositoryRoot, 'platform');
+  assert.deepEqual(
+    lanes.filter((entry) => entry.tagged).map((entry) => entry.package),
+    ['root', 'extension', 'cli'],
+  );
+  const workflow = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/tests.yml'), 'utf8');
+  const job = workflow.split(/^ {2}(?=[\w-]+:$)/m).find((block) => block.startsWith('platform:'));
+  assert.match(job, /os: \[windows-latest, macos-latest\]/);
+  assert.match(job, /node scripts\/test-suite\.mjs platform /);
+  // A tagged test in a browser file or in the smoke file would run in no platform lane.
+  const unreached = testFiles(repositoryRoot).filter(
+    (file) =>
+      (isBrowserTest(file) || file === lane.SMOKE_TEST_FILE) &&
+      hasTag(fs.readFileSync(path.join(repositoryRoot, file), 'utf8'), 'platform'),
+  );
+  assert.deepEqual(unreached, []);
+});
+
+test.each([
+  ['passes when each package ran a test', ['passed', 'passed'], 0],
+  ['fails when one package ran no test', ['passed', 'skipped'], 1],
+])('a platform run %s', { tags: ['subprocess'] }, async (_name, statuses, exitCode) => {
+  const fixture = collectionFixture();
+  try {
+    const lanes = statuses.map((status, index) => {
+      const result = JSON.stringify({
+        arcFailureAccounting: 2,
+        closureComplete: true,
+        testResults: [{ name: 'a.test.js', status: 'passed', assertionResults: [{ status, title: 'case' }] }],
+      });
+      return {
+        id: `lane-${index}`,
+        label: `lane-${index}`,
+        cwd: fixture.directory,
+        args: [
+          '-e',
+          `require('node:fs').writeFileSync(process.env.ARC_TEST_RESULTS_FILE, ${JSON.stringify(result)})`,
+          '--',
+        ],
+        package: index ? 'extension' : 'root',
+        vitest: true,
+        tagged: true,
+      };
+    });
+    const report = await suite.collectSuite({ ...fixture.options, lanes });
+    assert.equal(report.exitCode, exitCode, JSON.stringify(report.categories.map((row) => row.reason)));
+  } finally {
+    fs.rmSync(fixture.directory, { recursive: true, force: true });
+  }
 });
 
 test('the default runs direct units and the complete command adds every integration category', () => {
@@ -687,7 +740,7 @@ test('unit discovery defers worker bundle builds until admitted execution', () =
     assert.deepEqual(eager, [], file);
   }
   const codex = fs.readFileSync(path.join(repositoryRoot, 'extension/src/codex.test.ts'), 'utf8');
-  assert.match(codex, /describe\('recreated worktree ownership',\s*\{ tags: \['subprocess'\]/);
+  assert.match(codex, /describe\('recreated worktree ownership',\s*\{ tags: \[[^\]]*'subprocess'[^\]]*\]/);
 });
 
 test('real window-channel and native background fixtures execute in integration', () => {
@@ -712,7 +765,7 @@ test('real window-channel and native background fixtures execute in integration'
         if (callback && helper.test(callback.getText(ast))) {
           assert.ok(
             node.arguments.some(
-              (arg) => ts.isObjectLiteralExpression(arg) && /tags:\s*\[\s*'subprocess'/.test(arg.getText(ast)),
+              (arg) => ts.isObjectLiteralExpression(arg) && /tags:\s*\[[^\]]*'subprocess'/.test(arg.getText(ast)),
             ),
             `${file}: ${node.arguments[0].getText(ast)}`,
           );
@@ -1794,7 +1847,8 @@ function heldLanes(owner, running, finished) {
 
 test('every suite lane has a load class, and only the browser, panel-mockup, and extension-integration lanes lock', async () => {
   const machine = await import('../extension/test/machineload.mjs');
-  const ids = suite.suiteLanes(repositoryRoot, 'all').map((row) => row.id);
+  const ids = ['all', 'platform'].flatMap((mode) => suite.suiteLanes(repositoryRoot, mode).map((row) => row.id));
+  assert.equal(machine.LANE_LOADS['extension-platform'].lockLane, 'extension-integration');
   assert.deepEqual(
     ids.filter((id) => !machine.LANE_LOADS[id]),
     [],

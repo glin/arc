@@ -188,7 +188,19 @@ export function suiteLanes(cwd = root, mode = 'all') {
       { browser: true, vitest: true },
     ),
   ];
+  // The tests that at least one system never runs. The run fails when a package runs none of them.
+  const tagged = { tagged: true };
+  const platform = [
+    integration.find((entry) => entry.id === 'cli-build'),
+    node('root-platform', '', subprocessVitestArgs(cwd, [], 'platform'), { vitest: true, ...tagged }),
+    node('extension-platform', 'extension', [join(cwd, 'extension/test.mjs'), 'node', '--tags-filter=platform'], {
+      vitest: true,
+      ...tagged,
+    }),
+    vitest('cli-platform', 'cli', ['--tags-filter=platform'], { requiresBuild: true, ...tagged }),
+  ];
   const groups = {
+    platform,
     all: [...statics, ...units, ...integration, ...browser],
     default: [...statics, ...units],
     checks: statics,
@@ -417,6 +429,9 @@ async function collectLanes({
           category.failures = failedTests(tests, lane.id, cwd);
           const testReport = lane.vitest && existsSync(tests) ? JSON.parse(readFileSync(tests)) : null;
           category.diagnosticsComplete = !lane.vitest || completeTestDiagnostics(testReport);
+          category.ran = testReport?.testResults?.some((suite) =>
+            suite.assertionResults?.some((test) => test.status === 'passed' || test.status === 'failed'),
+          );
           if (testReport?.reason === 'interrupted') {
             controller.abort();
             category.status = 'cancelled';
@@ -442,6 +457,11 @@ async function collectLanes({
       }
       if (category.status !== 'passed' && !category.failures.length)
         category.failures.push(categoryFailure(category, cwd));
+      if (lane.tagged && category.status === 'passed' && !category.ran) {
+        category.status = 'failed';
+        category.reason = `No tagged test of the ${lane.package} package ran.`;
+        category.failures.push(categoryFailure(category, cwd));
+      }
       category.logHash = hash(readFileSync(log));
       category.testsHash = existsSync(tests) ? hash(readFileSync(tests)) : null;
       category.sourceEnd = identify(cwd);

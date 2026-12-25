@@ -1904,23 +1904,27 @@ test(
   },
 );
 
-test.runIf(process.platform === 'win32')('an open file inside a release defers its retirement on Windows', async () => {
-  const r = retentionFixture(['A', 'B', 'C', 'D']);
-  await r.history([0, 1, 2]);
-  const helper = fs.openSync(path.join(r.releases, r.ids[0], 'cli', 'windowpipe.exe'), 'r');
-  let open = true;
-  onTestFinished(() => {
-    if (open) fs.closeSync(helper);
-  });
-  const window = await r.activate(3);
-  r.confirm(window, 3);
-  assert.deepEqual(r.present(), r.kept(0, 2, 3));
-  assert.equal(fs.readFileSync(path.join(r.releases, r.ids[0], 'cli', 'arc.cjs'), 'utf8'), 'console.log("CLI A")');
-  fs.closeSync(helper);
-  open = false;
-  r.confirm(window, 3);
-  assert.deepEqual(r.present(), r.kept(2, 3));
-});
+test.runIf(process.platform === 'win32')(
+  'an open file inside a release defers its retirement on Windows',
+  { tags: ['platform'] },
+  async () => {
+    const r = retentionFixture(['A', 'B', 'C', 'D']);
+    await r.history([0, 1, 2]);
+    const helper = fs.openSync(path.join(r.releases, r.ids[0], 'cli', 'windowpipe.exe'), 'r');
+    let open = true;
+    onTestFinished(() => {
+      if (open) fs.closeSync(helper);
+    });
+    const window = await r.activate(3);
+    r.confirm(window, 3);
+    assert.deepEqual(r.present(), r.kept(0, 2, 3));
+    assert.equal(fs.readFileSync(path.join(r.releases, r.ids[0], 'cli', 'arc.cjs'), 'utf8'), 'console.log("CLI A")');
+    fs.closeSync(helper);
+    open = false;
+    r.confirm(window, 3);
+    assert.deepEqual(r.present(), r.kept(2, 3));
+  },
+);
 
 test('a later pass deletes temporary folders after one hour and staging the same build creates a fresh release', async () => {
   const r = retentionFixture(['A']);

@@ -1,0 +1,84 @@
+name: platform-full
+
+# The unit and integration lanes on Windows and macOS. A test without the `platform` tag can still fail there.
+# No other run waits for this one.
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ARC_TEST_MEMORY_FLOOR_GB: '0'
+
+jobs:
+  full:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            extension/package-lock.json
+            cli/package-lock.json
+      # The panel shot tests call `magick`. The Windows image has it.
+      - name: Install ImageMagick
+        id: system-setup
+        if: ${{ runner.os == 'macOS' }}
+        run: brew install imagemagick
+      - name: Install root dependencies
+        id: root-setup
+        if: ${{ !cancelled() }}
+        run: npm ci
+      - name: Install extension dependencies
+        id: extension-setup
+        if: ${{ !cancelled() }}
+        run: npm --prefix extension ci
+      - name: Install CLI dependencies
+        id: cli-setup
+        if: ${{ !cancelled() }}
+        run: npm --prefix cli ci
+      - name: Install bundled Chromium
+        id: browser-setup
+        if: ${{ !cancelled() && steps.extension-setup.outcome == 'success' }}
+        run: node extension/node_modules/playwright-core/cli.js install chromium-headless-shell
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        env:
+          ARC_TEST_REPORT_DIR: ${{ runner.temp }}/arc-units
+          ARC_TEST_ROOT_SETUP_FAILED: ${{ steps.root-setup.outcome != 'success' && '1' || '' }}
+          ARC_TEST_EXTENSION_SETUP_FAILED: ${{ steps.extension-setup.outcome != 'success' && '1' || '' }}
+          ARC_TEST_CLI_SETUP_FAILED: ${{ steps.cli-setup.outcome != 'success' && '1' || '' }}
+        run: npm run test:unit
+      - name: Integration and smoke tests
+        if: ${{ !cancelled() }}
+        env:
+          ARC_TEST_REPORT_DIR: ${{ runner.temp }}/arc-integration
+          ARC_TEST_ROOT_SETUP_FAILED: ${{ steps.root-setup.outcome != 'success' && '1' || '' }}
+          ARC_TEST_EXTENSION_SETUP_FAILED: ${{ steps.extension-setup.outcome != 'success' && '1' || '' }}
+          ARC_TEST_CLI_SETUP_FAILED: ${{ steps.cli-setup.outcome != 'success' && '1' || '' }}
+          ARC_TEST_BROWSER_SETUP_FAILED: ${{ steps.browser-setup.outcome != 'success' && '1' || '' }}
+          ARC_TEST_SYSTEM_SETUP_FAILED: ${{ steps.system-setup.outcome == 'failure' && '1' || '' }}
+        run: npm run test:integration
+
+      - name: Publish test summary
+        if: always()
+        run: node scripts/test-summary.mjs "${{ runner.temp }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/arc-*
+          if-no-files-found: ignore

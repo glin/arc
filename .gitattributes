@@ -1,15 +1,3 @@
-# Normalize line endings by default; let git decide text vs binary.
-* text=auto
-
-# Shell and Node scripts must use LF so they run on Linux/Mac and Git Bash.
-*.sh text eol=lf
-*.js text eol=lf
-
-# Keep panel stylesheets on LF line endings. The stylesheet checks find a rule by searching
-# for its selector after a newline, and none of them matches once the file holds carriage returns.
-*.css text eol=lf
-
-# Extensionless hook entrypoints (Node scripts with shebangs).
-hooks/pretooluse-snapshot text eol=lf
-hooks/stop-manifest       text eol=lf
-.githooks/pre-commit      text eol=lf
+# Let git decide text or binary. A text file has LF line endings in every checkout, so that
+# scripts run on Linux, macOS and Git Bash, and a check that searches for a newline matches.
+* text=auto eol=lf

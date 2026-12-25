@@ -737,6 +737,7 @@ test('launcher cleanup attempts every action and preserves assertion failures ac
 
 test.for(launcherShells)(
   'canceled launchers terminate copied children before releasing commands ($command)',
+  { tags: ['platform'] },
   async (shell) => {
     const root = tempDir('arc-launcher-cancel-');
     const tools = new BundledTools(
@@ -882,6 +883,7 @@ test.for(launcherShells)(
 
 test.for(launcherShells)(
   'bare arc launchers preserve arguments, stdin, exit status, and window targeting with spaced paths ($command)',
+  { tags: ['platform'] },
   async (selectedShell, { signal }) => {
     const root = tempDir('arc-launchers-');
     const tools = new BundledTools(
@@ -1065,6 +1067,7 @@ test.for(launcherShells)(
 
 test.skipIf(process.platform !== 'win32')(
   'long private Windows launchers preserve terminal commands and matching path arguments',
+  { tags: ['platform'] },
   async ({ signal }) => {
     const root = tempDir('arc-long-terminal-');
     const software = path.join(root, 'long software '.repeat(8).trim(), 'long software '.repeat(8).trim());
@@ -1405,6 +1408,7 @@ test('simultaneous first-window preparation publishes ownership before another w
 
 test.skipIf(process.platform !== 'win32')(
   'private commands publish beneath a long canonical software root',
+  { tags: ['platform'] },
   async () => {
     const parent = tempDir('arc-long-private-');
     let root = parent;

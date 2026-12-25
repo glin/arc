@@ -474,49 +474,48 @@ function expectPayloadCopy(directory, payload) {
   assert.deepEqual(readFileSync(join(directory, 'SKILL.md')), payload.files.get('SKILL.md'));
 }
 
-test.for(
-  Object.keys(linkedLayouts).flatMap((layout) =>
-    linkKinds.flatMap((kind) =>
+for (const kind of linkKinds)
+  test.for(
+    Object.keys(linkedLayouts).flatMap((layout) =>
       [
         ['real', 'linked'],
         ['linked', 'real'],
       ].map((order) => [layout, kind, order]),
     ),
-  ),
-)(
-  'personal skills folders linked to the other agent are left unchanged: %s, %s link, order %j',
-  { tags: ['subprocess'] },
-  ([layout, kind, order], context) => {
-    const [linkPath, targetPath, real, linked] = linkedLayouts[layout];
-    const payload = readSkillPayload(cli);
-    const home = mkdtempSync(join(realpathSync(tmpdir()), 'arc-linked-skill-'));
-    try {
-      mkdirSync(join(home, targetPath), { recursive: true });
-      if (!tryLink(join(home, targetPath), join(home, linkPath), kind))
-        context.skip('This machine cannot create directory symbolic links.');
-      const agents = order.map((entry) => (entry === 'real' ? real : linked));
-      const run = runSkillCommand(home, 'install', ...agents);
-      assert.equal(run.status, 0, JSON.stringify(run));
-      assert.deepEqual(
-        run.results.map((result) => [result.agent, result.status]),
-        agents.map((agent) => [agent, agent === real ? 'installed' : 'linked']),
-      );
-      const realFolder = join(home, real === 'claude' ? '.claude' : '.agents', 'skills');
-      expectPayloadCopy(join(realFolder, 'arc-sessions'), payload);
-      const result = run.results.find((item) => item.agent === linked);
-      assert.equal(result.destination, canonicalToolPath(join(realFolder, 'arc-sessions')));
-      assert.match(result.reason, /skills folder is linked to the .* skills folder/);
-      if (!layout.startsWith('the agents folder'))
-        assert.equal(fs.existsSync(join(home, linkPath + '.arc-skill-control')), false);
-      const again = runSkillCommand(home, 'install', ...agents);
-      assert.equal(again.status, 0, JSON.stringify(again));
-      assert.equal(again.results.find((item) => item.agent === linked).status, 'linked');
-    } finally {
-      unlink(join(home, linkPath));
-      rmSync(home, { recursive: true, force: true });
-    }
-  },
-);
+  )(
+    'personal skills folders linked to the other agent are left unchanged: %s, %s link, order %j',
+    { tags: ['subprocess', ...(kind === 'junction' ? ['platform'] : [])] },
+    ([layout, , order], context) => {
+      const [linkPath, targetPath, real, linked] = linkedLayouts[layout];
+      const payload = readSkillPayload(cli);
+      const home = mkdtempSync(join(realpathSync(tmpdir()), 'arc-linked-skill-'));
+      try {
+        mkdirSync(join(home, targetPath), { recursive: true });
+        if (!tryLink(join(home, targetPath), join(home, linkPath), kind))
+          context.skip('This machine cannot create directory symbolic links.');
+        const agents = order.map((entry) => (entry === 'real' ? real : linked));
+        const run = runSkillCommand(home, 'install', ...agents);
+        assert.equal(run.status, 0, JSON.stringify(run));
+        assert.deepEqual(
+          run.results.map((result) => [result.agent, result.status]),
+          agents.map((agent) => [agent, agent === real ? 'installed' : 'linked']),
+        );
+        const realFolder = join(home, real === 'claude' ? '.claude' : '.agents', 'skills');
+        expectPayloadCopy(join(realFolder, 'arc-sessions'), payload);
+        const result = run.results.find((item) => item.agent === linked);
+        assert.equal(result.destination, canonicalToolPath(join(realFolder, 'arc-sessions')));
+        assert.match(result.reason, /skills folder is linked to the .* skills folder/);
+        if (!layout.startsWith('the agents folder'))
+          assert.equal(fs.existsSync(join(home, linkPath + '.arc-skill-control')), false);
+        const again = runSkillCommand(home, 'install', ...agents);
+        assert.equal(again.status, 0, JSON.stringify(again));
+        assert.equal(again.results.find((item) => item.agent === linked).status, 'linked');
+      } finally {
+        unlink(join(home, linkPath));
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
 test(
   'a skills folder linked elsewhere is left unchanged and reports the skill at its target',
@@ -1123,7 +1122,7 @@ const write=process.stdout.write.bind(process.stdout);process.stdout.write=funct
 
 test.runIf(process.platform === 'win32').each(['before-backup', 'backup-cleanup'])(
   'Windows open reader preserves the skill at %s sharing boundary',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async (boundary) => {
     const home = mkdtempSync(join(realpathSync(tmpdir()), 'arc-sharing-skill-'));
     const original = readSkillPayload(cli);
@@ -1704,12 +1703,8 @@ test('ordinary skill refusals omit recovery guidance and retained operations nam
 
 test(
   'Windows short temporary-root spellings resolve to their physical directory',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'], skip: process.platform !== 'win32' },
   ({ skip }) => {
-    if (process.platform !== 'win32') {
-      skip();
-      return;
-    }
     const root = mkdtempSync(join(realpathSync(tmpdir()), 'arc temporary spaces '));
     try {
       const result = spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', 'for %I in (.) do @echo %~fsI'], {

@@ -2064,7 +2064,7 @@ describe('the current editor receives the extension while other detected editors
       assert.doesNotMatch(r.stderr, /Choose editors/);
     });
   for (const pathFormat of process.platform === 'win32' ? ['drive'] : [])
-    test(`Windows ${pathFormat} paths`, SUBPROCESS, async () => {
+    test(`Windows ${pathFormat} paths`, { tags: ['subprocess', 'platform'] }, async () => {
       assert.match(editor.env.VSCODE_GIT_ASKPASS_MAIN, /\\/);
       assert.match(editor.env.VSCODE_GIT_ASKPASS_NODE, /\\/);
       const drivePaths = {
@@ -2850,7 +2850,7 @@ test.concurrent('a traced DEP0169 warning keeps its stack', SUBPROCESS, () => {
 
 test.concurrent(
   'sourcing the installer from zsh reports the supported invocation',
-  { ...SUBPROCESS, skip: process.platform === 'win32' },
+  { tags: ['subprocess', 'platform'], skip: process.platform === 'win32' },
   () => {
     const installer = path.join(__dirname, '..', 'install.sh');
     const result = spawnSync('zsh', ['-c', 'source "$1"', 'zsh', installer], { encoding: 'utf8' });

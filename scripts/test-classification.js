@@ -16,9 +16,19 @@ function testFiles(root) {
   return result.sort();
 }
 
-function hasSubprocessTag(source) {
-  return /\/\/\s*@module-tag\s+subprocess\b/.test(source) || /tags:\s*\[\s*['"]subprocess['"]/.test(source);
+// A file names a tag with `@module-tag` or in a `tags` list, which can hold other lists.
+function hasTag(source, tag) {
+  if (new RegExp(`//\\s*@module-tag\\s+${tag}\\b`).test(source)) return true;
+  const quoted = new RegExp(`['"]${tag}['"]`);
+  return [...source.matchAll(/tags:\s*\[/g)].some((match) => {
+    let end = match.index + match[0].length;
+    for (let depth = 1; depth && end < source.length; end++)
+      depth += source[end] === '[' ? 1 : source[end] === ']' ? -1 : 0;
+    return quoted.test(source.slice(match.index, end));
+  });
 }
+
+const hasSubprocessTag = (source) => hasTag(source, 'subprocess');
 
 function importsBuild(file, source) {
   if (!/['"]esbuild['"]/.test(source)) return false;
@@ -151,4 +161,4 @@ function caseBudget(file, source) {
   return { cases: cases.length, matricesSha256: createHash('sha256').update(JSON.stringify(matrices)).digest('hex') };
 }
 
-module.exports = { testFiles, classification, hasSubprocessTag, caseSignatures, caseBudget };
+module.exports = { testFiles, classification, hasTag, hasSubprocessTag, caseSignatures, caseBudget };

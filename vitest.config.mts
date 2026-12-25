@@ -21,6 +21,7 @@ export default defineConfig({
         // One process start costs 0.4 to 1.2 s on a loaded Windows machine, and one installer run starts about twenty.
         timeout: 120_000,
       },
+      { name: 'platform', description: 'At least one of Windows, macOS, and Linux never runs the test.' },
     ],
   },
 });

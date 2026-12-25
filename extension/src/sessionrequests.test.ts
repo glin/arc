@@ -336,7 +336,7 @@ test.each(['sessions', 'session'] as const)(
 
 test.runIf(process.platform === 'win32')(
   'a vanished Windows pipe remains unavailable when a session read expires before connecting',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const { home, entry } = await fixture();
     const hostId = crypto.randomBytes(12).toString('hex');
@@ -667,7 +667,7 @@ test('an endpoint without server knowledge receives no token or requester', { ta
 
 test.skipIf(process.platform !== 'win32')(
   'Windows rejects a forged endpoint before any bytes reach it',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const { entry } = await fixture();
     const hostId = 'c'.repeat(24);
@@ -693,7 +693,7 @@ test.skipIf(process.platform !== 'win32')(
 
 test.skipIf(process.platform !== 'win32')(
   'eight simultaneous clients reach one Windows listener',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const { entry, file } = await fixture();
     for (let batch = 0; batch < 5; batch++) {
@@ -975,7 +975,7 @@ test('replacement waits for retirement and disposal before initial acknowledgeme
 
 test.skipIf(process.platform !== 'win32')(
   'disposal during native listener submission leaves no listener while a shared peer stays reachable',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const peer = await fixture();
     const channel = new WindowChannel(tempDir('window-startup-disposal-'));
@@ -1029,7 +1029,7 @@ test.skipIf(process.platform !== 'win32')(
 
 test.skipIf(process.platform !== 'win32')(
   'a listener failure retires its connected clients while another helper owner remains reachable',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const first = await fixture();
     const other = await fixture();
@@ -1112,7 +1112,7 @@ test.each(['linux', 'darwin'] as const)(
 
 test.skipIf(process.platform !== 'win32')(
   'an external authenticated caller regains the same activation after helper loss without replaying an accepted write',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const { channel, home, file, entry } = await fixture();
     const oldServer = (channel as unknown as { windowsServer: WindowsPipeServer }).windowsServer;

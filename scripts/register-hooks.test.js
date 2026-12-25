@@ -155,44 +155,52 @@ test('an old checkout path remains until its Arc ownership can be confirmed', ()
   }
 });
 
-test('migration preserves restrictive settings mode on POSIX', { skip: process.platform === 'win32' }, () => {
-  const { dir, file } = fixture(
-    JSON.stringify({
-      hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${legacyDir}/stop-manifest.cjs"` }] }] },
-    }),
-  );
-  try {
-    fs.chmodSync(file, 0o600);
-    const originalUmask = process.umask(0o022);
+test(
+  'migration preserves restrictive settings mode on POSIX',
+  { skip: process.platform === 'win32', tags: ['platform'] },
+  () => {
+    const { dir, file } = fixture(
+      JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${legacyDir}/stop-manifest.cjs"` }] }] },
+      }),
+    );
     try {
-      assert.equal(removeLegacyHooks(file), 1);
-      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      fs.chmodSync(file, 0o600);
+      const originalUmask = process.umask(0o022);
+      try {
+        assert.equal(removeLegacyHooks(file), 1);
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      } finally {
+        process.umask(originalUmask);
+      }
     } finally {
-      process.umask(originalUmask);
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+  },
+);
 
-test('migration preserves managed settings symlinks on POSIX', { skip: process.platform === 'win32' }, () => {
-  const { dir, file: target } = fixture(
-    JSON.stringify({
-      hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${legacyDir}/stop-manifest.cjs"` }] }] },
-    }),
-  );
-  const link = path.join(dir, 'linked-settings.json');
-  const originalWarn = console.warn;
-  const warnings = [];
-  console.warn = (message) => warnings.push(message);
-  try {
-    fs.symlinkSync(target, link);
-    assert.equal(removeLegacyHooks(link), 0);
-    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
-    assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).hooks.Stop.length, 1);
-    assert.ok(warnings.some((warning) => warning.includes('symlink')));
-  } finally {
-    console.warn = originalWarn;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+test(
+  'migration preserves managed settings symlinks on POSIX',
+  { skip: process.platform === 'win32', tags: ['platform'] },
+  () => {
+    const { dir, file: target } = fixture(
+      JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${legacyDir}/stop-manifest.cjs"` }] }] },
+      }),
+    );
+    const link = path.join(dir, 'linked-settings.json');
+    const originalWarn = console.warn;
+    const warnings = [];
+    console.warn = (message) => warnings.push(message);
+    try {
+      fs.symlinkSync(target, link);
+      assert.equal(removeLegacyHooks(link), 0);
+      assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+      assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).hooks.Stop.length, 1);
+      assert.ok(warnings.some((warning) => warning.includes('symlink')));
+    } finally {
+      console.warn = originalWarn;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

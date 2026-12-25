@@ -159,7 +159,7 @@ test('the standalone installer uses the Positron extension CLI beside its deskto
 
 test.skipIf(process.platform === 'win32')(
   'the standalone installer verifies a download under a backslash temp path',
-  SUBPROCESS,
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const result = await fixture(digest, ['code'], '', false, ({ directory }) => {
       const tmpdir = path.join(directory, 'back\\slash');

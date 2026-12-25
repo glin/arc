@@ -18,6 +18,7 @@
     "typecheck": "node scripts/test-suite.mjs typecheck",
     "test:root": "vitest run --exclude test/hooks-smoke.test.js --tags-filter=\"!subprocess\"",
     "test:subprocess": "node scripts/test-subprocess.mjs",
+    "test:platform": "node scripts/test-suite.mjs platform",
     "test:unit": "node scripts/test-unit.mjs",
     "test:smoke": "node scripts/test-suite.mjs smoke",
     "test:integration": "node scripts/test-integration.mjs",

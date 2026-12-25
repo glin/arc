@@ -424,7 +424,7 @@ describe('installed editor CLI', () => {
 
   test.skipIf(process.platform !== 'win32')(
     'installs from a long owned run directory through the selected Windows CLI',
-    SUBPROCESS,
+    { tags: ['subprocess', 'platform'] },
     () => {
       const fixture = cliFixture('abcdef0123/resources/app/out/cli.js');
       writeLauncher(fixture.installation, 'abcdef0123/resources/app/out/cli.js');
@@ -450,6 +450,7 @@ describe('installed editor CLI', () => {
 
   test.skipIf(process.platform !== 'win32')(
     'refuses an overlong Windows installation directory before spawning',
+    { tags: ['platform'] },
     () => {
       const installation = path.join(scratch(), ...Array(8).fill('long installation directory'));
       fs.mkdirSync(installation, { recursive: true });
@@ -1000,6 +1001,7 @@ describe('isolated editor launch', () => {
 
   test.skipIf(process.platform !== 'darwin')(
     'creates a private default macOS run independently of system temporary aliases',
+    { tags: ['platform'] },
     async () => {
       const temporary = vi.spyOn(os, 'tmpdir').mockReturnValue('/var/folders/long/temporary/alias/T');
       const session = editor.createRun({ list: () => [] });
@@ -1056,7 +1058,7 @@ describe('isolated editor launch', () => {
 
   test.skipIf(process.platform !== 'win32')(
     'starts a native child with a long owned run directory',
-    SUBPROCESS,
+    { tags: ['subprocess', 'platform'] },
     async () => {
       const checkout = fakeCheckout();
       const parent = path.join(scratch(), ...Array(6).fill('owned editor run directory'));
@@ -1310,7 +1312,7 @@ describe('isolated editor cleanup', () => {
 
   test.skipIf(process.platform !== 'win32')(
     'the Windows stop compares the start time through the process handle before it stops the process',
-    SUBPROCESS,
+    { tags: ['subprocess', 'platform'] },
     async () => {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
       const exited = new Promise((resolve) => child.once('exit', resolve));

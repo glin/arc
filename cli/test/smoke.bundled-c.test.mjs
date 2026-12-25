@@ -284,7 +284,7 @@ test('bundled discovery retains registry access denial without leaking errors or
 
 test(
   'bundled continuation request refuses a FIFO without a writer',
-  { skip: process.platform === 'win32' },
+  { skip: process.platform === 'win32', tags: ['platform'] },
   async () => {
     const home = mkdtempSync(join(realpathSync(tmpdir()), 'arc-compact-fifo-'));
     const file = join(home, 'next.txt');

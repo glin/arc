@@ -50,8 +50,14 @@ export const LANE_LOADS = Object.freeze({
   browser: heavy(4),
   'panel-mockup': heavy(2),
   'extension-integration': heavy(5.2),
+  // The platform lanes run a part of the unit and integration lanes, and keep the floors and the lock of the whole.
+  'root-platform': unit(1),
+  'extension-platform': Object.freeze({ ...heavy(5.2), lockLane: 'extension-integration' }),
+  'cli-platform': unit(2.8),
 });
-export const HEAVY_LANES = Object.freeze(Object.keys(LANE_LOADS).filter((lane) => LANE_LOADS[lane].lock));
+export const HEAVY_LANES = Object.freeze(
+  Object.keys(LANE_LOADS).filter((lane) => LANE_LOADS[lane].lock && !LANE_LOADS[lane].lockLane),
+);
 
 // The browser lane keeps the lock name that extension/test/browserlock.mjs and the isolated editor use.
 export const laneLockPath = (lane, directory = tmpdir()) => join(directory, `arc-${lane}-tests.lock`);
@@ -376,7 +382,7 @@ export async function holdMachineLoad(run, options = {}) {
       if (!load) throw Error(`The ${lane.id} lane has no load class in LANE_LOADS of extension/test/machineload.mjs.`);
       const lock = load.lock
         ? await acquireLaneLock({
-            lane: lane.id,
+            lane: load.lockLane ?? lane.id,
             label,
             env,
             deadlineMs,

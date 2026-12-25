@@ -5115,7 +5115,7 @@ test('standalone process identity reads the current native lifetime', { tags: ['
 
 test.runIf(process.platform === 'darwin')(
   'standalone process identity on macOS keeps a long executable path that holds spaces in every locale',
-  { tags: ['subprocess'] },
+  { tags: ['subprocess', 'platform'] },
   async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-process-identity-'));
     const executable = path.join(home, 'a folder with spaces', 'node');

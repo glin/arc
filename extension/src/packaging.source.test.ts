@@ -741,6 +741,7 @@ test('the product-text list excludes registered worktree paths', () => {
 
 test.runIf(process.platform === 'win32')(
   'the worktree list keeps the current root when Git changes its path casing',
+  { tags: ['platform'] },
   () => {
     const root = tempDir('product-worktree-case-');
     fs.writeFileSync(path.join(root, 'product.md'), 'product');

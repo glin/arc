@@ -50,6 +50,8 @@ Record the full tested commit SHA and results. List unrun checks as pending in t
 | Unit | Unit, subprocess, hook smoke, and CLI smoke lanes | The run waits while free physical memory is under the lane's floor |
 | Heavy | `browser`, `panel-mockup`, and `extension-integration` | The run takes the lane's lock, then waits while free physical memory is under the lane's floor |
 
+A platform lane takes the floor of the lane that holds its tests, and `extension-platform` also takes the lock of `extension-integration`.
+
 Each floor is 1.5 times the lane's measured peak private working set at four workers, summed over the lane's process tree. A unit floor is at least 1 GB, and a heavy floor is at least 2 GB.
 
 Two runs can run different lanes at the same time, and the same static or unit lane at the same time. Only one run at a time holds the lock of a heavy lane. A run releases that lock when the lane ends. `extension/test.mjs browser` takes the browser lane lock as a single lane, and the [panel startup measurement](performance.md#startup-measurement) takes every heavy lane lock.

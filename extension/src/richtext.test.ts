@@ -8,28 +8,34 @@ import { marked } from 'marked';
 const reportedSources =
   'Sources: :codex-file-citation{path="C:/Users/example/Downloads/claude_api_cost_2026_09_11_to_2026_10_10.csv" purpose="source"} and :codex-file-citation{path="C:/Users/example/Downloads/claude_api_tokens_2026_09_11_to_2026_10_10.csv" purpose="source"}';
 
-test('reported Codex Sources response exposes both literal file destinations', () => {
-  if (process.platform !== 'win32') return;
-  const html = renderRichMarkdown(reportedSources);
-  for (const subject of ['cost', 'tokens']) {
-    const filename = `claude_api_${subject}_2026_09_11_to_2026_10_10.csv`;
-    assert.ok(html.includes(`data-link="C:/Users/example/Downloads/${filename}"`), html);
-    assert.ok(html.includes(`>Source: ${filename}</a>`), html);
-  }
-  assert.equal((html.match(/data-link-kind="file-citation"/g) || []).length, 2);
-  assert.doesNotMatch(html, /codex-file-citation\{/);
-});
+test.skipIf(process.platform !== 'win32')(
+  'reported Codex Sources response exposes both literal file destinations',
+  { tags: ['platform'] },
+  () => {
+    const html = renderRichMarkdown(reportedSources);
+    for (const subject of ['cost', 'tokens']) {
+      const filename = `claude_api_${subject}_2026_09_11_to_2026_10_10.csv`;
+      assert.ok(html.includes(`data-link="C:/Users/example/Downloads/${filename}"`), html);
+      assert.ok(html.includes(`>Source: ${filename}</a>`), html);
+    }
+    assert.equal((html.match(/data-link-kind="file-citation"/g) || []).length, 2);
+    assert.doesNotMatch(html, /codex-file-citation\{/);
+  },
+);
 
-test('exported Codex Sources response identifies both full paths without local actions', () => {
-  if (process.platform !== 'win32') return;
-  const html = renderRichMarkdown(reportedSources, undefined, true);
-  for (const subject of ['cost', 'tokens'])
-    assert.ok(
-      html.includes(`Source: C:/Users/example/Downloads/claude_api_${subject}_2026_09_11_to_2026_10_10.csv`),
-      html,
-    );
-  assert.doesNotMatch(html, /<a|data-link|data-image|<button|codex-file-citation\{/);
-});
+test.skipIf(process.platform !== 'win32')(
+  'exported Codex Sources response identifies both full paths without local actions',
+  { tags: ['platform'] },
+  () => {
+    const html = renderRichMarkdown(reportedSources, undefined, true);
+    for (const subject of ['cost', 'tokens'])
+      assert.ok(
+        html.includes(`Source: C:/Users/example/Downloads/claude_api_${subject}_2026_09_11_to_2026_10_10.csv`),
+        html,
+      );
+    assert.doesNotMatch(html, /<a|data-link|data-image|<button|codex-file-citation\{/);
+  },
+);
 
 const citationPath = (name: string) => (process.platform === 'win32' ? `C:/outside/${name}` : `/outside/${name}`);
 const citation = (file = citationPath('file.csv'), attributes = '') =>
