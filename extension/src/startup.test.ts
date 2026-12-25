@@ -76,6 +76,8 @@ import {
   observeSessionExit,
   observeSessionRun,
   sessionSourceAdmitted,
+  refusedLinkCounts,
+  savedLinkSizes,
 } from './sessionreads';
 import { listingQueryError, matchSessions, panelAgentRun, sameSessionQueryContext } from './domain/session-query';
 import * as crypto from 'node:crypto';
@@ -25475,6 +25477,8 @@ function cachedLinksHarness(
   const harness = bumpedCatalogHarness(
     {
       savedLinksRefusal,
+      refusedLinkCounts,
+      savedLinkSizes,
       enumerateClaudeChildSources: () => ({
         sessions: fixture.census,
         files: fixture.census.map((source: SessionFile) => source.file),
@@ -25538,6 +25542,96 @@ function cachedLinksHarness(
   };
   return { ...harness, other, link, savedChild, work, requests, now };
 }
+
+function savedLinkWork(work: ReadonlyMap<string, number>) {
+  return Object.fromEntries([...work].filter(([name]) => name.startsWith('savedLinks:')));
+}
+
+test.each(['same', 'different'] as const)(
+  'a saved link set with failed endpoints records all causes with a %s receipt store',
+  async (store) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { provider, work, requests, now } = cachedLinksHarness((fixture) => {
+        const [link] = fixture.saved.references;
+        fixture.saved.references = [
+          { ...link, kind: 'dispatch', agent: 'codex', parentSessionId: 'gone', name: null, owned: false },
+          { ...link, file: 'fixture/gone.jsonl' },
+        ];
+        if (store === 'different') fixture.store = 'store-2';
+      });
+      vi.setSystemTime(now);
+      await provider.refresh(true);
+      assert.deepEqual(
+        [...work].filter(([name]) => name.startsWith('cachedLinks:')),
+        [['cachedLinks:refused:parent', 1]],
+      );
+      assert.deepEqual(savedLinkWork(work), {
+        'savedLinks:size:child': 1,
+        'savedLinks:size:dispatch': 1,
+        'savedLinks:size:subagent': 1,
+        'savedLinks:dispatch:parent': 1,
+        'savedLinks:subagent:file': 1,
+        [`savedLinks:store:${store}`]: 1,
+      });
+      assert.deepEqual(
+        requests.map((request) => request.kind),
+        ['claude-children'],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a saved endpoint refusal counts once even when the refresh stops before acceptance', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { provider, work, now } = cachedLinksHarness((fixture) => {
+      fixture.saved.references = [{ ...fixture.saved.references[0], parentSessionId: 'gone' }];
+    });
+    vi.setSystemTime(now);
+    const prepareMetadata = provider.prepareMetadata;
+    provider.prepareMetadata = () => Promise.resolve(false);
+    await provider.refresh(true);
+    assert.equal(provider.authoritativeCatalog, null);
+    const counts = {
+      'savedLinks:size:child': 1,
+      'savedLinks:size:dispatch': 0,
+      'savedLinks:size:subagent': 1,
+      'savedLinks:subagent:parent': 1,
+      'savedLinks:store:same': 1,
+    };
+    assert.deepEqual(savedLinkWork(work), counts);
+    provider.prepareMetadata = prepareMetadata;
+    await provider.refresh(true);
+    assert.deepEqual(savedLinkWork(work), counts);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a passing saved link set counts its sizes only when it installs', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { provider, work, now } = cachedLinksHarness();
+    vi.setSystemTime(now);
+    const prepareMetadata = provider.prepareMetadata;
+    provider.prepareMetadata = () => Promise.resolve(false);
+    await provider.refresh(true);
+    assert.deepEqual(savedLinkWork(work), {});
+    provider.prepareMetadata = prepareMetadata;
+    await provider.refresh(true);
+    await provider.refresh(true);
+    assert.deepEqual(savedLinkWork(work), {
+      'savedLinks:size:child': 1,
+      'savedLinks:size:dispatch': 0,
+      'savedLinks:size:subagent': 1,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test.each([
   ['older than a day', (savedAt: number) => savedAt - 2 * 24 * 60 * 60 * 1000],
@@ -25744,6 +25838,7 @@ test.each([
       [...work].filter(([name]) => name.startsWith('cachedLinks:')),
       [[`cachedLinks:refused:${reason}`, 1]],
     );
+    if (reason !== 'child' && reason !== 'parent') assert.deepEqual(savedLinkWork(work), {});
     assert.equal(requests.length, 1, 'the refused link set skipped the discovery request');
     assert.equal(provider.dispatchDiscoveryPending, false);
   } finally {
@@ -25802,6 +25897,8 @@ function activeDiscoveryHarness(extras: string[] = [], scope: Record<string, unk
       humanPromptScanSteps,
       promptScanLists,
       savedLinksRefusal,
+      refusedLinkCounts,
+      savedLinkSizes,
       revalidatedCatalogPaths,
       ...scope,
     },

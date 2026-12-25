@@ -1,4 +1,11 @@
-import { folderMatcher, revisionOf, supportedFileIdentity, type SessionFile } from './transcript';
+import {
+  folderMatcher,
+  revisionOf,
+  supportedFileIdentity,
+  type ClaudeChildSessionFile,
+  type ClaudeChildSessionReference,
+  type SessionFile,
+} from './transcript';
 import {
   guardedSourceRevision,
   guardedSourceIdentity,
@@ -7,6 +14,7 @@ import {
   sessionSourceAdmitted,
   RecordedReplies,
   RECORDED_REPLY_LIMITS,
+  refusedLinkCounts,
 } from './sessionreads';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -44,6 +52,139 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+const walkedParent: SessionFile = {
+  agent: 'claude',
+  file: 'C:/Project/Parent.jsonl',
+  sessionId: 'parent',
+  cwd: 'C:/Project',
+  mtimeMs: 0,
+  size: 10,
+};
+const savedLinkChild: ClaudeChildSessionFile = {
+  ...walkedParent,
+  file: 'C:/Project/Child.jsonl',
+  sessionId: 'child',
+  cwd: 'C:/Project',
+  dev: 1,
+  ino: 2,
+  parentSessionId: 'parent',
+  toolUseIds: [],
+  childTranscript: true,
+  agentRun: true,
+  agent: 'claude',
+};
+const savedSubagentLink = {
+  file: savedLinkChild.file,
+  sessionId: savedLinkChild.sessionId,
+  parentSessionId: 'parent',
+  toolUseIds: [],
+};
+const savedDispatchLink = {
+  ...savedSubagentLink,
+  kind: 'dispatch',
+  agent: 'codex',
+  name: null,
+  owned: false,
+} as const satisfies ClaudeChildSessionReference;
+
+test.each([
+  ['gone', null, true],
+  ['unread', { cwd: undefined, sessionId: 'other' }, true],
+  ['identity', { sessionId: 'other', size: 0 }, true],
+  ['identity', { dev: 9 }, true],
+  ['identity', { ino: 9 }, true],
+  ['smaller', { size: 0, cwd: 'C:/Elsewhere' }, true],
+  ['folder', { cwd: 'C:/Elsewhere' }, false],
+  ['scope', {}, false],
+  ['parent', {}, true],
+] as const)('a saved child row counts only the %s cause', (cause, changes, inScope) => {
+  const parents = cause === 'parent' ? [] : [walkedParent];
+  const census = changes ? [{ ...savedLinkChild, ...changes }] : [];
+  assert.deepEqual(
+    refusedLinkCounts([savedLinkChild], [], parents, census, () => inScope),
+    {
+      'savedLinks:size:child': 1,
+      'savedLinks:size:dispatch': 0,
+      'savedLinks:size:subagent': 0,
+      [`savedLinks:child:${cause}`]: 1,
+    },
+  );
+});
+
+test.each([
+  ['dispatch', 'file', savedDispatchLink],
+  ['dispatch', 'parent', savedDispatchLink],
+  ['subagent', 'file', savedSubagentLink],
+  ['subagent', 'parent', savedSubagentLink],
+] as const)('a saved %s link counts its %s failure', (kind, cause, link) => {
+  const reference =
+    cause === 'file' ? { ...link, file: 'C:/Project/Gone.jsonl' } : { ...link, parentSessionId: 'gone' };
+  assert.deepEqual(
+    refusedLinkCounts([], [reference], [walkedParent], [savedLinkChild], () => true),
+    {
+      'savedLinks:size:child': 0,
+      'savedLinks:size:dispatch': Number(kind === 'dispatch'),
+      'savedLinks:size:subagent': Number(kind === 'subagent'),
+      [`savedLinks:${kind}:${cause}`]: 1,
+    },
+  );
+});
+
+test('saved child rows and links count missing parents independently of missing files', () => {
+  assert.deepEqual(
+    refusedLinkCounts([savedLinkChild], [savedDispatchLink], [], [], () => true),
+    {
+      'savedLinks:size:child': 1,
+      'savedLinks:size:dispatch': 1,
+      'savedLinks:size:subagent': 0,
+      'savedLinks:child:gone': 1,
+      'savedLinks:child:parent': 1,
+      'savedLinks:dispatch:file': 1,
+      'savedLinks:dispatch:parent': 1,
+    },
+  );
+});
+
+test('saved link counts use the last normalized path, parent IDs across agents and dispatches without files', () => {
+  const parents: SessionFile[] = [
+    { ...walkedParent, sessionId: 'replaced-parent' },
+    { ...walkedParent, file: 'c:\\PROJECT\\parent.jsonl', agent: 'codex' },
+  ];
+  const census = [
+    { ...savedLinkChild, sessionId: 'replaced-child', size: 0 },
+    { ...savedLinkChild, file: 'c:\\PROJECT\\child.jsonl' },
+  ];
+  const walkedParentLink = { ...savedDispatchLink, file: 'C:/PROJECT/parent.jsonl' };
+  const censusParentLink = { ...savedDispatchLink, file: null, parentSessionId: savedLinkChild.sessionId };
+  assert.deepEqual(
+    refusedLinkCounts([savedLinkChild], [walkedParentLink, censusParentLink], parents, census, () => true),
+    {
+      'savedLinks:size:child': 1,
+      'savedLinks:size:dispatch': 2,
+      'savedLinks:size:subagent': 0,
+    },
+  );
+  assert.deepEqual(
+    refusedLinkCounts(
+      [],
+      [
+        { ...walkedParentLink, parentSessionId: 'replaced-parent' },
+        { ...savedSubagentLink, parentSessionId: 'replaced-child' },
+      ],
+      parents,
+      census,
+      () => true,
+    ),
+    {
+      'savedLinks:size:child': 0,
+      'savedLinks:size:dispatch': 1,
+      'savedLinks:size:subagent': 1,
+      'savedLinks:dispatch:parent': 1,
+      'savedLinks:subagent:parent': 1,
+    },
+  );
 });
 
 test('recorded Claude recovery keeps pending duplicate searches and rejects old repeated identities', () => {

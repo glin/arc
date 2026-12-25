@@ -119,6 +119,8 @@ import {
   runningChildRecorded,
   sessionExitMatches,
   sessionSourceAdmitted,
+  refusedLinkCounts,
+  savedLinkSizes,
   type HostedSessionObservation,
   type SessionRunWitness,
   SESSION_PAGE_ERRORS,
@@ -20712,6 +20714,19 @@ export class PanelProvider implements vscode.Disposable {
     const refuse = (reason: string): null => {
       this.cachedLinksOffered = true;
       this.performanceCounters.recordWork(`cachedLinks:refused:${reason}`);
+      if (reason === 'child' || reason === 'parent') {
+        const saved = this.savedLinks!;
+        const counts = refusedLinkCounts(
+          saved.children,
+          saved.references,
+          this.claudeParents ?? [],
+          this.walkedChildSources,
+          this.sessionScope(this.repositoryScopeRoots),
+        );
+        for (const [name, count] of Object.entries(counts)) this.performanceCounters.recordWork(name, count);
+        const store = this.receiptStoreIdentity() === saved.receiptStore ? 'same' : 'different';
+        this.performanceCounters.recordWork(`savedLinks:store:${store}`);
+      }
       return null;
     };
     const refusal = savedLinksRefusal(
@@ -20771,6 +20786,8 @@ export class PanelProvider implements vscode.Disposable {
     this.discoveryComplete = undefined;
     this.publishSessionQueryContext();
     this.performanceCounters.recordWork('cachedLinks:published');
+    for (const [name, count] of Object.entries(savedLinkSizes(published.children, published.references)))
+      this.performanceCounters.recordWork(name, count);
   }
 
   private receiptStoreIdentity(): string {

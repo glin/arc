@@ -23,6 +23,8 @@ import {
   type TurnOutcome,
   type FileRevision,
   type SessionRead,
+  type ClaudeChildSessionFile,
+  type ClaudeChildSessionReference,
 } from './transcript.ts';
 import { compactionReplaces, contextTurnOf, currentContextOf, turnConfirmsPick, type LastReply } from './turncard.ts';
 import type { RailStatus, SessionParentEdge } from './turnrail.ts';
@@ -43,6 +45,73 @@ import {
   type ForwardRecoveryControl,
 } from './history';
 import { isCompressedRollout } from './compressedrollouts.ts';
+
+export function savedLinkSizes(
+  children: readonly ClaudeChildSessionFile[],
+  references: readonly ClaudeChildSessionReference[],
+) {
+  let dispatches = 0;
+  for (const reference of references) if (reference.kind === 'dispatch') dispatches++;
+  return {
+    'savedLinks:size:child': children.length,
+    'savedLinks:size:dispatch': dispatches,
+    'savedLinks:size:subagent': references.length - dispatches,
+  };
+}
+
+export function refusedLinkCounts(
+  children: readonly ClaudeChildSessionFile[],
+  references: readonly ClaudeChildSessionReference[],
+  parents: readonly SessionFile[],
+  census: readonly SessionFile[],
+  inScope: (cwd: string) => boolean,
+): Record<string, number> {
+  const parentPaths = new Map(parents.map((source) => [normalizeFsPath(source.file), source]));
+  const childSources = new Map(census.map((source) => [normalizeFsPath(source.file), source]));
+  const sessionIds = new Set<string>();
+  for (const source of parentPaths.values()) sessionIds.add(source.sessionId);
+  for (const source of childSources.values()) sessionIds.add(source.sessionId);
+  const causes = {
+    'savedLinks:child:gone': 0,
+    'savedLinks:child:unread': 0,
+    'savedLinks:child:identity': 0,
+    'savedLinks:child:smaller': 0,
+    'savedLinks:child:folder': 0,
+    'savedLinks:child:scope': 0,
+    'savedLinks:child:parent': 0,
+    'savedLinks:dispatch:file': 0,
+    'savedLinks:dispatch:parent': 0,
+    'savedLinks:subagent:file': 0,
+    'savedLinks:subagent:parent': 0,
+  };
+  for (const child of children) {
+    const source = childSources.get(normalizeFsPath(child.file));
+    if (!source) causes['savedLinks:child:gone']++;
+    else if (!source.cwd) causes['savedLinks:child:unread']++;
+    else if (
+      source.sessionId !== child.sessionId ||
+      String(source.dev) !== String(child.dev) ||
+      String(source.ino) !== String(child.ino)
+    )
+      causes['savedLinks:child:identity']++;
+    else if (source.size < child.size) causes['savedLinks:child:smaller']++;
+    else if (source.cwd !== child.cwd) causes['savedLinks:child:folder']++;
+    else if (!inScope(source.cwd)) causes['savedLinks:child:scope']++;
+    if (!sessionIds.has(child.parentSessionId)) causes['savedLinks:child:parent']++;
+  }
+  for (const reference of references) {
+    const kind = reference.kind === 'dispatch' ? 'dispatch' : 'subagent';
+    if (reference.file !== null) {
+      const file = normalizeFsPath(reference.file);
+      if (!parentPaths.has(file) && !childSources.has(file)) causes[`savedLinks:${kind}:file`]++;
+    }
+    if (!sessionIds.has(reference.parentSessionId)) causes[`savedLinks:${kind}:parent`]++;
+  }
+  return {
+    ...savedLinkSizes(children, references),
+    ...Object.fromEntries(Object.entries(causes).filter(([, count]) => count > 0)),
+  };
+}
 
 export const SESSION_READ_LIMITS = {
   turns: 20,

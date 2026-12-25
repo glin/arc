@@ -5216,7 +5216,10 @@ function cachedLinksReadFixture(opening: string, agentId: boolean) {
   f.provider.installCachedLinks(published, scope);
   f.provider.authoritativeCatalog = f.provider.acceptSessionCoverage(published.sessions, scope);
   f.provider.authoritativeCatalogScope = scope;
-  assert.deepEqual(work, ['cachedLinks:published']);
+  assert.deepEqual(
+    work.filter((name) => name.startsWith('cachedLinks:')),
+    ['cachedLinks:published'],
+  );
   assert.equal(f.provider.dispatchDiscoveryPending, true);
   return { ...f, parent, childId, childFile, link, savedChild: f.provider.savedLinks.children[0] };
 }
