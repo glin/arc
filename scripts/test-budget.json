@@ -1,7 +1,7 @@
 {
   "hostWorkEnvironment": {
     "platform": "win32",
-    "nodeMajor": 25
+    "nodeMajor": 26
   },
   "margin": "Each row has an integer margin. An integer counter must equal its budget within the margin. A byte counter fails only above budget plus margin.",
   "hostWork": {

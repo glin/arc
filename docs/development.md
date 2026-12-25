@@ -28,7 +28,9 @@ With upstream access and authorization, use the [GitHub tests workflow](../.gith
 
 A new push to a branch cancels the older tests run of that branch, except on `main`. When you need a result, let its run finish before you push again.
 
-The host work check runs only on Windows with Node 25. The `host-work` job of the GitHub tests workflow runs it there, and the other jobs skip it. A landing on such a machine comes before any GitHub run, so run the check first, from `extension/`:
+Use Node 26, the active long-term release, for local work. VS Code runs the extension on the Node.js version that it bundles, so the test jobs of the GitHub tests workflow run those versions: Node 22 of the oldest supported VS Code on Linux, and Node 24 of a current one on Windows and macOS.
+
+The host work check runs only on Windows with Node 26. The `host-work` job of the GitHub tests workflow runs it there, and the other jobs skip it. A landing on such a machine comes before any GitHub run, so run the check first, from `extension/`:
 
 ```bash
 npx --no-install vitest run src/startup.host-work.budget.test.ts
