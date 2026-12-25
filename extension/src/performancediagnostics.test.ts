@@ -13,6 +13,7 @@ import {
   gcPauseKind,
   LOOP_DELAY_PERIOD_MS,
   PanelPerformanceCounters,
+  acknowledgementDelayMs,
   PerformanceDiagnosticState,
   type PerformanceDiagnosticsFailure,
   type GcPauseRecord,
@@ -26,6 +27,38 @@ import {
   STARTUP_SETTLED_MS,
 } from './performancediagnostics.ts';
 import { tempDir } from './temproot.ts';
+
+test('paint acknowledgement delay accepts only local times within the panel age', () => {
+  assert.equal(acknowledgementDelayMs(1000, 1000, 0, false), 0);
+  assert.equal(acknowledgementDelayMs(1000, 5000, 4000, false), 4000);
+  assert.equal(acknowledgementDelayMs(undefined, 1000, 10, false), null);
+  assert.equal(acknowledgementDelayMs(1001, 1000, 10, false), null);
+  assert.equal(acknowledgementDelayMs(1000, 1001, 10, true), null);
+  assert.equal(acknowledgementDelayMs(1000, 1001, null, false), null);
+  assert.equal(acknowledgementDelayMs(1000, 1001, NaN, false), null);
+  assert.equal(acknowledgementDelayMs(1000, 1011, 10, false), null);
+});
+
+test('the first acknowledgement of each startup paint supplies its delay or counts it as unavailable', () => {
+  const counters = caseCounters(new PanelPerformanceCounters());
+  counters.recordAcknowledgementDelay('railReady', null);
+  counters.recordAcknowledgementDelay('railReady', 150);
+  counters.recordAcknowledgementDelay('firstCard', 0);
+  counters.recordAcknowledgementDelay('firstCard', 500);
+  const { gauges, work } = counters.snapshot();
+  assert.deepEqual(gauges, { 'paintAckDelayMs:card': 0 });
+  assert.deepEqual(work, { 'paintAckDelay:unavailable': 1 });
+});
+
+test('paint acknowledgement delays end with the first complete render', () => {
+  const counters = caseCounters(new PanelPerformanceCounters());
+  counters.recordStartup('completeRender', 10);
+  counters.recordAcknowledgementDelay('railReady', null);
+  counters.recordAcknowledgementDelay('firstCard', 5);
+  const { gauges, work } = counters.snapshot();
+  assert.deepEqual(gauges, {});
+  assert.deepEqual(work, {});
+});
 
 test('selection stamps and spans reach the capture and the diagnostic event names', () => {
   const lines: Array<{ event: string; fields: Record<string, unknown> }> = [];

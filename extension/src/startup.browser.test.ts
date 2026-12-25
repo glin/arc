@@ -18,8 +18,22 @@ test('startup acknowledgements follow DOM application and a rendering opportunit
   const page = await browser.newPage();
   try {
     const frames = `<script>window.__frames=[];
+      const originalNow = Date.now;
+      let tick = originalNow();
+      Date.now = () => ++tick;
+      window.__restoreClock = () => { Date.now = originalNow; };
       window.requestAnimationFrame=(callback)=>{window.__frames.push(callback);return window.__frames.length;};
-      window.__stepFrame=()=>{const callbacks=window.__frames.splice(0);for(const callback of callbacks)callback(performance.now());};</script>`;
+      window.__stepFrame = () => {
+        const paints = [];
+        for (const callback of window.__frames.splice(0)) {
+          const firstRead = tick + 1;
+          const start = window.__posted.length;
+          callback(performance.now());
+          const messages = window.__posted.slice(start).filter(m => m.type === 'painted');
+          if (messages.length) paints.push({ firstRead, reads: tick - firstRead + 1, messages });
+        }
+        return paints;
+      };</script>`;
     await page.setContent(pageHtml().replace('<head>', '<head>' + frames));
     await page.evaluate(() => {
       const answer = (sequence: number, memory?: { usedJSHeapSize: number }) => {
@@ -52,8 +66,22 @@ test('startup acknowledgements follow DOM application and a rendering opportunit
     assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "painted").length'), 0);
     await page.evaluate('window.__stepFrame()');
     assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "painted").length'), 0);
-    await page.evaluate('window.__stepFrame()');
-    assert.deepEqual(await page.evaluate('window.__posted.filter(m => m.type === "painted")'), [
+    const painted = async () => {
+      const paints =
+        await page.evaluate<Array<{ firstRead: number; reads: number; messages: Array<{ paintedAt: number }> }>>(
+          'window.__stepFrame()',
+        );
+      assert.equal(paints.length, 1, 'one callback must send the paint acknowledgements');
+      const [{ firstRead, reads, messages }] = paints;
+      assert.equal(reads, 1, 'the paint callback must read the clock once');
+      assert.deepEqual(
+        messages.map((message) => message.paintedAt),
+        messages.map(() => firstRead),
+        'each acknowledgement must carry the callback timestamp',
+      );
+      return messages.map(({ paintedAt: _paintedAt, ...message }) => message);
+    };
+    assert.deepEqual(await painted(), [
       { type: 'painted', generation: 2, stage: 'railReady', usableRows: true },
       { type: 'painted', generation: 2, stage: 'firstCard' },
       { type: 'painted', generation: 2, stage: 'completeRender' },
@@ -77,8 +105,7 @@ test('startup acknowledgements follow DOM application and a rendering opportunit
       await page.evaluate('window.__posted.filter(m => m.type === "painted" && m.generation === 3)'),
       [],
     );
-    await page.evaluate('window.__stepFrame()');
-    assert.deepEqual(await page.evaluate('window.__posted.filter(m => m.type === "painted" && m.generation === 3)'), [
+    assert.deepEqual(await painted(), [
       { type: 'painted', generation: 3, stage: 'railReady', usableRows: true },
       { type: 'painted', generation: 3, stage: 'firstCard' },
       { type: 'painted', generation: 3, stage: 'completeRender' },
@@ -92,7 +119,7 @@ test('startup acknowledgements follow DOM application and a rendering opportunit
       );
     }, payload);
     await page.evaluate('window.__stepFrame()');
-    await page.evaluate('window.__stepFrame()');
+    await painted();
     const stages = (generation: number): Promise<string[]> =>
       page.evaluate(
         `window.__posted.filter(m => m.type === "painted" && m.generation === ${generation}).map(m => m.stage)`,
@@ -121,10 +148,14 @@ test('startup acknowledgements follow DOM application and a rendering opportunit
       ),
     );
     await page.evaluate('window.__stepFrame()');
-    await page.evaluate('window.__stepFrame()');
+    await painted();
     assert.deepEqual(await stages(4), ['railReady', 'firstCard', 'completeRender']);
   } finally {
-    await browser.close();
+    try {
+      await page.evaluate('window.__restoreClock?.()');
+    } finally {
+      await browser.close();
+    }
   }
 });
 

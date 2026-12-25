@@ -3528,6 +3528,15 @@ test('the receipt scan counters reach the report as count rows and an older base
   assert.deepEqual([row?.kind, row?.baseline, row?.candidate, row?.reportOnly], ['time', null, 41_000, true]);
 });
 
+test('paint acknowledgement gauges stay out of build comparison measures', () => {
+  assert.deepEqual(
+    soakMeasures({
+      counters: { gauges: { 'paintAckDelayMs:usableRow': 4000, 'paintAckDelayMs:card': 4000, compressedRows: 2 } },
+    }),
+    soakMeasures({ counters: { gauges: { compressedRows: 2 } } }),
+  );
+});
+
 test('dispatch discovery reports both starts and keeps warm-up counters with their own launch', () => {
   const discovery = {
     receiptScanOpens: 2,

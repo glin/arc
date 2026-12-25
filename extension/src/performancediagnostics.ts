@@ -198,6 +198,18 @@ export type DispatchRootRecord =
 export const DISPATCH_ROOT_RECORDS = 20;
 
 export type StartupMilestone = 'shellReady' | 'catalogReady' | 'railReady' | 'firstCard' | 'completeRender';
+
+export function acknowledgementDelayMs(
+  paintedAt: number | undefined,
+  arrivedAt: number,
+  panelAge: number | null,
+  remote: boolean,
+): number | null {
+  if (remote || paintedAt === undefined || panelAge === null || !Number.isFinite(panelAge)) return null;
+  const delay = arrivedAt - paintedAt;
+  return Number.isFinite(delay) && delay >= 0 && delay <= panelAge ? delay : null;
+}
+
 // The stages that split a milestone. They reach the same route as a milestone and carry no threshold.
 export type StartupStage =
   | StartupMilestone
@@ -867,6 +879,7 @@ export class PanelPerformanceCounters {
   private rowsGapCount = 0;
   private readonly work = new Map<string, number>();
   private readonly gauges = new Map<string, number>();
+  private readonly acknowledgedPaints = new Set<'railReady' | 'firstCard'>();
   private projectSpendViewStarted: number | null = null;
   private readonly loopDelay: LoopDelayHistogram;
   private ledgerSaveCount = 0;
@@ -1428,6 +1441,13 @@ export class PanelPerformanceCounters {
 
   recordCapture(): void {
     this.captureCount++;
+  }
+
+  recordAcknowledgementDelay(stage: 'railReady' | 'firstCard', delay: number | null): void {
+    if (this.startup?.milestones.completeRender !== undefined || this.acknowledgedPaints.has(stage)) return;
+    this.acknowledgedPaints.add(stage);
+    if (delay === null) this.recordWork('paintAckDelay:unavailable');
+    else this.recordGauge(stage === 'railReady' ? 'paintAckDelayMs:usableRow' : 'paintAckDelayMs:card', delay);
   }
 
   recordStartup(milestone: StartupStage, at: number): void {

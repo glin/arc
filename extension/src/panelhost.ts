@@ -835,6 +835,7 @@ import {
 } from './scheduler';
 import {
   PanelPerformanceCounters,
+  acknowledgementDelayMs,
   createPerformanceCaptureFile,
   messageByteBudget,
   projectPerformanceDiagnostics,
@@ -3378,6 +3379,7 @@ export class PanelProvider implements vscode.Disposable {
   private readonly startupThresholds = new StartupThresholdWatch();
   // Panel loading's start time on the `performance.now()` clock. Startup thresholds measure elapsed time from this value.
   private panelStartedAt: number | null = null;
+  private acknowledgementDelay?: number | null;
   private startupHistory?: StartupHistory;
   private startupCache: Record<string, unknown> = {};
   private startupArtifact: unknown = { unavailable: true };
@@ -6894,6 +6896,8 @@ export class PanelProvider implements vscode.Disposable {
       this.railPaintArrived = true;
     }
     if (generation === this.refreshGeneration || generation === this.coldPassDrawGeneration) {
+      if ((stage === 'railReady' && usableRows) || stage === 'firstCard')
+        this.performanceCounters.recordAcknowledgementDelay?.(stage, this.acknowledgementDelay ?? null);
       if (stage === 'railReady' && usableRows) this.startupHistory?.stage('firstUsableRow');
       if (stage === 'firstCard') this.startupHistory?.stage('selectedText');
       this.performanceCounters.recordStartup(stage, performance.now());
@@ -24890,6 +24894,12 @@ export class PanelProvider implements vscode.Disposable {
           this.refreshFrom('rows-gap', true, true);
         },
         painted: (msg) => {
+          this.acknowledgementDelay = acknowledgementDelayMs(
+            msg.paintedAt,
+            Date.now(),
+            this.panelStartedAt === null ? null : performance.now() - this.panelStartedAt,
+            vscode.env.remoteName !== undefined,
+          );
           this.browserPainted(host, msg.generation, msg.stage, msg.usableRows);
         },
         selectionPainted: (msg) => {

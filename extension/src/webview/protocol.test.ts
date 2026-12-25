@@ -539,6 +539,14 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
     parsed: { type: 'painted', generation: 3, stage: 'firstCard' },
   },
   {
+    raw: { type: 'painted', generation: 3, stage: 'railReady', usableRows: true, paintedAt: 4000 },
+    parsed: { type: 'painted', generation: 3, stage: 'railReady', usableRows: true, paintedAt: 4000 },
+  },
+  ...[NaN, Infinity, '4000'].map((paintedAt) => ({
+    raw: { type: 'painted', generation: 3, stage: 'firstCard', paintedAt },
+    parsed: { type: 'painted' as const, generation: 3, stage: 'firstCard' as const },
+  })),
+  {
     raw: { type: 'selectionPainted', id: 1, sessionId: 's1', receivedAt: 100, paintedAt: 120 },
     parsed: { type: 'selectionPainted', id: 1, sessionId: 's1', receivedAt: 100, paintedAt: 120 },
   },
@@ -1015,7 +1023,7 @@ test('the inventory covers every variant both dispatchers name', () => {
     'a message the extension sends has no sample, or a sample names no variant',
   );
   assert.deepEqual(
-    PANEL.map((one) => one.raw.type).sort(),
+    [...new Set(PANEL.map((one) => one.raw.type))].sort(),
     Object.keys(panelRecorder([])).sort(),
     'a message the panel sends has no sample, or a sample names no variant',
   );

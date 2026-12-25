@@ -225,6 +225,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     if (scheduledPaint === stamp) return;
     scheduledPaint = stamp;
     kernel.afterPaint(function () {
+      const paintedAt = Date.now();
       if (!latest || latest.startup !== stamp) return;
       scheduledPaint = null;
       if (paintedGeneration !== stamp.generation) {
@@ -242,6 +243,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           generation: stamp.generation,
           stage: stage,
           ...(usableRows ? { usableRows: true } : {}),
+          paintedAt,
         });
       };
       send('railReady');

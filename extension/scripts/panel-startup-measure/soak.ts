@@ -329,7 +329,7 @@ export const CAUSE_COUNTER_PREFIXES = [
 
 // The work counters of the repository scope reads and of the process starts on the host thread. `repositoryScope:` and
 // `processStart:` names are counts, and `processStartMs:` names are times. Each one appears only when the snapshot holds
-// it. The gauges `processStartMaxMs:` pass through with every other gauge.
+// it. The gauges `processStartMaxMs:` pass through to the soak measures.
 export const PROCESS_START_COUNTER_PREFIXES = ['repositoryScope:', 'processStart:', 'processStartMs:'] as const;
 
 export const WORKER_COUNT_PREFIXES = ['workerEnd:', 'workerKept:'] as const;
@@ -349,16 +349,16 @@ export const PROJECT_SPEND_COUNTERS = [
 ] as const;
 
 // The work counters of the launch proofs of compressed children. Each one appears only when the snapshot holds it. The
-// gauges with this prefix pass through with every other gauge.
+// gauges with this prefix pass through to the soak measures.
 export const COMPRESSED_PROOF_PREFIX = 'compressedProof';
 
 // The bytes of the compressed facts as the worker holds them and as it posts them. Each one appears only when the snapshot
-// holds it. The gauge `compressedFactsEntries` passes through with every other gauge.
+// holds it. The gauge `compressedFactsEntries` passes through to the soak measures.
 export const COMPRESSED_FACTS_BYTES = ['compressedFactsFullBytes', 'compressedFactsPostedBytes'] as const;
 
 // The work counters of the ledger saves: the summed slice time on the host thread, the bytes that the saves wrote and the
-// failed saves. Each one appears only when the snapshot holds it. The gauge `spendLedgerSaveSliceMaxMs` passes through with
-// every other gauge.
+// failed saves. Each one appears only when the snapshot holds it. The gauge `spendLedgerSaveSliceMaxMs` passes through
+// to the soak measures.
 export const SPEND_LEDGER_MEASURES = [
   'spendLedgerSaveHostMs',
   'spendLedgerSaveBytes',
@@ -420,7 +420,7 @@ export const DISCOVERY_CAUSE_MEASURES = [
   ),
 ];
 
-// The measures a soak snapshot supplies, in the units the comparison reads. Every gauge passes through by its own name.
+// The soak snapshot supplies measures in the units the comparison reads. Paint acknowledgement delays stay in diagnostics.
 export function soakMeasures(snapshot: {
   counters?: {
     discovery?: Record<string, number>;
@@ -493,7 +493,7 @@ export function soakMeasures(snapshot: {
   ])
     if (typeof work[name] === 'number') out[name] = work[name];
   for (const [name, value] of Object.entries(snapshot.counters?.gauges ?? {}))
-    if (typeof value === 'number') out[name] = value;
+    if (typeof value === 'number' && !name.startsWith('paintAckDelayMs:')) out[name] = value;
   for (const [stage, value] of Object.entries(snapshot.counters?.startup?.heapMiB ?? {}))
     if (typeof value === 'number') out[`${STARTUP_HEAP_PREFIX}${stage}`] = value;
   const loopDelay = snapshot.counters?.loopDelay;

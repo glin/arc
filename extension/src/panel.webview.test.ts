@@ -38658,7 +38658,7 @@ test('a ready host stages worker-backed session data without clearing accepted c
   );
   sourceMatch(
     protocolSource,
-    /\| \{ type: 'painted'; generation: number; stage: 'railReady' \| 'firstCard' \| 'completeRender'; usableRows\?: true \}/,
+    /\| \{ type: 'painted'; generation: number; stage: 'railReady' \| 'firstCard' \| 'completeRender'; usableRows\?: true; paintedAt\?: number; \}/,
     'the panel cannot acknowledge every browser-visible startup milestone with its generation',
   );
   sourceMatch(
@@ -38668,7 +38668,7 @@ test('a ready host stages worker-backed session data without clearing accepted c
   );
   sourceMatch(
     panelHostSource,
-    /painted: \(msg\) => \{ this\.browserPainted\(host, msg\.generation, msg\.stage, msg\.usableRows\); \},/,
+    /painted: \(msg\) => \{ this\.acknowledgementDelay = acknowledgementDelayMs\( msg\.paintedAt, Date\.now\(\), this\.panelStartedAt === null \? null : performance\.now\(\) - this\.panelStartedAt, vscode\.env\.remoteName !== undefined,? \); this\.browserPainted\(host, msg\.generation, msg\.stage, msg\.usableRows\); \},/,
     'the parsed browser acknowledgement does not reach the generation gate',
   );
 
@@ -38680,7 +38680,7 @@ test('a ready host stages worker-backed session data without clearing accepted c
   );
   sourceMatch(
     acknowledge,
-    /vscode\.postMessage\(\{ type: 'painted', generation: stamp\.generation, stage: stage, \.\.\.\(usableRows \? \{ usableRows: true \} : \{\}\) \}\);/,
+    /vscode\.postMessage\(\{ type: 'painted', generation: stamp\.generation, stage: stage, \.\.\.\(usableRows \? \{ usableRows: true \} : \{\}\), paintedAt,? \}\);/,
     'the panel does not return the painted generation and stage to the host',
   );
   sourceMatch(
@@ -41555,15 +41555,76 @@ function startupFixture() {
     },
   });
   const wiring = provider as unknown as { performanceSink(): PerformanceEventSink };
+  const counters = caseCounters(new PanelPerformanceCounters(0, wiring.performanceSink()));
   Object.assign(provider, {
-    performanceCounters: caseCounters(new PanelPerformanceCounters(0, wiring.performanceSink())),
+    performanceCounters: counters,
   });
   const call = provider as unknown as {
     notePanelStart(): void;
     browserPainted(host: unknown, generation: number, stage: string): void;
+    onMessage(raw: unknown, host: unknown): Promise<void>;
   };
-  return { call, host, logged, warned, notices };
+  return { call, host, logged, warned, notices, provider, counters };
 }
+
+test('startup paint acknowledgements measure a four-second host wait before recording their stages', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const { call, host, provider, counters } = startupFixture();
+  const gaugesAtFirstCard: Array<Record<string, number>> = [];
+  Object.assign(provider, {
+    coldPassDrawGeneration: 6,
+    startupHistory: {
+      stage: (stage: string) => {
+        if (stage === 'firstCard') gaugesAtFirstCard.push(counters.snapshot().gauges);
+      },
+    },
+  });
+  const paint = call.browserPainted.bind(call);
+  const paintSpy = vi.spyOn(call, 'browserPainted').mockImplementation((...args) => {
+    paint(...args);
+    wall.mockReturnValue(5500);
+  });
+  try {
+    call.notePanelStart();
+    const paintedAt = Date.now();
+    clock.mockReturnValue(5000);
+    wall.mockReturnValue(5000);
+    await call.onMessage({ type: 'painted', generation: 7, stage: 'railReady', usableRows: true, paintedAt }, host);
+    wall.mockReturnValue(5000);
+    await call.onMessage({ type: 'painted', generation: 6, stage: 'firstCard', paintedAt }, host);
+    const gauges = { 'paintAckDelayMs:usableRow': 4000, 'paintAckDelayMs:card': 4000 };
+    assert.deepEqual(counters.snapshot().gauges, gauges);
+    assert.deepEqual(gaugesAtFirstCard, [gauges]);
+  } finally {
+    paintSpy.mockRestore();
+    wall.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test('stale, unready and empty session list acknowledgements record no paint delay', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const { call, host, provider, counters } = startupFixture();
+    call.notePanelStart();
+    const paintedAt = Date.now();
+    clock.mockReturnValue(5000);
+    wall.mockReturnValue(5000);
+    await call.onMessage({ type: 'painted', generation: 6, stage: 'railReady', usableRows: true, paintedAt }, host);
+    Object.assign(provider, { readyHosts: new Set() });
+    await call.onMessage({ type: 'painted', generation: 7, stage: 'firstCard' }, host);
+    Object.assign(provider, { readyHosts: new Set([host]) });
+    await call.onMessage({ type: 'painted', generation: 7, stage: 'railReady', paintedAt }, host);
+    const { gauges, work } = counters.snapshot();
+    assert.deepEqual(gauges, {});
+    assert.equal(work['paintAckDelay:unavailable'], undefined);
+  } finally {
+    wall.mockRestore();
+    clock.mockRestore();
+  }
+});
 
 // Measure startup duration from panel opening rather than process startup.
 test('the startup threshold measures the wait since the panel opened', () => {

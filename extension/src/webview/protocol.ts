@@ -441,7 +441,13 @@ export type PanelToHost =
   | { type: 'ready'; readerPageId?: string; readerDocumentId?: string; readerChallenge?: string }
   // The panel could not apply a session row delta and needs a snapshot.
   | { type: 'rowsGap' }
-  | { type: 'painted'; generation: number; stage: 'railReady' | 'firstCard' | 'completeRender'; usableRows?: true }
+  | {
+      type: 'painted';
+      generation: number;
+      stage: 'railReady' | 'firstCard' | 'completeRender';
+      usableRows?: true;
+      paintedAt?: number;
+    }
   | {
       type: 'selectionPainted';
       id: number;
@@ -1273,6 +1279,7 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
             generation: m.generation as number,
             stage: m.stage,
             ...(m.usableRows === true ? { usableRows: true as const } : {}),
+            ...(isFiniteNumber(m.paintedAt) ? { paintedAt: m.paintedAt } : {}),
           }
         : null;
     case 'rowsGap':
