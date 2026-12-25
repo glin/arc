@@ -150,6 +150,12 @@ button:where(.session, .head, .row, .result, .railcard) {
   -webkit-user-select: text;
   user-select: text;
 }
+/* Text the reader drags over. The browser's own selection color leaves the light text of a dark theme hard to read, so
+   selected text takes the editor's selection colors. Only some themes set a text color for it. */
+::selection {
+  background: var(--vscode-editor-selectionBackground, #264f78);
+  color: var(--vscode-editor-selectionForeground, currentcolor);
+}
 /* The reader has to be able to see where they are. Both themes carry a focus colour. */
 :focus-visible {
   outline: 1px solid var(--vscode-focusBorder, #0078d4);
@@ -2049,6 +2055,7 @@ button.sessionparent:focus-visible .sessionparenttitle {
    these are words the reader still has hold of rather than a comment already left on them. */
 .csel {
   background: var(--vscode-editor-selectionBackground, #264f78);
+  color: var(--vscode-editor-selectionForeground, inherit);
   border-radius: 2px;
 }
 /* The one mark that is words: the comments on this turn belonging to no line it draws now.
@@ -2683,16 +2690,12 @@ button.sha:focus-visible {
   padding: 0;
 }
 /* High Contrast Light gives inline code white text on a dark ground of its own. The text of a code block, and of a
-   comment tint in inline code, takes the page's color instead, because both keep a pale ground. The selection color is
-   dark, so words selected for a comment keep the white. */
+   comment tint in inline code, takes the page's color instead, because both keep a pale ground. */
 body.vscode-high-contrast-light :is(.summary, .headline) code:not(pre code) {
   background: var(--vscode-textPreformat-background);
 }
 body.vscode-high-contrast-light :is(pre code, code:not(pre code) .cmark:not(.dulled)) {
   color: var(--vscode-foreground);
-}
-body.vscode-high-contrast-light .summary code .csel {
-  color: var(--vscode-textPreformat-foreground);
 }
 /* Fenced code and command colors. The editor gives a webview no syntax colors, so these come from its debug token colors and from the
    added and removed tones. Each mix toward the text color keeps the class at 4.5:1 on the code ground and under the
@@ -2719,9 +2722,12 @@ body.vscode-high-contrast-light .summary code .csel {
   color: color-mix(in srgb, var(--del) 45%, var(--vscode-foreground));
 }
 /* The lit comment tint and the selection color leave too little contrast for a colored word. */
-.summary pre code .cmark.lit,
-.summary pre code .csel {
+.summary pre code .cmark.lit {
   color: var(--vscode-foreground);
+}
+.summary pre code .csel,
+.summary pre code ::selection {
+  color: var(--vscode-editor-selectionForeground, var(--vscode-foreground));
 }
 /* A table a response wrote. The cell grid stays, because it is what separates a table from
    the prose around it. The table is its own scroll box, so one too wide for the panel slides

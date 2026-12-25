@@ -814,7 +814,10 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.acttool.detail-pinned { color: var(--vscode-textLink-foreground) }',
   '.add { color: var(--add) }',
   '.summary pre code .cmark.lit { color: var(--vscode-foreground) }',
-  '.summary pre code .csel { color: var(--vscode-foreground) }',
+  '.summary pre code .csel { color: var(--vscode-editor-selectionForeground, var(--vscode-foreground)) }',
+  '.summary pre code ::selection { color: var(--vscode-editor-selectionForeground, var(--vscode-foreground)) }',
+  '.csel { color: var(--vscode-editor-selectionForeground, inherit) }',
+  '::selection { color: var(--vscode-editor-selectionForeground, currentcolor) }',
   '.agentrow .agentfacts { color: var(--idle) }',
   '.agentrow .agenthead .namelink { color: inherit }',
   '.agentrow .namelink:focus-visible { color: var(--vscode-textLink-foreground) }',
@@ -914,7 +917,6 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.summary strong { color: var(--vscode-foreground) }',
   '.summary summary:hover strong { color: inherit }',
   'body { color: var(--vscode-foreground) }',
-  'body.vscode-high-contrast-light .summary code .csel { color: var(--vscode-textPreformat-foreground) }',
   'body.vscode-high-contrast-light :is(pre code, code:not(pre code) .cmark:not(.dulled)) { color: var(--vscode-foreground) }',
   'button.commitmakerlink { color: var(--vscode-textLink-foreground) }',
   'button.head:hover .durationfact { color: var(--vscode-textLink-foreground) }',
@@ -1000,10 +1002,19 @@ test('fenced code colors stay readable on the code ground and under each tint, i
     const part = (x: number, y: number) => x * a.a + y * (1 - a.a);
     return `rgb(${part(a.r, b.r)},${part(a.g, b.g)},${part(a.b, b.b)})`;
   };
+  assert.match(ruleBody(panel, '.summary pre code .cmark.lit'), /^\s*color: var\(--vscode-foreground\);\s*$/);
   assert.match(
-    ruleBody(panel, '.summary pre code .cmark.lit, .summary pre code .csel'),
-    /^\s*color: var\(--vscode-foreground\);\s*$/,
+    ruleBody(panel, '.summary pre code .csel, .summary pre code ::selection'),
+    /^\s*color: var\(--vscode-editor-selectionForeground, var\(--vscode-foreground\)\);\s*$/,
   );
+  for (const [selector, plain] of [
+    ['::selection', 'currentcolor'],
+    ['.csel', 'inherit'],
+  ]) {
+    const body = ruleBody(panel, selector);
+    assert.match(body, /background: var\(--vscode-editor-selectionBackground, #264f78\);/);
+    assert.ok(body.includes(`color: var(--vscode-editor-selectionForeground, ${plain});`), `${selector} text color`);
+  }
   for (const [theme, table] of Object.entries({
     DARK_MODERN_THEME,
     LIGHT_MODERN_THEME,
@@ -1014,6 +1025,14 @@ test('fenced code colors stay readable on the code ground and under each tint, i
     const text = themeColor(table, 'foreground');
     const widget = themeColor(table, 'editorWidget-background');
     const code = laidOver(themeColor(table, 'textCodeBlock-background'), widget);
+    // Only the high contrast themes set a text color for a selection.
+    const selectedText = table.includes('--vscode-editor-selectionForeground:')
+      ? themeColor(table, 'editor-selectionForeground')
+      : text;
+    for (const ground of [widget, code]) {
+      const ratio = contrastOn(selectedText, laidOver(themeColor(table, 'editor-selectionBackground'), ground));
+      assert.ok(ratio >= 4.5, `${theme} draws selected text at ${ratio.toFixed(2)}:1`);
+    }
     const tint = Number(/--cmark: color-mix\(\s*in srgb,\s*var\(--comment\) (\d+)%/.exec(panel)?.[1]) / 100;
     const grounds = { code, comment: mix(themeColor(table, 'charts-yellow'), widget, tint) };
     for (const name of ['keyword', 'string', 'number', 'name', 'comment', 'add', 'del']) {

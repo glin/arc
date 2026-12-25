@@ -20,9 +20,11 @@ A session list group name reads in the foreground ink, and its count stays muted
 
 Use tabular numbers and right alignment for comparable figures. Never ellipsize a figure or let its label displace its value.
 
-Fenced code takes its colors from the editor's debug token colors, because the editor gives a webview no syntax colors. Keywords, booleans, and constants use the boolean color. Strings and regular expressions use the string color. Numbers use the number color. Commands, functions, types, and tags use the name color. Comments and diff headers use the description foreground. Diff lines use the added and removed tones. Every other token keeps the text color, except the keys, selectors, attributes, and Markdown parts that [Fenced code colors](turn-cards.md#fenced-code-colors) names. `panel.css` mixes each color toward the text color for contrast on the code background and under the comment tint. A highlighted comment range and the range of an open comment box use the text color.
+Fenced code takes its colors from the editor's debug token colors, because the editor gives a webview no syntax colors. Keywords, booleans, and constants use the boolean color. Strings and regular expressions use the string color. Numbers use the number color. Commands, functions, types, and tags use the name color. Comments and diff headers use the description foreground. Diff lines use the added and removed tones. Every other token keeps the text color, except the keys, selectors, attributes, and Markdown parts that [Fenced code colors](turn-cards.md#fenced-code-colors) names. `panel.css` mixes each color toward the text color for contrast on the code background and under the comment tint. A highlighted comment range uses the text color.
 
-The editor writes the text of all code in its preformatted text color, which is white in High Contrast Light. In that theme, inline code in a response or a headline takes the editor's preformatted text background. Code blocks take the theme foreground, and so do commented words in inline code. Words selected for a comment in the code of a response keep the preformatted text color.
+The editor writes the text of all code in its preformatted text color, which is white in High Contrast Light. In that theme, inline code in a response or a headline takes the editor's preformatted text background. Code blocks take the theme foreground, and so do commented words in inline code.
+
+Text the reader selects, and words selected for a comment, take the editor's selection background. They take the editor's selection text color when the theme sets one. In a code block, a theme without that color draws selected words in the theme foreground.
 
 ## Figures and breakdowns
 

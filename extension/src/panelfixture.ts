@@ -2155,7 +2155,7 @@ export const HIGH_CONTRAST_DARK_THEME = `${DARK_MODERN_THEME}
 --vscode-debugTokenExpression-name:#fff;--vscode-debugTokenExpression-string:#f48771;--vscode-debugTokenExpression-boolean:#75bdfe;--vscode-debugTokenExpression-number:#89d185;
 --vscode-progressBar-background:#6fc3df;--vscode-settings-headerForeground:#fff;
 --vscode-editorHoverWidget-background:#0c141f;--vscode-editorHoverWidget-border:#6fc3df;
---vscode-editor-selectionBackground:#fff;--vscode-editor-findMatchHighlightBackground:transparent;
+--vscode-editor-selectionBackground:#f3f518;--vscode-editor-selectionForeground:#000000;--vscode-editor-findMatchHighlightBackground:transparent;
 }`;
 
 export const HIGH_CONTRAST_LIGHT_THEME = `${LIGHT_MODERN_THEME}
@@ -2178,7 +2178,7 @@ export const HIGH_CONTRAST_LIGHT_THEME = `${LIGHT_MODERN_THEME}
 --vscode-debugTokenExpression-name:#292929;--vscode-debugTokenExpression-string:#a31515;--vscode-debugTokenExpression-boolean:#0000ff;--vscode-debugTokenExpression-number:#098658;
 --vscode-progressBar-background:#0f4a85;--vscode-settings-headerForeground:#292929;
 --vscode-editorHoverWidget-background:#fff;--vscode-editorHoverWidget-border:#0f4a85;
---vscode-editor-selectionBackground:#0f4a8526;--vscode-editor-findMatchHighlightBackground:transparent;
+--vscode-editor-selectionBackground:#0f4a85;--vscode-editor-selectionForeground:#ffffff;--vscode-editor-findMatchHighlightBackground:transparent;
 }`;
 
 export type FixtureTheme = 'dark' | 'light' | 'onedark' | 'hc-dark' | 'hc-light';
