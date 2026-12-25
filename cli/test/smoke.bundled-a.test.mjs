@@ -125,7 +125,8 @@ test('the bundled CLI emits a compact text status line', () => {
 test('the bundled CLI emits only the next-turn segment for another status line', () => {
   const output = execFileSync(process.execPath, [cli, 'statusline', '--next-turn'], {
     env: smokeEnv,
-    input,
+    // Windows PowerShell writes a byte-order mark before piped text when the console input encoding is UTF-8.
+    input: '\uFEFF' + input,
     encoding: 'utf8',
   });
   assert.equal(output, 'next turn starts at $0.02\n');

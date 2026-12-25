@@ -30,7 +30,8 @@ async function readStdin(): Promise<string> {
   for await (const chunk of process.stdin) {
     value += chunk;
   }
-  return value;
+  // Windows PowerShell writes a byte-order mark before piped text when the console input encoding is UTF-8.
+  return value.replace(/^\uFEFF/, '');
 }
 
 function widthFrom(args: string[]): number {
