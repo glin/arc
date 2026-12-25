@@ -15,6 +15,13 @@ export function panelTop(view: Window): number {
   return Number.parseFloat(view.getComputedStyle(view.document.body).paddingTop) || 0;
 }
 
+// The prompt box and the status bar, fixed at the foot of the panel.
+export function panelFoot(document: Document): HTMLElement[] {
+  return ['#composer', '#statusbar']
+    .map((selector) => document.querySelector<HTMLElement>(selector))
+    .filter((node): node is HTMLElement => !!node);
+}
+
 // The part of the window that no sticky heading, control bar or Prompt box covers.
 export function uncoveredBounds(view: Window): { top: number; bottom: number } {
   const { document } = view;
@@ -30,9 +37,8 @@ export function uncoveredBounds(view: Window): { top: number; bottom: number } {
     }
   }
   let bottom = view.innerHeight - 4;
-  for (const selector of ['#composer', '#statusbar']) {
-    const fixed = document.querySelector<HTMLElement>(selector);
-    if (fixed && !fixed.hidden) {
+  for (const fixed of panelFoot(document)) {
+    if (!fixed.hidden) {
       bottom = Math.min(bottom, fixed.getBoundingClientRect().top);
     }
   }

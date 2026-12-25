@@ -1374,7 +1374,7 @@ test('a commented line wears its mark in the card own indent', { timeout: 60_000
         if (!float || float.hidden) return null;
         const r = float.getBoundingClientRect();
         return {
-          rows: float.children.length,
+          rows: float.querySelectorAll('.marknote').length,
           left: r.left, right: r.right, top: r.top, bottom: r.bottom,
           expanded: document.querySelector('.linemark').getAttribute('aria-expanded'),
         };

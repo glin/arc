@@ -3,7 +3,7 @@
     https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE */
 import { h } from 'preact';
 
-// The panel's chevrons and its Stop icon, with each shape as its icon set draws it. `extension/icons/README.md` credits
+// The panel's chevrons, its Stop icon and its grip, with each shape as its icon set draws it. `extension/icons/README.md` credits
 // both sets.
 
 // The VS Code codicons `chevron-down`, `chevron-up` and `chevron-right`.
@@ -17,6 +17,10 @@ export const CHEVRONS = {
 // Fluent System Icons `ic_fluent_stop_16_filled`.
 const STOP =
   'M3.5 2C2.67157 2 2 2.67157 2 3.5V12.5C2 13.3284 2.67157 14 3.5 14H12.5C13.3284 14 14 13.3284 14 12.5V3.5C14 2.67157 13.3284 2 12.5 2H3.5Z';
+
+// The VS Code codicon `gripper`.
+const GRIPPER =
+  'M7 4C7 4.552 6.552 5 6 5C5.448 5 5 4.552 5 4C5 3.448 5.448 3 6 3C6.552 3 7 3.448 7 4ZM10 3C9.448 3 9 3.448 9 4C9 4.552 9.448 5 10 5C10.552 5 11 4.552 11 4C11 3.448 10.552 3 10 3ZM6 7C5.448 7 5 7.448 5 8C5 8.552 5.448 9 6 9C6.552 9 7 8.552 7 8C7 7.448 6.552 7 6 7ZM10 7C9.448 7 9 7.448 9 8C9 8.552 9.448 9 10 9C10.552 9 11 8.552 11 8C11 7.448 10.552 7 10 7ZM6 11C5.448 11 5 11.448 5 12C5 12.552 5.448 13 6 13C6.552 13 7 12.552 7 12C7 11.448 6.552 11 6 11ZM10 11C9.448 11 9 11.448 9 12C9 12.552 9.448 13 10 13C10.552 13 11 12.552 11 12C11 11.448 10.552 11 10 11Z';
 
 const BOX = { viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' };
 
@@ -34,6 +38,28 @@ export function foldMark(open: boolean) {
   return h('svg', { class: 'foldmark', ...BOX }, h('path', { d: CHEVRONS[open ? 'down' : 'right'] }));
 }
 
+const NS = 'http://www.w3.org/2000/svg';
+
+function iconNode(document: Document, name: string): SVGSVGElement {
+  const icon = document.createElementNS(NS, 'svg');
+  for (const [key, value] of Object.entries({ class: name, ...BOX })) icon.setAttribute(key, value);
+  return icon;
+}
+
+function pathNode(document: Document, icon: SVGSVGElement, shape: string): SVGPathElement {
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', shape);
+  icon.appendChild(path);
+  return path;
+}
+
+// The grip at the end of the heading of a popover the reader can move.
+export function gripIcon(document: Document): SVGSVGElement {
+  const icon = iconNode(document, 'gripicon');
+  pathNode(document, icon, GRIPPER);
+  return icon;
+}
+
 const SUMMARY_SHAPES = [
   ['shut', 'right'],
   ['open', 'down'],
@@ -42,14 +68,9 @@ const SUMMARY_SHAPES = [
 // The same mark for a `summary`. The browser holds the open state of its `details`, so the mark carries both shapes and
 // `panel.css` shows the one for that state.
 export function summaryMark(document: Document): SVGSVGElement {
-  const NS = 'http://www.w3.org/2000/svg';
-  const mark = document.createElementNS(NS, 'svg');
-  for (const [name, value] of Object.entries({ class: 'foldmark', ...BOX })) mark.setAttribute(name, value);
+  const mark = iconNode(document, 'foldmark');
   for (const [name, direction] of SUMMARY_SHAPES) {
-    const path = document.createElementNS(NS, 'path');
-    path.setAttribute('class', name);
-    path.setAttribute('d', CHEVRONS[direction]);
-    mark.appendChild(path);
+    pathNode(document, mark, CHEVRONS[direction]).setAttribute('class', name);
   }
   return mark;
 }

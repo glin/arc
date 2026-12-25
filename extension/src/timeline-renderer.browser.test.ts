@@ -2689,7 +2689,7 @@ test('a comment editor holds a replacement view that a session change draws at o
       .locator(`[data-key=${JSON.stringify(notedCard.key)}] .offlinemark`)
       .evaluate((node: HTMLElement) => node.click());
     await page.locator('.markfloat .noteact').first().click();
-    await page.locator('.markfloat .noteclose').focus();
+    await page.locator('.markfloat .notecancel').focus();
     await post(page, {
       ...noted,
       cards: [],
@@ -2699,7 +2699,7 @@ test('a comment editor holds a replacement view that a session change draws at o
       usage: { ...noted.usage, composer: null },
     });
     assert.equal(await page.locator(`[data-key=${JSON.stringify(notedCard.key)}]`).count(), 1);
-    await page.locator('.markfloat .noteclose').press('Escape');
+    await page.locator('.markfloat .notecancel').press('Escape');
     await page.evaluate(SETTLED);
     assert.equal(await page.locator('.empty').count(), 1);
   } finally {
@@ -3742,7 +3742,7 @@ test('selected text owns native turn context and a one-shot handoff arm', async 
       'the clicked-line fallback no longer opens the comment box',
     );
 
-    await page.locator('.noteclose').click();
+    await page.locator('.notecancel').click();
     const selectRepeatedWord = async (offset: number) =>
       page.evaluate(`(() => {
       const target = document.querySelector('[data-key=${JSON.stringify(cards[0].key)}] .summary p').firstChild;
@@ -6421,7 +6421,8 @@ test('a saved-comment edit survives filtering out its Activity message before sw
     await page.locator('[data-control="noteedit:activity-comment"]').click();
     const area = page.locator('.markfloat .notearea');
     await area.fill('Edit after the filter.');
-    await page.locator('[data-control^="activity-replies:"]').first().click();
+    // The open list can cover the filter, so the keyboard presses it.
+    await page.locator('[data-control^="activity-replies:"]').first().press('Enter');
     await mark.waitFor({ state: 'detached', timeout: 5_000 });
     assert.equal(await area.inputValue(), 'Edit after the filter.');
 

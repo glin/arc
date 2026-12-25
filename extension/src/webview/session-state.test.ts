@@ -26,6 +26,7 @@ function owner(initial: Record<string, unknown> = {}, rail: () => RailSnapshot |
     reading: () => null,
     comments: () => null,
     promptFloor: () => null,
+    commentWidth: () => null,
     agentKey: (session) => (session === 'a1b2c3d4e5f60718' ? 'claude' : 'codex'),
     composerHidden: () => initial.composerHidden === true,
     refreshContext(session) {
@@ -114,6 +115,7 @@ test('a membership action does not queue saveState through the real saved-state 
     reading: () => null,
     comments: () => null,
     promptFloor: () => null,
+    commentWidth: () => null,
     agentKey: (session) => (session === 'a1b2c3d4e5f60718' ? 'claude' : 'codex'),
     composerHidden: () => false,
     refreshContext() {},

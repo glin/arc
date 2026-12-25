@@ -1072,7 +1072,8 @@ test('a comment mark hides while its line is below the cut of a bounded message'
     // A section that closes over the mark closes its list too.
     await mark('fourth').click();
     await list.getByRole('button', { name: /^Edit/ }).click();
-    await page.locator('.activitysec .actword').first().click();
+    // The open list can cover the heading, so the keyboard presses it.
+    await page.locator('.activitysec .actword').first().press('Enter');
     await mark('fourth').waitFor({ state: 'hidden' });
     await list.waitFor({ state: 'hidden', timeout: 5_000 });
 

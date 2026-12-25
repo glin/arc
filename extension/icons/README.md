@@ -10,6 +10,10 @@ The panel's menu chevron is the [`chevron-down`](https://github.com/microsoft/vs
 
 The [`chevron-up`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/chevron-up.svg) and [`chevron-right`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/chevron-right.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with each shape unchanged.
 
+## Grip
+
+The [`gripper`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/gripper.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
+
 ## Stop icon
 
 The Stop button draws `ic_fluent_stop_16_filled` from [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons), with its shape unchanged, under the MIT license:

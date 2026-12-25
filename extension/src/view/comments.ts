@@ -10,8 +10,14 @@ export const COMMENT_ACTIONS = {
   cancel: 'Cancel',
   editorKeys: 'Enter saves, Shift and Enter for a new line',
   cancelKey: 'Escape gives up',
+  editWord: 'Edit',
   edit: 'Edit this comment',
+  deleteWord: 'Delete',
   delete: 'Delete this comment',
+  moveBox: 'Move comment box',
+  moveList: 'Move comment list',
+  moveKeys:
+    'Drag, or press the arrow keys. Shift and the left or right arrow key change the width. Shift and the up or down arrow key change the height of the text field. Home resets the place, the width and the height.',
   markOne: 'comment on this line',
   markMany: 'comments on this line',
   offLineOne: 'comment not on any line',
@@ -70,12 +76,17 @@ export function noteName(comment: { note?: string }): string {
   return shortenTo(words, NOTE_NAME_LIMIT, COMMENT_CUT);
 }
 
+// The heading of a comment list, which also starts the accessible name of its mark.
+export function markHeading(count: number, onLine: boolean): string {
+  const [one, many] = onLine
+    ? [COMMENT_ACTIONS.markOne, COMMENT_ACTIONS.markMany]
+    : [COMMENT_ACTIONS.offLineOne, COMMENT_ACTIONS.offLineMany];
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 export function markName(count: number, line: string): string {
   const words = shortenTo((line || '').replace(/\s+/g, ' ').trim(), NOTE_NAME_LIMIT, COMMENT_CUT);
-  if (!words) {
-    return `${count} ${count === 1 ? COMMENT_ACTIONS.offLineOne : COMMENT_ACTIONS.offLineMany}`;
-  }
-  return `${count} ${count === 1 ? COMMENT_ACTIONS.markOne : COMMENT_ACTIONS.markMany}: ${words}`;
+  return words ? `${markHeading(count, true)}: ${words}` : markHeading(count, false);
 }
 
 export function withoutMarker(line: string): string {

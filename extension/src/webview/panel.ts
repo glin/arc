@@ -265,6 +265,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     reading: () => readState?.snapshot() ?? null,
     comments: () => commentsRenderer?.snapshot() ?? null,
     promptFloor: () => composerPresentation?.floor() ?? null,
+    commentWidth: () => commentsRenderer?.width() ?? null,
     agentKey: (session) => latest?.sessions.find((row) => row.id === session)?.agentKey,
     composerHidden: () => composerHidden,
     refreshContext: (session) => {
@@ -508,7 +509,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     read: readState,
     open,
     initial: sessionState.initialComments,
-    cross: CROSS,
+    initialWidth: sessionState.initialCommentWidth,
     platform: navigator.platform,
     unreadWord: ACTIONS.statusUnread,
     events: { document: onDocument, window: onWindow },

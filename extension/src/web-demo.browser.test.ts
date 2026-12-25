@@ -934,6 +934,8 @@ describe('read-only web demo', () => {
         await rowMark.press('Enter');
         await page.locator(`[data-control="notedel:${rowComment.id}"]`).click();
         await expect.poll(comments).not.toContainEqual(expect.objectContaining({ id: rowComment.id }));
+        // The list closes under the pointer, which then opens the detail of a figure behind it.
+        await page.mouse.move(0, 0);
         // The selection starts above the headings and ends below the prompt box.
         const body = page.locator('#list .turn .body').first();
         await body.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().top));

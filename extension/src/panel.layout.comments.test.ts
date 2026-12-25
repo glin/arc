@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import type { Browser, Locator, Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { RAIL_MIN_WIDTH } from './turnview.ts';
+import { COMMENT_WIDTH_EM } from './view/comment-size.ts';
 import { startCodeHighlighting } from './codehighlight.ts';
 import { renderRichMarkdown } from './richtext.ts';
 import { normalizeComments } from './turncomments.ts';
@@ -1691,8 +1692,8 @@ test('a comment editor stays between the sticky heading and the fixed composer',
       const originalComposer = box(composer);
 
       // Make the existing composer occupy enough of the short panel that the clear strip is
-      // shorter than the editor. The editor must then scroll inside that strip rather than run
-      // under the higher-layer composer and take its actions out of reach.
+      // shorter than the editor. The text field must then shrink so that the editor and its
+      // actions stay inside that strip, clear of the higher-layer composer.
       const headingBox = box(heading);
       const footBottom = originalComposer.bottom;
       const wantedTop = headingBox.bottom + editorBox.height - 24;
@@ -1702,11 +1703,8 @@ test('a comment editor stays between the sticky heading and the fixed composer',
       const tightEditor = document.querySelector('.quotefloat.commenting');
       if (!tightEditor || tightEditor.hidden) return { error: 'the tighter panel opened no editor' };
       const tightEditorBox = box(tightEditor);
-      const tightClientHeight = tightEditor.clientHeight;
-      const tightScrollHeight = tightEditor.scrollHeight;
-      tightEditor.scrollTop = tightEditor.scrollHeight;
-      const tightActions = [...tightEditor.querySelectorAll('.noteacts button')].map(box).filter((at) => at.height > 0);
-      tightEditor.querySelector('.noteclose').click();
+      const tightActions = [...tightEditor.querySelectorAll('.launchactions button')].map(box).filter((at) => at.height > 0);
+      tightEditor.querySelector('.notecancel').click();
       return {
         anchor: { top: anchor.top, bottom: anchor.bottom },
         heading: headingBox,
@@ -1715,7 +1713,6 @@ test('a comment editor stays between the sticky heading and the fixed composer',
         actions,
         tight: {
           heading: box(heading), composer: box(composer), editor: tightEditorBox, actions: tightActions,
-          clientHeight: tightClientHeight, scrollHeight: tightScrollHeight,
           releasedMaxHeight: tightEditor.style.maxHeight,
         },
       };
@@ -1731,8 +1728,6 @@ test('a comment editor stays between the sticky heading and the fixed composer',
         composer: { top: number; bottom: number; height: number };
         editor: { top: number; bottom: number; height: number };
         actions: Array<{ top: number; bottom: number; height: number }>;
-        clientHeight: number;
-        scrollHeight: number;
         releasedMaxHeight: string;
       };
     };
@@ -1769,9 +1764,10 @@ test('a comment editor stays between the sticky heading and the fixed composer',
     }
     assert.ok(seen.tight, 'the tighter placement returned no geometry');
     assert.ok(
-      seen.tight.scrollHeight > seen.tight.clientHeight,
-      'the tighter strip is not shorter than the editor, so it does not exercise the scrolling fallback',
+      seen.tight.composer.top - seen.tight.heading.bottom < seen.editor.height,
+      'the tighter strip holds the whole editor, so it does not exercise the shorter text field',
     );
+    assert.equal(seen.tight.actions.length, 2, 'the tight editor does not draw Cancel and Save');
     assert.equal(
       seen.tight.releasedMaxHeight,
       '',
@@ -1788,7 +1784,7 @@ test('a comment editor stays between the sticky heading and the fixed composer',
     for (const action of seen.tight.actions) {
       assert.ok(
         action.top >= seen.tight.editor.top - 1 && action.bottom <= seen.tight.editor.bottom + 1,
-        `a scrolled comment action runs from ${Math.round(action.top)} to ${Math.round(action.bottom)} outside its editor`,
+        `a tight comment action runs from ${Math.round(action.top)} to ${Math.round(action.bottom)} outside its editor`,
       );
     }
     assert.deepEqual(failures, [], 'the panel threw while placing the comment editor between its fixed chrome');
@@ -2622,7 +2618,7 @@ test('the words a comment is being written about stay painted until the box shut
         background: paint.length ? getComputedStyle(paint[0]).backgroundColor : '',
         said: !!document.querySelector('.quoteslot .notesaid'),
       };
-      document.querySelector('.quoteslot .noteclose').click();
+      document.querySelector('.quoteslot .notecancel').click();
       await ${SETTLED};
       return { open: open, after: card.querySelectorAll('.csel').length };
     })()`)) as {
@@ -2728,7 +2724,7 @@ test('the words a comment is being written about stay painted until the box shut
         form: 'FORM',
         name: 'Your comment',
         labelled: 'Your comment',
-        buttonTypes: ['button', 'submit'],
+        buttonTypes: ['button', 'button', 'submit'],
         handoffControls: 0,
       },
       'the comment editor lost its form, label, name, or explicit button types',
@@ -2799,7 +2795,7 @@ test(
 
       // Press the shortcut badge inside the selection button. Preventing its mousedown default preserves the selection for the comment action.
 
-      await page.evaluate(`document.querySelector('.quoteslot .noteclose').click()`);
+      await page.evaluate(`document.querySelector('.quoteslot .notecancel').click()`);
       await page.evaluate(SETTLED);
       await page.evaluate(SELECT_SECOND_LINE);
       await page.evaluate(SETTLED);
@@ -2898,7 +2894,7 @@ test(
 
       // Keep a response selection while dispatching the shortcut from editable fields. Also test keyboard text entry separately after clearing the response selection.
 
-      await page.evaluate(`document.querySelector('.quoteslot .noteclose').click()`);
+      await page.evaluate(`document.querySelector('.quoteslot .notecancel').click()`);
       await page.evaluate(SETTLED);
       const typing = (await page.evaluate(`(async () => {
       const boxes = {
@@ -2924,7 +2920,7 @@ test(
         await ${SETTLED};
         seen[where] = (document.querySelector('.quoteslot .noteedit') ? 'a box opened' : '')
           + (press.defaultPrevented ? ' the letter was swallowed' : '');
-        if (document.querySelector('.quoteslot .noteclose')) document.querySelector('.quoteslot .noteclose').click();
+        if (document.querySelector('.quoteslot .notecancel')) document.querySelector('.quoteslot .notecancel').click();
         await ${SETTLED};
       }
       return seen;
@@ -3028,7 +3024,7 @@ test(
 
       // Closing the editor must release the deferred card update.
 
-      await page.evaluate(`document.querySelector('.quoteslot .noteclose').click()`);
+      await page.evaluate(`document.querySelector('.quoteslot .notecancel').click()`);
       await page.evaluate(SETTLED);
       await page.evaluate(SETTLED);
       const after = (await page.evaluate(`(() => {
@@ -4254,11 +4250,12 @@ async function longCommentedPage(
   browser: NonNullable<Awaited<ReturnType<typeof browserOrNone>>>,
   quotes: string[],
   height = 520,
+  width = 700,
 ) {
   const page = await browser.newPage();
   const failures: string[] = [];
   page.on('pageerror', (e) => failures.push(String(e)));
-  await page.setViewportSize({ width: 700, height });
+  await page.setViewportSize({ width, height });
   await page.setContent(themed(pageHtml()));
   const comments = await tintedCard(page, quotes, FILLER);
   await page.evaluate(WATCH);
@@ -4981,3 +4978,834 @@ test(
     }
   },
 );
+
+// Open the comment box on one line of the response through the selection action.
+const openBoxOn = async (page: Page, line: string) => {
+  await page.evaluate((words) => {
+    const target = [...document.querySelectorAll('.turn .summary p')].find((p) => p.textContent!.includes(words))!;
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  }, line);
+  await page.locator('.quoteact').click();
+  await page.locator('.quoteslot .notearea').waitFor({ state: 'visible' });
+};
+
+const dragBy = async (page: Page, grab: Locator, across: number, down: number) => {
+  const box = (await grab.boundingBox())!;
+  const x = box.x + Math.min(40, box.width / 2);
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + across, y + down, { steps: 4 });
+  await page.mouse.up();
+  await page.evaluate(SETTLED);
+};
+
+const near = (left: number, right: number) => Math.abs(left - right) < 1.5;
+
+test(
+  'a moved comment box keeps its focus and its place, and a session switch puts it back',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const { page, failures, comments } = await longCommentedPage(browser, [OUTER, WIDE], 760, 900);
+      await openBoxOn(page, 'Line 29 of');
+      const box = page.locator('.quotefloat');
+      const words = page.locator('.csel').first();
+      const covers = async () => {
+        const over = (await box.boundingBox())!;
+        const under = (await words.boundingBox())!;
+        return over.y < under.y + under.height && under.y < over.y + over.height;
+      };
+      const opened = (await box.boundingBox())!;
+      assert.equal(await covers(), false, 'the box opened over its own words');
+
+      // An empty box closes on a press outside it. A drag that ends outside its first place is not such a press.
+      await dragBy(page, page.locator('.quoteslot .floathead'), 30, 90);
+      const moved = (await box.boundingBox())!;
+      assert.ok(near(moved.x, opened.x + 30) && near(moved.y, opened.y + 90), 'the box did not follow the drag');
+      const after = await page.evaluate(() => ({
+        focus: document.activeElement!.className,
+        selected: getSelection()!.toString(),
+      }));
+      assert.deepEqual(after, { focus: 'notearea', selected: '' }, 'the drag took the focus or selected text');
+
+      await page.evaluate(() => window.scrollBy(0, 40));
+      await page.evaluate(SETTLED);
+      assert.ok(near((await box.boundingBox())!.y, moved.y), 'a moved box followed the scroll');
+
+      await page.setViewportSize({ width: 900, height: 480 });
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.quotefloat')!.getBoundingClientRect().bottom <=
+          document.getElementById('composer')!.getBoundingClientRect().top + 1,
+      );
+      await page.setViewportSize({ width: 900, height: 760 });
+      await page.waitForFunction(
+        (top) => Math.abs(document.querySelector('.quotefloat')!.getBoundingClientRect().top - top) < 1.5,
+        moved.y,
+      );
+
+      const grip = page.locator('.quoteslot .notegrip');
+      await grip.press('ArrowLeft');
+      await grip.press('ArrowDown');
+      const stepped = (await box.boundingBox())!;
+      assert.ok(near(stepped.x, moved.x - 10) && near(stepped.y, moved.y + 10), 'the arrow keys did not move the box');
+      await grip.press('Home');
+      const home = (await box.boundingBox())!;
+      assert.ok(near(home.x, opened.x) && near(home.y, opened.y), 'Home did not put the box back');
+
+      const under = (await words.boundingBox())!;
+      await dragBy(page, page.locator('.quoteslot .floathead'), 0, under.y - home.y);
+      assert.equal(await covers(), true, 'the drag did not reach the words, so the switch proves nothing');
+      const here = renderPayload() as { cards: Record<string, unknown>[]; comments: unknown[] };
+      here.cards[0].summaryHtml = FILLER + TINTED_RESPONSE;
+      here.comments = comments;
+      const other = renderPayload() as {
+        cards: Record<string, unknown>[];
+        showing: string;
+        sessions: Record<string, unknown>[];
+      };
+      other.cards = other.cards.map((card) => ({
+        ...card,
+        key: String(card.key).replace(/^s1:/, 's2:'),
+        sessionId: 's2',
+      }));
+      other.sessions = other.sessions.map((session) => ({ ...session, shown: session.id === 's2' }));
+      other.showing = 's2';
+      await page.evaluate((payload) => window.postMessage(payload, '*'), other);
+      await box.waitFor({ state: 'hidden' });
+      await page.evaluate((payload) => window.postMessage(payload, '*'), here);
+      await page.locator('.quoteslot .notearea').waitFor({ state: 'visible' });
+      await page.evaluate(SETTLED);
+      assert.equal(await covers(), false, 'the box came back where the reader left it, over its words');
+
+      await grip.press('Escape');
+      await page.locator('.quoteslot .notearea').waitFor({ state: 'detached' });
+      assert.deepEqual(failures, [], 'the panel threw while the box moved');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test(
+  'dragging a hovered comment list keeps it open, and its width is saved and used by the comment box',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 760, 900);
+      const list = page.locator('.markfloat');
+      const saved = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __posted: { type: string; state?: { commentWidth: number } }[] }).__posted
+              .filter((message) => message.type === 'saveState')
+              .at(-1)?.state?.commentWidth,
+        );
+      await page.locator(LINE_MARKS).first().hover();
+      await list.waitFor({ state: 'visible' });
+      const opened = (await list.boundingBox())!;
+      await dragBy(page, page.locator('.markfloat .floathead'), 60, -30);
+      await dragBy(page, page.locator('.markfloat .noteedge.is-right'), -80, 0);
+      // Pass the delay that closes a hovered list after the pointer leaves it.
+      await page.mouse.move(690, 4);
+      await page.clock.runFor(1_000);
+      assert.equal(await list.isVisible(), true, 'the drag left the list to close with the pointer');
+      assert.equal(await page.evaluate(() => getSelection()!.toString()), '', 'the drag selected text');
+      const narrowed = (await list.boundingBox())!;
+      assert.ok(near(narrowed.x, opened.x + 60), 'the right side moved the left side');
+      assert.ok(near(narrowed.width, opened.width - 80), 'the right side did not follow the drag');
+      const kept = await saved();
+      assert.ok(kept, 'the new width was not saved');
+
+      await page.evaluate(() => window.scrollBy(0, 40));
+      await page.evaluate(SETTLED);
+      assert.ok(near((await list.boundingBox())!.y, narrowed.y), 'a moved list closed or followed the scroll');
+      await page.locator('.markfloat .noteact').first().press('Escape');
+      await list.waitFor({ state: 'hidden' });
+
+      await openBoxOn(page, 'Line 29 of');
+      const box = page.locator('.quotefloat');
+      assert.ok(near((await box.boundingBox())!.width, narrowed.width), 'the box did not take the width of the list');
+      const right = (await box.boundingBox())!;
+      await dragBy(page, page.locator('.quotefloat .noteedge.is-left'), 40, 0);
+      const pulled = (await box.boundingBox())!;
+      assert.ok(near(pulled.x + pulled.width, right.x + right.width), 'the left side moved the right side');
+      const grip = page.locator('.quoteslot .notegrip');
+      await grip.press('Shift+ArrowRight');
+      assert.ok(near((await box.boundingBox())!.width, pulled.width + 10), 'the grip did not change the width');
+      await grip.press('Home');
+      assert.ok(near((await box.boundingBox())!.width, opened.width), 'Home did not put the width back');
+      await vi.waitFor(async () => assert.equal(await saved(), COMMENT_WIDTH_EM, 'Home did not save the width'));
+      assert.deepEqual(failures, [], 'the panel threw while the width changed');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test('a comment field grows with its text up to a limit and keeps Save in view', { timeout: 120_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 900);
+    const lines = (count: number) => Array.from({ length: count }, (_, n) => `Line ${n + 1}`).join('\n');
+    const read = (host: string) =>
+      page.evaluate((selector) => {
+        const surface = document.querySelector(selector)!;
+        const area = surface.querySelector('.notearea')!;
+        const save = surface.querySelector('.notesave')!.getBoundingClientRect();
+        const outer = surface.getBoundingClientRect();
+        const words = document.querySelector('.csel')?.getBoundingClientRect();
+        return {
+          height: area.clientHeight,
+          scrolls: area.scrollHeight > area.clientHeight + 1,
+          half: innerHeight / 2,
+          covers: !!words && outer.top < words.bottom && words.top < outer.bottom,
+          save:
+            save.top >= outer.top &&
+            save.bottom <= outer.bottom &&
+            save.bottom <= document.getElementById('composer')!.getBoundingClientRect().top + 1,
+        };
+      }, host);
+    // The surface is placed again after the field changes its size, so poll for the place each check asserts.
+    const reaches = (host: string, check: (seen: Awaited<ReturnType<typeof read>>) => void) =>
+      vi.waitFor(
+        async () => {
+          const seen = await read(host);
+          check(seen);
+          return seen;
+        },
+        { timeout: 10_000 },
+      );
+
+    await openBoxOn(page, 'Line 29 of');
+    const area = page.locator('.quoteslot .notearea');
+    const empty = await read('.quotefloat');
+    await area.fill(lines(9));
+    const nine = await reaches('.quotefloat', (seen) => {
+      assert.ok(seen.height > empty.height, 'the field did not grow with its text');
+      assert.deepEqual([seen.scrolls, seen.covers, seen.save], [false, false, true], 'nine lines do not all show');
+    });
+    await area.fill(lines(60));
+    await reaches('.quotefloat', (seen) => {
+      assert.ok(seen.height > nine.height && seen.height <= seen.half, `the field grew to ${seen.height}px`);
+      assert.deepEqual([seen.scrolls, seen.save], [true, true], 'the longest field hides Save');
+    });
+    await area.fill('');
+    await reaches('.quotefloat', (seen) =>
+      assert.equal(seen.height, empty.height, 'the field did not shrink when its text went'),
+    );
+
+    // A box moved down to the prompt box grows up from there.
+    await dragBy(page, page.locator('.quoteslot .floathead'), 0, 700);
+    await area.fill(lines(9));
+    await reaches('.quotefloat', (seen) =>
+      assert.deepEqual([seen.scrolls, seen.save], [false, true], 'the moved box grew under the prompt box'),
+    );
+    await page.locator('.quoteslot .notegrip').press('Home');
+    await page.setViewportSize({ width: 700, height: 300 });
+    await page.waitForFunction(() => {
+      const save = document.querySelector('.quoteslot .notesave')!.getBoundingClientRect();
+      const slot = document.querySelector('.quoteslot')!;
+      return (
+        slot.scrollHeight <= slot.clientHeight + 1 &&
+        save.top > 0 &&
+        save.bottom <= document.getElementById('composer')!.getBoundingClientRect().top + 1
+      );
+    });
+    await page.setViewportSize({ width: 700, height: 900 });
+    await area.press('Escape');
+
+    await page.locator(LINE_MARKS).first().click();
+    await page.locator('.markfloat [data-control="noteedit:n1"]').click();
+    await page.locator('.markfloat .notearea').fill(lines(60));
+    await reaches('.markfloat', (seen) => {
+      assert.ok(seen.scrolls, 'the edit field did not reach its limit');
+      assert.equal(seen.save, true, 'an edit in the comment list hides Save');
+    });
+    await page.setViewportSize({ width: 700, height: 420 });
+    await page.waitForFunction(() => {
+      const save = document.querySelector('.markfloat .notesave')!.getBoundingClientRect();
+      return save.top > 0 && save.bottom <= document.getElementById('composer')!.getBoundingClientRect().top + 1;
+    });
+
+    // Below the height of one line and the buttons, each placement leaves the list at the line being typed.
+    await page.setViewportSize({ width: 700, height: 200 });
+    const scrolled = () =>
+      page.evaluate(() => {
+        const rows = document.querySelector('.markfloat .marknotes')!;
+        const field = document.querySelector('.markfloat .notearea')!;
+        return Array.from({ length: 4 }, () => {
+          window.dispatchEvent(new Event('resize'));
+          const shown = rows.getBoundingClientRect();
+          const line = field.getBoundingClientRect();
+          return shown.height > 20 && line.top >= shown.top - 1 && line.top < shown.top + 6;
+        });
+      });
+    await vi.waitFor(async () =>
+      assert.deepEqual(await scrolled(), [true, true, true, true], 'a placement scrolled the typed line away'),
+    );
+    assert.deepEqual(failures, [], 'the panel threw while the field grew');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a second finger neither moves a comment box nor ends the drag of the first', { timeout: 120_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 760, 900);
+    await openBoxOn(page, 'Line 29 of');
+    const box = page.locator('.quotefloat');
+    const opened = (await box.boundingBox())!;
+    const head = (await page.locator('.quoteslot .floathead').boundingBox())!;
+    const edge = (await page.locator('.quotefloat .noteedge.is-right').boundingBox())!;
+    const touch = await page.context().newCDPSession(page);
+    const first = { id: 1, x: head.x + 30, y: head.y + head.height / 2 };
+    const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: (typeof first)[]) =>
+      touch.send('Input.dispatchTouchEvent', { type, touchPoints });
+    const at = (across: number, down: number, width: number, message: string) =>
+      vi.waitFor(async () => {
+        const seen = (await box.boundingBox())!;
+        assert.ok(
+          near(seen.x, opened.x + across) && near(seen.y, opened.y + down) && near(seen.width, width),
+          `${message}: ${JSON.stringify([opened, seen])}`,
+        );
+      });
+
+    // The second finger lands on the same heading, then on the edge that changes the width.
+    for (const second of [
+      { id: 2, x: head.x + 200, y: first.y },
+      { id: 2, x: edge.x + edge.width / 2, y: edge.y + edge.height / 2 },
+    ]) {
+      await send('touchStart', [first]);
+      await send('touchMove', [{ ...first, x: first.x + 20, y: first.y + 40 }]);
+      await at(20, 40, opened.width, 'the box did not follow the first finger');
+      const held = { ...first, x: first.x + 20, y: first.y + 40 };
+      const landed = { ...second, x: second.x + 20, y: second.y + 40 };
+      await send('touchStart', [held, landed]);
+      const lifted = { ...landed, x: landed.x - 60, y: landed.y + 70 };
+      await send('touchMove', [held, lifted]);
+      await send('touchEnd', [lifted]);
+      await send('touchMove', [{ ...first, x: first.x + 30, y: first.y + 60 }]);
+      await at(30, 60, opened.width, 'the second finger moved the box or ended the drag');
+      await send('touchEnd', []);
+      await page.waitForFunction(() => !document.querySelector('.quotefloat .dragging'));
+      await page.locator('.quoteslot .notegrip').press('Home');
+      await at(0, 0, opened.width, 'Home did not put the box back');
+    }
+    // The end of a drag lets the next one start.
+    await dragBy(page, page.locator('.quotefloat .noteedge.is-right'), -50, 0);
+    await at(0, 0, opened.width - 50, 'the edge did not follow the mouse after the drags');
+    assert.deepEqual(failures, [], 'the panel threw during a drag with two fingers');
+  } finally {
+    await browser.close();
+  }
+});
+
+test(
+  'a press on the heading that Escape interrupts leaves the next comment box movable',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 760, 900);
+      await openBoxOn(page, 'Line 29 of');
+      const head = page.locator('.quoteslot .floathead');
+      const pressed = (await head.boundingBox())!;
+      await page.mouse.move(pressed.x + 40, pressed.y + pressed.height / 2);
+      await page.mouse.down();
+      await page.keyboard.press('Escape');
+      await page.locator('.quoteslot .notearea').waitFor({ state: 'detached' });
+      await page.mouse.up();
+
+      await openBoxOn(page, 'Line 29 of');
+      const box = page.locator('.quotefloat');
+      const opened = (await box.boundingBox())!;
+      await dragBy(page, head, 30, 90);
+      await vi.waitFor(async () => {
+        const moved = (await box.boundingBox())!;
+        assert.ok(near(moved.x, opened.x + 30) && near(moved.y, opened.y + 90), 'the next box did not follow the drag');
+      });
+      assert.deepEqual(failures, [], 'the panel threw when the box closed under a press');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test(
+  'a prompt box that grows keeps Save of a comment box and a comment list above it',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      for (const surface of ['.quotefloat', '.markfloat'] as const) {
+        for (const moved of [false, true]) {
+          const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 900, 900);
+          if (surface === '.quotefloat') {
+            await openBoxOn(page, 'Line 29 of');
+          } else {
+            // Start with the line low in the panel, where the growing prompt box reaches the list over it.
+            await page.evaluate((marks) => {
+              const line = document.querySelector(marks)!.getBoundingClientRect();
+              window.scrollBy(0, line.top - document.getElementById('composer')!.getBoundingClientRect().top + 80);
+            }, LINE_MARKS);
+            await page.evaluate(SETTLED);
+            await page.locator(LINE_MARKS).first().click();
+            await page.locator('.markfloat [data-control="noteedit:n1"]').click();
+          }
+          if (moved) await dragBy(page, page.locator(`${surface} .floathead`), 0, 800);
+          const gap = () =>
+            page.evaluate((selector) => {
+              const save = document.querySelector(`${selector} .notesave`)!.getBoundingClientRect();
+              return document.getElementById('composer')!.getBoundingClientRect().top - save.bottom;
+            }, surface);
+          const before = await gap();
+          assert.ok(before >= 0, `${surface} opened with Save behind the prompt box`);
+          const top = () => page.evaluate(() => document.getElementById('composer')!.getBoundingClientRect().top);
+          const low = await top();
+          await dragBy(page, page.locator('#footsash'), 0, -420);
+          await page.waitForFunction(
+            (start) => document.getElementById('composer')!.getBoundingClientRect().top < start - 100,
+            low,
+          );
+          assert.ok(low - (await top()) > before, `the prompt box did not reach Save of ${surface}, moved ${moved}`);
+          await vi.waitFor(async () =>
+            assert.ok((await gap()) >= -1, `the prompt box covers Save of ${surface}, moved ${moved}`),
+          );
+          assert.deepEqual(failures, [], 'the panel threw while the prompt box grew');
+          await page.close();
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test(
+  'the corner of a comment field sets a height that typing keeps and Home resets',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 900, 900);
+      const lines = (count: number) => Array.from({ length: count }, (_, n) => `Line ${n + 1}`).join('\n');
+      const read = (host: string) =>
+        page.evaluate((selector) => {
+          const box = document.querySelector(selector)!.getBoundingClientRect();
+          const area = document.querySelector(`${selector} .notearea`)!;
+          const save = document.querySelector(`${selector} .notesave`)!.getBoundingClientRect();
+          const words = document.querySelector('.csel')?.getBoundingClientRect();
+          return {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            field: area.getBoundingClientRect().height,
+            line: Number.parseFloat(getComputedStyle(area).getPropertyValue('--field-line')),
+            scrolls: area.scrollHeight > area.clientHeight + 1,
+            covers: !!words && box.top < words.bottom && words.top < box.bottom,
+            save:
+              save.bottom <= box.bottom &&
+              save.bottom <= document.getElementById('composer')!.getBoundingClientRect().top + 1,
+            focus: document.activeElement === area,
+          };
+        }, host);
+      type Seen = Awaited<ReturnType<typeof read>>;
+      const reaches = (host: string, check: (seen: Seen) => void) => vi.waitFor(async () => check(await read(host)));
+      const stands = (seen: Seen, from: Seen, message: string) =>
+        assert.ok(
+          near(seen.x, from.x) && near(seen.y, from.y) && near(seen.width, from.width) && near(seen.field, from.field),
+          `${message}: ${JSON.stringify([from, seen])}`,
+        );
+
+      // With space above its words, the box opens there, and then grows down over them.
+      await page.evaluate(() => {
+        const line = [...document.querySelectorAll('.turn .summary p')].find((p) =>
+          p.textContent!.includes('Line 29 of'),
+        )!;
+        window.scrollBy(0, line.getBoundingClientRect().top - 420);
+      });
+      await page.evaluate(SETTLED);
+      await openBoxOn(page, 'Line 29 of');
+      const area = page.locator('.quoteslot .notearea');
+      const corner = page.locator('.quoteslot .notecorner');
+      const opened = await read('.quotefloat');
+      await dragBy(page, corner, 60, 260);
+      const large = { ...opened, width: opened.width + 60, field: opened.field + 260 };
+      await reaches('.quotefloat', (seen) => {
+        stands(seen, large, 'the corner did not size the empty box in its place');
+        assert.ok(seen.field > 13 * seen.line, 'the field stopped at twelve lines');
+        assert.deepEqual([seen.covers, seen.save, seen.focus], [true, true, true], 'the drag lost Save or the focus');
+      });
+      await area.fill(lines(60));
+      await reaches('.quotefloat', (seen) => {
+        stands(seen, large, 'typing changed the chosen size');
+        assert.equal(seen.scrolls, true, 'the long text does not scroll');
+      });
+      await area.fill('');
+      await reaches('.quotefloat', (seen) => stands(seen, large, 'removing the text changed the chosen size'));
+
+      await page.setViewportSize({ width: 900, height: 480 });
+      await reaches('.quotefloat', (seen) => {
+        assert.ok(seen.field < large.field, 'the box did not shrink with the panel');
+        assert.equal(seen.save, true, 'the smaller panel hides Save');
+      });
+      await page.setViewportSize({ width: 900, height: 900 });
+      await reaches('.quotefloat', (seen) => stands(seen, large, 'the box did not get its size back'));
+
+      await page.locator('.quoteslot .notegrip').press('Home');
+      await reaches('.quotefloat', (seen) => stands(seen, opened, 'Home did not reset the place and the size'));
+      await area.fill(lines(9));
+      await reaches('.quotefloat', (seen) => {
+        assert.ok(seen.field > opened.field, 'the field does not grow after Home');
+        assert.equal(seen.scrolls, false, 'nine lines do not all show after Home');
+      });
+
+      // A box at the top of the panel can take all the space above the prompt box, and no height below three lines.
+      await dragBy(page, page.locator('.quoteslot .floathead'), 0, -800);
+      await dragBy(page, corner, 0, 900);
+      await reaches('.quotefloat', (seen) => {
+        assert.ok(seen.field > 450, `the field stopped at ${seen.field}px, half the panel`);
+        assert.equal(seen.save, true, 'the largest box hides Save');
+      });
+      await dragBy(page, corner, 0, -900);
+      await reaches('.quotefloat', (seen) =>
+        assert.ok(near(seen.field, opened.field), `the field went to ${seen.field}px`),
+      );
+      await area.press('Escape');
+
+      // A scroll closes a list that was not moved, so bring its line into view first.
+      await page.evaluate((marks) => {
+        window.scrollBy(0, document.querySelector(marks)!.getBoundingClientRect().top - 420);
+      }, LINE_MARKS);
+      await page.evaluate(SETTLED);
+      await page.locator(LINE_MARKS).first().click();
+      await page.locator('.markfloat [data-control="noteedit:n1"]').click();
+      const edit = await read('.markfloat');
+      await dragBy(page, page.locator('.markfloat .notecorner').first(), 0, 200);
+      await reaches('.markfloat', (seen) => {
+        stands(seen, { ...edit, field: edit.field + 200 }, 'the corner did not size the edit field in its place');
+        assert.equal(seen.save, true, 'the larger edit field hides Save');
+      });
+      assert.deepEqual(failures, [], 'the panel threw while the corner moved');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+const savedCommentWidth = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __posted: { type: string; state?: { commentWidth: number } }[] }).__posted
+        .filter((message) => message.type === 'saveState')
+        .at(-1)?.state?.commentWidth,
+  );
+
+test(
+  'a drag along one axis leaves the other size of a comment box as the reader chose it',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 900, 900);
+      await openBoxOn(page, 'Line 29 of');
+      const box = page.locator('.quotefloat');
+      const area = page.locator('.quoteslot .notearea');
+      const corner = page.locator('.quoteslot .notecorner');
+      const width = async () => (await box.boundingBox())!.width;
+      const height = async () => (await area.boundingBox())!.height;
+      const opened = await width();
+      const resized = async (size: { width: number; height: number }, read: () => Promise<number>, from: number) => {
+        await page.setViewportSize(size);
+        await vi.waitFor(async () => assert.ok((await read()) < from - 20, 'the panel did not clip the box'));
+      };
+
+      // A straight downward drag of the corner or of a side in a panel narrower than the saved width.
+      for (const grab of [corner, page.locator('.quotefloat .noteedge.is-right')]) {
+        await resized({ width: 360, height: 900 }, width, opened);
+        await dragBy(page, grab, 0, 60);
+        await vi.waitFor(async () => assert.equal(await savedCommentWidth(page), COMMENT_WIDTH_EM));
+        await page.setViewportSize({ width: 900, height: 900 });
+        await vi.waitFor(async () => assert.ok(near(await width(), opened), 'a downward drag changed the width'));
+      }
+
+      // A sideways drag in a panel too short for the chosen height.
+      await dragBy(page, page.locator('.quoteslot .floathead'), 0, -800);
+      await dragBy(page, corner, 0, 250);
+      const chosen = await height();
+      await resized({ width: 900, height: 420 }, height, chosen);
+      await dragBy(page, corner, -40, 0);
+      await vi.waitFor(async () => assert.ok(near(await width(), opened - 40), 'the corner did not change the width'));
+      await page.setViewportSize({ width: 900, height: 900 });
+      await vi.waitFor(async () => assert.ok(near(await height(), chosen), 'a sideways drag changed the height'));
+
+      // Without a chosen height, the field still grows with its text after a sideways drag.
+      await page.locator('.quoteslot .notegrip').press('Home');
+      const empty = await height();
+      await dragBy(page, corner, -40, 0);
+      await area.fill(Array.from({ length: 9 }, (_, n) => `Line ${n + 1}`).join('\n'));
+      await vi.waitFor(async () => assert.ok((await height()) > empty + 40, 'a sideways drag stopped the growth'));
+      assert.deepEqual(failures, [], 'the panel threw while the corner moved along one axis');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test(
+  'resizing one of two open edits keeps that edit in view and the focus in the other',
+  { timeout: 120_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const { page, failures } = await longCommentedPage(browser, [OUTER, INNER, WIDE], 460);
+      await page.locator(LINE_MARKS).first().click();
+      for (const id of ['n1', 'n2']) await page.locator(`.markfloat [data-control="noteedit:${id}"]`).click();
+      const read = () =>
+        page.evaluate(() => {
+          const rows = document.querySelector('.markfloat .marknotes')!;
+          const shown = rows.getBoundingClientRect();
+          const edit = (id: string) => {
+            const row = rows.querySelector(`[data-note="${id}"]`)!;
+            const form = row.querySelector('.noteedit')!.getBoundingClientRect();
+            const area = row.querySelector('.notearea')!;
+            return {
+              height: area.getBoundingClientRect().height,
+              whole: form.top >= shown.top - 1 && form.bottom <= shown.bottom + 1,
+              focus: document.activeElement === area,
+            };
+          };
+          return { n1: edit('n1'), n2: edit('n2'), scrolls: rows.scrollHeight > rows.clientHeight + 1 };
+        });
+      // Make the panel a little shorter than the list needs, so that the focused second edit can leave the view.
+      const tight = await page.evaluate(() => {
+        const free = document.getElementById('composer')!.getBoundingClientRect().top;
+        const needed = document.querySelector('.markfloat')!.getBoundingClientRect().height;
+        return Math.round(innerHeight - free + needed - 40);
+      });
+      await page.setViewportSize({ width: 700, height: tight });
+      await vi.waitFor(async () => {
+        const seen = await read();
+        assert.deepEqual([seen.scrolls, seen.n2.whole], [true, true], 'the list does not scroll to the focused edit');
+      });
+      await page.evaluate(() => {
+        document.querySelector('.markfloat .marknotes')!.scrollTop = 0;
+      });
+      const before = await read();
+      assert.deepEqual(
+        [before.scrolls, before.n1.whole, before.n2.whole, before.n2.focus],
+        [true, true, false, true],
+        'the list does not hide the focused edit, so the drag proves nothing',
+      );
+
+      const corner = (await page.locator('.markfloat [data-note="n1"] .notecorner').boundingBox())!;
+      const [x, y] = [corner.x + corner.width / 2, corner.y + corner.height / 2];
+      const follows = async (from: number, message: string) => {
+        await vi.waitFor(async () => assert.ok((await read()).n1.height > from, 'the corner did not size the field'));
+        // The size of the field reaches the list through a resize observer, which places the list again.
+        await page.evaluate(SETTLED);
+        await page.evaluate(SETTLED);
+        const seen = await read();
+        assert.deepEqual([seen.n1.whole, seen.n2.focus], [true, true], message);
+      };
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 12);
+      await follows(before.n1.height + 5, 'the list left the dragged edit');
+      await page.mouse.move(x, y + 24);
+      await follows(before.n1.height + 15, 'the list left the dragged edit on the next move');
+      await page.mouse.up();
+      await follows(before.n1.height + 15, 'the list left the dragged edit after the release');
+
+      // The grip resizes the edit that last had the focus.
+      const dragged = await read();
+      const grip = page.locator('.markfloat .notegrip');
+      await grip.press('Shift+ArrowDown');
+      await vi.waitFor(async () => {
+        const seen = await read();
+        assert.ok(near(seen.n2.height, dragged.n2.height + 10), 'the grip did not size the edit that had the focus');
+        assert.ok(near(seen.n1.height, dragged.n1.height), 'the grip sized the other edit');
+        assert.equal(seen.n2.whole, true, 'the list hides the edit that the grip sized');
+      });
+
+      // A drag far past the space the list has leaves no larger height behind it.
+      await dragBy(page, page.locator('.markfloat [data-note="n2"] .notecorner'), 0, 900);
+      const most = (await read()).n2.height;
+      assert.ok(most > dragged.n2.height + 15, 'the drag did not enlarge the field, so the check proves nothing');
+      await page.setViewportSize({ width: 700, height: 900 });
+      await page.waitForFunction(() => {
+        const rows = document.querySelector('.markfloat .marknotes')!;
+        return rows.scrollHeight <= rows.clientHeight + 1;
+      });
+      assert.ok(near((await read()).n2.height, most), 'the field grew to a height the reader never saw');
+      assert.deepEqual(failures, [], 'the panel threw while an edit was resized');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test('the grip changes the height of the text field from the keyboard', { timeout: 120_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 760, 900);
+    const sizes = (host: string) =>
+      page.evaluate((selector) => {
+        const surface = document.querySelector(selector)!;
+        const { x, y, width, height, bottom } = surface.getBoundingClientRect();
+        return {
+          place: [x, y, width],
+          height,
+          field: surface.querySelector('.notearea')?.getBoundingClientRect().height ?? 0,
+          room: document.getElementById('composer')!.getBoundingClientRect().top - bottom,
+        };
+      }, host);
+    const reaches = (host: string, check: (seen: Awaited<ReturnType<typeof sizes>>) => void) =>
+      vi.waitFor(async () => check(await sizes(host)));
+
+    // Without an open edit, the keys change nothing in the list.
+    await page.locator(LINE_MARKS).first().click();
+    const list = await sizes('.markfloat');
+    const listGrip = page.locator('.markfloat .notegrip');
+    await listGrip.press('Shift+ArrowDown');
+    await listGrip.press('Shift+ArrowUp');
+    await page.evaluate(SETTLED);
+    assert.deepEqual(await sizes('.markfloat'), list, 'the keys changed a list without an edit');
+    await page.locator('.markfloat [data-control="noteedit:n1"]').click();
+    const edit = await sizes('.markfloat');
+    await listGrip.press('Shift+ArrowDown');
+    await reaches('.markfloat', (seen) =>
+      assert.ok(near(seen.field, edit.field + 10), 'the grip did not size the only edit'),
+    );
+    await listGrip.press('Escape');
+    await page.locator('.markfloat').waitFor({ state: 'hidden' });
+
+    await openBoxOn(page, 'Line 29 of');
+    const grip = page.locator('.quoteslot .notegrip');
+    const opened = await sizes('.quotefloat');
+    await grip.press('Shift+ArrowUp');
+    await reaches('.quotefloat', (seen) => assert.ok(near(seen.field, opened.field), 'the field lost its third line'));
+    const field = page.locator('.quoteslot .notearea');
+    await field.fill(Array.from({ length: 6 }, (_, n) => `Line ${n + 1}`).join('\n'));
+    await reaches('.quotefloat', (seen) =>
+      assert.ok(seen.field > opened.field + 20, 'a key that changed nothing stopped automatic growth'),
+    );
+    await field.fill('');
+    await reaches('.quotefloat', (seen) => assert.ok(near(seen.field, opened.field), 'the empty field stayed tall'));
+    await grip.press('Shift+ArrowDown');
+    await grip.press('Shift+ArrowDown');
+    await grip.press('Shift+ArrowUp');
+    await reaches('.quotefloat', (seen) => {
+      assert.ok(near(seen.field, opened.field + 10), `the field went from ${opened.field}px to ${seen.field}px`);
+      assert.deepEqual(seen.place, opened.place, 'the keys moved the box or changed its width');
+    });
+    const steps = Math.ceil((await sizes('.quotefloat')).room / 10) + 3;
+    for (let step = 0; step < steps; step += 1) await grip.press('Shift+ArrowDown');
+    await reaches('.quotefloat', (seen) => {
+      assert.ok(seen.room >= 0 && seen.room < 10, `the box stopped ${seen.room}px above the prompt box`);
+      assert.ok(near(seen.place[1], opened.place[1]), 'the largest field moved the box');
+    });
+
+    // A key that cannot enlarge a field cut off by a short panel keeps the height it had before.
+    const largest = await sizes('.quotefloat');
+    await page.setViewportSize({ width: 900, height: 480 });
+    await reaches('.quotefloat', (seen) =>
+      assert.ok(seen.field < largest.field - 20 && seen.room >= 0, 'the short panel did not shrink the field'),
+    );
+    const cut = await sizes('.quotefloat');
+    await grip.press('Shift+ArrowDown');
+    await page.evaluate(SETTLED);
+    assert.ok(near((await sizes('.quotefloat')).field, cut.field), 'the key enlarged a field without space');
+    await page.setViewportSize({ width: 900, height: 760 });
+    await reaches('.quotefloat', (seen) =>
+      assert.ok(near(seen.field, largest.field), 'the key replaced the chosen height with the cut one'),
+    );
+    await grip.press('Home');
+    await reaches('.quotefloat', (seen) => assert.ok(near(seen.field, opened.field), 'Home kept the chosen height'));
+    assert.deepEqual(failures, [], 'the panel threw while the keys sized the field');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a comment field that gave up a line keeps two lines when its corner moves', { timeout: 120_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 760, 900);
+    await openBoxOn(page, 'Line 29 of');
+    const area = page.locator('.quoteslot .notearea');
+    const height = async () => (await area.boundingBox())!.height;
+    const three = await height();
+    // Lower the panel until neither side of the words holds three lines and one side still holds two.
+    let two = three;
+    for (let tall = 700; tall > 240 && two === three; tall -= 6) {
+      await page.setViewportSize({ width: 900, height: tall });
+      await page.evaluate(SETTLED);
+      two = await height();
+    }
+    assert.ok(two < three - 8, 'no panel height made the field give up a line');
+    for (const [across, down] of [
+      [0, -4],
+      [-20, 0],
+    ]) {
+      await dragBy(page, page.locator('.quoteslot .notecorner'), across, down);
+      await vi.waitFor(async () => assert.ok(near(await height(), two), 'the field got its third line back'));
+    }
+    assert.deepEqual(failures, [], 'the panel threw while the corner moved');
+  } finally {
+    await browser.close();
+  }
+});

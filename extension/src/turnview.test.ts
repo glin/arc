@@ -58,6 +58,7 @@ import {
 } from './turnview.ts';
 import type { TurnStatus, NewCount } from './turnview.ts';
 import { RAIL_FOLDS } from './view/rail.ts';
+import { COMMENT_WIDTH_EM, COMMENT_WIDTH_MIN_EM } from './view/comment-size.ts';
 import { projectSpendSourceOfferDue } from './projectspend.ts';
 import { NOW, comment, entry, turn } from './turnfixtures.ts';
 import {
@@ -801,6 +802,7 @@ test('the saved panel state is rebuilt rather than trusted', () => {
     railWidth: RAIL_WIDTH_DEFAULT,
     composerHidden: false,
     promptFloor: 4.2,
+    commentWidth: COMMENT_WIDTH_EM,
     railFolds: {},
     comments: [],
     drafts: {},
@@ -869,6 +871,9 @@ test('the saved panel state is rebuilt rather than trusted', () => {
   assert.equal(normalizePanelState({ railWidth: 9999 }).railWidth, 9999);
   assert.equal(normalizePanelState({ promptFloor: 12.4 }).promptFloor, 12.4);
   assert.equal(normalizePanelState({ promptFloor: '12.4' }).promptFloor, 4.2);
+  assert.equal(normalizePanelState({ commentWidth: 41.5 }).commentWidth, 41.5);
+  assert.equal(normalizePanelState({ commentWidth: '41.5' }).commentWidth, COMMENT_WIDTH_EM);
+  assert.equal(normalizePanelState({ commentWidth: 2 }).commentWidth, COMMENT_WIDTH_MIN_EM);
   // Fold state retains supported heading keys with boolean values.
 
   assert.deepEqual(normalizePanelState({ railFolds: { railtoday: false, railarchived: true } }).railFolds, {

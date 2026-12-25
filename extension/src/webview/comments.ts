@@ -1,8 +1,19 @@
 import { keyText } from '../domain/keys.ts';
-import { actionable, editableTarget, panelTop, uncoveredBounds, visibleEndOf } from './dom.ts';
+import { actionable, editableTarget, panelFoot, panelTop, uncoveredBounds, visibleEndOf } from './dom.ts';
 import { reclipMessages } from './card.ts';
+import { gripIcon } from './icons.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
+import {
+  COMMENT_LINES,
+  COMMENT_STEP,
+  COMMENT_TIGHT_LINES,
+  COMMENT_WIDTH_EM,
+  clampCommentWidth,
+  commentSide,
+  drawnCommentWidth,
+  type CommentSide,
+} from '../view/comment-size.ts';
 import {
   answerPart,
   blockOfQuote,
@@ -10,6 +21,7 @@ import {
   COMMENT_ACTIONS,
   commentableMessageId,
   commentsOn,
+  markHeading,
   markName,
   noteName,
   COMMENT_CUT,
@@ -71,8 +83,26 @@ interface FloatLimits {
   bottom: number;
 }
 
+// Where an open comment box or list stands. The reader's own place wins, and null follows the commented words.
+interface SurfaceSpot {
+  left: number | null;
+  top: number | null;
+  side: CommentSide | null;
+  // The lines an empty text field shows. A resize from a corner keeps the count that placement chose.
+  lines: number;
+  // The height the reader gave a text field, by the ID of its saved comment. A new comment has an empty ID.
+  heights: Map<string, number>;
+}
+
+interface Surface {
+  host: HTMLElement;
+  spot: SurfaceSpot;
+  place(): void;
+}
+
 interface OpenMark {
   mark: CommentMark;
+  rect: DOMRect;
   pinned: boolean;
 }
 
@@ -88,6 +118,7 @@ interface ListToReopen {
   place: MarkPlace;
   pinned: boolean;
   control: string | null;
+  spot: SurfaceSpot;
 }
 
 export interface CommentRendererOptions {
@@ -97,7 +128,8 @@ export interface CommentRendererOptions {
   read: ReadStateOwner;
   open: Set<string>;
   initial: unknown;
-  cross: string;
+  // The saved width of the comment box and the comment list, in em.
+  initialWidth: number;
   unreadWord: string;
   events: {
     document(
@@ -126,6 +158,7 @@ export interface CommentRendererOptions {
 
 export interface CommentRenderer {
   snapshot(): readonly TurnComment[];
+  width(): number;
   subscribe(listener: () => void): () => void;
   onRelease(listener: () => void): () => void;
   adopt(value: unknown, removeMissingEdits?: boolean): void;
@@ -215,6 +248,10 @@ function besideBlock(node: Text, view: Window & typeof globalThis, side: 'previo
 
 const FENCE = '```';
 const MARK_LEAVE_MS = 260;
+// The space between a comment box or list and the edge of the panel, and between each one and its commented words.
+const SURFACE_EDGE = 4;
+const EDITOR_GAP = 6;
+const LIST_GAP = 4;
 const MENU_ARM_MS = 30_000;
 // The length that offsets count for the age and duration in a card heading, whatever they read.
 // It is the length of the usual text of a finished turn, `10 mins ago` and `ran for 20m` with nothing between.
@@ -230,15 +267,29 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   let quoteSlot: HTMLDivElement | null = null;
   let editor: OpenEditor | null = null;
   let emptyPress: { editor: OpenEditor } | null = null;
-  let quoteWidth = '';
+  let commentWidth = clampCommentWidth(options.initialWidth);
+  const freshSpot = (): SurfaceSpot => ({
+    left: null,
+    top: null,
+    side: null,
+    lines: COMMENT_LINES,
+    heights: new Map(),
+  });
+  let editorSpot = freshSpot();
+  let listSpot = freshSpot();
   let quoteResize: ResizeObserver | null = null;
   let markWatch: ResizeObserver | null = null;
+  let dragPointer: number | null = null;
   let showing: string | null = null;
   const drafts = new Map<string | null, CommentDraft[]>();
   const draftObservers = new Map<HTMLElement, MutationObserver>();
   let markFloat: HTMLDivElement | null = null;
   let markOpen: OpenMark | null = null;
   const openEdits = new Map<HTMLTextAreaElement, TurnComment>();
+  // The saved comment whose edit last had the focus.
+  let lastEdit: string | null = null;
+  // The field the reader last resized. The list keeps it in view until the focus moves or the reader types.
+  let sizedField: HTMLTextAreaElement | null = null;
   let markLeaving: ReturnType<typeof setTimeout> | null = null;
   // Hold card redraws until the pointer press ends so the pressed list control receives the click.
   let pressingList = false;
@@ -603,24 +654,289 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     host.style.left = `${Math.max(4, Math.min(rect.left, view.innerWidth - (host.offsetWidth || 90) - 4))}px`;
   };
 
-  // Place the comment editor on the side of its source with more room, and let it scroll when neither side holds it.
-  const placeEditor = (host: HTMLElement, rect: DOMRect, limits: FloatLimits) => {
-    const gap = 6;
+  const panelWidth = (): number => document.documentElement.clientWidth || view.innerWidth;
+  const textSize = (): number => Number.parseFloat(view.getComputedStyle(document.body).fontSize) || 13;
+  const surfaceWidth = (): number =>
+    drawnCommentWidth(commentWidth, textSize(), Math.max(0, panelWidth() - 2 * SURFACE_EDGE));
+
+  // The height a surface needs for everything but its text field.
+  const aroundField = (host: HTMLElement, area: HTMLTextAreaElement): number => {
+    const head = host.querySelector<HTMLElement>('.floathead');
+    const form = area.closest<HTMLElement>('.noteedit')!;
+    const borders = 2;
+    return form.offsetHeight - area.offsetHeight + (head && !form.contains(head) ? head.offsetHeight : 0) + borders;
+  };
+
+  const setSize = (area: HTMLElement, name: string, value: string) => {
+    if (area.style.getPropertyValue(name) !== value) area.style.setProperty(name, value);
+  };
+
+  const fieldKey = (area: HTMLTextAreaElement): string => area.closest<HTMLElement>('.marknote')?.dataset.note ?? '';
+
+  // Bound each text field, so that its heading and its buttons fit in the space the surface has. A height the reader
+  // chose has no other limit.
+  const sizeFields = (host: HTMLElement, available: number, lines: number, spot: SurfaceSpot) => {
+    for (const area of Array.from(host.querySelectorAll<HTMLTextAreaElement>('.notearea'))) {
+      const chosen = spot.heights.get(fieldKey(area));
+      const free = Math.max(0, available - aroundField(host, area));
+      const room = chosen === undefined ? Math.min(view.innerHeight / 2, free) : free;
+      setSize(area, 'height', chosen === undefined ? '' : `${chosen}px`);
+      setSize(area, '--field-most', chosen === undefined ? '' : '100vh');
+      setSize(area, '--field-lines', String(lines));
+      setSize(area, '--field-room', `${room}px`);
+    }
+  };
+
+  // The height of a comment box whose text field shows one line.
+  const leastHeight = (host: HTMLElement): number => {
+    const area = host.querySelector<HTMLTextAreaElement>('.notearea')!;
+    const style = view.getComputedStyle(area);
+    const pixels = (name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
+    return aroundField(host, area) + pixels('--field-line') + pixels('--field-frame');
+  };
+
+  // Place an open comment box or list beside its source, or where the reader moved it. The text field gives up a line
+  // before the surface covers the source. A surface that no side holds covers part of it and keeps its side.
+  const placeSurface = (host: HTMLElement, rect: DOMRect, limits: FloatLimits, gap: number, spot: SurfaceSpot) => {
     const available = Math.max(0, limits.bottom - limits.top);
+    const width = surfaceWidth();
+    host.style.width = `${width}px`;
     host.style.maxHeight = `${available}px`;
-    const height = Math.min(host.offsetHeight || 26, available);
-    const above = rect.top - gap - height;
-    const below = rect.bottom + gap;
-    const top =
-      above >= limits.top
-        ? above
-        : below + height <= limits.bottom
-          ? below
-          : rect.top - gap - limits.top >= limits.bottom - rect.bottom - gap
-            ? limits.top
-            : limits.bottom - height;
+    const measure = (lines: number): number => {
+      sizeFields(host, available, lines, spot);
+      return Math.min(host.offsetHeight, available);
+    };
+    let top = spot.top;
+    if (top === null) spot.lines = COMMENT_LINES;
+    let height = measure(spot.lines);
+    if (top === null) {
+      const room = { above: rect.top - gap - limits.top, below: limits.bottom - rect.bottom - gap };
+      let side = commentSide(height, room, spot.side);
+      if (!side) {
+        spot.lines = COMMENT_TIGHT_LINES;
+        height = measure(spot.lines);
+        side = commentSide(height, room, spot.side);
+        if (!side) {
+          spot.lines = COMMENT_LINES;
+          height = measure(spot.lines);
+        }
+      }
+      spot.side = side ?? spot.side ?? (room.above >= room.below ? 'above' : 'below');
+      top = spot.side === 'above' ? rect.top - gap - height : rect.bottom + gap;
+    }
     host.style.top = `${Math.max(limits.top, Math.min(top, limits.bottom - height))}px`;
-    placeAcross(host, rect);
+    const left = Math.min(spot.left ?? rect.left, panelWidth() - width - SURFACE_EDGE);
+    host.style.left = `${Math.max(SURFACE_EDGE, left)}px`;
+  };
+
+  const surfaceOf = (node: Element): Surface | null => {
+    if (editor && quoteFloat?.contains(node)) {
+      return { host: quoteFloat, spot: editorSpot, place: refreshSelection };
+    }
+    if (markOpen && markFloat?.contains(node)) {
+      return { host: markFloat, spot: listSpot, place: fitMarkFloat };
+    }
+    return null;
+  };
+
+  // Keep the place the surface reached, so a drag past the edge of the panel leaves nothing to drag back.
+  const moveSurface = ({ host, spot, place }: Surface, left: number, top: number) => {
+    if (spot.top === null) spot.lines = COMMENT_LINES;
+    spot.left = left;
+    spot.top = top;
+    place();
+    const box = host.getBoundingClientRect();
+    spot.left = box.left;
+    spot.top = box.top;
+  };
+
+  const widenSurface = ({ spot, place }: Surface, width: number, leftOf: (drawn: number) => number) => {
+    commentWidth = clampCommentWidth(width / textSize());
+    spot.left = leftOf(surfaceWidth());
+    place();
+  };
+
+  // The height a field gets from a resize that starts now. The surface stops at the prompt box. A list that already
+  // scrolls fills the panel, so its field can take the height of the other comments.
+  const fieldStretch = (area: HTMLTextAreaElement, start: DOMRect): ((down: number) => number) => {
+    const height = area.offsetHeight;
+    const rows = area.closest('.marknotes');
+    const scrolls = !!rows && rows.scrollHeight > rows.clientHeight;
+    return (down) => {
+      const below = scrolls ? Infinity : Math.max(0, floatBounds().bottom - start.bottom);
+      return Math.max(0, height + Math.min(down, below));
+    };
+  };
+
+  // Resize a surface from one of its fields. The top left corner of the surface stays in its place, and a size without
+  // a new value stays as it was chosen. Keep the height that placement drew, which can be less than the one asked for.
+  // A height that changes nothing on screen leaves the earlier choice, or automatic growth, as it was.
+  const sizeField = (
+    { spot, place }: Surface,
+    area: HTMLTextAreaElement,
+    start: DOMRect,
+    size: { width?: number; height?: number },
+  ) => {
+    const key = fieldKey(area);
+    const before = { left: spot.left, top: spot.top, chosen: spot.heights.get(key), drawn: area.offsetHeight };
+    spot.left = start.left;
+    spot.top = start.top;
+    sizedField = area;
+    if (size.width !== undefined) commentWidth = clampCommentWidth(size.width / textSize());
+    if (size.height !== undefined) spot.heights.set(key, size.height);
+    place();
+    if (size.height === undefined) return;
+    if (area.offsetHeight !== before.drawn) {
+      spot.heights.set(key, area.offsetHeight);
+      return;
+    }
+    if (before.chosen === undefined) spot.heights.delete(key);
+    else spot.heights.set(key, before.chosen);
+    if (size.width === undefined) Object.assign(spot, { left: before.left, top: before.top });
+  };
+
+  // The field that the grip resizes: the one in the comment box, or in the list the edit that last had the focus, or the
+  // only edit.
+  const gripField = ({ host }: Surface): HTMLTextAreaElement | null => {
+    if (host !== markFloat) return host.querySelector<HTMLTextAreaElement>('.notearea');
+    const areas = [...openEdits.keys()];
+    return areas.find((area) => openEdits.get(area)!.id === lastEdit) ?? (areas.length === 1 ? areas[0] : null);
+  };
+
+  // Follow one pointer in a drag of `grab` with pointer capture. A press of another pointer starts no drag meanwhile.
+  // `moved` tells which axes the pointer has moved along, so that a drag along one axis leaves the other size alone.
+  // The canceled mouse press keeps the focus and starts no text selection.
+  const dragSurface = (
+    grab: HTMLElement,
+    begin: (
+      surface: Surface,
+      start: DOMRect,
+    ) => (across: number, down: number, moved: { across: boolean; down: boolean }) => void,
+    done?: () => void,
+  ) => {
+    grab.addEventListener('mousedown', (event) => {
+      if (event.button === 0) event.preventDefault();
+    });
+    grab.addEventListener('pointerdown', (event) => {
+      const surface = surfaceOf(grab);
+      if (event.button !== 0 || !surface || dragPointer !== null) return;
+      const { pointerId } = event;
+      const apply = begin(surface, surface.host.getBoundingClientRect());
+      grab.setPointerCapture(pointerId);
+      dragPointer = pointerId;
+      const axes = { across: false, down: false };
+      const moved = (move: PointerEvent) => {
+        if (move.pointerId !== pointerId) return;
+        const across = move.clientX - event.clientX;
+        const down = move.clientY - event.clientY;
+        if (surfaceOf(grab)?.spot !== surface.spot || (!across && !down && !grab.classList.contains('dragging')))
+          return;
+        grab.classList.add('dragging');
+        axes.across ||= across !== 0;
+        axes.down ||= down !== 0;
+        apply(across, down, axes);
+      };
+      const endings = ['pointerup', 'pointercancel', 'lostpointercapture'] as const;
+      const ended = (end: PointerEvent) => {
+        if (end.pointerId !== pointerId) return;
+        dragPointer = null;
+        grab.removeEventListener('pointermove', moved);
+        for (const type of endings) document.removeEventListener(type, ended, true);
+        if (grab.classList.contains('dragging')) done?.();
+        grab.classList.remove('dragging');
+      };
+      grab.addEventListener('pointermove', moved);
+      // The first of these events ends the drag. Removing the element can drop a capture that has not taken effect yet,
+      // and then only the release or the cancellation arrives.
+      for (const type of endings) document.addEventListener(type, ended, true);
+    });
+  };
+
+  const gripKey = (event: KeyboardEvent, grip: HTMLElement) => {
+    const surface = surfaceOf(grip);
+    if (!surface || event.ctrlKey || event.altKey || event.metaKey) return;
+    const box = surface.host.getBoundingClientRect();
+    const across = event.key === 'ArrowLeft' ? -COMMENT_STEP : event.key === 'ArrowRight' ? COMMENT_STEP : 0;
+    const down = event.key === 'ArrowUp' ? -COMMENT_STEP : event.key === 'ArrowDown' ? COMMENT_STEP : 0;
+    if (event.key === 'Home' && !event.shiftKey) {
+      commentWidth = COMMENT_WIDTH_EM;
+      Object.assign(surface.spot, freshSpot());
+      surface.place();
+      options.save();
+    } else if (event.shiftKey && across) {
+      widenSurface(surface, Math.min(box.width + across, panelWidth() - 2 * SURFACE_EDGE), () => box.left);
+      options.save();
+    } else if (event.shiftKey && down) {
+      const area = gripField(surface);
+      if (!area) return;
+      sizeField(surface, area, box, { height: fieldStretch(area, box)(down) });
+    } else if (!event.shiftKey && (across || down)) {
+      moveSurface(surface, box.left + across, box.top + down);
+    } else {
+      return;
+    }
+    if (markOpen && surface.host === markFloat) markOpen.pinned = true;
+    event.preventDefault();
+    event.stopPropagation();
+    // Writing the hint again moves an open hint to the new place of the grip.
+    grip.dataset.hint = grip.getAttribute('aria-label') ?? '';
+  };
+
+  const surfaceHead = (words: HTMLElement, name: string): HTMLDivElement => {
+    const head = el('div', 'launchhead floathead');
+    const grip = el('button', 'notegrip');
+    grip.type = 'button';
+    grip.dataset.hint = name;
+    grip.dataset.hintDetail = COMMENT_ACTIONS.moveKeys;
+    grip.appendChild(gripIcon(document));
+    actionable(grip, name, 'notegrip');
+    grip.addEventListener('keydown', (event) => gripKey(event, grip));
+    head.append(words, grip);
+    dragSurface(
+      head,
+      (surface, start) => (across, down) => moveSurface(surface, start.left + across, start.top + down),
+    );
+    return head;
+  };
+
+  // The grip changes the width from the keyboard, so these pointer targets stay out of the accessibility tree.
+  const surfaceEdges = (): HTMLDivElement[] =>
+    (['left', 'right'] as const).map((side) => {
+      const edge = el('div', side === 'left' ? 'noteedge sash is-left' : 'noteedge sash is-right');
+      edge.setAttribute('aria-hidden', 'true');
+      dragSurface(
+        edge,
+        (surface, start) => (across, _down, moved) => {
+          if (!moved.across) return;
+          const width =
+            side === 'left'
+              ? Math.min(start.width - across, start.right - SURFACE_EDGE)
+              : Math.min(start.width + across, panelWidth() - SURFACE_EDGE - start.left);
+          widenSurface(surface, width, (drawn) => (side === 'left' ? start.right - drawn : start.left));
+        },
+        () => options.save(),
+      );
+      return edge;
+    });
+
+  // The browser draws the handle in the corner of the field. This target over it changes the shared width and the height
+  // of the field. The grip changes both from the keyboard, so it stays out of the accessibility tree.
+  const fieldCorner = (area: HTMLTextAreaElement): HTMLDivElement => {
+    const corner = el('div', 'notecorner');
+    corner.setAttribute('aria-hidden', 'true');
+    dragSurface(
+      corner,
+      (surface, start) => {
+        const heightAt = fieldStretch(area, start);
+        return (across, down, moved) =>
+          sizeField(surface, area, start, {
+            width: moved.across ? Math.min(start.width + across, panelWidth() - SURFACE_EDGE - start.left) : undefined,
+            height: moved.down ? heightAt(down) : undefined,
+          });
+      },
+      () => options.save(),
+    );
+    return corner;
   };
 
   const placeDown = (host: HTMLElement, top: number, limits: FloatLimits) => {
@@ -628,15 +944,23 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     host.style.top = `${Math.max(limits.top, Math.min(top, limits.bottom - height))}px`;
   };
 
-  // Keep the open comment list, scrolled when it is too tall, between the panel top and the prompt box.
+  // Keep the open comment list, scrolled when it is too tall, between the panel top and the prompt box. Then scroll the
+  // list to the whole edit form the reader resizes or writes in, so Save stays in view. A list too short for the form
+  // shows the resized field or the focused control instead, such as the line being typed.
   const fitMarkFloat = () => {
     if (!markFloat || !markOpen) return;
-    const limits = listBounds();
-    markFloat.style.maxHeight = `${Math.max(0, limits.bottom - limits.top)}px`;
-    placeDown(markFloat, markFloat.getBoundingClientRect().top, limits);
+    placeSurface(markFloat, markOpen.rect, listBounds(), LIST_GAP, listSpot);
+    const rows = markFloat.querySelector<HTMLElement>('.marknotes');
+    const target = sizedField && rows?.contains(sizedField) ? sizedField : document.activeElement;
+    const form = target?.closest<HTMLElement>('.noteedit');
+    if (!rows || !target || !form || !rows.contains(form)) return;
+    const shown = rows.getBoundingClientRect();
+    const box = (form.offsetHeight <= rows.clientHeight ? form : target).getBoundingClientRect();
+    // A target taller than the list keeps its top in view, so a second placement scrolls nothing.
+    rows.scrollTop += Math.min(box.top - shown.top, Math.max(0, box.bottom - shown.bottom));
   };
 
-  // Place the Comment action or the saved comments above their source, or below it when they do not fit above.
+  // Place the Comment action above its source, or below it when it does not fit above.
   const placeFloat = (host: HTMLElement, rect: DOMRect, limits: FloatLimits) => {
     const height = host.offsetHeight || 26;
     placeDown(host, rect.top > height + limits.top ? rect.top - height - 4 : rect.bottom + 6, limits);
@@ -770,8 +1094,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (markFloat) {
       for (const area of openEdits.keys()) {
         options.releaseSlash(area);
+        markWatch?.unobserve(area);
       }
       openEdits.clear();
+      listSpot = freshSpot();
       markFloat.hidden = true;
       markFloat.replaceChildren();
     }
@@ -822,9 +1148,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const active = document.activeElement as HTMLElement | null;
     const control = markFloat && active && markFloat.contains(active) ? (active.dataset.control ?? '') : null;
     const pinned = markOpen.pinned;
+    const spot = listSpot;
     const place = shutMarkFloat(false, false);
     if (place) {
-      listToReopen = { place, pinned, control };
+      listToReopen = { place, pinned, control, spot };
     }
   };
 
@@ -845,6 +1172,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     openMarkFloat(mark, false);
     if (markOpen) {
       markOpen.pinned = true;
+      listSpot = pending.spot;
+      fitMarkFloat();
     }
     if (pending.control === null || !markFloat) {
       return;
@@ -872,6 +1201,14 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     markFloat.setAttribute('role', 'region');
     markFloat.setAttribute('aria-label', 'Comments');
     markFloat.addEventListener('mouseenter', holdMarkOpen);
+    markFloat.addEventListener('focusin', (event) => {
+      sizedField = null;
+      const form = (event.target as Element).closest('.noteedit');
+      if (form) lastEdit = form.parentElement?.dataset.note ?? null;
+    });
+    markFloat.addEventListener('input', () => {
+      sizedField = null;
+    });
     // A primary press pins the list through mark blur and holds card redraws until the press ends.
     markFloat.addEventListener('mousedown', (event) => {
       if (event.button !== 0 || !markOpen) {
@@ -902,7 +1239,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     });
     document.body.appendChild(markFloat);
     if (typeof ResizeObserver === 'function') {
-      // An edit box makes the list taller, and dragging the box resizes it. A list that still fits keeps its place.
+      // An edit form makes the list taller, and so does text that makes its field grow. The prompt box moves the lowest
+      // place of the list when it changes its height.
       markWatch = new ResizeObserver(() => {
         // A mark in a section or card that closes loses its size.
         if (markOpen && markHidden(markOpen.mark)) {
@@ -911,7 +1249,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           fitMarkFloat();
         }
       });
-      markWatch.observe(markFloat);
+      for (const node of [markFloat, ...panelFoot(document)]) markWatch.observe(node);
     }
     return markFloat;
   };
@@ -1056,34 +1394,42 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         }
       }),
     );
-    quoteFloat.append(quoteBar, quoteSlot);
+    quoteFloat.append(quoteBar, quoteSlot, ...surfaceEdges());
     document.body.appendChild(quoteFloat);
     return quoteFloat;
   };
 
-  const noteEditor = (text: string, onSave: (words: string) => void, onCancel: () => void): CommentForm => {
+  // The comment box draws its own heading, which moves it. An edit in the comment list stands under the list's heading.
+  const noteEditor = (
+    text: string,
+    onSave: (words: string) => void,
+    onCancel: () => void,
+    headed: boolean,
+  ): CommentForm => {
     const form = el('form', 'noteedit') as CommentForm;
     form.setAttribute('aria-label', COMMENT_ACTIONS.editor);
     const id = options.nextId('notebox');
-    const label = el('label', 'notelabel saidonly', COMMENT_ACTIONS.editor);
+    const label = el('label', headed ? 'notelabel' : 'notelabel saidonly', COMMENT_ACTIONS.editor);
     label.htmlFor = id;
     const area = el('textarea', 'notearea');
     area.id = id;
-    area.rows = 4;
+    area.rows = COMMENT_LINES;
     area.value = text;
     area.placeholder = COMMENT_ACTIONS.editorHint;
-    form.append(label, area);
+    const field = el('div', 'launchfield');
+    const sized = el('div', 'notesize');
+    sized.append(area, fieldCorner(area));
+    field.appendChild(sized);
+    form.append(headed ? surfaceHead(label, COMMENT_ACTIONS.moveBox) : label, field);
     options.attachSlash(area);
     options.attachLineClipboard(area);
-    const close = el('button', 'noteclose', options.cross);
-    close.type = 'button';
-    actionable(close, `${COMMENT_ACTIONS.cancel}. ${COMMENT_ACTIONS.cancelKey}`, null, (event) => {
+    const cancel = el('button', 'launchback notecancel', COMMENT_ACTIONS.cancel);
+    cancel.type = 'button';
+    actionable(cancel, `${COMMENT_ACTIONS.cancel}. ${COMMENT_ACTIONS.cancelKey}`, null, (event) => {
       event.stopPropagation();
       onCancel();
     });
-    form.appendChild(close);
-    const acts = el('div', 'noteacts');
-    const save = el('button', 'notesave', COMMENT_ACTIONS.save);
+    const save = el('button', 'launchcreate notesave', COMMENT_ACTIONS.save);
     save.type = 'submit';
     actionable(
       save,
@@ -1095,7 +1441,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         onSave(area.value);
       },
     );
-    acts.appendChild(save);
+    const acts = el('div', 'launchactions');
+    acts.append(cancel, save);
     form.appendChild(acts);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -1115,6 +1462,13 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         onSave(area.value);
       }
     });
+    // The slash menu takes Escape in the text field first. From any other control of the form, Escape cancels.
+    form.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && event.target !== area) {
+        event.stopPropagation();
+        onCancel();
+      }
+    });
     form._area = area;
     return form;
   };
@@ -1129,7 +1483,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       placeFloat(host, rect, inView ? bounds : { top: panelTop(view) + 4, bottom: view.innerHeight - 4 });
       return;
     }
-    placeEditor(host, rect, bounds);
+    // In a panel too short for one line of text and the buttons under the headings, the box covers the headings.
+    const holds = leastHeight(host) <= bounds.bottom - bounds.top;
+    placeSurface(host, rect, holds ? bounds : listBounds(), EDITOR_GAP, editorSpot);
   };
 
   const refreshSelection = () => {
@@ -1151,6 +1507,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const shutEditor = () => {
     const painted = editor?.painted;
     editor = null;
+    editorSpot = freshSpot();
     emptyPress = null;
     quoteResize?.disconnect();
     quoteResize = null;
@@ -1158,7 +1515,6 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       unpaint(painted, 'csel');
     }
     const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
-    if (area?.style.width) quoteWidth = area.style.width;
     options.releaseSlash(area ?? null);
     quoteSlot?.replaceChildren();
     if (quoteSlot) {
@@ -1170,6 +1526,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (quoteFloat) {
       quoteFloat.classList.remove('commenting');
       quoteFloat.style.maxHeight = '';
+      quoteFloat.style.width = '';
       quoteFloat.hidden = true;
     }
   };
@@ -1341,6 +1698,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         }
       },
       () => closeEditor(),
+      true,
     );
     if (anchor.text) {
       const quote = el('div', 'notesaid saidonly', anchor.text);
@@ -1350,17 +1708,15 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     quoteSlot!.appendChild(form);
     const area = form._area!;
-    area.style.setProperty('--preferred-comment-width', quoteWidth);
     host.classList.add('commenting');
     host.hidden = false;
     placeQuoteHost(anchor.rect);
     if (typeof ResizeObserver === 'function') {
       quoteResize = new ResizeObserver(() => {
         if (!editor || !area.isConnected) return;
-        if (area.style.width) quoteWidth = area.style.width;
         placeQuoteHost(editor.rect);
       });
-      quoteResize.observe(area);
+      for (const node of [area, ...panelFoot(document)]) quoteResize.observe(node);
     }
     if (focus) area.focus({ preventScroll: true });
   };
@@ -1407,10 +1763,13 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       () => {
         finishEdit(note.id);
       },
+      false,
     );
     row.replaceChildren(form);
     openEdits.set(form._area!, note);
+    markWatch?.observe(form._area!);
     if (focus) form._area?.focus({ preventScroll: true });
+    fitMarkFloat();
   };
 
   const markRow = (note: TurnComment, showQuote: boolean): HTMLDivElement => {
@@ -1424,14 +1783,14 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       row.appendChild(el('div', 'notequote', note.quote));
     }
     row.appendChild(el('div', 'notetext', note.note));
-    const acts = el('div', 'noteacts');
-    const edit = el('button', 'noteact', COMMENT_ACTIONS.edit);
+    const acts = el('div', 'launchactions');
+    const edit = el('button', 'launchback noteact', COMMENT_ACTIONS.editWord);
     edit.type = 'button';
     actionable(edit, `${COMMENT_ACTIONS.edit}: ${noteName(note)}`, `noteedit:${note.id}`, (event) => {
       event.stopPropagation();
       editNote(row, note);
     });
-    const remove = el('button', 'noteact', COMMENT_ACTIONS.delete);
+    const remove = el('button', 'launchback noteact', COMMENT_ACTIONS.deleteWord);
     remove.type = 'button';
     actionable(remove, `${COMMENT_ACTIONS.delete}: ${noteName(note)}`, `notedel:${note.id}`, (event) => {
       event.stopPropagation();
@@ -1471,17 +1830,18 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       return;
     }
     if (markOpen?.mark !== mark) {
-      host.replaceChildren(...notes.map((note) => markRow(note, mark._offLine === true)));
+      const rows = el('div', 'marknotes');
+      rows.append(...notes.map((note) => markRow(note, mark._offLine === true)));
+      const words = el('span', null, markHeading(notes.length, mark._offLine !== true));
+      host.replaceChildren(surfaceHead(words, COMMENT_ACTIONS.moveList), rows, ...surfaceEdges());
     }
     host.hidden = false;
     const held = pinned || !!(markOpen && markOpen.mark === mark && markOpen.pinned);
-    markOpen = { mark, pinned: held };
+    markOpen = { mark, rect: mark.getBoundingClientRect(), pinned: held };
     markWatch?.observe(mark);
     mark.setAttribute('aria-expanded', 'true');
     mark.setAttribute('aria-describedby', host.id);
-    const limits = listBounds();
-    host.style.maxHeight = `${Math.max(0, limits.bottom - limits.top)}px`;
-    placeFloat(host, mark.getBoundingClientRect(), limits);
+    fitMarkFloat();
     if (pinned) {
       host.querySelector<HTMLElement>('.noteact')?.focus({ preventScroll: true });
     }
@@ -2154,14 +2514,16 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   options.events.document(
     'scroll',
     (raw) => {
-      if (quoteFloat && !quoteFloat.hidden) {
+      const at = raw.target instanceof Element ? raw.target : null;
+      // A scroll inside the text field moves nothing outside it.
+      if (quoteFloat && !quoteFloat.hidden && !quoteFloat.contains(at)) {
         refreshSelection();
       }
-      if (noteBeingWritten()) {
+      // The text scrolls under a list that the reader moved.
+      if (noteBeingWritten() || listSpot.top !== null) {
         return;
       }
-      const at = raw.target;
-      if (at instanceof Element && markFloat?.contains(at)) {
+      if (at && markFloat?.contains(at)) {
         return;
       }
       closeMarkFloat();
@@ -2193,6 +2555,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
 
   return {
     snapshot: () => comments,
+    width: () => commentWidth,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -2215,6 +2578,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     },
     reset() {
       comments = [];
+      commentWidth = COMMENT_WIDTH_EM;
       drafts.clear();
       for (const host of draftObservers.keys()) stopWatchingDraft(host);
       closeEditor();

@@ -22,7 +22,8 @@ import {
   looksLikeComments,
 } from './turncomments.ts';
 import { TURN_AT, comment } from './turnfixtures.ts';
-import { quotesPromptHeading, quoteSpan } from './view/comments.ts';
+import { markHeading, markName, quotesPromptHeading, quoteSpan } from './view/comments.ts';
+import { COMMENT_WIDTH_EM, COMMENT_WIDTH_MIN_EM, commentSide, drawnCommentWidth } from './view/comment-size.ts';
 
 test('the text a note is anchored to is found by its part, or not claimed at all', () => {
   const card = {
@@ -471,4 +472,28 @@ Fix it.`),
   const held = comment({ headline: '' });
   const notes = emitComments([held], held.sessionId, TURN_AT);
   assert.equal(looksLikeComments(notes), false);
+});
+
+test('the drawn width of a comment box follows the text size and never passes the panel', () => {
+  assert.equal(drawnCommentWidth(COMMENT_WIDTH_EM, 13, 1000), 468);
+  assert.equal(drawnCommentWidth(COMMENT_WIDTH_EM, 20, 1000), 720);
+  assert.equal(drawnCommentWidth(60, 13, 700), 700);
+  assert.equal(drawnCommentWidth(1, 13, 1000), Math.round(COMMENT_WIDTH_MIN_EM * 13));
+  assert.equal(drawnCommentWidth(COMMENT_WIDTH_EM, 13, 200), 200, 'the minimum width passed the edge of the panel');
+});
+
+test('a comment box keeps its side while it fits there, and changes sides before it covers its words', () => {
+  assert.equal(commentSide(100, { above: 120, below: 500 }, null), 'above');
+  assert.equal(commentSide(130, { above: 120, below: 500 }, 'above'), 'below');
+  assert.equal(commentSide(100, { above: 120, below: 500 }, 'below'), 'below', 'a shorter box jumped back above');
+  assert.equal(commentSide(510, { above: 520, below: 500 }, 'below'), 'above');
+  assert.equal(commentSide(600, { above: 120, below: 500 }, 'above'), null);
+});
+
+test('the heading of a comment list says whether its comments stand on a line', () => {
+  assert.equal(markHeading(1, true), '1 comment on this line');
+  assert.equal(markHeading(3, true), '3 comments on this line');
+  assert.equal(markHeading(1, false), '1 comment not on any line');
+  assert.equal(markHeading(2, false), '2 comments not on any line');
+  assert.equal(markName(3, 'Two things are left.'), '3 comments on this line: Two things are left.');
 });

@@ -22,6 +22,7 @@ import type { ReadStateSnapshot } from './read-state.ts';
 import type { RailSnapshot } from './rail.ts';
 import type { SavedStateService } from './state.ts';
 import { clampPromptFloor } from '../view/composer-size.ts';
+import { clampCommentWidth } from '../view/comment-size.ts';
 
 export interface InitialRailState {
   filter: string;
@@ -47,6 +48,7 @@ interface SessionStateOptions {
   reading(): ReadStateSnapshot | null;
   comments(): readonly TurnComment[] | null;
   promptFloor(): number | null;
+  commentWidth(): number | null;
   composerHidden(): boolean;
   refreshContext(session: string): void;
   agentKey(session: string): string | undefined;
@@ -58,6 +60,7 @@ export interface PanelSessionState {
   readonly pinnedTop: Set<string>;
   readonly initialRail: InitialRailState;
   readonly initialPromptFloor: number;
+  readonly initialCommentWidth: number;
   readonly initialComposerHidden: boolean;
   readonly initialComments: TurnComment[];
   showing(): string;
@@ -134,6 +137,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
   };
   const initialComments = comments(initial.comments);
   const initialPromptFloor = clampPromptFloor(initial.promptFloor, Number.POSITIVE_INFINITY);
+  const initialCommentWidth = clampCommentWidth(initial.commentWidth);
 
   const owner: PanelSessionState = {
     open,
@@ -141,6 +145,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
     pinnedTop,
     initialRail,
     initialPromptFloor,
+    initialCommentWidth,
     initialComposerHidden: initialRail.composerHidden,
     initialComments,
     showing: () => showing,
@@ -177,6 +182,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
           railWidth: rail.width,
           composerHidden: options.composerHidden(),
           promptFloor: options.promptFloor() ?? initialPromptFloor,
+          commentWidth: options.commentWidth() ?? initialCommentWidth,
           railFolds: rail.folds,
           hidden,
           pinnedTop,

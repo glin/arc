@@ -107,6 +107,7 @@ export interface SavedPanelState {
   railWidth: number;
   composerHidden: boolean;
   promptFloor: number;
+  commentWidth: number;
   railFolds: Record<string, unknown>;
   hidden: unknown[];
   pinnedTop: unknown[];
@@ -134,6 +135,7 @@ export interface SavedStateValues {
   railWidth: number;
   composerHidden: boolean;
   promptFloor: number;
+  commentWidth: number;
   railFolds: Iterable<readonly [string, unknown]>;
   hidden: Iterable<unknown>;
   pinnedTop: Iterable<unknown>;
@@ -176,6 +178,7 @@ export function savedPanelState(values: SavedStateValues): SavedPanelState {
     railWidth: values.railWidth,
     composerHidden: values.composerHidden,
     promptFloor: values.promptFloor,
+    commentWidth: values.commentWidth,
     railFolds: Object.fromEntries(values.railFolds),
     hidden: [...values.hidden],
     pinnedTop: [...values.pinnedTop],

@@ -51,7 +51,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/native-menu.ts` | Shared three-dot artwork, and native context-menu dispatch for session, turn, and saved-view headings, and Shift+F10 on a Mac for session list cards and turn headings | no |
 | `webview/navigation.ts` | Timeline-scoped roving key and focus listeners, shared supplementary movement decisions, membership of the timeline walk, mouse history navigation, and back-to-top behavior | no |
 | `webview/page-style.ts` | Page-lifetime owner for dynamic icon-font rules | no |
-| `webview/comments.ts` | Page-lifetime comment state, selection and editor surfaces, annotations, popovers, native turn-menu contexts, and comment interaction deferral | no |
+| `webview/comments.ts` | Page-lifetime comment state, selection and editor surfaces with their placement, movement, and width, annotations, popovers, native turn-menu contexts, and comment interaction deferral | no |
 | `webview/projectspend.ts` | Preact renderer and page-lifetime state owner for both Project cost faces, its dialog focus and dismissal, measured placement, selection deferral, indexing status timing, and update age | no |
 | `webview/queue-live.ts` | Preact owner for queued submissions and live cards, including keyed ordering, queue and live disclosures, scoped actions, and selected-live draw debt | no |
 | `webview/requests.ts` | Preact owner for agent requests, request-local answers and disclosure state, announcements, focus continuation, and nested scroll identity | no |
@@ -235,6 +235,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/card-menu.ts` | Browser-safe turn-menu sections and context projections | no |
 | `view/card-presentation.ts` | Browser-safe status glyphs, card identity, context-band class projection, the repository-work label the commits chip draws and the figures the Commits heading draws, the commit-sha comparison, and the grouping of commit rows by branch within a repository that the popover heading and the panel both read | no |
 | `view/card-words.ts` | Browser-safe card and control wording, including prompt box visibility and height names, shared by typed panel owners | no |
+| `view/comment-size.ts` | Browser-safe width limits, line counts, and side choice for the comment box and the comment list | no |
 | `view/comments.ts` | Browser-safe comment contracts, names, grouping, and quote anchor matching | no |
 | `view/composer-editing.ts` | Browser-safe prompt-history announcements | no |
 | `view/composer-size.ts` | Browser-safe prompt floor clamping, keyboard movement, and line counts | no |

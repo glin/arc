@@ -19,6 +19,7 @@ import { normalizeAgentRead, type AgentReadRecord } from './domain/read.ts';
 import { COMMENT_LIMIT, TurnComment, normalizeComments } from './turncomments';
 import { RAIL_BUCKETS, clampRailWidth } from './turnrail';
 import { clampPromptFloor } from './view/composer-size';
+import { clampCommentWidth } from './view/comment-size';
 import {
   RAIL_FOLDS,
   RAIL_GROUP_FOLD_PREFIX,
@@ -240,6 +241,7 @@ export interface PanelState {
   railWidth: number;
   composerHidden: boolean;
   promptFloor: number;
+  commentWidth: number;
   // Session list group folds by id. True means open, false means closed, and an absent id uses the default.
   railFolds: Record<string, boolean>;
   // Reader-authored turn comments in creation order.
@@ -394,6 +396,7 @@ export function normalizePanelState(raw: unknown, heldRailFilters?: readonly Sav
     railWidth: clampRailWidth(src.railWidth),
     composerHidden: src.composerHidden === true,
     promptFloor: clampPromptFloor(src.promptFloor, Number.POSITIVE_INFINITY),
+    commentWidth: clampCommentWidth(src.commentWidth),
     railFolds: normalizeRailFolds(src.railFolds),
     // Normalize comment records and their count and text limits.
     comments: normalizeComments(src.comments),

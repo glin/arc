@@ -675,7 +675,9 @@ button.railtermmore:hover {
 }
 .quotefloat.commenting {
   z-index: 3;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  max-width: none;
 }
 .quotefloat[hidden] {
   display: none;
@@ -725,27 +727,87 @@ button.railtermmore:hover {
   border-radius: 3px;
   opacity: 0.8;
 }
-/* The box, floating. It carries a ground, an edge and a lift of its own, because nothing
-   behind it is going to move out of its way. */
-.quoteslot {
-  --comment-padding: 10px;
-  --comment-border: 1px;
-  --comment-inset: calc(2 * (var(--comment-padding) + var(--comment-border)));
-  width: max-content;
-  padding: 8px var(--comment-padding);
-  border-radius: 3px;
+/* The comment box and the comment list, floating. Each carries the ground, the edge and the lift of
+   `.pop`, because nothing behind it is going to move out of its way. Neither uses that class,
+   because its layer and its height bound belong to a menu. The script sets the width of both. */
+.quoteslot,
+.markfloat {
+  box-sizing: border-box;
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  border: var(--comment-border) solid var(--vscode-editorWidget-border, var(--edge));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-widget-border, var(--edge));
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+}
+/* Scrolls only in a panel too short for one line of text between the heading and the buttons. */
+.quoteslot {
+  min-height: 0;
+  overflow-y: auto;
 }
 .quoteslot[hidden] {
   display: none;
 }
-.quoteslot .noteedit {
-  margin-top: 0;
+/* The heading of a popover the reader can move. The whole row drags, and the grip at its end takes
+   the arrow keys. */
+.floathead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 6px 3px 10px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
-/* The line the comment is being written against, kept short. It is there to say what the
-   comment will be attached to, not to be read through a second time. */
+.floathead .notelabel {
+  cursor: inherit;
+}
+.notegrip {
+  appearance: none;
+  display: inline-flex;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 3px;
+  font: inherit;
+  color: var(--idle);
+  background: none;
+  cursor: inherit;
+}
+.notegrip:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+.gripicon {
+  display: block;
+  width: 1.333em;
+  height: 1.333em;
+}
+.floathead.dragging {
+  cursor: grabbing;
+}
+/* The sides that change the width. They stand over the border, so a scrollbar inside the right
+   edge stays pressable. The hover line is the session list separator's. */
+.noteedge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.noteedge.is-left {
+  left: -3px;
+}
+.noteedge.is-right {
+  right: -3px;
+}
+.noteedge.dragging {
+  background: var(--edge);
+}
+.quotefloat:not(.commenting) > .noteedge {
+  display: none;
+}
 /* The way back to the top of a long session. Fixed over the foot of the panel rather
    than drawn at the end of the list, because a reader a long way down needs it where they
    are standing and not where the cards run out. It clears the panel's own foot, measured
@@ -2009,9 +2071,8 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .offlinemark::after {
   content: none;
 }
-/* What a mark opens: the comments on that line, with the two controls that act on each. It
-   carries a ground, an edge and a lift for the reason the comment box does, and it is placed by
-   the same rules.
+/* What a mark opens: the comments on that line, with the two controls that act on each. It is
+   placed by the same rules as the comment box.
 
    It takes the pointer whether or not it is pinned, because Edit and Delete are in it and a
    reader who hovered a mark to see what is there wants to act on it without pressing first.
@@ -2021,33 +2082,35 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .markfloat {
   position: fixed;
   z-index: 3;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  width: 20em;
-  max-width: 92vw;
-  padding: 7px 9px;
-  border-radius: 3px;
-  font-size: var(--t-body);
-  line-height: 1.45;
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  border: 1px solid var(--vscode-editorWidget-border, var(--edge));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
 }
 .markfloat[hidden] {
   display: none;
 }
+/* The comments scroll under the heading, so a long list keeps its grip in view. */
+.marknotes {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .marknote + .marknote {
-  margin-top: 8px;
-  padding-top: 8px;
   border-top: 1px solid var(--edge);
 }
-.markfloat .noteacts {
-  margin-top: 4px;
-}
-.markfloat .notequote {
+.marknote > .notequote {
   max-height: 4.4em;
   overflow: hidden;
-  margin-bottom: 3px;
+  margin: 5px 10px 0;
+}
+.marknote > .notetext {
+  padding: 5px 10px 0;
+}
+.marknote .launchactions {
+  padding: 6px 10px 8px;
+}
+.marknote + .marknote .launchfield,
+.marknote + .marknote > .notetext {
+  padding-top: 8px;
 }
 .sec {
   margin-top: 1.4em;
@@ -2826,69 +2889,19 @@ body.vscode-high-contrast-light .summary code .csel {
 .replywhen + span {
   margin-left: 0.25em;
 }
-/* What one of the reader's own comments looks like wherever it is drawn: in the float a mark
-   opens, and above the box one is being written in. */
+/* What one of the reader's own comments looks like in the list a mark opens. */
 .notequote {
   color: var(--idle);
-  font-size: 0.9em;
+  font-size: 0.83em;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .notetext {
+  font-size: var(--t-body);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-/* The row of words under a note, and under the box a note is written in. Wraps the way the
-   card's other action row does, because the panel gets narrow. */
-.noteacts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 4px;
-  justify-content: flex-end;
-}
-.noteact {
-  appearance: none;
-  border: 0;
-  background: none;
-  margin: 0;
-  padding: 1px 0;
-  font: inherit;
-  font-size: var(--t-body);
-  cursor: pointer;
-  color: var(--vscode-textLink-foreground);
-}
-.noteact:hover {
-  text-decoration: underline;
-}
-/* Saving is what the box is for, so it is drawn as a button and not as another line of text. */
-.notesave {
-  appearance: none;
-  border: 0;
-  margin: 0;
-  padding: 2px 12px;
-  border-radius: 2px;
-  font: inherit;
-  font-size: var(--t-body);
-  cursor: pointer;
-  color: var(--vscode-button-foreground, #fff);
-  background: var(--vscode-button-background, #0e639c);
-}
-.notesave:hover {
-  background: var(--vscode-button-hoverBackground, #1177bb);
-  box-shadow: 0 0 0 1px var(--vscode-contrastActiveBorder, transparent);
-}
-/* The box a comment is written in. Kept as slim as it goes: the name is said and not drawn,
-   the line being commented on is not printed back at the reader, and the way out is a cross
-   in the corner rather than a row of its own. */
-.noteedit {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 8px;
 }
 /* In the page and off the screen. Read by a screen reader, and never drawn or focused. */
 .saidonly {
@@ -2903,39 +2916,41 @@ body.vscode-high-contrast-light .summary code .csel {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Inside the text box's own corner and border, so it costs the box no height at all. The text box is
-   padded to match, or a long first line runs under it. */
-.noteclose {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  z-index: 1;
-  appearance: none;
-  border: 0;
-  background: none;
-  margin: 0;
-  padding: 0 3px;
-  font: inherit;
-  font-size: 1.05em;
-  height: calc(1.4em - 2px);
-  line-height: 1.4;
-  cursor: pointer;
-  color: var(--idle);
-  border-radius: 3px;
-}
 /* The icon kind. VS Code has no toolbar ground for high contrast, so the shadow draws the active border there. */
-.noteclose:hover,
+.notegrip:hover,
 button.railtermremove:hover {
   color: var(--vscode-foreground);
   background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
   box-shadow: inset 0 0 0 1px var(--vscode-contrastActiveBorder, transparent);
 }
+/* One line of the field in pixels, which the script reads. */
+@property --field-line {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+/* The field starts at three lines and grows with its text to twelve. The script lowers the start
+   to two lines when that keeps the commented words in view, and bounds the height by half the
+   panel and by the space the box has. One line always shows. A height that the reader chose
+   takes the place of the twelve lines and of the half panel. */
 .notearea {
+  --field-line: 1lh;
+  --field-frame: 10px;
+  display: block;
   width: 100%;
   box-sizing: border-box;
-  padding: 4px 22px 4px 6px;
-  min-height: 5.2em;
-  resize: vertical;
+  padding: 4px 6px;
+  field-sizing: content;
+  min-height: min(
+    calc(var(--field-lines, 3) * 1lh + var(--field-frame)),
+    max(calc(1lh + var(--field-frame)), var(--field-room, 100vh))
+  );
+  max-height: max(
+    calc(1lh + var(--field-frame)),
+    min(var(--field-most, calc(12lh + var(--field-frame))), var(--field-room, 100vh))
+  );
+  resize: both;
+  overscroll-behavior: contain;
   font: inherit;
   font-size: 0.92em;
   color: var(--vscode-input-foreground);
@@ -2943,15 +2958,21 @@ button.railtermremove:hover {
   border: 1px solid var(--vscode-input-border, var(--edge));
   border-radius: 2px;
 }
-.quoteslot .notearea {
-  --comment-max-width: calc(min(92vw, 100vw - 8px) - var(--comment-inset));
-  width: var(--preferred-comment-width, 0px);
-  min-width: min(calc(36 * var(--vscode-font-size) - var(--comment-inset)), var(--comment-max-width));
-  max-width: var(--comment-max-width);
-  resize: both;
+.notearea:focus-visible {
+  outline-offset: -1px;
 }
-.noteedit .noteacts {
-  margin-top: 0;
+.notesize {
+  position: relative;
+}
+/* Over the handle the browser draws. The script follows the drag, so the box resizes with it. */
+.notecorner {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
 }
 .corigin {
   appearance: none;
