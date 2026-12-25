@@ -157,7 +157,7 @@ import {
   type SavedRailFilter,
 } from '../domain/rail-filters.ts';
 import type { PanelStat, PanelToHost } from './protocol.ts';
-import { found, placeFloat } from './dom.ts';
+import { FLOAT_EDGE, found, placeFloat } from './dom.ts';
 import { inlineText } from './inline-text.ts';
 import { textField } from './text-field.ts';
 import {
@@ -2171,6 +2171,11 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
   const placeRailFilterPop = () => {
     if (!railFilterOpen || railFilterPop.hidden || !railFilterButton) {
       return;
+    }
+    // The menu scrolls in the space below its button, so the button stays in view.
+    if (railFilterButton.isConnected) {
+      const room = window.innerHeight - FLOAT_EDGE - railFilterButton.getBoundingClientRect().bottom - 4;
+      railFilterPop.style.maxHeight = `${Math.max(0, room)}px`;
     }
     placeFloat(window, railFilterPop, railFilterButton, { gap: 4, overflow: 'slide' });
   };

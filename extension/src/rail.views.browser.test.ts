@@ -488,6 +488,36 @@ test('the saved rail filter picker searches and follows native keyboard focus', 
     const waiting = payload([], [], [], [], [], [], new Map([['s2', 'waiting']]));
     await openPage(page, waiting, undefined, { railFilter: '' });
     const active = async () => await page.evaluate(`document.activeElement?.dataset?.control ?? null`);
+    // In a short window the menu scrolls below its button, and the button still takes the press that closes it.
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: size.width, height: 150 });
+    await page.locator('[data-control="railfilters"]').click();
+    assert.deepEqual(
+      await page.evaluate(`(() => {
+        const pop = document.getElementById('railfilterpop');
+        const box = pop.getBoundingClientRect();
+        const last = [...pop.querySelectorAll('[data-control]')].at(-1);
+        last.scrollIntoView({ block: 'nearest' });
+        const end = last.getBoundingClientRect();
+        return {
+          below: box.top >= document.querySelector('[data-control="railfilters"]').getBoundingClientRect().bottom,
+          inside: box.bottom <= innerHeight,
+          scrolls: pop.scrollHeight > pop.clientHeight,
+          reached: end.top >= box.top && end.bottom <= box.bottom,
+        };
+      })()`),
+      { below: true, inside: true, scrolls: true, reached: true },
+    );
+    await page.locator('[data-control="railfilters"]').click();
+    assert.equal(await page.locator('#railfilterpop').isHidden(), true);
+    // A window that grows gives the open menu its room back.
+    await page.locator('[data-control="railfilters"]').click();
+    await page.setViewportSize({ width: size.width, height: 1200 });
+    await page.waitForFunction(
+      `(() => { const pop = document.getElementById('railfilterpop'); return pop.scrollHeight === pop.clientHeight; })()`,
+    );
+    await page.locator('[data-control="railfilters"]').click();
+    await page.setViewportSize(size);
     await page.locator('[data-control="railfilters"]').focus();
     await page.keyboard.press('Enter');
     assert.equal(await active(), 'railfilter-find');
