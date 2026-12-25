@@ -11706,45 +11706,194 @@ test('the incremental Claude usage reducer tracks compactions and the session sp
   assert.equal(resumed.compactionCount(), 2);
 });
 
-// Claude writes these records after a stop signal ends it during a tool call. Eight of them carry no time.
-test.each([
-  ['a new session', 0],
-  ['a resumed session whose process end reads before the turn', -36_000],
-])('a Claude that a signal ends during a tool call leaves a stopped turn in %s', (_session, startedAt) => {
+// Claude writes these records after a stop signal ends it during tool calls. Eight of them carry no time.
+function stoppedToolCalls(ended: ReturnType<typeof costState>, results: [string, number][]): object[] {
   const untimed = (type: string) => ({ type, sessionId: 'sess' });
-  const attachment = (type: string) => ({ type: 'attachment', timestamp: at(12), attachment: { type } });
-  const cut = toolResult('cut', 12);
+  const last = results.at(-1)?.[1];
   const ending = [
     untimed('last-prompt'),
     { ...untimed('data-flow-records'), records: [{ tool_name: 'Bash', tool_use_id: 'cut', no_message: true }] },
     untimed('api-request-route'),
-    costState(ms(startedAt), 12_000),
-    {
-      ...cut,
-      message: {
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: 'cut', is_error: true, content: 'Exit code 137' }],
-      },
-      toolUseResult: 'Error: Exit code 137',
-    },
-    ...['prompt_snapshot', 'deferred_tools_delta', 'mcp_instructions_delta', 'total_tokens_reminder'].map(attachment),
+    ended,
+    ...results.map(([id, second]) => ({
+      ...toolResult(id, second),
+      // Claude marks some cut-off results as interrupted, with no error flag.
+      ...(id === 'interrupted'
+        ? { toolUseResult: { stdout: '', stderr: '', interrupted: true } }
+        : {
+            message: {
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'Exit code 137' }],
+            },
+            toolUseResult: 'Error: Exit code 137',
+          }),
+    })),
+    ...(last === undefined ? [] : timedAttachments(last)),
     ...['last-prompt', 'session-owner', 'atis-latch', 'api-request-route'].map(untimed),
   ];
   assert.equal(ending.filter((record) => !('timestamp' in record)).length, 8);
+  return ending;
+}
+
+const timedAttachments = (second: number) =>
+  ['prompt_snapshot', 'deferred_tools_delta', 'mcp_instructions_delta', 'total_tokens_reminder'].map((type) => ({
+    type: 'attachment',
+    timestamp: at(second),
+    attachment: { type },
+  }));
+
+// Records that move `endedAt` although the model did no work.
+const taskNotice = (second: number) => ({
+  type: 'user',
+  timestamp: at(second),
+  message: {
+    role: 'user',
+    content: '<task-notification><task-id>scan</task-id><status>killed</status></task-notification>',
+  },
+});
+const harnessReply = (second: number) => ({
+  type: 'assistant',
+  timestamp: at(second),
+  message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] },
+});
+
+// The stopped turn starts at second 10, calls its tools at second 15, and its process ends at second 1810. The
+// `ended` second is what `startTime + totalDuration` gives, which is too early in a resumed session.
+test.each([
+  { name: 'a new session', ended: 1810, results: [['cut', 1810]], stop: 1810, ran: '30m' },
+  { name: 'an end before the turn', ended: 2, results: [['cut', 1810]], stop: 1810, ran: '30m' },
+  { name: 'an end inside the turn', ended: 910, results: [['cut', 1810]], stop: 1810, ran: '30m' },
+  {
+    name: 'two calls cut off',
+    ended: 2,
+    results: [
+      ['cut', 1809],
+      ['interrupted', 1810],
+    ],
+    stop: 1810,
+    ran: '30m',
+  },
+  { name: 'an interrupted result alone', ended: 2, results: [['interrupted', 1810]], stop: 1810, ran: '30m' },
+  { name: 'no result and an end before the turn', ended: 2, results: [], stop: 15, ran: '5s' },
+  { name: 'no result and a correct end', ended: 1810, results: [], stop: 1810, ran: '30m' },
+] as { name: string; ended: number; results: [string, number][]; stop: number; ran: string }[])(
+  'a stopped Claude turn ends with its process: $name',
+  ({ ended, results, stop, ran }) => {
+    const records = [
+      userPrompt('an earlier question', 0),
+      assistantAnswer('an earlier answer', 1),
+      userPrompt('Run the long scan', 10),
+      assistantTool('Bash', 14, 'interrupted', { command: 'count' }),
+      assistantTool('Bash', 15, 'cut', { command: 'scan' }),
+      ...stoppedToolCalls(costState(ms(ended) - 1_000, 1_000), results),
+    ];
+    // A session resumed ten hours later writes timed records before its first prompt.
+    const later = 36_000;
+    const resumed = [
+      { type: 'tools-used', sessionId: 'sess' },
+      { type: 'queue-operation', operation: 'enqueue', timestamp: at(later), sessionId: 'sess' },
+      ...timedAttachments(later),
+    ];
+    // That session can also close without work on the turn. Its process end then lies 45 minutes past the first one.
+    const closed = costState(ms(ended), 2_700_000);
+    const usage = localCommand('/usage', '', later + 2, 'usage', { stdout: 'Usage' });
+    for (const read of [
+      localAnswerStatuses(records, ms(1811), true),
+      localAnswerStatuses([...records, ...resumed], ms(later + 1), true),
+      localAnswerStatuses([...records, ...resumed, closed], ms(later + 1), true),
+      localAnswerStatuses([...records, taskNotice(later), ...usage, closed], ms(later + 3), true),
+      localAnswerStatuses([...records, harnessReply(later), ...usage, closed], ms(later + 3), true),
+    ]) {
+      assert.deepEqual([read.full, read.rail, read.index], ['stopped', 'stopped', 'stopped']);
+      for (const outcome of [read.turns.at(-1), read.railOutcome, read.indexOutcome]) {
+        assert.equal(outcome?.finished, false);
+        assert.equal(outcome?.interrupted, false);
+        assert.equal(outcome?.processEndedAt, ms(stop));
+      }
+      assert.equal(toCard(read.turns.at(-1)!, true, ms(later + 1)).duration, ran);
+      // An interrupted result gives the time alone.
+      assert.equal(read.turns.at(-1)!.failures.length, results.filter(([id]) => id === 'cut').length);
+    }
+    const next = localAnswerStatuses([...records, ...resumed, userPrompt('Go on', later + 5)], ms(later + 6), true);
+    assert.equal(next.turns.at(-2)?.processEndedAt, ms(stop), 'the next process moved the end of the stopped turn');
+    assert.equal(next.turns.at(-1)?.processEndedAt, undefined);
+  },
+);
+
+test('a tool result of a later Claude process leaves the recorded process end alone', () => {
+  // A coordinator message opens no turn, so the later process works on the stopped turn.
   const records = [
-    userPrompt('an earlier question', 0),
-    assistantAnswer('an earlier answer', 1),
     userPrompt('Run the long scan', 10),
-    assistantTool('Bash', 11, 'cut', { command: 'scan' }),
-    ...ending,
+    assistantTool('Bash', 15, 'cut', { command: 'scan' }),
+    ...stoppedToolCalls(costState(ms(2), 0), [['cut', 1810]]),
+    userPrompt('Report the result', 36_000, { isMeta: true, origin: { kind: 'coordinator' } }),
+    assistantTool('Bash', 36_005, 'again', { command: 'scan' }),
+    { ...toolResult('again', 36_100), toolUseResult: { gitOperation: 'commit', stdout: '', stderr: '' } },
   ];
-  const read = localAnswerStatuses(records, ms(13));
+  const read = localAnswerStatuses(records, ms(36_101), true);
+  assert.deepEqual(
+    [read.turns.at(-1), read.railOutcome, read.indexOutcome].map((outcome) => outcome?.processEndedAt),
+    [ms(1810), ms(1810), ms(1810)],
+  );
+});
+
+test('a second stop of a Claude turn that a later process worked on moves its end', () => {
+  const read = localAnswerStatuses(
+    [
+      userPrompt('Run the long scan', 10),
+      assistantTool('Bash', 15, 'cut', { command: 'scan' }),
+      ...stoppedToolCalls(costState(ms(2), 0), [['cut', 1810]]),
+      taskNotice(36_000),
+      assistantText('Running the scan again.', 36_005, { output_tokens: 5 }, undefined, 'tool_use'),
+      assistantTool('Bash', 36_005, 'interrupted', { command: 'scan' }),
+      ...stoppedToolCalls(costState(ms(2), 60_000), [['interrupted', 36_900]]),
+      // A third process closes without work on the turn.
+      taskNotice(72_000),
+      costState(ms(2), 120_000),
+    ],
+    ms(72_001),
+    true,
+  );
   assert.deepEqual([read.full, read.rail, read.index], ['stopped', 'stopped', 'stopped']);
-  for (const outcome of [read.turns.at(-1), read.railOutcome, read.indexOutcome]) {
-    assert.equal(outcome?.finished, false);
-    assert.equal(outcome?.interrupted, false);
-    assert.equal(outcome?.processEndedAt, ms(startedAt + 12));
-  }
+  assert.deepEqual(
+    [read.turns.at(-1), read.railOutcome, read.indexOutcome].map((outcome) => outcome?.processEndedAt),
+    [ms(36_900), ms(36_900), ms(36_900)],
+  );
+});
+
+test('a Claude process end replaces the stop that a local command answer inferred', () => {
+  const read = localAnswerStatuses(
+    [
+      userPrompt('first question', 0),
+      ...localCommand('/rename', 'handback', 2, 'rename-1', { stdout: RENAMED }),
+      costState(ms(1), 9_000),
+      // A later process closes without work on the turn.
+      costState(ms(1), 60_000),
+    ],
+    ms(100),
+    true,
+  );
+  assert.deepEqual(
+    [read.turns.at(-1), read.railOutcome, read.indexOutcome].map((outcome) => outcome?.processEndedAt),
+    [ms(10), ms(10), ms(10)],
+  );
+});
+
+test('a finished Claude turn keeps its duration when the process end reads before it', () => {
+  const records = [
+    userPrompt('first question', 10),
+    assistantAnswer('first answer', 40),
+    costState(ms(2), 0),
+    ...timedAttachments(36_000),
+  ];
+  const read = localAnswerStatuses(records, ms(36_001), true);
+  assert.deepEqual([read.full, read.rail, read.index], ['done', 'done', 'done']);
+  assert.equal(toCard(read.turns[0], true, ms(36_001)).duration, '30s');
+  // The process end caps the child requests of the turn, so it never falls before the turn's last record.
+  assert.deepEqual(
+    [read.turns[0], read.railOutcome, read.indexOutcome].map((outcome) => outcome?.processEndedAt),
+    [ms(40), ms(40), ms(40)],
+  );
 });
 
 test('a Claude process end stops an unfinished rail turn in full and indexed reads', () => {
@@ -11762,16 +11911,17 @@ test('a Claude process end stops an unfinished rail turn in full and indexed rea
       },
     },
     costState(ms(0), 5_000),
+    // No model request came between, so this process did not work on the turn.
     costState(ms(0), 6_000),
   ];
   const file = writeTranscript(records);
   const read = readSession(file, 'sess');
   const full = read.turns[0] as (typeof read.turns)[number] & { processEndedAt?: number };
-  assert.equal(full.processEndedAt, ms(6));
+  assert.equal(full.processEndedAt, ms(5));
   assert.equal(full.endedAt, ms(1), 'process shutdown must not move the last activity time');
   assert.equal(readSessionActivity(file), ms(1), 'process shutdown must not move rail recency');
   assert.equal(statusOf(full, true, ms(2)), 'stopped', 'the selected rail turn still says running');
-  assert.equal(readSessionMeta(file).outcome?.processEndedAt, ms(6));
+  assert.equal(readSessionMeta(file).outcome?.processEndedAt, ms(5));
 
   const semantic = createClaudeSessionReducer('sess');
   for (const record of records) {
@@ -11788,7 +11938,7 @@ test('a Claude process end stops an unfinished rail turn in full and indexed rea
     processEndedAt?: number;
   };
   assert.ok(outcome);
-  assert.equal(outcome?.processEndedAt, ms(6));
+  assert.equal(outcome?.processEndedAt, ms(5));
   assert.equal(
     statusOf(outcome, true, ms(2)),
     'stopped',
@@ -11796,7 +11946,7 @@ test('a Claude process end stops an unfinished rail turn in full and indexed rea
   );
 
   const restored = createClaudeUsageLineReducer(indexed.snapshot());
-  assert.equal(restored.newestTurnOutcome()?.processEndedAt, ms(6));
+  assert.equal(restored.newestTurnOutcome()?.processEndedAt, ms(5));
   restored.pushLine(JSON.stringify(userPrompt('resume the session', 7)));
   assert.equal(restored.newestTurnOutcome()?.processEndedAt, undefined);
 
@@ -11811,7 +11961,7 @@ test('a Claude process end stops an unfinished rail turn in full and indexed rea
   fs.appendFileSync(file, JSON.stringify(userPrompt('resume the session', 7)) + '\n');
   const resumed = readSession(file, 'sess').turns;
   assert.equal(resumed.length, 2);
-  assert.equal(resumed[0].processEndedAt, ms(6));
+  assert.equal(resumed[0].processEndedAt, ms(5));
   assert.equal(resumed[1].processEndedAt, undefined);
 });
 
@@ -13242,6 +13392,23 @@ test('a process end after a prompt queued behind a Claude local command stops th
   assert.equal(read.count, read.turns.length, 'the header counts the turns differently');
   assert.deepEqual([read.full, read.rail, read.index], ['stopped', 'stopped', 'stopped']);
   assert.deepEqual(read.starts, [ms(3), ms(3), ms(3)], 'the readers disagree on the newest turn');
+});
+
+test('an early process end stops a prompt queued before a Claude local command answer at its own time', () => {
+  const [caveat, command, answer] = localCommand('/rename', 'handback', 2, 'rename-1', { stdout: RENAMED });
+  const read = localAnswerStatuses([
+    userPrompt('first question', 0),
+    assistantAnswer('first answer', 1),
+    caveat,
+    command,
+    typedMidTurn('a queued follow-up', 3),
+    { ...answer, timestamp: at(5) },
+    costState(ms(0), 1_000),
+  ]);
+  assert.deepEqual(
+    [read.turns.at(-1), read.railOutcome, read.indexOutcome].map((outcome) => outcome?.processEndedAt),
+    [ms(3), ms(3), ms(3)],
+  );
 });
 
 test('a typed prompt after a stopped prompt queued behind a Claude local command starts its own card', () => {

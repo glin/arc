@@ -4,7 +4,7 @@ import {
   COMPACT_META_WINDOW_MS,
   ClaudeSessionParserState,
   ReadOptions,
-  claudeSessionLineMayAffectRead,
+  claudeSessionReadAccepts,
   claudeRetainedLine,
   RecordedTitleSource,
   createClaudeSessionReducer,
@@ -425,7 +425,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
         terminalChildren: [],
       };
     },
-    accepts: (record) => claudeSessionLineMayAffectRead(record.text),
+    accepts: (record) => claudeSessionReadAccepts(record.text),
     retain: claudeRetainedLine,
     parse: (input, backward, pageEnd) => {
       const captured = opts.captureRepeated

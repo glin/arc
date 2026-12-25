@@ -3613,6 +3613,60 @@ export function claudeProcessEndedAt(record: unknown): number | null {
   return Number.isFinite(endedAt) && Number.isSafeInteger(endedAt) ? endedAt : null;
 }
 
+// Sets a turn's process end from a `cost-state` time. In a resumed session that time leaves out the time between
+// processes, so the turn's `endedAt` is the lower limit. `endedAt` leaves out ordinary tool results.
+// `requestAt` is the time of the session's newest model request. A turn that has a process end keeps it unless a request
+// followed that end, because a later process can close without work on the turn. Its notifications and `<synthetic>`
+// records move `endedAt` and are no requests. `inferredStopAt` is the stop that a local command answer inferred, which
+// is no process end.
+function recordClaudeProcessEnd(
+  turn: { endedAt: number; processEndedAt?: number },
+  processEndedAt: number,
+  requestAt: number | null | undefined,
+  inferredStopAt?: number | null,
+  lastRecordAt = turn.endedAt,
+): void {
+  const held = turn.processEndedAt;
+  if (held !== undefined && held !== inferredStopAt && (requestAt ?? 0) <= held) return;
+  turn.processEndedAt = Math.max(held ?? 0, processEndedAt, lastRecordAt);
+}
+
+// A process that a signal ends writes the results of the calls it cut off after `cost-state`. Each raises the process
+// end of its turn. A later process records results only for its own calls, and the record of such a call has already
+// moved the turn's `endedAt` past the process end. Its other records, such as attachments, hold no result. Call this
+// before the result moves `endedAt`.
+function raiseClaudeProcessEnd(
+  turn: { endedAt: number; processEndedAt?: number },
+  record: Record<string, unknown>,
+): void {
+  if (turn.processEndedAt !== undefined && turn.endedAt <= turn.processEndedAt && toolUseIdOf(record.message) !== '') {
+    turn.processEndedAt = Math.max(turn.processEndedAt, stamp(record.timestamp));
+  }
+}
+
+const INTERRUPTED_RESULT_MARK = '"interrupted":true';
+
+// Claude marks some cut-off results as interrupted, with no error flag, so `skipsOrdinaryToolResult` skips them. Such a
+// result raises the process end and changes nothing else in the turn. Returns whether the line is one, for a turn that
+// has a process end.
+function raiseClaudeProcessEndFromSkipped(
+  turn: { endedAt: number; processEndedAt?: number } | null | undefined,
+  line: string,
+  childTranscript = false,
+): boolean {
+  if (turn?.processEndedAt === undefined || line.indexOf(INTERRUPTED_RESULT_MARK) < 0) return false;
+  let record: Record<string, unknown> | null;
+  try {
+    record = JSON.parse(line) as Record<string, unknown> | null;
+  } catch {
+    return false;
+  }
+  if (record?.type !== 'user' || (record.isSidechain && !childTranscript)) return false;
+  if ((record.toolUseResult as { interrupted?: unknown } | null | undefined)?.interrupted !== true) return false;
+  raiseClaudeProcessEnd(turn, record);
+  return true;
+}
+
 // Only the plain CLI command is provisional until its structured manual boundary arrives.
 function claudeCompactPrompt(record: Record<string, unknown>): boolean {
   return (
@@ -3764,6 +3818,9 @@ function outcomeIn(
   let toolEnded = false;
   // The `ScheduleWakeup` call that finished the outcome. A failed result for it undoes the finish.
   let wakeup = null as { id: string; finished: boolean } | null;
+  // The newest model request and its first record's time, as the usage reducer's `lastRequest` holds it.
+  let requestKey: string | null = null;
+  let requestAt = 0;
   let open: readonly string[] = [];
   let commands: readonly BackgroundCommand[] = [];
   const tasks = new Map<string, string>();
@@ -3777,6 +3834,7 @@ function outcomeIn(
     // An ordinary result is read only when it reports a background task id. That id opens the
     // command, and a stop call names the command by it. It moves nothing else in the outcome.
     const taskIdOnly = skipsOrdinaryToolResult(line, line.indexOf('"type":"user"') >= 0);
+    if (taskIdOnly) raiseClaudeProcessEndFromSkipped(outcome, line, childTranscript);
     if (taskIdOnly && line.indexOf('"backgroundTaskId"') < 0) {
       continue;
     }
@@ -3938,7 +3996,8 @@ function outcomeIn(
       continue;
     }
     if (processEndedAt !== null) {
-      outcome.processEndedAt = Math.max(outcome.processEndedAt ?? 0, processEndedAt);
+      recordClaudeProcessEnd(outcome, processEndedAt, requestAt, localStopAt);
+      localStopAt = undefined;
       continue;
     }
     if (notice !== null) {
@@ -3947,6 +4006,7 @@ function outcomeIn(
     }
     if (type === 'user') {
       const at = stamp(o.timestamp);
+      raiseClaudeProcessEnd(outcome, o);
       if (interruptedATurn(o)) {
         outcome.interrupted = true;
         outcome.endedAt = Math.max(outcome.endedAt, at);
@@ -3982,8 +4042,14 @@ function outcomeIn(
       modelAnswered = true;
       continue;
     }
-    if ((o.message as { model?: string } | undefined)?.model === '<synthetic>') {
+    const message = o.message as ClaudeRequestMessage | undefined;
+    if (message?.model === '<synthetic>') {
       continue;
+    }
+    if (message?.usage) {
+      const key = claudeRequestKey(o, message);
+      if (key !== requestKey) requestAt = stamp(o.timestamp);
+      requestKey = key;
     }
     if (claudeModelAnswered(o)) {
       modelAnswered = true;
@@ -9665,7 +9731,13 @@ function reduceClaudeTurnRecord(
     delete state.currentTurnOutcome.closedChildren;
     delete state.currentTurnOutcome.taskCompletions;
     state.closedChildIndex = undefined;
-    state.currentTurnOutcome.processEndedAt = Math.max(state.currentTurnOutcome.processEndedAt ?? 0, processEndedAt);
+    recordClaudeProcessEnd(
+      state.currentTurnOutcome,
+      processEndedAt,
+      state.lastRequest?.at,
+      state.currentTurnWithdrawn?.localStopAt,
+    );
+    delete state.currentTurnWithdrawn?.localStopAt;
     return;
   }
   if (notice !== null) {
@@ -9676,6 +9748,7 @@ function reduceClaudeTurnRecord(
   }
   if (record.type === 'user') {
     const at = stamp(record.timestamp);
+    if (state.currentTurnOutcome) raiseClaudeProcessEnd(state.currentTurnOutcome, record);
     if (interruptedATurn(record)) {
       answerClaudeTurn(state);
       state.currentTurnEndedAt = Math.max(state.currentTurnEndedAt ?? 0, at);
@@ -10308,6 +10381,7 @@ function reduceClaudeUsageLineEvents(
 ): UsageEvent[] {
   noteClaudeToolResultLine(state, line);
   if (!acceptsClaudeUsageLine(line)) {
+    raiseClaudeProcessEndFromSkipped(state.currentTurnOutcome, line, opts.countSidechain === true);
     return [];
   }
   let record: Record<string, unknown>;
@@ -12468,15 +12542,23 @@ function reduceClaudeSessionLine(
           // the newest card. With no card before the command, it belongs to no turn.
           const newest = state.turns[state.turns.length - 1];
           if (newest) {
-            newest.processEndedAt = Math.max(newest.processEndedAt ?? 0, processEndedAt);
+            recordClaudeProcessEnd(newest, processEndedAt, state.usageState.lastRequest?.at, state.curInferredStop);
             const range = state.turnRanges.at(-1);
             if (range) range.settledAt = sourceEnd;
           }
           state.curInferredStop = null;
         } else {
           // A prompt queued behind a withdrawn command is the newest turn, and its card takes
-          // the command's process end when `closeClaudeTurn` builds it.
-          state.cur.processEndedAt = Math.max(state.cur.processEndedAt ?? 0, processEndedAt);
+          // the command's process end when `closeClaudeTurn` builds it. That turn ends at its last prompt, not
+          // at the command's answer.
+          const queuedOnly = state.curLocalAnswer && !claudeModelWorked(state.cur);
+          recordClaudeProcessEnd(
+            state.cur,
+            processEndedAt,
+            state.usageState.lastRequest?.at,
+            null,
+            queuedOnly ? Math.max(...state.cur.laterPrompts.map((ask) => ask.at)) : undefined,
+          );
           extendSourceRange(state.cur, sourceStart, sourceEnd);
         }
       }
@@ -12511,6 +12593,10 @@ function reduceClaudeSessionLine(
   // only handed to JSON.parse when a cheap substring says it carries something the
   // timeline reports: an edit, a subagent's result, a failure, repository output, or the end of a turn.
   if (skipsOrdinaryToolResult(line, isUser, state.wrote)) {
+    // An older history page reads the turn's range again, so the range includes the result.
+    if (state.cur && raiseClaudeProcessEndFromSkipped(state.cur, line, opts.childTranscript)) {
+      extendSourceRange(state.cur, sourceStart, sourceEnd);
+    }
     return;
   }
 
@@ -12781,6 +12867,7 @@ function reduceClaudeSessionLine(
       });
       applyClaudePeerMessage(state, o.origin);
     }
+    raiseClaudeProcessEnd(cur, o);
     if (state.curToolEnded && claudeWakeMessage(o)) {
       cur.finished = false;
       cur.endedAt = Math.max(cur.endedAt, stamp(o.timestamp));
@@ -13703,6 +13790,12 @@ export function claudeSessionLineMayAffectRead(line: string): boolean {
   const isAssistant = line.indexOf('"type":"assistant"') >= 0;
   const isUser = !isAssistant && line.indexOf('"type":"user"') >= 0;
   return (isAssistant || isUser) && (!skipsOrdinaryToolResult(line, isUser) || line.includes('"backgroundTaskId"'));
+}
+
+// The lines that a filtered session read keeps. An interrupted result can move a turn's process end, and it never moves
+// a prompt scan.
+export function claudeSessionReadAccepts(line: string): boolean {
+  return claudeSessionLineMayAffectRead(line) || line.indexOf(INTERRUPTED_RESULT_MARK) >= 0;
 }
 
 // The prompt scan reads prompts and commands, so it never parses a request record.

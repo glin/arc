@@ -8389,6 +8389,8 @@ function resumedAgentSession(
   // first request bills `launchUsage`, so a zero request leaves the compaction estimate as the
   // child's only use of the model.
   compacted?: { launchUsage: 'billed' | 'zero'; at: number },
+  // A signal ends the process in turn 3, at second 760. Its recorded end reads before the turn, as in a resumed session.
+  stopped = false,
 ) {
   const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
   const folder = tempDir('resumed-agent-');
@@ -8445,8 +8447,22 @@ function resumedAgentSession(
     reply('m2-end', 61, 'Named.'),
     ask('p3', 600, 'Apply the review.'),
     say('m3', 601, 'tool_use', [resumeCall], none),
-    result('resume-1', 700, resume === 'Agent' ? { toolUseResult: { agentId: 'a1', status: 'completed' } } : {}),
-    reply('m3-end', 701, 'Applied.'),
+    ...(stopped
+      ? [
+          { type: 'cost-state', startTime: Date.parse(at(0)), totalDuration: 90_000 },
+          {
+            ...result('resume-1', 760),
+            message: {
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: 'resume-1', is_error: true, content: 'Stopped' }],
+            },
+            toolUseResult: 'Error: Stopped',
+          },
+        ]
+      : [
+          result('resume-1', 700, resume === 'Agent' ? { toolUseResult: { agentId: 'a1', status: 'completed' } } : {}),
+          reply('m3-end', 701, 'Applied.'),
+        ]),
     ...(laterTurn ? [ask('p4', 900, 'Thanks.'), reply('m4-end', 901, 'Done.')] : []),
   ]);
   const child = path.join(subagents, 'agent-a1.jsonl');
@@ -8629,6 +8645,12 @@ test('a subagent resumed in a later turn shows in both turn cards, each priced b
   check();
   refreshClaudeAgentFacts(turns, lookup, undefined);
   check();
+});
+
+test('a stopped turn of a resumed session keeps the requests that its subagent sent before the stop', () => {
+  const { turns } = resumedAgentSession('SendMessage', true, true, undefined, true);
+  assert.equal(toCard(turns[2], false, NOW).status, 'stopped');
+  assert.deepEqual(turns.map(subagentLines), [['agent · Haiku 4.5: $2.00'], [], ['agent · Haiku 4.5: $2.90'], []]);
 });
 
 // A turn's share of a child keeps each incomplete request in its usage parts, so the share's
