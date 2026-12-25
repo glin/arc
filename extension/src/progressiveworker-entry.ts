@@ -2548,20 +2548,21 @@ async function execute(
     const tailBytes = request.tailBytes ?? 256 * 1024;
     const meta =
       session.agent === 'claude'
-        ? readSessionMeta(session.file, tailBytes, session.sessionId, session.childTranscript === true)
+        ? readSessionMeta(session.file, tailBytes, session.sessionId, session.childTranscript === true, true)
         : readCodexSessionActivity(session.file, tailBytes, {
             sessionId: session.sessionId,
             meta: request.opening ?? null,
           });
     const title = session.agent === 'codex' ? readCodexSessionTitlePair(session.file) : null;
     // A Claude tail with no recorded title leaves the first prompt to a read of the head,
-    // which `metadataReadBudget` charges for.
+    // which `metadataReadBudget` charges for. A read on past that window reports its bytes, which the host then charges.
     const claude = session.agent === 'claude' ? (meta as ReturnType<typeof readSessionMeta>) : null;
     const label = title?.short || claude?.title || '';
     return {
       kind: 'metadata',
       coverage: meta.coverage,
       ...(claude?.fullHead ? { fullHead: true } : {}),
+      ...(claude?.headReadOnBytes ? { headReadOnBytes: claude.headReadOnBytes } : {}),
       entry: {
         sourceIdentity: { dev: session.dev ?? -1, ino: session.ino ?? -1 },
         mtimeMs: session.mtimeMs,
@@ -3831,6 +3832,9 @@ async function handleMessage(message: {
             : {
                 kind: 'stale',
                 recoveryBytes: 'recoveryBytes' in value ? value.recoveryBytes : undefined,
+                ...('headReadOnBytes' in value && value.headReadOnBytes
+                  ? { headReadOnBytes: value.headReadOnBytes }
+                  : {}),
                 // A window whose own body the host released reads again like a stopped decode.
                 ...(released && value.kind === 'window' ? { interrupted: true as const } : {}),
               },

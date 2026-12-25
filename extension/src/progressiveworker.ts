@@ -658,7 +658,13 @@ export type ProgressiveValue =
   // `completed` and `known` count sources as the host counts a checkpoint. `receiptEntries` counts the receipt entries that
   // the request checked, and no visible text reads it.
   | { kind: 'discovery-status'; completed: number; known: number; receiptEntries: number }
-  | { kind: 'metadata'; entry: DerivedTitleEntry; coverage?: MetadataCoverage; fullHead?: true }
+  | {
+      kind: 'metadata';
+      entry: DerivedTitleEntry;
+      coverage?: MetadataCoverage;
+      fullHead?: true;
+      headReadOnBytes?: number;
+    }
   | {
       kind: 'metadata-recovery';
       status: 'pending' | 'complete' | 'exhausted';
@@ -703,7 +709,15 @@ export type ProgressiveValue =
   | { kind: 'retained'; pages: HistoryPage[] }
   // `unread` marks a request the worker refused before it opened the source.
   // `interrupted`: a release or a request for another compressed path stopped the decode, so the read can run again.
-  | { kind: 'stale'; agentRunScan?: AgentRunScan; recoveryBytes?: number; unread?: true; interrupted?: true };
+  | {
+      kind: 'stale';
+      agentRunScan?: AgentRunScan;
+      recoveryBytes?: number;
+      // As on a `metadata` value, for a read that the file changed under.
+      headReadOnBytes?: number;
+      unread?: true;
+      interrupted?: true;
+    };
 export interface ProgressiveResult {
   generation: number;
   revision: FileRevision | null;

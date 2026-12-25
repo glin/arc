@@ -21419,6 +21419,10 @@ export class PanelProvider implements vscode.Disposable {
         .catch(() => null);
       const currentRevision = this.revisionOf(session);
       this.noteSessionRead(session, 'metadata', result !== null, generation, signal);
+      // A read for a name can pass the head window. The charge above does not include those bytes.
+      if (result?.value.kind === 'metadata' || result?.value.kind === 'stale') {
+        remaining -= result.value.headReadOnBytes ?? 0;
+      }
       const grewAfterRead = Boolean(
         result?.revision &&
         result.value.kind === 'metadata' &&
@@ -21554,6 +21558,9 @@ export class PanelProvider implements vscode.Disposable {
           )
           .catch(() => null);
         this.noteSessionRead(session, 'enrichment', result !== null, generation, signal);
+        if (result?.value.kind === 'metadata' || result?.value.kind === 'stale') {
+          remaining -= result.value.headReadOnBytes ?? 0;
+        }
         if (!result || signal.aborted) {
           if (signal.aborted || generation !== this.refreshGeneration) break;
           continue;

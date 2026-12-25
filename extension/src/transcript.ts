@@ -2145,8 +2145,12 @@ function recordedTitlePairIn(lines: string[], offset?: number): RecordedTitlePai
   return generated?.short ? generated : { short: null, full: null, source: null };
 }
 
-// Head window for fallback names from the first typed prompt. A prompt beyond it supplies no name.
+// Head window for fallback names from the first typed prompt.
 export const SESSION_HEAD_BYTES = 128 * 1024;
+
+// The most of a head that a read for the session list takes when the head window holds no prompt that names the
+// session. One record with a pasted picture can be far longer than the window. A prompt that ends past this supplies no name.
+export const SESSION_TITLE_HEAD_BYTES = 8 * 1024 * 1024;
 
 // Head window used for the file fingerprint when a recorded title already names the session.
 export const HEAD_KEY_BYTES = 4096;
@@ -2185,8 +2189,9 @@ export function headLines(file: string, bytes: number): string[] {
   return headOf(file, bytes).lines;
 }
 
-// The same read, with the fingerprint of the first record when the window holds all of it.
-function headOf(file: string, bytes: number): { lines: string[]; key?: string } {
+// The same read, with the fingerprint of the first record when the window holds all of it. `rest` holds the bytes of the
+// dropped fragment, so that a longer read continues at byte `bytes`.
+function headOf(file: string, bytes: number): { lines: string[]; key?: string; rest?: Buffer } {
   let fd = -1;
   try {
     fd = fs.openSync(file, 'r');
@@ -2194,10 +2199,16 @@ function headOf(file: string, bytes: number): { lines: string[]; key?: string } 
     const read = meterRead(file, fs.readSync(fd, buf, 0, bytes, 0), 0);
     const text = buf.subarray(0, read).toString('utf8');
     const lines = text.split('\n');
+    let rest: Buffer | undefined;
     if (read === bytes) {
       lines.pop();
+      rest = buf.subarray(buf.lastIndexOf(10) + 1);
     }
-    return { lines, ...(lines.length > 1 || (read === bytes && lines.length > 0) ? { key: headKeyOf(lines[0]) } : {}) };
+    return {
+      lines,
+      ...(lines.length > 1 || (read === bytes && lines.length > 0) ? { key: headKeyOf(lines[0]) } : {}),
+      ...(rest ? { rest } : {}),
+    };
   } catch {
     return { lines: [] };
   } finally {
@@ -2211,6 +2222,59 @@ function headOf(file: string, bytes: number): { lines: string[]; key?: string } 
   }
 }
 
+// Reads on past the head window until the lines name the session, the file ends, or SESSION_TITLE_HEAD_BYTES are read.
+// A step is the window or a quarter of the bytes already read, whichever is larger, so a long head is scanned few times.
+// The last step ends at the cap and can be shorter. Repeated records are blanked, so a copy supplies no name.
+// `bytes` counts what this read took after the window.
+function promptPastHead(
+  file: string,
+  head: { lines: string[]; rest: Buffer },
+  childTranscript: boolean,
+): { prompt: ReturnType<typeof firstPromptIn> | null; bytes: number } {
+  const repeated = createClaudeRepeatedFilter();
+  // Spaces of the same byte length keep the offsets that command pairing uses.
+  const genuine = (line: string) => (repeated(line) ? ' '.repeat(Buffer.byteLength(line)) : line);
+  const lines = head.lines.map(genuine);
+  // The chunks of the record that the last step left unfinished. They join once, when the record ends.
+  let pending = [head.rest];
+  let at = SESSION_HEAD_BYTES;
+  let prompt: ReturnType<typeof firstPromptIn> | null = null;
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    while (at < SESSION_TITLE_HEAD_BYTES) {
+      const length = Math.min(Math.max(SESSION_HEAD_BYTES, at >> 2), SESSION_TITLE_HEAD_BYTES - at);
+      const buf = Buffer.allocUnsafe(length);
+      const read = meterRead(file, fs.readSync(fd, buf, 0, length, at), at);
+      at += read;
+      const ended = read < length;
+      const chunk = buf.subarray(0, read);
+      const newline = chunk.lastIndexOf(10);
+      if (!ended && newline < 0) {
+        pending.push(chunk);
+        continue;
+      }
+      // At the end of the file the unfinished last line counts, as it does in a whole read.
+      const complete = Buffer.concat([...pending, ended ? chunk : chunk.subarray(0, newline)]);
+      for (const line of complete.toString('utf8').split('\n')) lines.push(genuine(line));
+      pending = [chunk.subarray(newline + 1)];
+      prompt = firstPromptIn(lines, childTranscript);
+      if (prompt.short || ended) break;
+    }
+  } catch {
+    /* an unreadable rest names nothing */
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return { prompt, bytes: at - SESSION_HEAD_BYTES };
+}
+
 type SessionTitle = {
   short: string | null;
   full: string | null;
@@ -2220,13 +2284,14 @@ type SessionTitle = {
 
 // A session's name with the source it came from, and the fingerprint of the file's first
 // record. The recorded title comes from the tail window. The first prompt comes from the tail
-// when the window reaches the start of the file, else from a read of the head.
+// when the window reaches the start of the file, else from a read of the head. `readOn` lets that read pass the head window.
 function sessionTitleOf(
   file: string,
   read: TailRead,
   childTranscript: boolean,
   fullHead?: ReturnType<typeof headOf>,
-): { title: SessionTitle; headKey?: string; withdrawnPrompt?: boolean } {
+  readOn = false,
+): { title: SessionTitle; headKey?: string; withdrawnPrompt?: boolean; readOnBytes?: number } {
   const recorded = recordedTitlePairIn(read.lines, read.offset);
   const head = read.whole
     ? { lines: read.lines, ...(read.lines.length > 1 ? { key: headKeyOf(read.lines[0]) } : {}) }
@@ -2234,11 +2299,18 @@ function sessionTitleOf(
   if (recorded.short) {
     return { title: recorded, headKey: head.key };
   }
-  const prompt = firstPromptIn(head.lines, childTranscript);
+  let prompt = firstPromptIn(head.lines, childTranscript);
+  let readOnBytes = 0;
+  if (readOn && !prompt.short && 'rest' in head && head.rest) {
+    const past = promptPastHead(file, { lines: head.lines, rest: head.rest }, childTranscript);
+    prompt = past.prompt ?? prompt;
+    readOnBytes = past.bytes;
+  }
   return {
     title: prompt.short ? { ...prompt, source: 'prompt', at: 0 } : { short: null, full: null, source: null },
     headKey: head.key,
     ...(prompt.withdrawnPrompt ? { withdrawnPrompt: true } : {}),
+    ...(readOnBytes ? { readOnBytes } : {}),
   };
 }
 
@@ -2795,6 +2867,8 @@ export interface SessionMeta {
   headKey?: string;
   // Set when the price of a Bedrock request needed the whole head window. No head bytes then stay unread.
   fullHead?: true;
+  // The bytes that a read for the name took after the head window. Admission passes charge them.
+  headReadOnBytes?: number;
   activityMs: number | null;
   agentRun: boolean | null;
   outcome: TurnOutcome | null;
@@ -2812,6 +2886,7 @@ export function readSessionMeta(
   bytes = 256 * 1024,
   sessionId = '',
   childTranscript = false,
+  readOnForName = false,
 ): SessionMeta {
   const read = tailOf(file, bytes);
   read.lines = blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes);
@@ -2822,7 +2897,13 @@ export function readSessionMeta(
   };
   const opts = { maxTurns: 40, childTranscript, ...(read.whole ? {} : { modelProfileBefore }) };
   const stats = sessionId ? sessionStatFactsOf(readSessionLines(read.lines, sessionId, opts, read.readBytes)) : null;
-  const { title, headKey, withdrawnPrompt } = sessionTitleOf(file, read, childTranscript, fullHead);
+  const { title, headKey, withdrawnPrompt, readOnBytes } = sessionTitleOf(
+    file,
+    read,
+    childTranscript,
+    fullHead,
+    readOnForName,
+  );
   const tail = outcomeIn(read.lines, childTranscript);
   return {
     ...(read.success ? { coverage: { whole: read.whole, windowBytes: bytes } } : {}),
@@ -2837,6 +2918,7 @@ export function readSessionMeta(
     outcome: tail.outcome,
     ...(!tail.outcome && tail.backgroundCommands.length > 0 ? { backgroundCommands: tail.backgroundCommands } : {}),
     ...(fullHead ? { fullHead: true } : {}),
+    ...(readOnBytes ? { headReadOnBytes: readOnBytes } : {}),
     ...(sessionId ? { stats } : {}),
   };
 }

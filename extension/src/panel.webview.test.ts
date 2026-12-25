@@ -16092,7 +16092,7 @@ test('verified Claude child titles remain in derived metadata cleanup', () => {
 
 test('Claude child mode reaches metadata, enrichment, selection, and search readers', () => {
   const workerEntry = fs.readFileSync(path.join(__dirname, 'progressiveworker-entry.ts'), 'utf8');
-  sourceMatch(workerEntry, /readSessionMeta\([^;]*session\.childTranscript === true\)/);
+  sourceMatch(workerEntry, /readSessionMeta\([^;]*session\.childTranscript === true, true\)/);
   sourceMatch(workerEntry, /readSessionTurnStarts\([^;]*session\.childTranscript === true\)/);
   sourceMatch(
     workerEntry,
@@ -30565,7 +30565,7 @@ test('the panel dates a session by what it recorded, not by its file being touch
   const workerEntry = fs.readFileSync(path.join(__dirname, 'progressiveworker-entry.ts'), 'utf8');
   sourceMatch(
     workerEntry,
-    /readSessionMeta\(session\.file, tailBytes, session\.sessionId, session\.childTranscript === true\)/,
+    /readSessionMeta\(session\.file, tailBytes, session\.sessionId, session\.childTranscript === true, true\)/,
     'the worker no longer obtains Claude rail facts from one bounded metadata tail',
   );
   sourceMatch(
@@ -30609,7 +30609,7 @@ test('the panel dates a session by what it recorded, not by its file being touch
   );
 });
 
-test('initial session listing keeps every metadata read within 64 MiB before the first rail', () => {
+test('initial session listing admits metadata reads against a 64 MiB budget before the first rail', () => {
   // Bound the initial-listing fixture's aggregate metadata allowance to 64 MiB.
   const eligibleClaudeSessions = 226;
   const maximumAggregateBytes = 64 * 1024 * 1024;
@@ -30645,7 +30645,7 @@ test('initial session listing keeps every metadata read within 64 MiB before the
   );
   sourceMatch(
     metadata,
-    /readSessionMeta\(session\.file, tailBytes, session\.sessionId, session\.childTranscript === true\)/,
+    /readSessionMeta\(session\.file, tailBytes, session\.sessionId, session\.childTranscript === true, true\)/,
     'the worker Claude metadata read does not honor its bounded tail',
   );
   sourceMatch(
@@ -30770,7 +30770,7 @@ test('initial session listing keeps every metadata read within 64 MiB before the
   );
   assert.equal(
     reader
-      .replace('sessionTitleOf(file, read, childTranscript, fullHead)', '')
+      .replace(/sessionTitleOf\(\s*file,\s*read,\s*childTranscript,\s*fullHead,\s*readOnForName,\s*\)/, '')
       .replace('headOf(file, SESSION_HEAD_BYTES)', '')
       // The repeated-record map extends by at most the window's own bytes.
       .replace('blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes)', '')
@@ -30781,7 +30781,7 @@ test('initial session listing keeps every metadata read within 64 MiB before the
   sourceMatch(
     transcriptSource,
     /headOf\(file, recorded\.short \? HEAD_KEY_BYTES : SESSION_HEAD_BYTES\)/,
-    'Claude metadata reads more of the head than its bounded prompt window',
+    'the Claude title read no longer picks its head window by whether a title is recorded',
   );
 
   // Restrict saved-title sidecar reads to rename confirmation.

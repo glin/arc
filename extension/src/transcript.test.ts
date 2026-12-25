@@ -1060,6 +1060,8 @@ import {
   readSessionCwd,
   readSessionActivity,
   readSessionMeta,
+  SESSION_HEAD_BYTES,
+  SESSION_TITLE_HEAD_BYTES,
   sessionOutcomeOf,
   sessionStatFactsOf,
   ClaudeBackgroundWork,
@@ -4273,6 +4275,65 @@ test('a session is named by its latest title, or by what the user first asked', 
 
   const silent = writeTranscript([assistantText('nobody asked anything', 0)]);
   assert.equal(readSessionMeta(silent).title, null);
+});
+
+// A first prompt with a pasted picture, whose record ends past the head window. The words are multibyte, so read steps
+// cut characters.
+function picturePrompt(pictureBytes: number, words = 'name this €€ session') {
+  return userPrompt('', 0, {
+    message: {
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(pictureBytes) } },
+        { type: 'text', text: words },
+      ],
+    },
+  });
+}
+
+function filler(bytes: number) {
+  return { type: 'ignored', text: 'x'.repeat(bytes) };
+}
+
+function meteredMeta(file: string, bytes: number, readOnForName: boolean) {
+  const meter = openReadWindow();
+  const meta = readSessionMeta(file, bytes, '', false, readOnForName);
+  return { meta, bytes: closeReadWindow(meter).bytes };
+}
+
+test('a first prompt that ends past the head window names the session at both list windows', () => {
+  const words = 'please keep this name ' + '€'.repeat(200_000);
+  const prompt = picturePrompt(400_000, words);
+  const whole = readSessionMeta(writeTranscript([prompt]), 16 * 1024 * 1024);
+  const file = writeTranscript([{ type: 'mode', mode: 'default' }, prompt, filler(17 * 1024 * 1024)]);
+  for (const window of [256 * 1024, 16 * 1024 * 1024]) {
+    const bounded = meteredMeta(file, window, false);
+    assert.equal(bounded.meta.title, null);
+    const read = meteredMeta(file, window, true);
+    assert.equal(read.meta.title, whole.title);
+    assert.equal(read.meta.fullTitle, whole.fullTitle);
+    assert.equal(read.meta.titleSource, 'prompt');
+    assert.equal(read.bytes - bounded.bytes, read.meta.headReadOnBytes);
+    assert.ok(read.meta.headReadOnBytes! < 2 * Buffer.byteLength(JSON.stringify(prompt)));
+  }
+});
+
+test('the read for a name stops at its cap', () => {
+  const window = 256 * 1024;
+  const cap = SESSION_TITLE_HEAD_BYTES - SESSION_HEAD_BYTES;
+  const small = Array.from({ length: 100 }, () => filler(100 * 1024));
+  const silent = meteredMeta(writeTranscript(small), window, true);
+  assert.equal(silent.meta.title, null);
+  assert.equal(silent.meta.headReadOnBytes, cap);
+  const late = meteredMeta(writeTranscript([picturePrompt(SESSION_TITLE_HEAD_BYTES)]), window, true);
+  assert.equal(late.meta.title, null);
+  assert.equal(late.meta.headReadOnBytes, cap);
+});
+
+test('the read for a name takes the unfinished last line at the end of the file', () => {
+  const file = writeTranscript([filler(200 * 1024)]);
+  fs.appendFileSync(file, JSON.stringify(userPrompt('still being written', 1)));
+  assert.equal(readSessionMeta(file, 1024, '', false, true).title, 'still being written');
 });
 
 test('session titles are normalized as plain text and discard rich content', () => {
@@ -11784,6 +11845,9 @@ test('command-only CLI transcripts supply neither admission nor a fallback name'
     assert.equal(scan.command?.withdrawn, true);
     assert.equal(readSessionMeta(file).title, null);
     assert.equal(localAnswerStatuses(records, AFTER_COMMAND, true).count, 0);
+    // A copy of the command past the head window has no answer beside it, and contributes no name.
+    const copied = writeTranscript([...records, filler(200 * 1024), records[1], userPrompt('the real task', 3)]);
+    assert.equal(readSessionMeta(copied, 1024, '', false, true).title, 'the real task');
   }
 });
 

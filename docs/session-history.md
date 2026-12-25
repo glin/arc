@@ -179,7 +179,7 @@ Accepted windows publish current turn facts before commit-repository discovery w
 
 [`turnview.ts`](../extension/src/turnview.ts) owns saved-state normalization. VS Code state shares selection and read state across restored tabs. Derived metadata checkpoints follow the first posted render. Later writes use [`DerivedCacheCheckpointState`](../extension/src/derivedcache.ts). Reload persistence cannot depend on disposal.
 
-Initial metadata admission uses a 64 MiB budget, including Codex's separate title head. Catalog size determines admission charges, so concurrent growth can exceed physical read charges. Post-render turn-start enrichment also uses a nominal 64 MiB admission allowance. Its first oversized classification request remains admissible.
+Initial metadata admission uses a 64 MiB budget, including Codex's separate title head. Catalog size determines admission charges, so concurrent growth can exceed physical read charges. A Claude read that goes past its title head for a [fallback name](#session-name) adds those bytes to the charge when its result arrives. Post-render turn-start enrichment also uses a nominal 64 MiB admission allowance. Its first oversized classification request remains admissible.
 
 A metadata read of a file that grew carries the turn starts that a read of the earlier revision returned. The refresh that carried the turn starts draws them. An overlapping refresh can also draw them. When that refresh ends without a turn-start read of the current revision, it drops them. When it ends on an error, the session list shows them until the next poll reads the turn starts.
 
@@ -239,7 +239,7 @@ Startup, loading wording, stable browser nodes, list deltas, focus preservation,
 
 [Context menus](panel-navigation.md#context-menus-and-copy) owns rename controls. [Agent protocols](agent-protocols.md#session-rename) owns persistence. [`sessionnames.ts`](../extension/src/sessionnames.ts) owns shared name precedence across read windows.
 
-For a fallback name, Arc reads the first 128 KiB of a Claude transcript. It skips locally answered commands and prompts without words, and uses the next typed or reader-queued prompt. Whole-file reads can reach later prompts. For a Codex fallback name, Arc reads the first 1 MiB and cannot use an oversized first prompt. [`transcript.ts`](../extension/src/transcript.ts) and [`codex.ts`](../extension/src/codex.ts) own prompt eligibility. `METADATA_GENERATIONS` invalidates title rules independently from opening generation. Initial-name subscriptions share one Codex index per path and revision. Filename-free events rescan retained admitted directories alone.
+For a fallback name, Arc reads the first 128 KiB of a Claude transcript. A session list metadata read of a file larger than its window reads on when those bytes hold no prompt that names the session, up to the first 8 MiB of the file. It skips prompts without words and the locally answered commands whose answer it finds in the first 128 KiB, and uses the next typed or reader-queued prompt. Whole-file reads can reach later prompts. For a Codex fallback name, Arc reads the first 1 MiB and cannot use an oversized first prompt. [`transcript.ts`](../extension/src/transcript.ts) and [`codex.ts`](../extension/src/codex.ts) own prompt eligibility. `METADATA_GENERATIONS` invalidates title rules independently from opening generation. Initial-name subscriptions share one Codex index per path and revision. Filename-free events rescan retained admitted directories alone.
 
 ## Search
 

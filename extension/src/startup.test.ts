@@ -378,6 +378,7 @@ import {
   relationshipStamp,
   HEAD_KEY_BYTES,
   SESSION_HEAD_BYTES,
+  SESSION_TITLE_HEAD_BYTES,
   type SessionFile,
   type SessionStatFacts,
   enumerateSessionFiles,
@@ -13990,6 +13991,150 @@ test('a first rail over a cached catalog reads no file for the sessions it keeps
 });
 
 // Large Claude sessions reserve a prompt-head read. A title in the tail reduces the actual head read to 4 KiB.
+
+test('both admission passes charge the bytes that a read for a name took past the head window', async () => {
+  const extra = SESSION_TITLE_HEAD_BYTES - SESSION_HEAD_BYTES;
+  const size = 32 * 1024 * 1024;
+  const sessions = Array.from({ length: 40 }, (_, index) => ({
+    file: `long-head-${index}.jsonl`,
+    sessionId: `long-head-${index}`,
+    agent: 'claude' as const,
+    size,
+    mtimeMs: 1,
+  }));
+  const entry = {
+    size,
+    mtimeMs: 1,
+    label: 'Named',
+    fullLabel: 'Named',
+    activityMs: 1,
+    agentRun: false,
+    outcome: null,
+    stats: null,
+    foldedLabel: 'named',
+    nameSource: 'prompt' as const,
+  };
+  let reads = 0;
+  let stale = false;
+  const run = async (_request: unknown, generation: number) => {
+    reads++;
+    return {
+      generation,
+      revision: { size, mtimeMs: 1, dev: 1, ino: 2 },
+      value: stale
+        ? { kind: 'stale' as const, headReadOnBytes: extra }
+        : {
+            kind: 'metadata' as const,
+            coverage: { whole: true, windowBytes: 256 * 1024 },
+            headReadOnBytes: extra,
+            entry,
+          },
+    };
+  };
+  const rail = metadataHarness(run);
+  rail.revision = { size, mtimeMs: 1, dev: 1, ino: 2 };
+  assert.equal(await rail.prepareMetadata(sessions, 1, new AbortController().signal), true);
+  const charge = 256 * 1024 + SESSION_HEAD_BYTES;
+  assert.equal(reads, Math.floor((INITIAL_RAIL_READ_BYTES - charge) / (charge + extra)) + 1);
+
+  const enrichment = railEnrichmentHarness(run);
+  for (const session of sessions) {
+    enrichment.titles.set(session.file, { ...entry, starts: [] });
+  }
+  reads = 0;
+  await enrichment.prepareRailEnrichment(sessions, 1, new AbortController().signal);
+  const expanded = RAIL_ENRICHMENT_READ_BYTES + SESSION_HEAD_BYTES;
+  assert.equal(reads, Math.floor((INITIAL_RAIL_READ_BYTES - expanded) / (expanded + extra)) + 1);
+
+  // A file that changes during its read answers stale, and both passes charge that read too.
+  stale = true;
+  const changed = metadataHarness(run);
+  changed.revision = rail.revision;
+  reads = 0;
+  await changed.prepareMetadata(sessions, 1, new AbortController().signal);
+  assert.equal(reads, Math.floor((INITIAL_RAIL_READ_BYTES - charge) / (charge + extra)) + 1);
+  for (const session of sessions) {
+    enrichment.titles.set(session.file, { ...entry, starts: [] });
+  }
+  reads = 0;
+  await enrichment.prepareRailEnrichment(sessions, 1, new AbortController().signal);
+  assert.equal(reads, Math.floor((INITIAL_RAIL_READ_BYTES - expanded) / (expanded + extra)) + 1);
+
+  // The worker reports those bytes when the file is cut after its read.
+  const file = path.join(tempDir('long-head-cut-'), 'session.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'ignored', text: 'x'.repeat(400_000) })}\n`);
+  const marker = titleWorkerSource.match(/const after = revisionOf\d*\(file\);/)?.[0];
+  assert.ok(marker);
+  const worker = new ProgressiveWorker(
+    titleWorkerSource.replace(marker, `require('node:fs').truncateSync(file, 0); ${marker}`),
+  );
+  try {
+    const session = { file, sessionId: 'session', agent: 'claude' as const, size: fs.statSync(file).size, mtimeMs: 1 };
+    const result = await worker.run({ kind: 'metadata', session, tailBytes: 1024 }, 1, new AbortController().signal);
+    assert.ok(result?.value.kind === 'stale');
+    assert.equal(result.value.headReadOnBytes, 400_000 + 29 - SESSION_HEAD_BYTES);
+  } finally {
+    worker.stop();
+  }
+});
+
+test('a saved row without a name gets it after a generation change and keeps it through a second load', async () => {
+  const root = tempDir('long-head-name-');
+  const file = path.join(root, 'session.jsonl');
+  const picture = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(400_000) } };
+  const records = [
+    {
+      type: 'user',
+      timestamp: '2026-01-01T00:00:00Z',
+      message: { role: 'user', content: [picture, { type: 'text', text: 'name this synthetic session' }] },
+    },
+    { type: 'ignored', text: 'x'.repeat(400_000) },
+  ];
+  fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const stat = revisionOf(fs.statSync(file, { bigint: true }));
+  const session = {
+    file,
+    sessionId: 'session',
+    agent: 'claude' as const,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    dev: stat.dev,
+    ino: stat.ino,
+  };
+  const cache = path.join(root, 'derived-session-cache-v2.json');
+  const agentOf = () => 'claude' as const;
+  const save = (titles: Map<string, import('./derivedcache').DerivedTitleEntry>, carried?: Map<string, any>) =>
+    saveDerivedCache(cache, titles, [], carried ?? [], undefined, undefined, [], agentOf);
+  const empty: import('./derivedcache').DerivedTitleEntry = {
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    label: '',
+    fullLabel: '',
+    foldedLabel: '',
+    activityMs: null,
+    agentRun: false,
+    outcome: null,
+    stats: null,
+  };
+  save(new Map([[file, empty]]));
+  const saved = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  saved.metadataGenerations.claude = 79;
+  fs.writeFileSync(cache, JSON.stringify(saved));
+  const loaded = loadDerivedCache(cache, { agentOf });
+  assert.equal(loaded.titles.size, 0, 'the row of the previous generation was not read again');
+
+  const worker = titleWorker();
+  try {
+    const provider = metadataHarness((request, generation, signal) => worker.run(request, generation, signal));
+    provider.revision = stat;
+    provider.carriedNames = loaded.carriedNames;
+    assert.equal(await provider.prepareMetadata([session], 1, new AbortController().signal), true);
+    save(provider.titles, provider.carriedNames);
+  } finally {
+    worker.stop();
+  }
+  assert.equal(loadDerivedCache(cache, { agentOf }).titles.get(file)?.label, 'name this synthetic session');
+});
 
 test('the first rail gives back the prompt head a titled session did not read', async () => {
   const size = 1024 * 1024;
