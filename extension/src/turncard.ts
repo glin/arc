@@ -5081,17 +5081,16 @@ export interface TurnReply {
   at: number; // zero when no record holds the time
   relative: string; // how long ago, kept current by the browser clock
   absolute: string; // the same moment in full
-  toolsSince: number; // tool calls since the entry before, zero on the first entry
   response: boolean;
 }
 
 // Unmarked answers and messages sent to the reader, in Activity order. A response that matches no closed
-// answer comes last, without a time or a count.
+// answer comes last, without a time.
 export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, now: number = Date.now()): TurnReply[] {
   const listed = inActivityOrder(
     messagesOf(turn, now).flatMap((entry) => (entry.listed ? [{ ...entry.message, response: entry.response }] : [])),
   );
-  const replies: TurnReply[] = listed.map((entry, index) => ({
+  const replies: TurnReply[] = listed.map((entry) => ({
     id: entry.id,
     part: entry.response
       ? 'summary'
@@ -5102,7 +5101,6 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
     at: entry.at,
     relative: entry.at ? formatRelative(entry.at, now) : '',
     absolute: entry.absolute,
-    toolsSince: index ? entry.stepsBefore - listed[index - 1].stepsBefore : 0,
     response: entry.response,
   }));
   if (turn.summary.trim() && !replies.some((reply) => reply.response)) {
@@ -5113,7 +5111,6 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
       at: 0,
       relative: '',
       absolute: '',
-      toolsSince: 0,
       response: true,
     });
   }

@@ -1470,14 +1470,14 @@ test('a turn with thirty replies opens with three and never folds a shown one', 
     const { other } = replyViews(replied(numbered(1, 30)));
     const head = page.locator('.turn .head');
     const more = page.locator('.earlierreplies');
-    // Which replies show, and which lines stand between them.
+    // Which replies show, and how many lines stand between them.
     const drawn = () =>
       page.evaluate(() => {
         const shown = (selector: string) =>
           [...document.querySelectorAll<HTMLElement>(`.turn .sec > ${selector}`)]
             .filter((node) => node.getClientRects().length)
-            .map((node) => (node.matches('.summary') ? node.querySelector('p')! : node.lastChild!).textContent);
-        return { replies: shown('.summary'), lines: shown('.replyline') };
+            .map((node) => (node.querySelector('p') ?? node).textContent);
+        return { replies: shown('.summary'), lines: shown('.replyline').length };
       });
     const names = (from: number, to: number) => numbered(from, to).map((text) => text.split('\n')[0]);
 
@@ -1486,7 +1486,7 @@ test('a turn with thirty replies opens with three and never folds a shown one', 
     await head.click();
     const opened = await drawn();
     assert.deepEqual(opened.replies, names(28, 30));
-    assert.deepEqual(opened.lines, ['after 2 tool calls', 'after 2 tool calls', 'after 2 tool calls']);
+    assert.equal(opened.lines, 3);
     assert.equal(await more.textContent(), 'Show 27 earlier replies');
     // The Activity row of a listed reply is plain text: no Tab stop and no comment part.
     const rows = page.locator('.turn .actrow.brief');

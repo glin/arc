@@ -49,7 +49,6 @@ export interface ReplyView {
   at: number;
   relative: string;
   absolute: string;
-  toolsSince: number;
   summaryHtml?: string;
 }
 

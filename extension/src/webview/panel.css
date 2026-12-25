@@ -2892,9 +2892,6 @@ body.vscode-high-contrast-light :is(pre code, code:not(pre code) .cmark:not(.dul
   color: var(--idle);
   font-size: var(--t-small);
 }
-.replywhen + span {
-  margin-left: 0.25em;
-}
 /* What one of the reader's own comments looks like in the list a mark opens. */
 .notequote {
   color: var(--idle);

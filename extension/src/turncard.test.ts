@@ -10593,8 +10593,8 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
     status: 'done' as const,
     ...(toReader ? { toReader: true as const } : {}),
   });
-  // Each entry reads as part, text, time, tool calls since the entry before, and whether it is the response.
-  type Entry = [string, string, number, number, boolean];
+  // Each entry reads as part, text, time, and whether it is the response.
+  type Entry = [string, string, number, boolean];
   const cases: { name: string; of: Partial<Turn>; expected: Entry[]; activity?: string[] }[] = [
     {
       name: 'no reply',
@@ -10604,7 +10604,7 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
     {
       name: 'one reply',
       of: { summary: 'Done.', answers: [answer('Done.', 3, 10)] },
-      expected: [['summary', 'Done.', 10, 0, true]],
+      expected: [['summary', 'Done.', 10, true]],
     },
     {
       name: 'two replies with calls and a typed prompt between them',
@@ -10614,8 +10614,8 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         laterPrompts: [{ text: 'And the tests?', stepsBefore: 2, at: 20 }],
       },
       expected: [
-        ['answer:0', 'First.', 10, 0, false],
-        ['summary', 'Second.', 30, 14, true],
+        ['answer:0', 'First.', 10, false],
+        ['summary', 'Second.', 30, true],
       ],
     },
     {
@@ -10625,17 +10625,17 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         answers: [answer('First.', 0, 10), answer('Again.', 1, 20, 'repeat-notice'), answer('Third.', 4, 30)],
       },
       expected: [
-        ['answer:1', 'First.', 10, 0, false],
-        ['summary', 'Third.', 30, 4, true],
+        ['answer:1', 'First.', 10, false],
+        ['summary', 'Third.', 30, true],
       ],
     },
     {
       name: 'a completion that repeats an older answer',
       of: { summary: 'A', answers: [answer('A', 0, 10), answer('B', 1, 20)] },
       expected: [
-        ['answer:1', 'A', 10, 0, false],
-        ['answer:0', 'B', 20, 1, false],
-        ['summary', 'A', 0, 0, true],
+        ['answer:1', 'A', 10, false],
+        ['answer:0', 'B', 20, false],
+        ['summary', 'A', 0, true],
       ],
     },
     {
@@ -10646,8 +10646,8 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         updates: [message('Told you.', 2, 10)],
       },
       expected: [
-        ['said:commentary:10:0', 'Told you.', 10, 0, false],
-        ['summary', 'Done.', 30, 3, true],
+        ['said:commentary:10:0', 'Told you.', 10, false],
+        ['summary', 'Done.', 30, true],
       ],
     },
     {
@@ -10658,8 +10658,8 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         updates: [message('Told you.', 1, 20)],
       },
       expected: [
-        ['summary', 'Done.', 10, 0, true],
-        ['said:commentary:20:0', 'Told you.', 20, 0, false],
+        ['summary', 'Done.', 10, true],
+        ['said:commentary:20:0', 'Told you.', 20, false],
       ],
     },
     {
@@ -10668,7 +10668,7 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         summary: '',
         updates: [message('Reading.', 0, 10, false), message('Told you.', 0, 10)],
       },
-      expected: [['said:commentary:10:1', 'Told you.', 10, 0, false]],
+      expected: [['said:commentary:10:1', 'Told you.', 10, false]],
     },
     {
       name: 'equal times',
@@ -10678,9 +10678,9 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         updates: [message('Told you.', 1, 10)],
       },
       expected: [
-        ['said:commentary:10:0', 'Told you.', 10, 0, false],
-        ['answer:0', 'First.', 10, 0, false],
-        ['summary', 'Done.', 10, 0, true],
+        ['said:commentary:10:0', 'Told you.', 10, false],
+        ['answer:0', 'First.', 10, false],
+        ['summary', 'Done.', 10, true],
       ],
     },
     {
@@ -10692,9 +10692,9 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         updates: [message('Reading.', 1, 10, false), message('Told you.', 1, 10)],
       },
       expected: [
-        ['said:commentary:10:1', 'Told you.', 10, 0, false],
-        ['answer:0', 'First.', 10, 0, false],
-        ['summary', 'Done.', 30, 2, true],
+        ['said:commentary:10:1', 'Told you.', 10, false],
+        ['answer:0', 'First.', 10, false],
+        ['summary', 'Done.', 30, true],
       ],
       activity: ['You asked: And the tests?', 'said:commentary:10:0', 'said:commentary:10:1', 'answer:0', 'summary'],
     },
@@ -10702,8 +10702,8 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
       name: 'a clock that runs backward follows the recorded place',
       of: { summary: 'Second.', answers: [answer('First.', 1, 30), answer('Second.', 4, 20)] },
       expected: [
-        ['answer:0', 'First.', 30, 0, false],
-        ['summary', 'Second.', 20, 3, true],
+        ['answer:0', 'First.', 30, false],
+        ['summary', 'Second.', 20, true],
       ],
     },
   ];
@@ -10711,7 +10711,7 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
     const source = turn({ answers: [], updates: [], ...of });
     const replies = repliesOf(source, NOW);
     assert.deepEqual(
-      replies.map((reply) => [reply.part, reply.text, reply.at, reply.toolsSince, reply.response]),
+      replies.map((reply) => [reply.part, reply.text, reply.at, reply.response]),
       expected,
       name,
     );

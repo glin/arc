@@ -112,7 +112,7 @@
   "extension/src/panel.layout.messages.test.ts": {
     "reason": "Rendered messages must preserve browser selection and interaction for rich content. A turn with many replies must keep every shown reply through updates, a closed card and a session switch, and a lone response must keep its element when the list appears. Focus in a live Codex message must reach the recorded one.",
     "cases": 14,
-    "matricesSha256": "1cc5b5cddc91528301babcf4bb989794f217a3d7eb4e051204cdb7e2cd37aa5e"
+    "matricesSha256": "ef9ba1a5a41d582f52272153133254e689dea14dc9e7dfea52727fd02b035348"
   },
   "extension/src/panel.layout.rail.test.ts": {
     "reason": "Session-list controls must preserve native browser interaction across layout changes.",

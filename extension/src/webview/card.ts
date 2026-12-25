@@ -1830,10 +1830,8 @@ function Response({ card, options, fold }: { card: CardView; options: CardRender
   ]);
 }
 
-// The line above a reply: how long ago it came, and the tool calls since the reply before it. The shared clock keeps the
-// age current, and the hover gives the time.
+// The line above a reply says how long ago it came. The shared clock keeps the age current, and the hover gives the time.
 function ReplyLine({ reply, hidden }: { reply: ReplyView; hidden: boolean }) {
-  const { toolsSince } = reply;
   return h(
     'div',
     { class: 'replyline', 'data-reply': reply.id, 'data-unquoted': '', hidden },
@@ -1846,7 +1844,6 @@ function ReplyLine({ reply, hidden }: { reply: ReplyView; hidden: boolean }) {
             reply.relative,
           )
         : null,
-      toolsSince ? h('span', {}, `after ${toolsSince} tool ${toolsSince === 1 ? 'call' : 'calls'}`) : null,
     ]),
   );
 }
