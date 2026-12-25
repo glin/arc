@@ -244,6 +244,7 @@ import {
   readQualifiedCodexOpening,
   CodexStatCache,
   CodexSubagentFile,
+  CompressedRowStats,
   ThreadNames,
   codexSessionFiles,
   isAgentRun,
@@ -901,6 +902,9 @@ interface CatalogEnumerationParts {
   ms: Record<ListingPart | 'prompts' | `build:${CatalogBuildPart}`, number>;
   time: ListingTimer;
   build: <T>(part: CatalogBuildPart, run: () => T) => T;
+  // The elapsed time of the walk's stats of compressed rollouts, and the part of it after the Claude walk ended. The parts
+  // of the Claude walk hold the rest. Absent when the walk read no such stats.
+  compressedStats?: { waitMs: number; afterClaudeMs: number };
 }
 
 // The synchronous sections of the catalog build that the counters time on their own.
@@ -2090,6 +2094,9 @@ export class PanelProvider implements vscode.Disposable {
   // The display form of each compressed rollout's entry. The worker's stores keep the full entries.
   private compressedFacts = new Map<string, CompressedFactDisplay>();
   private compressedFactsRevision = 0;
+  // The stats that the running catalog walk reads of its compressed rollouts, or null outside a walk. It hears each change
+  // of a compressed rollout until the walk ends.
+  private compressedRowStats: CompressedRowStats<CompressedFactDisplay> | null = null;
   // Plain rollouts whose adoption of their twin has not settled, and the row each held.
   private adoptionsUnsettled = new Map<string, { twin: string; row: SessionFile | null; running: boolean }>();
   // True from the start of a panel with a store until the load of the stores ends.
@@ -3202,8 +3209,11 @@ export class PanelProvider implements vscode.Disposable {
   private catalogWalk: CatalogWalkTimes | null = null;
   private catalogWalkPendingAt: number | null = null;
   // The catalog walk that runs now, with the signal of its refresh. `overdue` is true when the refresh deadline passed
-  // during the walk. `ended` resolves when the walk ends, and a walk that lists commits before any waiter runs.
-  private catalogWalkRunning: { signal: AbortSignal; overdue: boolean; ended: Promise<void> } | null = null;
+  // during the walk. `ended` resolves when the walk ends, and a walk that lists commits before any waiter runs. `folds` is
+  // false from the end of the Claude reads when the walk also stats its compressed rollouts. Its commit can then wait for
+  // those stats alone.
+  private catalogWalkRunning: { signal: AbortSignal; overdue: boolean; ended: Promise<void>; folds: boolean } | null =
+    null;
   private lastSignature = '';
   private lastSpendSourceSignature = '';
   // The rows lastSpendSourceSignature signed, so a targeted offer can name every row that moved since.
@@ -5550,6 +5560,8 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.codexStats.markChanged(directory, filename);
     if (typeof filename === 'string') this.spendIntegrity?.promote([normalizeFsPath(path.join(directory, filename))]);
+    if (typeof filename === 'string' && isCompressedRollout(filename))
+      this.compressedRowStats?.changed(path.join(directory, filename));
     if (!this.pendingWatch.noteFileEvent(directory, filename, kind, normalizeFsPath)) {
       return;
     }
@@ -5650,10 +5662,15 @@ export class PanelProvider implements vscode.Disposable {
 
   // The evidence that lets a watcher batch of rollouts of other folders leave its walk to the poll. It reads held fields
   // and maps, and no file. The path check keeps its index while the roots keep their values. The Codex enumeration, the
-  // collisions and the dispatch references must also stay the same objects.
+  // collisions and the dispatch references must also stay the same objects. A walk that no longer folds requests does not
+  // count as running, and the held fields are those of the last committed walk. A waiting request whose walk that running
+  // walk took over does not count as waiting, unless a later request gave it a walk again.
   private backstopOnlyEvidence(compressedAdded: boolean): BackstopOnlyEvidence {
     const enumerations = this.sourceEnumerations;
     const roots = this.repositoryScopeRoots ?? [];
+    const running = this.catalogWalkRunning;
+    const pending = this.pendingRefresh;
+    const served = !!running && !running.folds && !!pending?.reuseCatalog && pending.walkFolded === running;
     const listingReady = backstopListingReady({
       walkedCatalogCurrent: this.currentWalkedCatalog() !== null,
       scopeReady: this.repositoryScopeReady,
@@ -5662,10 +5679,10 @@ export class PanelProvider implements vscode.Disposable {
       codexComplete: enumerations?.codex.status === 'complete',
       codexSeeded: this.codexListingSeeded,
       codexPhysical: this.codexListingPhysical,
-      walkRunning: !!this.catalogWalkRunning,
+      walkRunning: !!running?.folds,
       priming: !!this.codexPriming,
       coldPass: !!this.codexColdPass || !!this.finishedColdPass,
-      refreshPending: !!this.pendingRefresh,
+      refreshPending: !!pending && !served,
     });
     if (!listingReady || !enumerations) return { compressedAdded, listingReady: false, foreign: () => false };
     // Each catalog listing installs a new roots array, so the index compares the roots by value.
@@ -6948,6 +6965,7 @@ export class PanelProvider implements vscode.Disposable {
       const next = withKeptUndercount(held, entry);
       if (held && compressedEntrySame(held, next)) continue;
       this.compressedFacts.set(entry.file, next);
+      this.compressedRowStats?.changed(entry.file);
       (this.compressedRowsDirty ??= new Set()).add(entry.file);
       changed = true;
     }
@@ -7424,6 +7442,7 @@ export class PanelProvider implements vscode.Disposable {
     const held = this.adoptionsUnsettled.get(plain);
     if (held?.running) return false;
     this.adoptionsUnsettled.set(plain, { twin, row: row ?? held?.row ?? null, running: true });
+    this.compressedRowStats?.changed(twin);
     this.derivedCacheCheckpointState.markChanged(true);
     void this.adoptCompressedTwin(plain, twin);
     return true;
@@ -7437,6 +7456,7 @@ export class PanelProvider implements vscode.Disposable {
     // A plain rollout that exists again keeps its facts, so its adoption has nothing to settle.
     if (readRolloutStat(plain)) {
       this.adoptionsUnsettled.delete(plain);
+      this.compressedRowStats?.changed(twin);
       this.derivedCacheCheckpointState.markChanged(true);
       return;
     }
@@ -7451,6 +7471,7 @@ export class PanelProvider implements vscode.Disposable {
     const twinStat = readRolloutStat(twin);
     if (stored?.adopted && twinStat && stored.size === twinStat.size && stored.mtimeMs === twinStat.mtimeMs) {
       this.adoptionsUnsettled.delete(plain);
+      this.compressedRowStats?.changed(twin);
       this.derivedCacheCheckpointState.markChanged(true);
       this.compressedFactsRefreshDue = true;
       this.refreshFrom('compressed-facts', true);
@@ -7499,6 +7520,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     // The walk of the refresh below trims the opening of a failed adoption, because the path is no longer retained.
     this.adoptionsUnsettled.delete(plain);
+    this.compressedRowStats?.changed(twin);
     this.derivedCacheCheckpointState.markChanged(true);
     this.compressedFactsRefreshDue = true;
     this.refreshFrom('compressed-facts', true);
@@ -7506,19 +7528,21 @@ export class PanelProvider implements vscode.Disposable {
 
   // The session rows a walk gives for compressed rollouts: the row of an unsettled adoption, and each entry with facts
   // whose plain twin the walk does not list. A complete walk drops an entry whose paths are both absent or out of scope.
-  // `sized.compressedRowStats` adds the number of file stats that the rows read, and `sized.compressedAdoptions` the
-  // number of adoptions that the call starts.
+  // `sized.compressedRowStats` adds the number of blocking file stats that the rows read, and `sized.compressedAdoptions`
+  // the number of adoptions that the call starts. A row takes its stat from `observed` when that stat still holds.
   private compressedRowsOf(
     listing: ReturnType<typeof codexSessionFiles>,
     inFolders: (cwd: string) => boolean,
     sized?: { compressedRowStats: number; compressedAdoptions: number },
+    observed?: CompressedRowStats<CompressedFactDisplay>,
   ): SessionFile[] {
     const out: SessionFile[] = [];
     const walked = new Set(listing.walked);
     const listed = new Set(listing.enumeration.compressed ?? []);
     const complete = listing.enumeration.status === 'complete';
     this.noteCompressedRollouts(listing.enumeration.compressed ?? [], listing.enumeration, walked);
-    this.compressedWalk = { walked, listed, complete, inFolders };
+    const walk = { walked, listed, complete, inFolders };
+    this.compressedWalk = walk;
     this.compressedRowsDirty = null;
     this.compressedRowsHeld?.clear();
     if (complete) {
@@ -7545,23 +7569,14 @@ export class PanelProvider implements vscode.Disposable {
       if (!walked.has(plain) && held.row) out.push(held.row);
     }
     for (const [twin, entry] of this.compressedFacts) {
-      const plain = twin.replace(/\.zst$/, '');
-      if (!walked.has(plain) && complete && !listed.has(twin)) {
+      if (this.compressedEntryDropped(twin, entry, walk)) {
         this.keepOutsideFolder(twin, entry.opening?.cwd);
         this.compressedFacts.delete(twin);
         this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
         this.compressedFactsChanged();
         continue;
       }
-      const opening = entry.opening;
-      if (opening?.cwd && !inFolders(opening.cwd)) {
-        this.keepOutsideFolder(twin, opening.cwd);
-        this.compressedFacts.delete(twin);
-        this.performanceCounters?.recordGauge?.('compressedFactsEntries', this.compressedFacts.size);
-        this.compressedFactsChanged();
-        continue;
-      }
-      const row = this.compressedRowOf(twin, entry, walked, sized);
+      const row = this.compressedRowOf(twin, entry, walked, sized, observed);
       if (!row) continue;
       out.push(row);
       this.compressedRowsHeld?.set(twin, row);
@@ -7569,20 +7584,74 @@ export class PanelProvider implements vscode.Disposable {
     return out;
   }
 
-  // The row of one compressed entry, or null when the entry gives none. `sized.compressedRowStats` adds the file stat.
+  // Whether a walk drops an entry: a complete walk lists neither of its paths, or its working folder is out of scope.
+  private compressedEntryDropped(
+    twin: string,
+    entry: CompressedFactDisplay,
+    walk: NonNullable<typeof this.compressedWalk>,
+  ): boolean {
+    if (walk.complete && !walk.listed.has(twin) && !walk.walked.has(twin.replace(/\.zst$/, ''))) return true;
+    return !!entry.opening?.cwd && !walk.inFolders(entry.opening.cwd);
+  }
+
+  // Whether the row of an entry depends on a stat of its file. Every other entry gives no row.
+  private compressedRowNeedsStat(twin: string, entry: CompressedFactDisplay, walked: ReadonlySet<string>): boolean {
+    const plain = twin.replace(/\.zst$/, '');
+    return (
+      !entry.adoptionFailed &&
+      !entry.nameOnly &&
+      !walked.has(plain) &&
+      !!entry.opening?.cwd &&
+      !isHiddenThread(entry.opening) &&
+      !this.adoptionsUnsettled.has(plain)
+    );
+  }
+
+  // Stats the files of the compressed rows that this walk builds, without blocking the host. It chooses the entries by the
+  // rules of `compressedRowsOf`.
+  private async statCompressedRows(
+    enumeration: SourceEnumeration,
+    roots: string[],
+    signal: AbortSignal,
+    stats: CompressedRowStats<CompressedFactDisplay>,
+  ): Promise<{ stats: CompressedRowStats<CompressedFactDisplay>; startedAt: number; endedAt: number }> {
+    const startedAt = performance.now();
+    const walk = {
+      walked: new Set(enumeration.files),
+      listed: new Set(enumeration.compressed ?? []),
+      complete: enumeration.status === 'complete',
+      inFolders: this.sessionScope(roots),
+    };
+    await stats.read(
+      [...this.compressedFacts.keys()],
+      (twin) => {
+        const entry = this.compressedFacts.get(twin);
+        return entry &&
+          !this.compressedEntryDropped(twin, entry, walk) &&
+          this.compressedRowNeedsStat(twin, entry, walk.walked)
+          ? entry
+          : null;
+      },
+      signal,
+    );
+    this.performanceCounters?.recordWork('catalogBuild:compressedRowStatsAsync', stats.started);
+    return { stats, startedAt, endedAt: performance.now() };
+  }
+
+  // The row of one compressed entry, or null when the entry gives none. `sized.compressedRowStats` adds a blocking file
+  // stat, which the row reads when `observed` is absent or holds no current stat of the file.
   private compressedRowOf(
     twin: string,
     entry: CompressedFactDisplay,
     walked: ReadonlySet<string>,
     sized?: { compressedRowStats: number },
+    observed?: CompressedRowStats<CompressedFactDisplay>,
   ): SessionFile | null {
-    const plain = twin.replace(/\.zst$/, '');
     const opening = entry.opening;
-    if (entry.adoptionFailed || entry.nameOnly || walked.has(plain) || !opening?.cwd || isHiddenThread(opening))
-      return null;
-    if (this.adoptionsUnsettled.has(plain)) return null;
-    if (sized) sized.compressedRowStats++;
-    const stat = readRolloutStat(twin);
+    if (!opening?.cwd || !this.compressedRowNeedsStat(twin, entry, walked)) return null;
+    const held = observed?.take(twin, entry);
+    if (sized && !held) sized.compressedRowStats++;
+    const stat = held ? held.stat : readRolloutStat(twin);
     if (!stat?.isFile || !entry.threadId) return null;
     // Before the first complete render, an entry lists only at the saved revision of its file. A file replaced at the
     // same path waits for that render, as the backfill does. An unreadable mark carries the stat of the file that failed
@@ -14194,8 +14263,13 @@ export class PanelProvider implements vscode.Disposable {
           changedPaths: this.targetedRefreshPaths,
           ...(this.refreshWalkReasons ? { walkReasons: this.refreshWalkReasons } : {}),
         },
-        this.catalogWalkRunning ?? this.codexPriming,
+        this.catalogWalkRunning?.folds ? this.catalogWalkRunning : this.codexPriming,
       );
+      // The first request that makes the waiting refresh walk after a running walk stopped folding queues its follow-up.
+      const walks = (request: RefreshRequest | null) =>
+        !!request && !request.reuseCatalog && !request.changedPaths?.length;
+      if (this.catalogWalkRunning?.folds === false && walks(merged) && !walks(pending))
+        this.performanceCounters.recordWork('catalogWalk:followUp:pass');
       // The merged reason loses the requester names when they differ.
       this.pendingRefresh = {
         ...merged,
@@ -14589,7 +14663,11 @@ export class PanelProvider implements vscode.Disposable {
       const enumerationEnded = performance.now();
       const enumerationMs = enumerationEnded - catalogStarted;
       this.performanceCounters.recordRefresh('catalog-enumeration', enumerationMs);
-      let timedMs = 0;
+      // The parts of the Claude walk already hold the time of these stats that ran beside it.
+      const { compressedStats } = enumerationParts;
+      if (compressedStats)
+        this.performanceCounters.recordRefresh('catalog-enumeration:compressed-stats:wait', compressedStats.waitMs);
+      let timedMs = compressedStats?.afterClaudeMs ?? 0;
       let openingsMs = 0;
       for (const [part, ms] of Object.entries(enumerationParts.ms)) {
         timedMs += ms;
@@ -14609,6 +14687,11 @@ export class PanelProvider implements vscode.Disposable {
         stagedMs += ms;
         this.performanceCounters.recordRefresh(`refresh-stage:${stage}`, ms);
       };
+      // The rows of single steps inside `build`. The stage already holds their time, so they leave `stagedMs` alone. A
+      // selected-only refresh records no stage and no step.
+      let recordBuildStep: ((step: string, ms: number) => void) | undefined;
+      if (!selectedOnly)
+        recordBuildStep = (step, ms) => this.performanceCounters.recordRefresh(`refresh-stage:build:${step}`, ms);
       if (this.repositoryScopeReady) {
         this.startupHistory?.stage('openingsEnumerated');
       }
@@ -14668,7 +14751,12 @@ export class PanelProvider implements vscode.Disposable {
       // A walk keeps recent settled discovery when every compared input matches.
       let walkKept = false;
       if (!selectedOnly && !reuseCatalog && this.catalogWalked) {
-        const unchanged = await this.walkKeepsDiscovery(this.settledDiscovery);
+        const wait: { startedAt?: number } = {};
+        const unchanged = await this.walkKeepsDiscovery(this.settledDiscovery, () => {
+          wait.startedAt = performance.now();
+        });
+        if (wait.startedAt !== undefined)
+          recordBuildStep?.('walk-keeps-discovery:wait', performance.now() - wait.startedAt);
         if (controller.signal.aborted || generation !== this.refreshGeneration) return;
         if (unchanged) {
           reuseCatalog = true;
@@ -14808,7 +14896,9 @@ export class PanelProvider implements vscode.Disposable {
       if (controller.signal.aborted || generation !== this.refreshGeneration) {
         return;
       }
+      const orderStarted = performance.now();
       all = orderSessionCatalog(all, (session) => this.activityFor(session));
+      recordBuildStep?.('order', performance.now() - orderStarted);
       let settledPanelReply: ReadonlyMap<string, SessionFile> | undefined;
       if (!selectedOnly && !metadataAfterRender) {
         const catalogScope = JSON.stringify(this.repositoryScopeRoots);
@@ -14817,7 +14907,9 @@ export class PanelProvider implements vscode.Disposable {
         if (cachedFirst && cachedFirst.generation === this.refreshGeneration)
           this.installCachedLinks(cachedFirst.catalog, catalogScope);
         const listedRows = new Set(all.map((session) => session.file));
+        const coverageStarted = performance.now();
         all = this.acceptSessionCoverage(all, catalogScope);
+        recordBuildStep?.('coverage', performance.now() - coverageStarted);
         // A reply over the saved openings cannot complete the list. It waits for the refresh that lists the walk of the pass.
         const reply = this.discoveryComplete;
         const answered = !this.codexListingSeeded && reply?.scope === catalogScope ? reply.files : undefined;
@@ -14942,7 +15034,9 @@ export class PanelProvider implements vscode.Disposable {
       // The facts that change from here on reach the next selection, which computes their sessions.
       const basisBefore = this.selectionBasis;
       const changedBefore = this.settleChangedSessions(selectionScope, all);
+      const outcomesStarted = performance.now();
       const outcomes = this.outcomesFor(all);
+      recordBuildStep?.('outcomes', performance.now() - outcomesStarted);
       const stopsRevision = this.stopsRevision ?? 0;
       if (selectionScope) {
         this.selectionOutcomes = outcomes;
@@ -14956,7 +15050,10 @@ export class PanelProvider implements vscode.Disposable {
         );
       const children = this.agentListingStamp(sessions);
       // Selection reuses the catalog spend signature and promotes only its session sources for checking.
-      const parentEdges = this.sessionParentEdges(selectedOnly ? (this.authoritativeCatalog ?? all) : all);
+      const parentEdges = this.sessionParentEdges(
+        selectedOnly ? (this.authoritativeCatalog ?? all) : all,
+        recordBuildStep,
+      );
       if (settledPanelReply) this.settlePanelAgentRuns(all, settledPanelReply, parentEdges.edges);
       const listed: ListingFacts = {
         showing: this.showing,
@@ -14965,7 +15062,9 @@ export class PanelProvider implements vscode.Disposable {
         children,
         sessionParents: parentEdges.key,
       };
+      const signatureStarted = performance.now();
       const sourceSignature = selectedOnly ? this.lastSpendSourceSignature : spendSourceSignature(listed);
+      recordBuildStep?.('spend-signature', performance.now() - signatureStarted);
       listed.sourceSignature = sourceSignature;
       const signature = listingSignature(listed);
       const sourcesMoved = sourceSignature !== this.lastSpendSourceSignature;
@@ -14996,7 +15095,10 @@ export class PanelProvider implements vscode.Disposable {
             )
           : trustedListedRevisions(all, this.catalogWalked, this.showing);
         this.offerNewSessionSpendSources(all);
+        const integrityStarted = performance.now();
         this.updateProjectSpendIntegrity?.(all);
+        // Without a spend directory the update returns at once.
+        if (this.projectSpendStorageDir) recordBuildStep?.('spend-integrity', performance.now() - integrityStarted);
         if (this.watching) {
           unwatched = this.watchDirectories(watchDirs(all, this.spendIntegrity?.warmFiles()));
         }
@@ -15010,7 +15112,9 @@ export class PanelProvider implements vscode.Disposable {
       // Newly enriched metadata can change unread answers without changing transcript revisions.
       const glanced = this.windows.size;
       const heldWindows = this.windows;
+      const glanceStarted = performance.now();
       const windows = this.glanceAt(all, sessions);
+      recordBuildStep?.('glance', performance.now() - glanceStarted);
       if (selectionScope) {
         this.selectionWindows = windows;
         for (const source of all) {
@@ -19047,12 +19151,34 @@ export class PanelProvider implements vscode.Disposable {
     supplied?: SourceEnumeration,
     serving?: OwedWalkServe | null,
   ): Promise<SessionFile[] | null> {
+    const stats = new CompressedRowStats<CompressedFactDisplay>(() => performance.now());
+    this.compressedRowStats = stats;
+    try {
+      return await this.runCatalogWalk(stats, signal, generation, parts, supplied, serving);
+    } finally {
+      // A walk that replaced this one hears the changes from its own start.
+      if (this.compressedRowStats === stats) this.compressedRowStats = null;
+    }
+  }
+
+  // The work of `walkCatalog`. `compressedStats` receives the stats that this walk reads of its compressed rollouts.
+  private async runCatalogWalk(
+    compressedStats: CompressedRowStats<CompressedFactDisplay>,
+    signal: AbortSignal,
+    generation: number,
+    parts?: CatalogEnumerationParts,
+    supplied?: SourceEnumeration,
+    serving?: OwedWalkServe | null,
+  ): Promise<SessionFile[] | null> {
     const root = codexSessionsRoot();
-    // The walk serves every waiting request that walks and names no file, so none of them walks again after it.
+    // The walk serves every waiting request that walks and names no file, so none of them walks again after it. It also
+    // serves each one that arrives while it folds requests. The later ones start one more walk together, or join a running
+    // cold pass.
     let walkEnded = () => {};
     const running = {
       signal,
       overdue: false,
+      folds: true,
       ended: new Promise<void>((resolve) => {
         walkEnded = resolve;
       }),
@@ -19070,7 +19196,7 @@ export class PanelProvider implements vscode.Disposable {
     let collected: Awaited<ReturnType<typeof this.collectCatalogWalk>> | 'deadline';
     try {
       collected = await Promise.race([
-        this.collectCatalogWalk(root, walk.signal, supplied, parts),
+        this.collectCatalogWalk(root, walk.signal, supplied, parts, compressedStats, () => (running.folds = false)),
         new Promise<null | 'deadline'>((resolve) => {
           stop = () => resolve(null);
           if (signal.aborted) stop();
@@ -19101,7 +19227,16 @@ export class PanelProvider implements vscode.Disposable {
     if (!listed) return null;
     // Scope resolves again after the walk. A scope that became unresolved lists nothing and discards the walk.
     const listedBefore = this.sourceEnumerations;
-    const sessions = this.allSessions(false, true, walked.enumeration, undefined, undefined, parts, walked.claudeWalk);
+    const sessions = this.allSessions(
+      false,
+      true,
+      walked.enumeration,
+      undefined,
+      undefined,
+      parts,
+      walked.claudeWalk,
+      walked.compressedStats,
+    );
     // A refresh that serves the owed walk reads the completeness of this listing now. A later listing, such as the walk of
     // a content search, can replace the enumerations before the refresh ends.
     const own = this.sourceEnumerations;
@@ -19127,13 +19262,20 @@ export class PanelProvider implements vscode.Disposable {
     return walked;
   }
 
-  // Reads what the commit of a walk lists, and yields to the event loop between filesystem calls.
+  // Reads what the commit of a walk lists, and yields to the event loop between filesystem calls. `claudeEnded` runs at the
+  // end of the Claude reads of a walk that also stats its compressed rollouts.
   private async collectCatalogWalk(
     root: string,
     signal: AbortSignal,
     supplied: SourceEnumeration | undefined,
     parts: CatalogEnumerationParts | undefined,
-  ): Promise<{ enumeration: SourceEnumeration; claudeWalk?: ClaudeWalk } | null> {
+    compressedStats?: CompressedRowStats<CompressedFactDisplay>,
+    claudeEnded?: () => void,
+  ): Promise<{
+    enumeration: SourceEnumeration;
+    claudeWalk?: ClaudeWalk;
+    compressedStats?: CompressedRowStats<CompressedFactDisplay>;
+  } | null> {
     const started = {
       seeded: supplied !== undefined && supplied === this.codexColdPass?.listing,
       watching: this.watching,
@@ -19160,7 +19302,9 @@ export class PanelProvider implements vscode.Disposable {
     for (const ms of Object.values(parts?.ms ?? {})) held += ms;
     let slicedMs = 0;
     let pausedMs = 0;
-    const claudeWalk = await walkInSlices(
+    let claudeEndedAt = 0;
+    // The first slice runs before the stats of the compressed rollouts start. Those stats run beside the later slices.
+    const claudeWalking = walkInSlices(
       this.claudeWalkSteps(scope.roots, scope.openFolders, folderPrint, started, time),
       signal,
       parts
@@ -19171,16 +19315,37 @@ export class PanelProvider implements vscode.Disposable {
               pausedMs += ms;
               parts.ms.listing += ms;
             },
-            sliced: (ms) => (slicedMs += ms),
+            sliced: (ms) => {
+              slicedMs += ms;
+              claudeEndedAt = performance.now();
+            },
           }
         : {},
     );
+    // Before the first complete render the walk reads no such stats, because an entry then lists only at the saved revision
+    // of its file, which the row checks when it is built.
+    const statting =
+      compressedStats && this.compressedRenderSeen
+        ? this.statCompressedRows(enumeration, scope.roots, signal, compressedStats)
+        : null;
+    const [claudeWalk, compressed] = await Promise.all([
+      claudeWalking.then((walk) => {
+        if (statting) claudeEnded?.();
+        return walk;
+      }),
+      statting,
+    ]);
     if (parts) {
       let inside = -held - pausedMs;
       for (const ms of Object.values(parts.ms)) inside += ms;
       parts.ms['build:claude-walk'] += slicedMs - inside;
+      if (compressed?.stats.started)
+        parts.compressedStats = {
+          waitMs: compressed.endedAt - compressed.startedAt,
+          afterClaudeMs: Math.max(0, compressed.endedAt - Math.max(compressed.startedAt, claudeEndedAt)),
+        };
     }
-    return claudeWalk && { enumeration, claudeWalk };
+    return claudeWalk && { enumeration, claudeWalk, compressedStats: compressed?.stats };
   }
 
   // The Claude reads of a walk as steps. It writes no host state that the commit owns. An abandoned walk leaves the
@@ -19343,6 +19508,7 @@ export class PanelProvider implements vscode.Disposable {
     walkCause = 'unnamed',
     parts?: CatalogEnumerationParts,
     claudeWalk?: ClaudeWalk,
+    compressedStats?: CompressedRowStats<CompressedFactDisplay>,
   ): SessionFile[] {
     const workspaceFolders = this.folders();
     const scope = this.hostStep('repositoryScope:snapshot', () => this.repositoryScope.snapshot(workspaceFolders));
@@ -19511,9 +19677,12 @@ export class PanelProvider implements vscode.Disposable {
         parts,
         undefined,
         claudeWalk,
+        compressedStats,
       );
+    if (codexEnumeration) return listWalk();
     // Without an enumeration, the listing reads the source directories here, in one synchronous call.
-    return codexEnumeration ? listWalk() : this.hostStep('catalog:inlineWalk', listWalk);
+    this.performanceCounters?.recordWork('catalogWalk:inline');
+    return this.hostStep('catalog:inlineWalk', listWalk);
   }
 
   // Lists the Codex rollouts of a finished cold pass beside the Claude rows the catalog holds, and reads no Claude source.
@@ -19542,6 +19711,8 @@ export class PanelProvider implements vscode.Disposable {
     heldClaude?: SourceEnumeration & { sessions: SessionFile[] },
     // The Claude half of this walk, read in slices. A walk that scope moved under reads the Claude sources here instead.
     slicedClaude?: ClaudeWalk,
+    // The stats of the compressed rollouts that this walk read before this call.
+    compressedStats?: CompressedRowStats<CompressedFactDisplay>,
   ): SessionFile[] {
     const time: ListingTimer = parts?.time ?? ((_part, run) => run());
     const build: CatalogEnumerationParts['build'] = parts?.build ?? ((_part, run) => run());
@@ -19714,23 +19885,30 @@ export class PanelProvider implements vscode.Disposable {
             };
       return childSources;
     });
-    // The work that sizes each build section. Each count is a plain number that the section adds to. A walk without
-    // parts counts nothing.
-    const sized = parts ? { compressedRowStats: 0, compressedAdoptions: 0, orderedRows: 0 } : undefined;
-    // Each catalog build of a walk with parts records the counts once, with the inputs of the check of shared session IDs.
+    // The work that sizes each build section. Each count is a plain number that the section adds to.
+    const sized = { compressedRowStats: 0, compressedAdoptions: 0, orderedRows: 0 };
+    const route = heldClaude ? 'relist' : codexEnumeration ? 'walk' : 'inline';
+    // Every catalog build records its blocking stats of compressed rollouts once, in total and by the route of its walk. A
+    // walk that read stats before the build also records why rows did not take them. A build of a walk with parts records
+    // the other counts once, with the inputs of the check of shared session IDs.
     const recordSized = () => {
-      if (!sized) return;
+      const { compressedRowStats, ...sections } = sized;
+      this.performanceCounters?.recordWork('catalogBuild:compressedRowStats', compressedRowStats);
+      this.performanceCounters?.recordWork(`catalogBuild:compressedRowStats:${route}`, compressedRowStats);
+      for (const [cause, count] of Object.entries(compressedStats?.fallbacks ?? {}))
+        this.performanceCounters?.recordWork(`catalogBuild:compressedRowStatFallback:${cause}`, count);
+      if (!parts) return;
       const enumerations = this.sourceEnumerations!;
       this.performanceCounters?.recordWork('catalogBuild:collisionObservations', sourceObservations.length);
       this.performanceCounters?.recordWork(
         'catalogBuild:collisionFiles',
         enumerations.claude.files.length + enumerations.codex.files.length,
       );
-      for (const [name, count] of Object.entries(sized))
+      for (const [name, count] of Object.entries(sections))
         this.performanceCounters?.recordWork(`catalogBuild:${name}`, count);
     };
     const codex = build('compressed-rows', () => {
-      const compressedRows = this.compressedRowsOf(listing, inRoots, sized);
+      const compressedRows = this.compressedRowsOf(listing, inRoots, sized, compressedStats);
       return compressedRows.length
         ? [...listing.sessions, ...compressedRows].sort((a, b) => b.mtimeMs - a.mtimeMs)
         : listing.sessions;
@@ -19773,7 +19951,7 @@ export class PanelProvider implements vscode.Disposable {
         this.derivedCacheCheckpointState.markChanged();
       }
     });
-    if (sized) sized.orderedRows += listed.length + this.claudeChildren.length + codex.length;
+    sized.orderedRows += listed.length + this.claudeChildren.length + codex.length;
     const walkedSessions = build('order', () =>
       orderSessionCatalog([...listed, ...this.claudeChildren, ...codex], (session) => this.activityFor(session)),
     );
@@ -19834,7 +20012,7 @@ export class PanelProvider implements vscode.Disposable {
       // The walked rows list every Claude parent, and the held catalog lists only the parents that prompt admission kept.
       const held = build('order', () => {
         const ordering = [...(this.catalog?.sessions ?? []).filter((session) => session.agent !== 'codex'), ...codex];
-        if (sized) sized.orderedRows += ordering.length;
+        sized.orderedRows += ordering.length;
         return orderSessionCatalog(ordering, (session) => this.activityFor(session));
       });
       this.catalog = { folders: folderPrint, sessions: held };
@@ -20430,7 +20608,8 @@ export class PanelProvider implements vscode.Disposable {
 
   // True when this walk matches the compared inputs of the last settled reply: the roots and folders, the worker, each listed
   // source and its exact stamp, each subagent sidecar and the receipt store revision, with nothing outstanding.
-  private async walkKeepsDiscovery(held: PanelProvider['settledDiscovery']): Promise<boolean> {
+  // `waits` runs before the first wait. A refusal from held state never waits.
+  private async walkKeepsDiscovery(held: PanelProvider['settledDiscovery'], waits?: () => void): Promise<boolean> {
     const DISCOVERY_FULL_PASS_MAX_AGE_MS = 10 * 60_000;
     const refuse = (gate: string): false => {
       this.performanceCounters?.recordWork?.(`discoveryRequest:walkKept:${gate}`);
@@ -20455,6 +20634,7 @@ export class PanelProvider implements vscode.Disposable {
     if (!this.enumeratedAdmissionComplete) return refuse('admission');
     if (this.enumeratedAmbiguousIds?.size) return refuse('ambiguousIds');
     if (this.compressedRolloutsToSend().compressed !== undefined) return refuse('compressedList');
+    waits?.();
     const unlistedChildren = await this.unlistedCodexChildren(
       this.claudeParents,
       this.enumeratedSpendSources?.children ?? this.codexSubagents,
@@ -21761,11 +21941,19 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Retain parent edges whose endpoints have catalog rows. Dispatched edges supply separate ownership and spend relationships.
-  private sessionParentEdges(sessions: readonly SessionFile[]): SessionParentEdgeSet {
+  // `recordStep` receives the time of the computation as `parent-edges`, and does not run when the held set answers, also
+  // for a new list of the same sessions.
+  private sessionParentEdges(
+    sessions: readonly SessionFile[],
+    recordStep?: (step: string, ms: number) => void,
+  ): SessionParentEdgeSet {
+    const started = performance.now();
     if (this.sessionParentCatalog === sessions && this.sessionParentEdgeSet?.parents === this.sessionParentsOf())
       return this.sessionParentEdgeSet;
-    this.sessionParentEdgeSet = sessionParentEdgeSet(this.sessionParentEdgeSet, this.sessionParentsOf(), sessions);
+    const held = this.sessionParentEdgeSet;
+    this.sessionParentEdgeSet = sessionParentEdgeSet(held, this.sessionParentsOf(), sessions);
     this.sessionParentCatalog = sessions;
+    if (this.sessionParentEdgeSet !== held) recordStep?.('parent-edges', performance.now() - started);
     return this.sessionParentEdgeSet;
   }
 

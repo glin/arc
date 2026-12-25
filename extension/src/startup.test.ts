@@ -158,11 +158,13 @@ import * as ts from '../test/source-parser.mjs';
 import { agentSpendIsOpen, heaviestModel, OPEN_SPEND_BAND_MS, spendFileVersion, spendTokens } from './agentspend';
 import {
   CodexMetaCache,
+  CompressedRowStats,
   createCodexUsageLineReducer,
   emptyCodexUsageReducerState,
   CodexStatCache,
   codexSessionFiles,
   readRolloutStat,
+  readRolloutStatAsync,
   readCodexSessionTitlePair,
   coldOpeningPass,
   enumerateRolloutFilesAsync,
@@ -3402,6 +3404,7 @@ test('every part row of the catalog enumeration reports and never fails', () => 
     'openings:codex',
     'openings:collisions',
     'openings:children',
+    'compressed-stats:wait',
   ];
   const nameOf = (part: string) => `refreshCount:catalog-enumeration:${part}`;
   const measures = compareResults(
@@ -3421,7 +3424,16 @@ test('every part row of the catalog enumeration reports and never fails', () => 
 });
 
 test('a comparison whose baseline holds no refresh stage row or held press gauge reports them and never fails on them', () => {
-  const stages = ['discovery-wait', 'discovery-host', 'metadata', 'build', 'post', 'enrichment', 'held-sweep'];
+  const stages = [
+    'discovery-wait',
+    'discovery-host',
+    'metadata',
+    'build',
+    'post',
+    'enrichment',
+    'held-sweep',
+    'build:order',
+  ];
   const gauges = ['heldPresses', 'heldPressesFailed', 'heldPressesNotShown'];
   const names = [
     ...stages.flatMap((stage) => [
@@ -3700,6 +3712,10 @@ test('the counters that name why walks and passes ran reach the measures as repo
         'selectionScope:kept': 9,
         'selectionScope:miss:saved': 3,
         'catalogBuild:orderedRows': 40,
+        'catalogBuild:compressedRowStatsAsync': 11,
+        'catalogBuild:compressedRowStatFallback:age': 1,
+        'catalogWalk:inline': 6,
+        'catalogWalk:followUp:pass': 8,
         catalogWalk: 12,
       },
     },
@@ -3721,6 +3737,10 @@ test('the counters that name why walks and passes ran reach the measures as repo
     ['selectionScope:kept', 9],
     ['selectionScope:miss:saved', 3],
     ['catalogBuild:orderedRows', 40],
+    ['catalogBuild:compressedRowStatsAsync', 11],
+    ['catalogBuild:compressedRowStatFallback:age', 1],
+    ['catalogWalk:inline', 6],
+    ['catalogWalk:followUp:pass', 8],
   ] as const) {
     const row = report.find((measure) => measure.name === name);
     assert.ok(row, `the report has no ${name} row`);
@@ -6513,7 +6533,10 @@ function raceHarnessFault<T>(provider: object, wait: Promise<T>): Promise<T> {
 function guardedHarness<T extends object>(provider: T): T {
   const newSessionSpendSources = new NewSessionSpendSources();
   newSessionSpendSources.settle();
-  Object.assign(provider, { newSessionSpendSources, writtenSpendSources: undefined });
+  Object.assign(provider, {
+    newSessionSpendSources,
+    writtenSpendSources: undefined,
+  });
   for (const [name, value] of Object.entries({
     discoveryRunTimer: undefined,
     discoveryTimeYield: undefined,
@@ -6939,6 +6962,8 @@ function completeDiscoveryHarness(
     replacedCatalogFiles: async () => [],
     enumerateRolloutFilesAsync,
     enumerateClaudeChildSources,
+    CompressedRowStats,
+    isHiddenThread,
     isCompressedRollout,
     historyOfOtherPath,
     noteHarnessScopeMiss,
@@ -7065,6 +7090,10 @@ function completeDiscoveryHarness(
     'withCompressedFactRows',
     'withHeldCompressedRows',
     'compressedRowOf',
+    'compressedEntryDropped',
+    'compressedRowNeedsStat',
+    'statCompressedRows',
+    'runCatalogWalk',
     'noteCompressedDecoderMissing',
     'nameCompressedSkips',
     'applyCompressedBatch',
@@ -14855,6 +14884,7 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
       ['catalogBuild:collisionFiles', 4],
       // The three entries and the held twin as compressed rows, and the held twin once more where it replaces its plain row.
       ['catalogBuild:compressedRowStats', 5],
+      ['catalogBuild:compressedRowStats:walk', 5],
       // The walk adopts the twin with no stored entry, and the unsettled adoption starts again.
       ['catalogBuild:compressedAdoptions', 2],
       // One Claude parent, one rollout and the row of the new adoption. A compressed entry whose stat fails lists no row.
@@ -14908,34 +14938,34 @@ test('a catalog walk counts once the collision inputs, the compressed row stats 
     [['catalogBuild:compressedAdoptions', 0]],
     'the relist counted a start for an adoption that runs',
   );
+  // The relist blocks for the row of each entry. The held plain row is gone, so nothing pays a second stat.
+  assert.deepEqual(
+    counts().filter(([name]) => name.startsWith('catalogBuild:compressedRowStat')),
+    [
+      ['catalogBuild:compressedRowStats', 4],
+      ['catalogBuild:compressedRowStats:relist', 4],
+    ],
+    'the relist did not count its blocking stats under its route',
+  );
 
-  // A walk without parts counts nothing and hands the compressed rows no tally. A default tally applies inside
-  // `compressedRowsOf`, so the case also reads the tally that reaches the row of each entry.
+  // An inline walk has no parts. It counts its blocking stats of compressed rollouts under its route and no other size.
   recorded.length = 0;
-  const tallies: unknown[] = [];
-  const compressedRowsOf = provider.compressedRowsOf.bind(provider);
-  provider.compressedRowsOf = (...args: unknown[]) => {
-    tallies.push(args[2]);
-    return compressedRowsOf(...args);
-  };
-  const rowTallies: [string, unknown][] = [];
-  const compressedRowOf = provider.compressedRowOf.bind(provider);
-  provider.compressedRowOf = (...args: unknown[]) => {
-    rowTallies.push([args[0] as string, args[3]]);
-    return compressedRowOf(...args);
-  };
+  rolloutStats.clear();
   provider.allSessions(false, true);
-  assert.deepEqual(tallies, [undefined], 'a walk without parts handed the compressed rows a tally');
-  assert.ok(
-    rowTallies.some(([twin]) => [...twins, heldTwin].includes(twin)),
-    'the walk without parts read the row of no compressed entry of the fixture',
+  assert.deepEqual(
+    counts(),
+    [
+      ['catalogBuild:compressedRowStats', 4],
+      ['catalogBuild:compressedRowStats:inline', 4],
+    ],
+    'an inline walk did not count its blocking stats alone',
   );
   assert.deepEqual(
-    rowTallies.filter(([, tally]) => tally !== undefined),
-    [],
-    'a walk without parts handed the row of a compressed entry a tally',
+    Object.fromEntries(rolloutStats),
+    Object.fromEntries([...twins, heldTwin].map((twin) => [twin, 1])),
+    'the inline walk did not stat each entry once',
   );
-  assert.deepEqual(counts(), [], 'a walk without parts recorded a count of the build');
+  assert.equal(recorded.filter(([name]) => name === 'catalogWalk:inline').length, 1, 'the inline walk was not counted');
 });
 
 // A refresh with a controlled clock that moves only inside one step of each stage.
@@ -14983,6 +15013,58 @@ function stagedRefreshHarness(scope: Record<string, unknown> = {}) {
     advance(11);
     return new Map();
   };
+  // Each step of the build that has its own row takes its own time.
+  const outcomesFor = provider.outcomesFor.bind(provider);
+  provider.outcomesFor = (...args: unknown[]) => {
+    advance(17);
+    return outcomesFor(...args);
+  };
+  const acceptSessionCoverage = provider.acceptSessionCoverage.bind(provider);
+  provider.acceptSessionCoverage = (...args: unknown[]) => {
+    advance(19);
+    return acceptSessionCoverage(...args);
+  };
+  provider.useSpendSignature(() => {
+    advance(23);
+    return '';
+  });
+  provider.projectSpendStorageDir = 'spend';
+  provider.updateProjectSpendIntegrity = () => advance(29);
+  provider.walkKeepsDiscovery = async (_held: unknown, waits: () => void) => {
+    waits();
+    advance(31);
+    return false;
+  };
+  const sessionParentsOf = provider.sessionParentsOf.bind(provider);
+  const sessionParentEdges = provider.sessionParentEdges.bind(provider);
+  // Only the refresh asks for the time of the edges, so the clock moves for its computation alone.
+  let edgesMs = 0;
+  provider.sessionParentsOf = () => {
+    advance(edgesMs);
+    edgesMs = 0;
+    return sessionParentsOf();
+  };
+  provider.sessionParentEdges = (sessions: unknown, computed?: unknown) => {
+    edgesMs = computed ? 37 : 0;
+    try {
+      return sessionParentEdges(sessions, computed);
+    } finally {
+      edgesMs = 0;
+    }
+  };
+  // The first activity read after the metadata reads belongs to the order of the whole list.
+  let orderMs = 0;
+  const activityFor = provider.activityFor.bind(provider);
+  provider.activityFor = (session: unknown) => {
+    advance(orderMs);
+    orderMs = 0;
+    return activityFor(session);
+  };
+  const prepareMetadata = provider.prepareMetadata;
+  provider.prepareMetadata = async () => {
+    orderMs = 41;
+    return prepareMetadata();
+  };
   provider.prepareRailEnrichment = async () => {
     advance(5);
     return { changed: false, stale: [] };
@@ -15007,7 +15089,16 @@ test('a catalog refresh that sends a discovery request and renders records each 
   assert.deepEqual(
     stages(),
     {
-      'refresh-stage:build': [13],
+      // The sweep, the glance and the seven other steps of the build that move the clock.
+      'refresh-stage:build': [2 + 11 + 17 + 19 + 23 + 29 + 31 + 37 + 41],
+      'refresh-stage:build:coverage': [19],
+      'refresh-stage:build:glance': [11],
+      'refresh-stage:build:order': [41],
+      'refresh-stage:build:outcomes': [17],
+      'refresh-stage:build:parent-edges': [37],
+      'refresh-stage:build:spend-integrity': [29],
+      'refresh-stage:build:spend-signature': [23],
+      'refresh-stage:build:walk-keeps-discovery:wait': [31],
       'refresh-stage:discovery-host': [4],
       'refresh-stage:discovery-wait': [100],
       'refresh-stage:enrichment': [5],
@@ -15018,7 +15109,7 @@ test('a catalog refresh that sends a discovery request and renders records each 
     },
     'a stage was not recorded once, or its time went to another stage',
   );
-  // The enumeration and the six stages split the refresh. The held-file sweep is a part of the build.
+  // The enumeration and the six stages split the refresh. The held-file sweep and the step rows are parts of the build.
   const parts = ['build', 'discovery-host', 'discovery-wait', 'enrichment', 'metadata', 'post'];
   assert.equal(
     refreshes.get('catalog-enumeration')![0] +
@@ -15031,6 +15122,23 @@ test('a catalog refresh that sends a discovery request and renders records each 
   await provider.refresh(true, false, false, true);
   assert.ok(refreshes.has('catalog-enumeration'), 'the selected-only refresh did not run');
   assert.deepEqual(stages(), {}, 'a selected-only refresh recorded a stage');
+
+  // A step that does not run, or that answers from what the host holds, records no row.
+  refreshes.clear();
+  provider.projectSpendStorageDir = undefined;
+  provider.walkKeepsDiscovery = async () => false;
+  const edges = provider.sessionParentEdges;
+  provider.sessionParentEdges = (sessions: unknown, computed?: unknown) => {
+    // The held set answers a new list of the same sessions.
+    edges([...(sessions as unknown[])]);
+    return edges(sessions, computed);
+  };
+  await provider.refresh(true);
+  assert.deepEqual(
+    Object.keys(stages()).filter((name) => name.startsWith('refresh-stage:build:')),
+    ['coverage', 'glance', 'order', 'outcomes', 'spend-signature'].map((step) => `refresh-stage:build:${step}`),
+    'a step that did not run recorded a row, or a step that ran recorded none',
+  );
 });
 
 test('a refresh that returns after its discovery wait records only the stages that it finished', async () => {
@@ -15042,6 +15150,7 @@ test('a refresh that returns after its discovery wait records only the stages th
   };
   await provider.refresh(true);
   assert.deepEqual(stages(), {
+    'refresh-stage:build:walk-keeps-discovery:wait': [31],
     'refresh-stage:discovery-host': [4],
     'refresh-stage:discovery-wait': [100],
     'refresh-stage:held-sweep': [2],
@@ -16040,6 +16149,455 @@ test('a walk over a supplied enumeration runs in slices, folds broad requests an
   assert.deepEqual(files(), [first]);
   assert.equal(walks.length, 0, 'the walk read the rollout tree again');
 });
+
+// A walk after the first complete render over stored entries of compressed rollouts. Each file named by `names` exists with
+// one byte and has an entry at its revision. `onStat` runs after a stat of the walk reads its file and before the walk holds
+// the answer. `blocking` lists the compressed files that a blocking stat read, and `stats` those that the walk's own stat read.
+function compressedWalkHarness(names: string[], extraScope: Record<string, unknown> = {}) {
+  // Each walk takes the fixture enumeration that `source` holds when the test releases it.
+  const source: { enumeration: unknown; walks: { release: () => void }[] } = { enumeration: null, walks: [] };
+  const stats: string[] = [];
+  const blocking: string[] = [];
+  const time = { now: 0 };
+  let onStat: ((file: string) => void) | null = null;
+  const held = heldWalkHarness(
+    {
+      enumerateRolloutFilesAsync: () =>
+        new Promise((resolve) => source.walks.push({ release: () => resolve(structuredClone(source.enumeration)) })),
+      performance: { now: () => time.now },
+      readRolloutStat: (file: string) => {
+        if (file.endsWith('.zst')) blocking.push(file);
+        return readRolloutStat(file);
+      },
+      CompressedRowStats: class extends CompressedRowStats<object> {
+        constructor(now: () => number) {
+          super(now, async (file) => {
+            stats.push(file);
+            const stat = await readRolloutStatAsync(file);
+            onStat?.(file);
+            return stat;
+          });
+        }
+      },
+      isHiddenThread,
+      isAgentRun,
+      withKeptUndercount,
+      compressedEntrySame,
+      ...extraScope,
+    },
+    ['relistHeldCodex', 'wakeFromWatch'],
+  );
+  const { provider, root } = held;
+  const fileOf = (name: string) => path.join(root, `rollout-${name}-${twinThread}.jsonl.zst`);
+  const entryOf = (name: string, facts: Record<string, unknown> = {}): any => {
+    const stat = readRolloutStat(fileOf(name));
+    return {
+      file: fileOf(name),
+      pairKey: fileOf(name).replace(/\.zst$/, ''),
+      ...compressedEntryVersions(),
+      size: stat?.size ?? 1,
+      mtimeMs: stat?.mtimeMs ?? 1,
+      threadId: `thread-${name}`,
+      opening: { ...backfillOpening, sessionId: `thread-${name}`, cwd: path.join(root, 'project') },
+      ...facts,
+    };
+  };
+  const enumeration = {
+    status: 'complete' as 'complete' | 'incomplete',
+    root,
+    files: [] as string[],
+    directories: [root],
+    uncertain: [] as string[],
+    compressed: names.map(fileOf),
+  };
+  for (const name of names) {
+    fs.writeFileSync(fileOf(name), 'x');
+    provider.compressedFacts.set(fileOf(name), entryOf(name));
+  }
+  provider.compressedStorePaths = () => ({ facts: 'facts', openings: 'openings' });
+  provider.compressedRenderSeen = true;
+  const work = new Map<string, number>();
+  const refreshes = new Map<string, number[]>();
+  provider.performanceCounters = {
+    ...provider.performanceCounters,
+    recordWork: (name: string, count = 1) => work.set(name, (work.get(name) ?? 0) + count),
+    recordRefresh: (name: string, ms: number) => refreshes.set(name, [...(refreshes.get(name) ?? []), ms]),
+  };
+  // The listing and the scope rule of the last build of compressed rows, and the rows that it gave.
+  let build: { args: unknown[]; rows: SessionFile[] } | null = null;
+  const compressedRowsOf = provider.compressedRowsOf.bind(provider);
+  provider.compressedRowsOf = (...args: unknown[]) => {
+    const rows = compressedRowsOf(...args);
+    build = { args, rows };
+    return rows;
+  };
+  const reset = () => {
+    stats.length = 0;
+    blocking.length = 0;
+    work.clear();
+    refreshes.clear();
+    build = null;
+  };
+  source.enumeration = enumeration;
+  // Starts a refresh that walks, and releases its enumeration.
+  const start = (): Promise<void> => {
+    const refresh = provider.refresh(true);
+    source.walks.at(-1)!.release();
+    return refresh;
+  };
+  return {
+    ...held,
+    source,
+    start,
+    stats,
+    blocking,
+    time,
+    work,
+    refreshes,
+    enumeration,
+    fileOf,
+    entryOf,
+    reset,
+    whenStatted: (run: ((file: string) => void) | null) => (onStat = run),
+    build: () => build,
+    // The rows that blocking stats give for the listing of the last build.
+    blockingRows: () => compressedRowsOf(build!.args[0], build!.args[1]) as SessionFile[],
+    fallbacks: () =>
+      Object.fromEntries(
+        [...work]
+          .filter(([name, count]) => name.startsWith('catalogBuild:compressedRowStatFallback:') && count > 0)
+          .map(([name, count]) => [name.slice('catalogBuild:compressedRowStatFallback:'.length), count]),
+      ),
+  };
+}
+
+test('a walk after the first complete render blocks for no compressed rollout, and its rows equal the rows of blocking stats', async () => {
+  const names = [...Array.from({ length: 40 }, (_, index) => `n${index}`), 'gone', 'folder', 'refused'];
+  const { provider, start, stats, blocking, work, fileOf, build, blockingRows, fallbacks, reset } =
+    compressedWalkHarness(names);
+  fs.rmSync(fileOf('gone'));
+  fs.rmSync(fileOf('folder'));
+  fs.mkdirSync(fileOf('folder'));
+  const refuse = (file: unknown) => {
+    if (file === fileOf('refused')) throw Object.assign(new Error('refused'), { code: 'EACCES' });
+  };
+  const { statSync, promises } = mutableFs;
+  const stat = promises.stat;
+  const sync = vi.spyOn(mutableFs, 'statSync').mockImplementation(((file: string, options: object) => {
+    refuse(file);
+    return statSync(file, options);
+  }) as never);
+  const async = vi.spyOn(promises, 'stat').mockImplementation((async (file: string, options: object) => {
+    refuse(file);
+    return stat.call(promises, file, options as never);
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    // Before the first complete render each row reads its own stat.
+    provider.compressedRenderSeen = false;
+    await start();
+    assert.deepEqual(stats, [], 'a walk before the first complete render read stats ahead of its rows');
+    assert.deepEqual(blocking.sort(), names.map(fileOf).sort());
+    assert.equal(work.get('catalogBuild:compressedRowStats:walk'), names.length);
+    assert.equal(work.has('catalogBuild:compressedRowStatsAsync'), false);
+    assert.deepEqual(fallbacks(), {}, 'a walk with no earlier stat counted a fallback');
+
+    provider.compressedRenderSeen = true;
+    reset();
+    await start();
+    assert.deepEqual(stats.sort(), names.map(fileOf).sort(), 'the walk did not stat each entry once');
+    assert.deepEqual(blocking, [], 'the walk blocked for a compressed rollout');
+    assert.equal(work.get('catalogBuild:compressedRowStats:walk'), 0);
+    assert.equal(work.get('catalogBuild:compressedRowStatsAsync'), names.length);
+    assert.deepEqual(fallbacks(), {});
+    const rows = build()!.rows;
+    assert.equal(rows.length, 40, 'a missing file, a directory or a refused file gave a row, or a file gave none');
+    assert.deepEqual(blockingRows(), rows, 'a row differs from the row of a blocking stat');
+  } finally {
+    sync.mockRestore();
+    async.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('the stats of one walk serve no later listing', async () => {
+  const { provider, start, blocking, stats, work, fileOf, build, reset } = compressedWalkHarness(['a', 'b']);
+  await start();
+  const sizes = () => build()!.rows.map((row) => row.size);
+  assert.deepEqual(sizes(), [1, 1]);
+  assert.equal(provider.compressedRowStats, null, 'the host kept the stats after the walk');
+  for (const [route, list] of [
+    ['inline', () => provider.allSessions(false, true)],
+    ['relist', () => provider.relistHeldCodex(provider.sourceEnumerations.codex)],
+  ] as const) {
+    reset();
+    for (const name of ['a', 'b']) fs.appendFileSync(fileOf(name), 'x');
+    const size = fs.statSync(fileOf('a')).size;
+    list();
+    assert.deepEqual(sizes(), [size, size], `the ${route} listing took a stat of an earlier walk`);
+    assert.deepEqual([blocking.length, stats.length], [2, 0], `the ${route} listing did not read its own stats`);
+    assert.equal(work.get(`catalogBuild:compressedRowStats:${route}`), 2);
+  }
+  reset();
+  for (const name of ['a', 'b']) fs.appendFileSync(fileOf(name), 'x');
+  await start();
+  assert.deepEqual(sizes(), [4, 4], 'the next walk took a stat of an earlier walk');
+  assert.deepEqual([blocking.length, stats.length], [0, 2]);
+});
+
+// Each event arrives after the walk read the stat of its file, and the file grows with it.
+test.each<{
+  event: string;
+  cause: string;
+  rows?: number;
+  run: (harness: ReturnType<typeof compressedWalkHarness>) => void;
+}>([
+  {
+    event: 'a new entry for the file',
+    cause: 'entry',
+    run: ({ provider, entryOf }) => provider.applyCompressedEntries([entryOf('a')]),
+  },
+  {
+    event: 'an entry that the walk did not stat',
+    cause: 'missing',
+    rows: 3,
+    run: ({ provider, entryOf, fileOf }) => {
+      fs.writeFileSync(fileOf('added'), 'x');
+      provider.applyCompressedEntries([entryOf('added')]);
+    },
+  },
+  {
+    event: 'a dirty mark on the same entry',
+    cause: 'change',
+    run: ({ provider, entryOf, fileOf }) => {
+      const entry = provider.compressedFacts.get(fileOf('a'));
+      provider.applyCompressedEntries([entryOf('a')]);
+      provider.applyCompressedEntries([entry]);
+    },
+  },
+  {
+    event: 'an adoption that starts and settles',
+    cause: 'change',
+    run: ({ provider, fileOf }) => {
+      const plain = fileOf('a').replace(/\.zst$/, '');
+      // The plain file exists, so the adoption settles at once.
+      fs.writeFileSync(plain, '');
+      provider.beginCompressedAdoption(plain, fileOf('a'), null);
+      assert.equal(provider.adoptionsUnsettled.size, 0, 'the adoption did not settle');
+    },
+  },
+  {
+    event: 'a watcher event that names the file',
+    cause: 'change',
+    run: ({ provider, root, fileOf }) => {
+      provider.watching = true;
+      provider.pendingWatch = new PendingWatcherWake();
+      provider.wakeFromWatch(root, 'change', path.basename(fileOf('a')));
+      provider.watching = false;
+    },
+  },
+])('a compressed row reads a new stat after $event during the stats of its walk', async ({ cause, rows = 2, run }) => {
+  const harness = compressedWalkHarness(['a', 'b']);
+  const { start, whenStatted, blocking, work, fallbacks, fileOf, enumeration, build, blockingRows } = harness;
+  enumeration.compressed.push(fileOf('added'));
+  whenStatted((file) => {
+    if (file !== fileOf('a')) return;
+    fs.appendFileSync(file, 'xx');
+    run(harness);
+  });
+  await start();
+  assert.deepEqual(fallbacks(), { [cause]: 1 });
+  assert.equal(blocking.length, 1, 'the walk did not block for exactly the changed file');
+  assert.equal(work.get('catalogBuild:compressedRowStats:walk'), 1);
+  assert.equal(build()!.rows.find((row) => row.file === fileOf('a'))?.size, cause === 'missing' ? 1 : 3);
+  assert.equal(build()!.rows.length, rows);
+  if (cause !== 'missing') assert.deepEqual(build()!.rows, blockingRows());
+});
+
+test('an adoption that starts during the stats of a walk lists its plain row, and one that settles then reads a new stat', async () => {
+  const { provider, start, whenStatted, fileOf, build, fallbacks, reset } = compressedWalkHarness(['a', 'b']);
+  provider.progressiveWorker.run = () => new Promise(() => {});
+  provider.projectSpendHydrated = false;
+  const plain = fileOf('a').replace(/\.zst$/, '');
+  const row = { agent: 'codex', file: plain, sessionId: 'thread-a', size: 5, mtimeMs: 5 };
+  const listed = () =>
+    build()!
+      .rows.map((entry) => entry.file)
+      .sort();
+  whenStatted((file) => {
+    if (file === fileOf('a')) provider.beginCompressedAdoption(plain, file, row);
+  });
+  await start();
+  assert.deepEqual(listed(), [plain, fileOf('b')].sort(), 'the compressed row listed beside its unsettled plain row');
+  assert.deepEqual(fallbacks(), {});
+
+  reset();
+  whenStatted((file) => {
+    if (file === fileOf('b')) provider.adoptionsUnsettled.delete(plain);
+  });
+  await start();
+  assert.deepEqual(listed(), [fileOf('a'), fileOf('b')].sort());
+  assert.deepEqual(fallbacks(), { missing: 1 }, 'the walk read a stat of a file whose adoption was unsettled');
+});
+
+test('a compressed row takes a stat of 5,000 ms and reads a new one past it', async () => {
+  const { start, whenStatted, time, fallbacks, blocking, fileOf, build, reset } = compressedWalkHarness(['a']);
+  const age = async (ms: number) => {
+    reset();
+    whenStatted((file) => {
+      fs.appendFileSync(file, 'x');
+      time.now += ms;
+    });
+    await start();
+    return [fallbacks(), blocking.length, build()!.rows[0].size];
+  };
+  assert.deepEqual(await age(5_000), [{}, 0, 1]);
+  assert.deepEqual(await age(5_001), [{ age: 1 }, 1, fs.statSync(fileOf('a')).size]);
+});
+
+test('a walk stats exactly the compressed rollouts whose rows need a stat, on a complete and an incomplete enumeration', async () => {
+  const names = ['listed', 'outside', 'twinned', 'hidden', 'named', 'failed', 'cwdless', 'unsettled', 'unlisted'];
+  for (const status of ['complete', 'incomplete'] as const) {
+    const { provider, root, start, stats, blocking, fallbacks, fileOf, entryOf, enumeration, blockingRows } =
+      compressedWalkHarness(names, { scopeInside: isInside });
+    const plainOf = (name: string) => fileOf(name).replace(/\.zst$/, '');
+    const facts: Record<string, Record<string, unknown>> = {
+      outside: { opening: { ...backfillOpening, cwd: path.join(root, 'elsewhere') } },
+      hidden: { opening: { ...entryOf('hidden').opening, threadSource: 'guardian_review' } },
+      named: { nameOnly: true },
+      failed: { adoptionFailed: true },
+      cwdless: { opening: { ...backfillOpening, cwd: null } },
+    };
+    for (const [name, change] of Object.entries(facts))
+      provider.compressedFacts.set(fileOf(name), entryOf(name, change));
+    assert.ok(isHiddenThread(provider.compressedFacts.get(fileOf('hidden')).opening), 'the fixture hides no thread');
+    fs.writeFileSync(plainOf('twinned'), '');
+    provider.compressedLoadPending = true;
+    provider.adoptionsUnsettled.set(plainOf('unsettled'), { twin: fileOf('unsettled'), row: null, running: true });
+    enumeration.status = status;
+    enumeration.files = [plainOf('twinned')];
+    enumeration.compressed = names.filter((name) => name !== 'unlisted').map(fileOf);
+    await start();
+    const expected = [fileOf('listed'), ...(status === 'incomplete' ? [fileOf('unlisted')] : [])].sort();
+    assert.deepEqual([...stats].sort(), expected, `${status}: the walk chose other files`);
+    assert.deepEqual([blocking, fallbacks()], [[], {}], `${status}: a row needed a file that the walk did not stat`);
+    blockingRows();
+    assert.deepEqual([...blocking].sort(), expected, `${status}: the rows need other files`);
+  }
+});
+
+test.each(['canceled', 'superseded'])('a refresh %s during the stats of its walk installs nothing', async (change) => {
+  const names = Array.from({ length: 40 }, (_, index) => `n${index}`);
+  const { provider, start, stats, whenStatted, build, reset, source, fileOf, entryOf } = compressedWalkHarness(names);
+  await start();
+  const { catalog, catalogWalk } = provider;
+  reset();
+  const walks = source.walks.length;
+  // The stats of a canceled walk can still run after the refresh ends, so the case waits for their own end.
+  let read: Promise<unknown> = Promise.resolve();
+  const statCompressedRows = provider.statCompressedRows.bind(provider);
+  provider.statCompressedRows = (...args: unknown[]) => (read = statCompressedRows(...args));
+  whenStatted(() => {
+    whenStatted(null);
+    provider.applyCompressedEntries([entryOf('n0', { size: 99 })]);
+    if (change === 'canceled') provider.refreshController.abort();
+    else provider.refreshGeneration++;
+  });
+  await start();
+  await read;
+  assert.equal(build(), null, 'the walk built its rows');
+  assert.deepEqual([provider.catalog, provider.catalogWalk], [catalog, catalogWalk], 'the walk moved the catalog');
+  assert.ok(provider.compressedRowsDirty?.has(fileOf('n0')), 'the walk consumed a dirty name');
+  assert.deepEqual([provider.catalogWalkRunning, provider.compressedRowStats], [null, null]);
+  assert.equal(source.walks.length, walks + 1, 'the refresh started another walk');
+  if (change === 'canceled') assert.equal(stats.length, 32, 'the walk went on after its first batch');
+});
+
+// The Claude reads pause 50 ms at each step and take 1 ms for each step.
+test.each(['after', 'before'])(
+  'the wait for compressed stats that end %s the Claude reads of a walk counts once in the enumeration time',
+  async (order) => {
+    let claudeEnded = () => {};
+    let statEnded = () => {};
+    const claude = new Promise<void>((resolve) => (claudeEnded = resolve));
+    const stat = new Promise<void>((resolve) => (statEnded = resolve));
+    let claudeEndedAt = 0;
+    let paused = 0;
+    const clock: { now: number } = { now: 0 };
+    function* advancing<T>(steps: WalkSteps<T>): WalkSteps<T> {
+      for (let step = 1; step <= 5; step++) {
+        clock.now += 1;
+        yield;
+      }
+      for (;;) {
+        const step = steps.next();
+        if (step.done) return step.value;
+      }
+    }
+    const { provider, start, refreshes, reset } = compressedWalkHarness(['a'], {
+      performance: { now: () => clock.now },
+      WALK_SLICE_MS: 0,
+      walkInSlices: async <T>(steps: WalkSteps<T>, signal: AbortSignal, pacing: WalkPacing) => {
+        // A clock that shows every slice as due stops the walk at each step.
+        let due = 0;
+        const result = await walkInSlices(advancing(steps), signal, {
+          ...pacing,
+          now: () => clock.now + (due += WALK_SLICE_MS),
+          sliced: () => pacing.sliced?.(0),
+          paused: (ms) => pacing.paused?.(ms - WALK_SLICE_MS),
+          pause: async () => {
+            clock.now += 50;
+            if (++paused === 3 && order === 'before') await stat;
+          },
+        });
+        claudeEndedAt = clock.now;
+        claudeEnded();
+        return result;
+      },
+      CompressedRowStats: class extends CompressedRowStats<object> {
+        constructor(now: () => number) {
+          super(now, async (file) => {
+            if (order === 'after') {
+              await claude;
+              clock.now += 700;
+            }
+            queueMicrotask(statEnded);
+            return readRolloutStat(file);
+          });
+        }
+      },
+    });
+    let startedAt = 0;
+    let endedAt = 0;
+    const statCompressedRows = provider.statCompressedRows.bind(provider);
+    provider.statCompressedRows = async (...args: unknown[]) => {
+      startedAt = clock.now;
+      const answer = await statCompressedRows(...args);
+      endedAt = answer.endedAt;
+      return answer;
+    };
+    await start();
+    assert.equal(paused, 5, 'the Claude reads did not stop at each step');
+    assert.ok(startedAt < claudeEndedAt, 'the stats did not start during the Claude reads');
+    assert.deepEqual([order === 'after', endedAt > claudeEndedAt], [order === 'after', order === 'after']);
+    assert.deepEqual(refreshes.get('catalog-enumeration:compressed-stats:wait'), [endedAt - startedAt]);
+    // The slices of the Claude reads report no time here, so only their 5 ms stay in the rest.
+    assert.deepEqual(refreshes.get('catalog-enumeration:build'), [5], 'the wait moved the rest of the build');
+    assert.equal(
+      ENUMERATION_PARTS.reduce((sum, part) => sum + refreshes.get(`catalog-enumeration:${part}`)![0], 0) +
+        Math.max(0, endedAt - claudeEndedAt),
+      refreshes.get('catalog-enumeration')![0],
+      'the parts and the wait after the Claude reads do not sum to the enumeration',
+    );
+
+    // A walk with no compressed rollout to stat waits for nothing.
+    provider.compressedFacts.clear();
+    reset();
+    await start();
+    assert.deepEqual(refreshes.get('catalog-enumeration:build'), [5]);
+    assert.equal(refreshes.has('catalog-enumeration:compressed-stats:wait'), false, 'a walk without stats has a wait');
+  },
+);
 
 // Each step of the walk moves the clock by its own amount, each pause by 50 ms, and each opening read of a parent by 7 ms.
 // A callback queued by the final step runs after the final slice and before the walk's caller resumes.
@@ -21732,6 +22290,8 @@ test('a content search walk during the discovery check of a backstop walk leaves
     assert.ok(searched, 'the backstop walk ran no discovery check');
     assert.equal(count('discoveryRequest:unchangedWalk'), 1, 'the backstop walk did not keep the settled discovery');
     assert.equal(count('walk:requested:search'), 1, 'the content search did not walk');
+    // The start walk has no settled reply to compare, so its check refuses with no wait and no row.
+    assert.equal(counters.snapshot().refreshes['refresh-stage:build:walk-keeps-discovery:wait']?.count, 1);
     await poll();
     assert.deepEqual(quietPolls(counters), { 'poll:quietMiss:basis': 2, 'poll:quiet': 1, refreshes: 2 });
     assert.equal(row()?.size, fs.statSync(unshown).size, 'the row kept the revision from before the append');
@@ -23176,11 +23736,20 @@ function foreignRollout(root: string, id = 'foreign'): string {
 
 // A poll walk harness with real folder rules and a monotonic clock that follows the test clock. `holdWalks` holds each
 // rollout walk until the test releases it, and `incomplete` marks each rollout walk incomplete. `indexBuilds` counts the
-// indexes of the check for rollouts of other folders.
+// indexes of the check for rollouts of other folders. In each walk, `duringClaude` runs before the Claude reads end. After
+// the first complete render, `duringStats` runs when they are over and the walk still waits for its compressed stats.
 function foreignWritesHarness(build: typeof pollWalkHarness = pollWalkHarness) {
   const held: (() => void)[] = [];
-  const control = { holdWalks: false, incomplete: false };
+  const control: Record<'duringClaude' | 'duringStats', (() => void) | null> &
+    Record<'holdWalks' | 'incomplete', boolean> = {
+    holdWalks: false,
+    incomplete: false,
+    duringClaude: null,
+    duringStats: null,
+  };
   let indexBuilds = 0;
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  let claudeReads: Promise<unknown> = Promise.resolve();
   const walk = (root: string, signal?: AbortSignal) =>
     enumerateRolloutFilesAsync(root, signal).then((enumeration) =>
       enumeration && control.incomplete ? { ...enumeration, status: 'incomplete' as const } : enumeration,
@@ -23191,6 +23760,23 @@ function foreignWritesHarness(build: typeof pollWalkHarness = pollWalkHarness) {
       control.holdWalks
         ? new Promise((resolve) => held.push(() => void walk(root, signal).then(resolve)))
         : walk(root, signal),
+    walkInSlices: <T>(steps: WalkSteps<T>, signal: AbortSignal, pacing: WalkPacing) => {
+      const reads = (async () => {
+        if (control.duringClaude) await turn();
+        control.duringClaude?.();
+        return walkInSlices(steps, signal, pacing);
+      })();
+      claudeReads = reads;
+      return reads;
+    },
+    CompressedRowStats: class extends CompressedRowStats<object> {
+      async read(...args: Parameters<CompressedRowStats<object>['read']>) {
+        await super.read(...args);
+        await claudeReads;
+        await turn();
+        control.duringStats?.();
+      }
+    },
     foreignRolloutPaths: (...args: Parameters<typeof foreignRolloutPaths>) => {
       indexBuilds++;
       return foreignRolloutPaths(...args);
@@ -23386,7 +23972,7 @@ test('a serving walk that stalls past 60 s serves the owed walk, and a batch dur
     }
     assert.ok(provider.catalogWalkRunning?.overdue, 'the refresh deadline never reached the running walk');
     assert.ok(provider.owedWalk, 'the owed walk ended before its walk');
-    // A batch during a walk is not in the class, so the running walk serves it as before.
+    // A batch during the rollout listing of a walk is not in the class, so the running walk serves it.
     append(foreign);
     assert.deepEqual([decisions().backstopOnly, decisions().broad], [1, 1]);
     control.holdWalks = false;
@@ -23395,6 +23981,122 @@ test('a serving walk that stalls past 60 s serves the owed walk, and a batch dur
     await settle();
     assert.equal(provider.owedWalk, null, 'the stalled walk did not serve the owed walk');
     assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:poll:backstop': 1 });
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('appends to a rollout of another folder during the Claude reads of a walk fold into it, and no walk follows', async () => {
+  const { provider, foreign, start, append, settle, walks, control, work, decisions } = foreignWritesHarness();
+  try {
+    await start(true);
+    provider.compressedRenderSeen = true;
+    const folded: boolean[] = [];
+    control.duringClaude = () => {
+      append(foreign);
+      folded.push(!!provider.catalogWalkRunning && provider.pendingRefresh?.walkFolded === provider.catalogWalkRunning);
+    };
+    provider.refreshFrom('poll:backstop');
+    await settle();
+    assert.deepEqual(folded, [true], 'the batch did not fold into the running walk once');
+    assert.equal(decisions().broad, 1);
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:poll:backstop': 1 });
+    assert.equal(work('catalogWalk:followUp:pass'), 0);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('broad requests after the Claude reads of a walk start one more walk, which lists a rollout created then', async () => {
+  const { provider, start, settle, walks, listed, control, work, writeRollout } = foreignWritesHarness();
+  try {
+    await start(true);
+    provider.compressedRenderSeen = true;
+    let late = '';
+    const listedAt: boolean[] = [];
+    control.duringStats = () => {
+      control.duringStats = null;
+      late = writeRollout('late');
+      provider.refreshFrom('transcript');
+      provider.refreshFrom('poll', false, true);
+      provider.refreshFrom('transcript');
+      provider.refreshFrom('transcript');
+      control.duringClaude = () => listedAt.push(!!listed(late));
+    };
+    provider.refreshFrom('poll:backstop');
+    await settle();
+    assert.deepEqual(listedAt, [false], 'the requests did not start exactly one walk after the commit of the first');
+    assert.ok(listed(late), 'the follow-up walk did not list the later rollout');
+    assert.equal(
+      Object.values(walks()).reduce((sum, count) => sum + count, 0),
+      3,
+      'the requests did not start exactly one walk',
+    );
+    assert.equal(work('catalogWalk:followUp:pass'), 1, 'the counter did not count the follow-up walk once');
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('appends to a rollout of another folder after the Claude reads of a serving walk start no walk and stay owed', async () => {
+  const { provider, foreign, start, append, poll, settle, at, walks, control, work, decisions } =
+    foreignWritesHarness();
+  try {
+    await start(true);
+    provider.compressedRenderSeen = true;
+    append(foreign);
+    await settle();
+    at(Date.now() + POLL_BACKSTOP_WALK_MS);
+    let during = 0;
+    control.duringStats = () => {
+      control.duringStats = null;
+      append(foreign);
+      during = Date.now();
+    };
+    provider.refreshFrom('poll:backstop');
+    await settle();
+    assert.ok(during, 'no batch arrived during the stats of the walk');
+    assert.deepEqual([decisions().backstopOnly, decisions().broad], [2, 0]);
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:poll:backstop': 1 });
+    assert.equal(work('catalogWalk:followUp:pass'), 0);
+    assert.equal(provider.owedWalk?.since, during, 'the walk served a batch that came after its reads');
+    for (let polls = 0; provider.owedWalk && polls < 20; polls++) await poll();
+    assert.equal(provider.owedWalk, null, 'no later walk served the batch');
+    assert.ok(Date.now() - during >= POLL_BACKSTOP_WALK_MS, 'the batch was served before 60 s');
+    assert.equal(walks()['walk:requested:poll:backstop'], 2);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+test('a rollout of another folder that grows before and all through three walks starts no walk outside the backstop', async () => {
+  const { provider, foreign, start, append, poll, settle, walks, control, work, decisions } = foreignWritesHarness();
+  try {
+    await start(true);
+    provider.compressedRenderSeen = true;
+    // The appends stop after six walks, so walks that start each other end too.
+    const appends = { claude: 0, stats: 0 };
+    control.duringClaude = () => {
+      if (++appends.claude <= 6) append(foreign);
+    };
+    control.duringStats = () => {
+      if (++appends.stats <= 6) append(foreign);
+    };
+    for (let polls = 0; appends.stats < 3 && polls < 60; polls++) {
+      append(foreign);
+      await settle();
+      await poll();
+    }
+    await settle();
+    assert.deepEqual(walks(), { 'walk:requested:startup': 1, 'walk:requested:poll:backstop': 3 });
+    assert.deepEqual(appends, { claude: 3, stats: 3 }, 'a walk ran without a batch in each of its parts');
+    assert.equal(decisions().broad, 3, 'a batch outside the Claude reads decided a walk');
+    assert.equal(work('catalogWalk:followUp:pass'), 0);
+    assert.ok(provider.owedWalk, 'the last batch left no walk owed');
   } finally {
     vi.restoreAllMocks();
     vi.useRealTimers();

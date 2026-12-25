@@ -313,10 +313,12 @@ export const OPENING_READ_COUNTERS = [
   'openingsRead:children',
 ] as const;
 
-// These work counters describe walks, discovery passes, polls, selection scopes and catalog build sizes.
+// These work counters describe walks, inline walks, follow-up walks, discovery passes, polls, selection scopes and catalog build sizes.
 // Each one appears only when the snapshot holds it.
 export const CAUSE_COUNTER_PREFIXES = [
   'walk:',
+  'catalogWalk:inline',
+  'catalogWalk:followUp:pass',
   'discoveryRequest:',
   'acceptedUnsettled',
   'compressedNames:',

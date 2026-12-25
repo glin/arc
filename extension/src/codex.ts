@@ -1207,27 +1207,110 @@ export interface RolloutStat {
   ino?: number | string;
 }
 
-export function readRolloutStat(file: string, distinguishMissing = false): RolloutStat | null {
-  try {
-    const stat = fs.statSync(file, { bigint: true });
-    return {
-      ...revisionOf(stat),
-      isFile: stat.isFile(),
-    };
-  } catch (error) {
-    if (distinguishMissing) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-    }
-    return null;
+// The rollout stat that the answer of one file check gives. Any error gives null. With `distinguishMissing`, only an error
+// that shows a missing file gives null, and any other error is thrown.
+function rolloutStatOf(
+  answer: { stat: fs.BigIntStats } | { error: unknown },
+  distinguishMissing = false,
+): RolloutStat | null {
+  if ('stat' in answer) return { ...revisionOf(answer.stat), isFile: answer.stat.isFile() };
+  if (distinguishMissing) {
+    const code = (answer.error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw answer.error;
   }
+  return null;
 }
 
-async function readRolloutStatAsync(file: string): Promise<RolloutStat | null> {
+export function readRolloutStat(file: string, distinguishMissing = false): RolloutStat | null {
+  let stat: fs.BigIntStats;
   try {
-    const stat = await fs.promises.stat(file, { bigint: true });
-    return { ...revisionOf(stat), isFile: stat.isFile() };
-  } catch {
+    stat = fs.statSync(file, { bigint: true });
+  } catch (error) {
+    return rolloutStatOf({ error }, distinguishMissing);
+  }
+  return rolloutStatOf({ stat });
+}
+
+export async function readRolloutStatAsync(file: string): Promise<RolloutStat | null> {
+  let stat: fs.BigIntStats;
+  try {
+    stat = await fs.promises.stat(file, { bigint: true });
+  } catch (error) {
+    return rolloutStatOf({ error });
+  }
+  return rolloutStatOf({ stat });
+}
+
+// How old a stat of `CompressedRowStats` can be when a row takes it.
+export const COMPRESSED_ROW_STAT_MAX_AGE_MS = 5_000;
+const COMPRESSED_ROW_STAT_BATCH = 32;
+
+// Why a row takes no stat that `CompressedRowStats` holds.
+// `missing`: no stat was read for the file.
+// `entry`: the stored entry of the file is another object.
+// `change`: the change number of the file rose.
+// `age`: the stat is older than `COMPRESSED_ROW_STAT_MAX_AGE_MS`.
+export type CompressedRowStatFallback = 'missing' | 'entry' | 'change' | 'age';
+
+// The stats that one catalog walk reads of its compressed rollouts without blocking, before it builds their rows. A stat
+// is bound to the stored entry and the change number that its file had when the stat started. The number of a file rises
+// with every change that the host hears during the walk about the file, its stored entry or the adoption of its plain twin.
+export class CompressedRowStats<Entry extends object> {
+  private readonly held = new Map<
+    string,
+    { stat: RolloutStat | null; at: number; entry: Entry; key: string; change: number | undefined }
+  >();
+  private readonly changes = new Map<string, number>();
+  // The number of stats that `read` started.
+  started = 0;
+  readonly fallbacks: Record<CompressedRowStatFallback, number> = { missing: 0, entry: 0, change: 0, age: 0 };
+
+  constructor(
+    private readonly now: () => number = () => performance.now(),
+    private readonly statOf: (file: string) => Promise<RolloutStat | null> = readRolloutStatAsync,
+  ) {}
+
+  changed(file: string): void {
+    const key = normalizeFsPath(file);
+    this.changes.set(key, (this.changes.get(key) ?? 0) + 1);
+  }
+
+  // Stats each file whose entry `entryOf` returns, in batches with a turn of the event loop between them. It asks
+  // `entryOf` when the batch of the file fills. A canceled read stops before its next batch.
+  async read(files: readonly string[], entryOf: (file: string) => Entry | null, signal: AbortSignal): Promise<void> {
+    for (let at = 0; at < files.length;) {
+      if (signal.aborted) return;
+      const batch: Promise<void>[] = [];
+      for (; at < files.length && batch.length < COMPRESSED_ROW_STAT_BATCH; at++) {
+        const entry = entryOf(files[at]);
+        if (entry) batch.push(this.readOne(files[at], entry));
+      }
+      this.started += batch.length;
+      await Promise.all(batch);
+      if (at < files.length) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  private async readOne(file: string, entry: Entry): Promise<void> {
+    const key = normalizeFsPath(file);
+    const observation = { at: this.now(), entry, key, change: this.changes.get(key) };
+    this.held.set(file, { ...observation, stat: await this.statOf(file) });
+  }
+
+  // The held stat of a file, or null with the cause counted when the row needs a new stat.
+  take(file: string, entry: Entry): { stat: RolloutStat | null } | null {
+    const held = this.held.get(file);
+    const cause: CompressedRowStatFallback | null = !held
+      ? 'missing'
+      : held.entry !== entry
+        ? 'entry'
+        : this.changes.get(held.key) !== held.change
+          ? 'change'
+          : this.now() - held.at > COMPRESSED_ROW_STAT_MAX_AGE_MS
+            ? 'age'
+            : null;
+    if (held && !cause) return { stat: held.stat };
+    this.fallbacks[cause!]++;
     return null;
   }
 }

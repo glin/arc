@@ -25193,14 +25193,14 @@ function methodBody(marker: string): string {
   assert.ok(body !== undefined, `${marker} has no body this guard can read`);
   const extracted = body.slice(1, -1);
   if (marker === 'private allSessions(') {
-    return `const codexEnumeration = arguments[2]; const deferWalk = arguments[3]; const parts = arguments[5]; const claudeWalk = arguments[6];
+    return `const codexEnumeration = arguments[2]; const deferWalk = arguments[3]; const parts = arguments[5]; const claudeWalk = arguments[6]; const compressedStats = arguments[7];
       this.collidingSources = function() {
         ${methodBody('private collidingSources(')}
       };
       this.claudeOpeningReader = function(inRoots, openings, time) {
         ${methodBody('private claudeOpeningReader(')}
       };
-      this.walkedSessions = function(roots, workspaceFolders, folderPrint, deferHumanPrompts, codexEnumeration, parts, heldClaude, slicedClaude) {
+      this.walkedSessions = function(roots, workspaceFolders, folderPrint, deferHumanPrompts, codexEnumeration, parts, heldClaude, slicedClaude, compressedStats) {
         ${methodBody('private walkedSessions(')}
       };
       ${extracted}`;
@@ -37258,7 +37258,7 @@ test('quiet polls do not walk every Project cost source', () => {
   // Spend-source scheduling uses spendSourceSignature rather than listingSignature.
   sourceMatch(
     body,
-    /const sourceSignature = selectedOnly \? this\.lastSpendSourceSignature : spendSourceSignature\(listed\);\s*listed\.sourceSignature = sourceSignature;\s*const signature = listingSignature\(listed\);/,
+    /const sourceSignature = selectedOnly \? this\.lastSpendSourceSignature : spendSourceSignature\(listed\);[\s\S]*?listed\.sourceSignature = sourceSignature;\s*const signature = listingSignature\(listed\);/,
     'the two signatures no longer read the same facts, so they can disagree about what moved',
   );
   // Supply trustedListedRevisions with catalog-walk status and selected identity.
@@ -49404,7 +49404,7 @@ test.each(['resolve', 'reject'])(
         panelHostSource,
         panelHostSource.indexOf('if (!selectedOnly && !metadataAfterRender) {'),
       );
-      new Function('all', 'selectedOnly', 'metadataAfterRender', publication).call(
+      new Function('all', 'selectedOnly', 'metadataAfterRender', 'recordBuildStep', publication).call(
         provider,
         [{ sessionId: session, cwd, file, agent: 'codex' }],
         false,
@@ -52580,7 +52580,7 @@ test('catalog prefix resolution suspends through discovery progress failure canc
     'controller',
     'orderSessionCatalog',
     'sessionDiscoveryMembership',
-    `return (async () => { const selectedOnly = false, metadataAfterRender = false, metadataSources = all, recordStage = () => {}; ${acceptance.replace('let settledPanelReply: ReadonlyMap<string, SessionFile> | undefined;', 'let settledPanelReply;')} })();`,
+    `return (async () => { const selectedOnly = false, metadataAfterRender = false, metadataSources = all, recordStage = () => {}, recordBuildStep = undefined; ${acceptance.replace('let settledPanelReply: ReadonlyMap<string, SessionFile> | undefined;', 'let settledPanelReply;')} })();`,
   );
   let metadata!: (value: boolean) => void;
   provider.prepareMetadata = () =>
@@ -53410,7 +53410,7 @@ test('unread membership retains selection navigation derived caches exit corpus 
   );
   const collect = methodBody('private collect(');
   const retainedWindows = ts.transpileModule(
-    `function refreshDerived(all = [], sessions = [], currentRecords = { newestTurns: new Map() }, selectedOnly = false, selectionScope = null) { ${refresh.slice(refresh.indexOf('const heldWindows ='), refresh.indexOf('const statusFacts ='))} ${collect.slice(collect.indexOf('for (const session of this.readWindows.keys())'), collect.indexOf('// Update retained-page recency'))} ${collect.slice(collect.indexOf('const heldNewest ='), collect.indexOf('this.composerRuntime ='))} }`,
+    `function refreshDerived(all = [], sessions = [], currentRecords = { newestTurns: new Map() }, selectedOnly = false, selectionScope = null, recordBuildStep = undefined) { ${refresh.slice(refresh.indexOf('const heldWindows ='), refresh.indexOf('const statusFacts ='))} ${collect.slice(collect.indexOf('for (const session of this.readWindows.keys())'), collect.indexOf('// Update retained-page recency'))} ${collect.slice(collect.indexOf('const heldNewest ='), collect.indexOf('this.composerRuntime ='))} }`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
   const refreshDerived = new Function(retainedWindows + '\nreturn refreshDerived;')();

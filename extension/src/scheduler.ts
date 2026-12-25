@@ -495,7 +495,9 @@ export function unknownPathExtension(file: string): '.jsonl' | 'other' {
 
 // The listing state that lets a watcher batch leave its walk to the poll. Every field must hold. The last walk listed the
 // current roots, and scope is ready with roots. Both source enumerations are complete. The Codex enumeration came from a
-// traversal of the rollout tree, not from saved names. No catalog walk, Codex priming, cold pass or waiting refresh runs.
+// traversal of the rollout tree, not from saved names. No catalog walk that folds requests, Codex priming, cold pass or
+// waiting refresh runs. `refreshPending` leaves out a waiting request whose walk the running walk took over, once that walk
+// folds no more requests.
 export interface BackstopListingState {
   walkedCatalogCurrent: boolean;
   scopeReady: boolean;
@@ -735,10 +737,10 @@ export interface RefreshRequest {
 // does everything that either request asked for. A request that reuses the held catalog asks
 // for no walk, and the files it names stay named. Targeted requests revalidate the union of
 // their files, and a broad request that names no file makes the result broad. A render before
-// metadata stays only when both accept it. While a catalog walk runs, a request that walks and
-// names no file reuses the catalog that the walk lists, so it does not start another walk. The running walk also takes
-// over a fold from an earlier walk, because its catalog serves that request too. A merge of different requesters keeps the
-// reasons of the requesters that list the catalog again, so the counters can name them.
+// metadata stays only when both accept it. `walkRunning` is a catalog walk that still folds requests, or a cold pass. A
+// request that walks and names no file reuses the catalog that `walkRunning` lists, so it does not start another walk. It
+// also takes over a fold from an earlier walk, because its catalog serves that request too. A merge of different requesters
+// keeps the reasons of the requesters that list the catalog again, so the counters can name them.
 export function mergeRefreshRequests(
   pending: RefreshRequest | null,
   next: RefreshRequest,
