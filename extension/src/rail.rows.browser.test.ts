@@ -348,7 +348,7 @@ test(
 );
 
 // One page shares its setup across the placement, the move between rows, the clock, the cut detection and the scroll.
-// s1 and s2 hold a cache. s3 has nothing to add until one of its lines is cut.
+// s1 and s2 cut their names and hold a cache. s3 has nothing to add until one of its lines is cut.
 test(
   'a session list row opens one hover box beside the list, for what the row cuts or hides',
   { timeout: 60_000 },
@@ -382,7 +382,7 @@ test(
                   labelsMore: null,
                   ...tidy,
                 }
-              : card,
+              : { ...card, name: `${card.label}, ${'and more of its name '.repeat(6)}`.trim() },
           ) as unknown as CachedCard[];
       const figure = (metric: string, label: string) => ({ metric, kind: 'plain', label, compactLabel: label });
       const figures = [figure('cost', '$12.40'), figure('turns', '118 turns'), figure('context', '41% ctx')];
@@ -455,12 +455,9 @@ test(
         'the description kept the earlier time left',
       );
       await page.clock.setFixedTime(second.cache!.expiresAt + 60_000);
-      // With its bolt gone, the row has nothing left to add, or a box without the bolt line.
-      await page.waitForFunction(
-        () => document.getElementById('hintpop')!.hidden || !document.querySelector('#hintpop .hintfact > .railcache'),
-        undefined,
-        { timeout: 5_000 },
-      );
+      // With its bolt gone, the row still cuts its name, so the box stays open with the name and no cache line.
+      await opens(second, null);
+      assert.deepEqual((await read()).facts, []);
 
       // A complete row opens nothing on focus and has no description. The same row with a cut name opens.
       await page.mouse.move(900, 500);
@@ -519,7 +516,7 @@ test(
       await page.waitForFunction(() => Number(document.body.dataset.scrolled) > 0, undefined, { timeout: 5_000 });
       const short = await read();
       assert.equal(short.open, true, 'the scroll to the focused row closed its box');
-      assert.equal(short.facts.length, 2);
+      assert.equal(short.facts.length, 1);
       const inside = await page.evaluate(() => {
         const pop = document.getElementById('hintpop')!.getBoundingClientRect();
         const facts = document.querySelector('#hintpop .hintfacts')!.getBoundingClientRect();

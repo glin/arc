@@ -1404,7 +1404,10 @@ test('a Full row opens a hover box only for what it cuts, folds, hides or marks'
     [false, false, true, 0],
     'folded labels stayed folded',
   );
-  assert.deepEqual(parts(hoverBox({ cache: HOVER_CACHE })), [false, false, false, 1], 'the bolt went unexplained');
+  assert.equal(hoverBox({ cache: HOVER_CACHE }), null, 'the bolt alone opened a box');
+  const cached = hoverBox({ cache: HOVER_CACHE }, cut('name'));
+  assert.deepEqual(factsOf(cached), ['cache: Cache warm, 56m left'], 'an open box left the bolt unexplained');
+  assert.equal(cached?.description, 'Cache warm, 56m left.');
 });
 
 // A Compact row leaves the agent, the figures and the labels out, whatever its width.
@@ -1416,14 +1419,22 @@ test('a Compact row box always holds the state line, and the figures and labels 
   assert.deepEqual([bare?.meta, bare?.figures, bare?.labels, bare?.facts], [true, false, null, []]);
 });
 
-test('the hover box gives the last activity only where the row hides its age', () => {
+test('the hover box gives the last activity only in a Compact row that hides its age', () => {
   const active = 'active: Last active 10 mins ago';
-  for (const status of ['running', 'subagents', 'background', 'waiting'] as const) {
-    assert.deepEqual(factsOf(hoverBox({ status })), [active], status);
+  const compact = { density: 'compact' as const };
+  const hidden: Partial<RailHoverCard>[] = [
+    { status: 'running' },
+    { status: 'subagents' },
+    { status: 'background' },
+    { status: 'waiting' },
+    { unsentWord: 'unsent' },
+  ];
+  for (const card of hidden) {
+    assert.deepEqual(factsOf(hoverBox(card, compact)), [active], JSON.stringify(card));
+    assert.equal(hoverBox(card), null, `a Full row opened a box for its age: ${JSON.stringify(card)}`);
   }
-  assert.deepEqual(factsOf(hoverBox({ unsentWord: 'unsent' })), [active]);
   for (const status of ['failed', 'done', null] as const) {
-    assert.equal(hoverBox({ status }), null, `a ${status} row said its drawn age twice`);
+    assert.deepEqual(factsOf(hoverBox({ status }, compact)), [], `a ${status} row said its drawn age twice`);
   }
 });
 
@@ -1434,14 +1445,10 @@ test('the hover box gives each warning its own line, and the description only wh
     { status: 'subagents', cache: HOVER_CACHE },
     { name: `Fix login, Claude, whole session cost $35, ${expiry}`, figures: [{ warningTexts: [wait, expiry] }, {}] },
   );
-  assert.deepEqual(factsOf(box), [
-    'active: Last active 10 mins ago',
-    'cache: Cache warm, 56m left',
-    `warning: ${wait}`,
-    `warning: ${expiry}`,
-  ]);
+  assert.deepEqual(factsOf(box), ['cache: Cache warm, 56m left', `warning: ${wait}`, `warning: ${expiry}`]);
   assert.equal(box?.description, `Cache warm, 56m left. ${wait}.`);
-  assert.equal(hoverBox({ status: 'running' })?.description, '', 'the age the name dates was described again');
+  const running = hoverBox({ status: 'running' }, { density: 'compact' });
+  assert.equal(running?.description, '', 'the age the name dates was described again');
   assert.ok(!JSON.stringify(box).includes('idle'), 'the box says the agent is idle');
 });
 

@@ -566,6 +566,7 @@ export const SHOTS: Shot[] = [
   {
     name: 'wide-long-card-subagents',
     width: 1350,
+    railWidth: RAIL_WIDTH_MIN,
     height: 1650,
     escape: 2,
     subagents: true,

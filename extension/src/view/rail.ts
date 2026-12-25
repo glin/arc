@@ -1516,8 +1516,9 @@ export interface RailHoverBox {
 }
 
 // The box completes the row. It names each line that the row cuts or leaves out, then gives a line
-// of words to a hidden age, the cache bolt, each reason for the cost figure's warning sign and each reason it is partial.
-// Returns null for a row with nothing to complete.
+// of words to a Compact row's hidden age, the cache bolt, each reason for the cost figure's warning sign and each reason
+// it is partial. Returns null for a row with nothing to complete. The cache bolt alone is not such a thing: a Full row
+// gets no box for it.
 export function railHoverBox(
   card: RailHoverCard,
   { density, name, figures, cut }: RailHoverRow,
@@ -1528,7 +1529,7 @@ export function railHoverBox(
   const facts: RailHoverFact[] = [];
   // The name holds the clock time of the last activity, so the description leaves the age out.
   const described: string[] = [];
-  if (!railTimeSlot(card.status, !!card.unsentWord).time) {
+  if (drops && !railTimeSlot(card.status, !!card.unsentWord).time) {
     facts.push({ kind: 'active', text: `${words.lastActive} ${formatRelative(card.at, now)}` });
   }
   const cache = railCacheFact(card.cache, now);
@@ -1553,7 +1554,7 @@ export function railHoverBox(
   const meta = drops || cut.meta;
   const drawsFigures = figures.length > 0 && (drops || cut.figures);
   const drawsLabels = card.labels.length > 0 && (drops || cut.labels || card.labelsMore !== null);
-  if (!cut.name && !meta && !drawsFigures && !drawsLabels && !facts.length) {
+  if (!cut.name && !meta && !drawsFigures && !drawsLabels && facts.every((fact) => fact.kind === 'cache')) {
     return null;
   }
   const folded = card.labels.length - RAIL_HOVER_LABELS;

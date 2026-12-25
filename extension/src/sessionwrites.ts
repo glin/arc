@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { LauncherRequest } from './view/launcher';
 import type { SessionListingRow } from './sessionreads';
-import type { GuardedAttempt, GuardedReceipt, PromptEntry } from './agentwire';
+import { EARLIER_FOLLOW_UP_PENDING, type GuardedAttempt, type GuardedReceipt, type PromptEntry } from './agentwire';
 import type { AgentHost, AgentName, AgentPlanSource, AgentSession, SessionState } from './agenthost';
 import type { ClaudeWriters } from './claudewriters';
 import type { QuestionReply } from './codexreply';
@@ -576,7 +576,7 @@ export const GUARDED_SEND_REASONS = {
     'Arc cannot tell which session is asking. Run send from one Claude Code or Codex session. No prompt was sent.',
   prompt: 'Supply a nonempty prompt. No prompt was sent.',
   stale: 'The observation is stale. Read the session again and prepare a new follow-up. No prompt was sent.',
-  unsettled: 'An earlier follow-up to this session is still unsettled. No prompt was sent.',
+  unsettled: EARLIER_FOLLOW_UP_PENDING,
   blocked:
     'An earlier follow-up to this session has an unknown outcome. Arc sends no more follow-ups until the reader directs this session in the panel. No prompt was sent.',
   busy: 'The session is running or needs input. No prompt was sent.',

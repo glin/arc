@@ -398,6 +398,10 @@ export interface GuardedReceipt {
   unwritten?: boolean;
 }
 
+// The refusal of a guarded prompt while the result of an earlier one is still awaited.
+export const EARLIER_FOLLOW_UP_PENDING =
+  'Arc is still waiting for the result of an earlier follow-up to this session. No prompt was sent.';
+
 // One guarded prompt from the input write to its provider receipt. The first settlement wins.
 // `written` resolves when the wire writes the input, which is the moment the attempt starts.
 export class GuardedAttempt {

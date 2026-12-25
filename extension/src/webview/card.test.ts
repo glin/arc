@@ -2327,7 +2327,7 @@ function drawRailRow(
   return host;
 }
 
-// A row in either density opens the hover box, so none of its parts may open a native tooltip beside it.
+// A row in either density can open the hover box, so none of its parts may open a native tooltip beside it.
 test('nothing inside a session list row carries a native title', async () => {
   await withFakeDocument(async (doc) => {
     const rows = {
@@ -2355,7 +2355,7 @@ test('nothing inside a session list row carries a native title', async () => {
       'comfortable background': drawRailRow(doc, railCard({ status: 'background', commands: 1 }), 'comfortable'),
     };
     for (const [name, host] of Object.entries(rows)) {
-      assert.ok(host.querySelector('.railcard[data-hint-body]'), `the ${name} row opens no hover box`);
+      assert.ok(host.querySelector('.railcard[data-hint-body]'), `the ${name} row carries no hover box hint`);
       assert.ok(host.querySelector('.railcache'), `the ${name} row drew no cache bolt`);
       assert.deepEqual(titlesUnderHints(host), [], `the ${name} row opens a native tooltip beside its hint`);
     }

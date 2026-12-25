@@ -855,12 +855,14 @@ test('guarded sends keep an observation that a wire refusal before the write lef
     attempt.settle({ outcome: 'unknown', nativeTurnId: null, reason });
     return attempt;
   };
-  port.write = unwritten('another guarded prompt is still unsettled');
+  port.write = unwritten('the session identity is unknown');
   const refused = await send({ observation });
   assert.deepEqual(
     [refused.status, refused.reason],
-    ['refused', 'Another guarded prompt is still unsettled. No prompt was sent.'],
+    ['refused', 'The session identity is unknown. No prompt was sent.'],
   );
+  port.write = unwritten(GUARDED_SEND_REASONS.unsettled);
+  assert.equal((await send({ observation })).reason, GUARDED_SEND_REASONS.unsettled);
   port.write = unwritten('the agent is no longer running, so the prompt was not sent');
   assert.equal((await send({ observation })).reason, 'The agent is no longer running, so the prompt was not sent.');
   port.write = write;

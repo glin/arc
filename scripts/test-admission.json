@@ -167,7 +167,7 @@
   "extension/src/rail.rows.browser.test.ts": {
     "reason": "Session rows must preserve selection, context actions, and browser focus.",
     "cases": 25,
-    "matricesSha256": "9924b028aa7ada143c4c549c1e27bfcbaa6dad68fbe5450badd4b56781262e51"
+    "matricesSha256": "871d56dad7106e7006f7a1793cb6e01b987baebe1dae51a4b5c50137825b9257"
   },
   "extension/src/rail.views.browser.test.ts": {
     "reason": "Saved views and filter menus must preserve browser interaction and keyboard focus.",

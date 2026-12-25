@@ -3103,7 +3103,9 @@ test('Claude guarded prompts settle only on the matching root replay, and replay
     assert.deepEqual(sent.at(-1)!.origin, { kind: 'human' });
     assert.deepEqual(sent.at(-1)!.message.content, [{ type: 'text', text }]);
     assert.equal(wire.idleEvidence(), false);
-    assert.throws(() => wire.prompt('second', new GuardedAttempt('other')), /unsettled/);
+    assert.throws(() => wire.prompt('second', new GuardedAttempt('other')), {
+      message: 'Arc is still waiting for the result of an earlier follow-up to this session. No prompt was sent.',
+    });
     const before = events.length;
     const replay = (changes: Record<string, unknown> = {}) =>
       wire.receive(

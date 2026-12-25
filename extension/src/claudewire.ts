@@ -61,6 +61,7 @@ import {
   arr,
   AgentPromptInput,
   GuardedAttempt,
+  EARLIER_FOLLOW_UP_PENDING,
   normalizeAgentPrompt,
   type CompactionOutcome,
   CompactionFailed,
@@ -906,7 +907,7 @@ export class ClaudeWire {
     written?: (generation: number) => void,
   ): Promise<void> {
     if (hasAssets || !text) throw new Error('a guarded prompt carries text only');
-    if (this.replayWait) throw new Error('another guarded prompt is still unsettled');
+    if (this.replayWait) throw new Error(EARLIER_FOLLOW_UP_PENDING);
     if (!this.session) throw new Error('the session identity is unknown');
     // Like an ordinary prompt, the write starts a native submission, so a deferred compaction it requests binds to it.
     attempt.prepareWrite();
