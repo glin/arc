@@ -1499,7 +1499,7 @@ export class ClaudeWire {
     this.nativeMessage(m, compaction?.generation);
     // A subagent's message names the call that launched it. It supplies no reply or activity of this session.
     const nested = typeof m.parent_tool_use_id === 'string';
-    switch (str(m.type)) {
+    switch (str(m.type) ?? '') {
       case 'control_response':
         this.settle(obj(m.response));
         return;

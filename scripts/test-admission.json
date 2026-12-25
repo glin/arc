@@ -81,7 +81,7 @@
   },
   "extension/src/packaging.source.test.ts": {
     "reason": "Extracted source must build and watch both CLI bundles offline and reject corrupt or incomplete packaged assets. Closing during a panel rebuild must release every watcher and build context.",
-    "cases": 26,
+    "cases": 27,
     "matricesSha256": "ea0c5ff253e761835f46ea9ecef75a8b0292a497695fa0bbae2cd837f6dd3638"
   },
   "extension/src/packaging.test.ts": {
@@ -345,9 +345,9 @@
     "matricesSha256": "3d66aec611aac86883951358f02558e9a94cd5fab5496f5c0a82a65821a7577a"
   },
   "scripts/tool-scope.test.js": {
-    "reason": "Real tool commands must respect repository scope and reject external configuration or stale packaged content. Three added cases run the commit hook to check the environment that Oxlint receives, missing package dependencies, and tool versions. The version case runs for borrowed tools and for linked tools.",
-    "cases": 16,
-    "matricesSha256": "96e73cfc56390272374a8b00acb4f95ec23464133c0d1361b7241852dda4032f"
+    "reason": "Real tool commands must respect repository scope and reject external configuration or stale packaged content. Three added cases run the commit hook to check the environment that Oxlint receives, missing package dependencies, and tool versions. The version case runs for borrowed tools and for linked tools. One added case compares the files of the TypeScript projects with the files of lint. It starts Git twice, tsrs once for each tsconfig.json, and Oxlint once to list files.",
+    "cases": 17,
+    "matricesSha256": "f0e7b56e6f8e7714710d31b9a78c34746253743fb58efdf474e401dfa9552ab1"
   },
   "scripts/typecheck-parallel.test.js": {
     "reason": "Concurrent check child processes must preserve exit status, spawn errors, and grouped output.",

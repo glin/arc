@@ -551,6 +551,12 @@ test('the extension requires the Agent Codicon and remains installable in suppor
   );
 });
 
+test('the VS Code types match the oldest supported VS Code', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  // Later types would let the type check accept an API that the oldest supported editor lacks.
+  assert.equal(`^${manifest.devDependencies['@types/vscode']}`, manifest.engines.vscode);
+});
+
 // Product identifiers use Arc across code and public text. Build retired-name patterns from separate words to exclude their own definitions.
 
 const RETIRED_WORDS = ['agent', 'diff', 'review'];

@@ -4836,6 +4836,7 @@ test.each([
     }
     const rejected = await supervised;
     assert.deepEqual(unmapped, []);
+    // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
     if (!failure && rejected) throw rejected;
     assert.equal(failure?.code, 'EPERM');
     if (exhausted) {
@@ -4854,6 +4855,7 @@ test.each([
       if (rejected) {
         assert.equal(receipts.latest(id), null);
         assert.equal(receipts.observation(id)?.monitor, 'observing');
+        // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
         throw rejected;
       }
       const event = receipts.latest(id)!;

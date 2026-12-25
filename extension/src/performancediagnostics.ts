@@ -377,6 +377,7 @@ export function gcPauseKind(kind: number | undefined): GcPauseKind {
       return 'incremental';
     case perfConstants.NODE_PERFORMANCE_GC_WEAKCB:
       return 'weakcb';
+    case undefined:
     default:
       return 'unknown';
   }

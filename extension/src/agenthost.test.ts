@@ -4584,6 +4584,7 @@ test('a Codex send delivers its prompt when skill discovery and the listing afte
     await vi.advanceTimersByTimeAsync(14_999);
     assert.equal(methods().includes('thread/resume'), false);
     await vi.advanceTimersByTimeAsync(1);
+    // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
     if (openingError) throw openingError;
     assert.deepEqual(methods().slice(-2), ['skills/list', 'thread/resume']);
     child.replyTo('thread/resume', { thread: { id: 'thread-7' } });

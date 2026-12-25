@@ -345,6 +345,7 @@ export class CompressedProofs {
       (value) => ({ value }),
       (error: unknown) => ({ error }),
     );
+    // oxlint-disable-next-line typescript/only-throw-error -- STOPPED is a sentinel that callers match by identity.
     if (!this.live(run)) throw STOPPED;
     if ('error' in settled) throw settled.error;
     return settled.value;
@@ -468,6 +469,7 @@ export class CompressedProofs {
   ): Promise<T> {
     const handle = await this.files.open(file, 'r');
     try {
+      // oxlint-disable-next-line typescript/only-throw-error -- STOPPED is a sentinel that callers match by identity.
       if (!this.live(run)) throw STOPPED;
       return await read(handle);
     } finally {
@@ -550,6 +552,7 @@ export class CompressedProofs {
         }),
       );
     } catch (error) {
+      // oxlint-disable-next-line typescript/only-throw-error -- Throws the STOPPED sentinel unchanged, or a ProofFault.
       throw error === STOPPED || error instanceof ProofFault ? error : new ProofFault('read');
     } finally {
       decoder.destroy();
@@ -658,6 +661,7 @@ export class CompressedProofs {
       await this.files.rename(temporary, target);
       left = false;
     } catch (error) {
+      // oxlint-disable-next-line typescript/only-throw-error -- Throws the STOPPED sentinel unchanged, or a ProofFault.
       throw error === STOPPED || error instanceof ProofFault ? error : new ProofFault('write');
     } finally {
       if (left)

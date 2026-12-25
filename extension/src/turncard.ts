@@ -1704,6 +1704,8 @@ export function dispatchedState(status: RailStatus | undefined): AgentState {
     case 'interrupted':
     case 'done':
       return status;
+    case 'stopped':
+    case undefined:
     default:
       return 'stopped';
   }

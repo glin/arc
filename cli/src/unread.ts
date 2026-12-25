@@ -139,6 +139,7 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
         },
         { opened: { handle, stat } },
       );
+      // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
       if (parseFailure) throw parseFailure;
       if (result.kind === 'unsupported')
         throw new Error('This runtime cannot decode compressed sessions. Run the Arc launcher from an updated editor.');

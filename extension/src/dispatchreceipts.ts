@@ -1670,6 +1670,7 @@ export class DispatchReceipts {
             if (held.length) heldAt = (state.records?.end ?? 0) + written * QUEUE_RECORD_BYTES;
             // A lookup that fails leaves the order unknown. The new boundaries wait in `held` with the write lock, ahead
             // of later output, until a later lookup settles it.
+            // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
             if (lookup) throw lookup;
             if (!boundaries.length) return;
             // The queue file names each boundary before the checkpoint does, so the next capture finds the boundaries

@@ -167,14 +167,14 @@ test('Project cost native controls stay inside its Preact renderer', () => {
   assert.deepEqual(offenders, [], `${offenders.join(', ')} creates a Project cost control outside Preact`);
 });
 
-test('the panel draws no text triangle as a chevron or a fold mark', () => {
+// The arc/no-text-triangle lint rule reads the TypeScript panel code.
+test('the panel styles draw no text triangle as a chevron or a fold mark', () => {
   // U+25B2 to U+25C5, written as the character, a script escape or a CSS escape.
   const triangle = /[\u25B2-\u25C5]|\\u(?:\{0*)?25(?:B[2-9A-F]|C[0-5])|\\0{0,2}25(?:B[2-9A-F]|C[0-5])/i;
   const offenders = inventory().components.filter(
     (name) =>
       (name.startsWith('webview/') || name.startsWith('view/')) &&
-      /\.(ts|css)$/.test(name) &&
-      !name.includes('.test.') &&
+      name.endsWith('.css') &&
       triangle.test(fs.readFileSync(path.join(__dirname, name), 'utf8')),
   );
   assert.deepEqual(offenders, [], `${offenders.join(', ')} holds a text triangle`);

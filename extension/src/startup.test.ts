@@ -26484,7 +26484,8 @@ test.each(['next', 'previous', 'failed stat', 'failed revalidation', 'changed af
         case 'changed after read':
           f.statOverrides.set(candidate.file, (check) => (check === 1 ? {} : { ino: 999 }));
           break;
-        default:
+        case 'next':
+        case 'previous':
           f.statOverrides.set(candidate.file, { ino: 999 });
       }
       f.provider.previousSelection = previous.sessionId;

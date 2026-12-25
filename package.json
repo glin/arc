@@ -25,6 +25,7 @@
     "test:all": "node scripts/test-suite.mjs all"
   },
   "devDependencies": {
+    "@types/node": "^20.19.43",
     "oxfmt": "0.83.0",
     "oxlint": "1.99.0",
     "stylelint": "18.2.0",

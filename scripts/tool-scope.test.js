@@ -50,6 +50,7 @@ function copyCollector(root) {
     'scripts/test-lanes.mjs',
     'scripts/type-compiler.mjs',
     'scripts/oxlint.mjs',
+    'scripts/lint/arc-plugin.mjs',
     'scripts/typecheck-parallel.js',
     'extension/test/browserlock.mjs',
     'extension/test/browserchannels.mjs',
@@ -143,6 +144,36 @@ for (const script of ['format:check', 'lint', 'format']) {
   );
 }
 
+test('the script projects hold every tracked script file that lint reads', () => {
+  const script = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+  const lines = (result) => {
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result.stdout.split(/\r?\n/).filter(Boolean);
+  };
+  // NUL separators keep Git from quoting a name, which would then match no file.
+  const listed = (...args) =>
+    git(repositoryRoot, 'ls-files', '-z', ...args)
+      .stdout.split('\0')
+      .filter(Boolean);
+  const projects = listed('--', '*tsconfig.json').filter((file) => !file.includes('/fixtures/'));
+  const covered = new Set(
+    projects.flatMap((project) => {
+      const shown = runTool('tsrs', ['-p', project, '--showConfig'], repositoryRoot);
+      assert.equal(shown.status, 0, shown.stdout + shown.stderr);
+      return JSON.parse(shown.stdout).files.map((file) => path.posix.join(path.posix.dirname(project), file));
+    }),
+  );
+  const tracked = new Set(listed());
+  const linted = lines(runOxlint(['--disable-nested-config', '--debug=files'], repositoryRoot))
+    .map((file) => file.replaceAll('\\', '/'))
+    .filter((file) => script.test(file) && tracked.has(file));
+  assert.ok(linted.includes('scripts/isolated-editor.mjs'), 'lint listed no script files');
+  assert.deepEqual(
+    linted.filter((file) => !covered.has(file)),
+    [],
+  );
+});
+
 test.each([
   ['oxfmt', ['--config', '.oxfmtrc.mjs', '--disable-nested-config', '--check']],
   ['oxlint', ['--disable-nested-config', '--deny-warnings']],
@@ -154,6 +185,7 @@ test.each([
       fs.mkdirSync(path.join(root, 'cli', 'src'), { recursive: true });
       fs.copyFileSync(path.join(repositoryRoot, 'cli', 'tsconfig.json'), path.join(root, 'cli', 'tsconfig.json'));
       linkDependencies(root, 'cli');
+      fs.writeFileSync(path.join(root, 'extension', 'src', 'webview', 'fold.ts'), "export const fold = '\\u25B8';\n");
       fs.writeFileSync(
         path.join(root, 'cli', 'src', 'dropped.ts'),
         "import { rm } from 'node:fs/promises';\n\nexport function drop(): void {\n  rm('file');\n}\n",
@@ -167,6 +199,8 @@ test.each([
     if (name === 'oxlint') {
       assert.match(output, /no-floating-promises/);
       assert.match(output, /dropped\.ts/);
+      assert.match(output, /no-text-triangle/);
+      assert.match(output, /fold\.ts/);
     }
     for (const savedSource of savedSources) assert.ok(!output.includes(path.basename(savedSource)), output);
   } finally {
@@ -338,6 +372,7 @@ function hookFixture() {
   copyStylelintConfig(root);
   const bins = path.join(root, 'node_modules', '.bin');
   fs.mkdirSync(bins, { recursive: true });
+  fs.mkdirSync(path.join(root, 'node_modules', '@types', 'node'), { recursive: true });
   copyLintLauncher(root);
   fs.copyFileSync(path.join(repositoryRoot, 'package.json'), path.join(root, 'package.json'));
   writeToolVersions(root);
@@ -437,10 +472,44 @@ test(
       assert.notEqual(partial.status, 0, 'pre-commit accepted an extension installation without VS Code types');
       assert.match(partial.stderr, /extension\/ is missing dependencies/);
       assert.doesNotMatch(partial.stderr, /cli\/ is missing dependencies/);
-      fixture.write('extension/node_modules/@types/vscode/index.d.ts', '');
+      // A config file takes its types from the root, so it needs no package dependencies.
+      git(root, 'rm', '--cached', '-r', '--quiet', '--', 'cli', 'extension');
+      fixture.write('extension/vite.config.ts', 'export {};\n');
+      git(root, 'add', '--', 'extension/vite.config.ts');
+      fs.rmSync(path.join(root, 'extension', 'node_modules'), { recursive: true });
+      const configOnly = fixture.run();
+      assert.equal(configOnly.status, 0, configOnly.stdout + configOnly.stderr);
+      git(root, 'add', '--', 'cli/src', 'extension/scripts');
+      for (const name of ['extension/node_modules/@types/node', 'extension/node_modules/@types/vscode'])
+        fixture.write(`${name}/index.d.ts`, '');
       const passed = fixture.run();
       assert.equal(passed.status, 0, passed.stdout + passed.stderr);
       assert.match(passed.stdout + passed.stderr, /^argument \.\/cli\/src\/new file\.ts\r?$/m);
+      // A script file outside the package sources also needs the root types, which a linked folder can supply.
+      const types = path.join(root, 'node_modules', '@types', 'node');
+      fs.rmdirSync(types);
+      const rootless = fixture.run();
+      assert.notEqual(rootless.status, 0, 'pre-commit passed a script without the root Node types');
+      assert.match(rootless.stderr, /the repository root is missing dependencies/);
+      assert.match(rootless.stderr, /"Worktree dependencies" in docs\/development\.md/);
+      git(root, 'rm', '--cached', '-r', '--quiet', '--', 'extension');
+      const sourceOnly = fixture.run();
+      assert.equal(sourceOnly.status, 0, sourceOnly.stdout + sourceOnly.stderr);
+      // Lint ignores this file, so it needs no types.
+      fixture.write('diagnostic-export.js', 'export {};\n');
+      git(root, 'add', '--', 'diagnostic-export.js');
+      const ignored = fixture.run();
+      assert.equal(ignored.status, 0, ignored.stdout + ignored.stderr);
+      git(root, 'add', '--', 'extension/scripts');
+      const linked = path.join(root, 'linked-types');
+      fs.mkdirSync(linked);
+      fs.symlinkSync(linked, types, process.platform === 'win32' ? 'junction' : 'dir');
+      try {
+        const resolved = fixture.run();
+        assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+      } finally {
+        fs.unlinkSync(types);
+      }
     } finally {
       removeFixture(root);
     }

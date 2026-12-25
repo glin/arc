@@ -2206,6 +2206,7 @@ export async function superviseStandalone(
       observation.reason = 'The requested log is incomplete. Private output remains available.';
     }
     await publishObservation();
+    // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
     if (publicationError) throw publicationError;
     // Pending source readiness continues after the native ending publishes, within the same work and deadline.
     const settle = pendingWitness;
@@ -2640,6 +2641,7 @@ export async function superviseStandalone(
             },
             null,
           );
+          // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
           if (publicationError) throw publicationError;
           return receipts.status(id);
         }

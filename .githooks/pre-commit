@@ -25,6 +25,7 @@ tool() {
 files=()
 cssfiles=()
 unready=
+rootless=
 while IFS= read -r -d '' path; do
   if [ -L "$path" ]; then
     continue
@@ -36,14 +37,29 @@ while IFS= read -r -d '' path; do
         csspath=${path#extension/src/webview/}
         [[ "$csspath" != */* ]] && cssfiles+=("./$path")
         ;;
-      cli/*.[jt]s | cli/*.[cm][jt]s | cli/*.[jt]sx | extension/*.[jt]s | extension/*.[cm][jt]s | extension/*.[jt]sx)
-        package=${path%%/*}
-        # Without the package's own types, lint misses errors and reports false ones.
-        if [ ! -e "$package/node_modules/@types/node" ] || { [ "$package" = extension ] && [ ! -e extension/node_modules/@types/vscode ]; }; then
-          [[ "$unready" == *" $package "* ]] || unready+=" $package "
-        fi
+    esac
+    # A package source takes its types from its package. A config file takes them from the root.
+    # Another script file under a package needs both. Lint ignores the first list below.
+    needs=
+    case "$path" in
+      */dist/* | */node_modules/* | */shots/* | test/fixtures/* | */test/fixtures/* | evals/agent-review/fixtures/*) ;;
+      *.[jt]s | *.[cm][jt]s | *.[jt]sx)
+        case "$path" in
+          extension/src/* | cli/src/* | cli/test/*.ts) needs=package ;;
+          extension/*.config.ts | cli/*.config.ts) needs=root ;;
+          extension/* | cli/*) needs='root package' ;;
+          scripts/* | plugins/* | test/* | evals/* | .github/* | vitest.config.mts | .oxfmtrc.mjs | .stylelintrc.cjs) needs=root ;;
+        esac
         ;;
     esac
+    [[ "$needs" == *root* && ! -e node_modules/@types/node ]] && rootless=1
+    if [[ "$needs" == *package* ]]; then
+      package=${path%%/*}
+      # Without the package's own types, lint misses errors and reports false ones.
+      if [ ! -e "$package/node_modules/@types/node" ] || { [ "$package" = extension ] && [ ! -e extension/node_modules/@types/vscode ]; }; then
+        [[ "$unready" == *" $package "* ]] || unready+=" $package "
+      fi
+    fi
   else
     printf 'pre-commit: %s is partly staged, so its format and lint are not checked.\n' "$path" >&2
   fi
@@ -54,7 +70,10 @@ done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
 for package in $unready; do
   printf 'pre-commit: %s/ is missing dependencies in this checkout, so its staged files cannot be checked and the commit stopped. Install or link them as "Worktree dependencies" in docs/development.md describes, then commit again.\n' "$package" >&2
 done
-[ -z "$unready" ] || exit 1
+if [ -n "$rootless" ]; then
+  echo 'pre-commit: the repository root is missing dependencies in this checkout, so its staged script files cannot be checked and the commit stopped. Install or link them as "Worktree dependencies" in docs/development.md describes, then commit again.' >&2
+fi
+[ -z "$unready$rootless" ] || exit 1
 
 oxlint=$(tool oxlint) || {
   echo 'pre-commit: oxlint is not installed, so the commit stopped. Run npm install in the main checkout, then commit again.' >&2

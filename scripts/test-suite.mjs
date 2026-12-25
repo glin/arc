@@ -78,6 +78,8 @@ export function environmentIdentity(cwd) {
     '.oxfmtrc.mjs',
     '.oxlintrc.jsonc',
     '.stylelintrc.cjs',
+    'scripts/lint/arc-plugin.mjs',
+    'tsconfig.json',
     'vitest.config.mts',
     'extension/vitest.config.ts',
     'cli/vitest.config.ts',

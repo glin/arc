@@ -5937,7 +5937,13 @@ export function remoteControlNotice(
       };
     case 'arguments':
       return { level: 'warning', text: 'Arc: send /remote-control or /rc by itself, with nothing after it.' };
-    // `stopped` and `closed`. No Claude toggle gives `held` or `noPrompt`.
+    // No Claude toggle gives `held` or `noPrompt`.
+    // Lint reports a new outcome that no `case` names. `default` takes a value from another process or from saved
+    // state that the type does not name.
+    case 'stopped':
+    case 'closed':
+    case 'held':
+    case 'noPrompt':
     default:
       return {
         level: 'warning',
@@ -5995,6 +6001,9 @@ function codexRemoteControlNotice(
     case 'policy':
     case 'arguments':
       return remoteControlNotice(result);
+    case 'stopped':
+    case 'closed':
+    case 'unsupported':
     default:
       return warning(
         'Remote Control needs this session to run in this window. No Codex process runs this session here.',
@@ -6042,6 +6051,13 @@ export function remoteControlReply(
         state: connected ? 'on' : 'off',
         reason: "The session's process is closing or has ended. Send /rc again. Nothing changed.",
       };
+    case 'arguments':
+    case 'closed':
+    case 'held':
+    case 'noPrompt':
+    case 'policy':
+    case 'refused':
+    case 'unsupported':
     default:
       return { status: 'refused', state: connected ? 'on' : 'off', reason };
   }

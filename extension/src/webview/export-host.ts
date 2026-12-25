@@ -203,6 +203,7 @@ window.acquireVsCodeApi = () => ({
   postMessage(raw) {
     const message = parsePanelToHost(raw);
     if (!message || EXPORT_HOST_POLICY[message.type] !== 'local') return;
+    // oxlint-disable-next-line typescript/switch-exhaustiveness-check -- The export viewer handles only the messages that EXPORT_HOST_POLICY marks local.
     switch (message.type) {
       case 'ready':
         show(selected);

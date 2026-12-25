@@ -1,16 +1,30 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["eslint", "typescript", "oxc", "vitest"],
+  "plugins": ["eslint", "typescript", "oxc", "vitest", "import"],
   "categories": {
     "correctness": "error",
     "suspicious": "warn",
   },
+  "jsPlugins": ["./scripts/lint/arc-plugin.mjs"],
   "options": {
     "typeAware": true,
   },
   "rules": {
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
+    "typescript/return-await": ["error", "error-handling-correctness-only"],
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/only-throw-error": "error",
+    "import/no-cycle": "error",
+    // The import plugin is on for no-cycle. These are the other rules that the plugin turns on by itself.
+    "import/default": "off",
+    "import/namespace": "off",
+    "import/no-absolute-path": "off",
+    "import/no-empty-named-blocks": "off",
+    "import/no-named-as-default": "off",
+    "import/no-named-as-default-member": "off",
+    "import/no-self-import": "off",
+    "import/no-unassigned-import": "off",
     // Vendor payload readers validate values after parsing, so deliberate String coercion remains the compatibility fallback.
     "typescript/no-base-to-string": "off",
     // Callback ports are unbound by design and never depend on an object receiver.
@@ -78,6 +92,14 @@
         // These tests execute isolated browser-source functions because panelhost.ts cannot load outside VS Code.
         "typescript/no-implied-eval": "off",
       },
+    },
+    {
+      "files": ["extension/src/webview/**/*.ts", "extension/src/view/**/*.ts"],
+      "rules": { "arc/no-text-triangle": "error" },
+    },
+    {
+      "files": ["extension/src/webview/**/*.test.*", "extension/src/view/**/*.test.*"],
+      "rules": { "arc/no-text-triangle": "off" },
     },
     {
       "files": ["extension/src/webview/card.ts"],

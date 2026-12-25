@@ -875,7 +875,7 @@
     "@types/diff": "^5.2.3",
     "@types/marked": "^4.3.2",
     "@types/node": "^20.19.43",
-    "@types/vscode": "^1.85.0",
+    "@types/vscode": "1.106.0",
     "@vscode/vsce": "^4.1.1",
     "diff": "^5.2.2",
     "esbuild": "^0.28.2",

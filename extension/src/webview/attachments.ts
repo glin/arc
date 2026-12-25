@@ -215,6 +215,7 @@ export function createAttachmentRenderer(options: AttachmentOptions): Attachment
         try {
           return { name: file.name, mime: file.type || '', data: await file.arrayBuffer() };
         } catch {
+          // oxlint-disable-next-line typescript/only-throw-error -- The catch of this chain reads only the file name.
           throw { fileName: file.name };
         }
       }),

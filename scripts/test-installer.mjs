@@ -852,6 +852,7 @@ export async function launchCheckout(root) {
     observe();
     const code = await ended;
     clearInterval(timer);
+    // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
     if (observationError) throw observationError;
     await waitFor('checkout session descendants to exit', () => observe().length === 0, { deadlineMs: 30000 });
     receipt.terminal = true;

@@ -4,7 +4,7 @@
 
 ### Checks and lanes
 
-Root installation registers `.githooks/pre-commit` only at the Git repository root. The hook skips partly staged files and symbolic links. Check those files separately. Required tools come from this checkout or the main worktree. Missing tools stop the commit. So does an Oxfmt, Oxlint, or `tsrs` whose version differs from the root `package.json` of this checkout. A staged JavaScript or TypeScript file under `cli/` or `extension/` also needs the [dependencies of that package](development.md#worktree-dependencies) in this checkout.
+Root installation registers `.githooks/pre-commit` only at the Git repository root. The hook skips partly staged files and symbolic links. Check those files separately. Required tools come from this checkout or the main worktree. Missing tools stop the commit. So does an Oxfmt, Oxlint, or `tsrs` whose version differs from the root `package.json` of this checkout. A staged JavaScript or TypeScript file that lint reads under `cli/` or `extension/` also needs the [dependencies of that package](development.md#worktree-dependencies) in this checkout. A `*.config.ts` file outside `src` does not. A staged script file that lint reads needs the root dependencies in this checkout. The sources under `extension/src` and `cli/src` and the TypeScript files of `cli/test` do not.
 
 Run formatting and lint checks from the repository root:
 
@@ -21,7 +21,7 @@ npm run lint:fix
 
 Keep Stylelint property and value checks enabled. `.stylelintrc.cjs` owns selector, clipping, and build-placeholder exceptions. Host VS Code custom properties require no local definitions.
 
-Use `.oxfmtrc.mjs` and `.oxlintrc.jsonc` for scan scope. Both tools disable nested configurations. Type-aware lint covers every package project. The lint lane, `npm run lint:js`, and the commit hook start Oxlint through `scripts/oxlint.mjs`. Store run evidence under the owning plan's `runs/` directory, or `.claude/plans/runs/` without a plan.
+Use `.oxfmtrc.mjs` and `.oxlintrc.jsonc` for scan scope. Both tools disable nested configurations. Type-aware lint covers every package project. Arc's own lint rules live in `scripts/lint/arc-plugin.mjs`. Add a rule there and turn it on in `.oxlintrc.jsonc`. Oxlint JavaScript plugins are in alpha and cannot read types. The lint lane, `npm run lint:js`, and the commit hook start Oxlint through `scripts/oxlint.mjs`. Store run evidence under the owning plan's `runs/` directory, or `.claude/plans/runs/` without a plan.
 
 Follow [Fast iteration](development.md#fast-iteration) to choose where to run checks. The following command runs the full suite locally.
 

@@ -1347,6 +1347,7 @@ export class CodexWire {
         throw new Error('the Codex session changed before delivery');
       // The native write checks for other work. This prompt's preparation ends before that check.
       if (guard) this.pendingPrompts.delete(cancel);
+      // oxlint-disable-next-line typescript/return-await -- No await: the next prompt can go out before Codex accepts this one.
       return this.startPrompt(prompt, token, threadId, model, guard, beforeWrite, writeAttempted);
     } finally {
       this.pendingPrompts.delete(cancel);

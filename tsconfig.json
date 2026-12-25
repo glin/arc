@@ -1,0 +1,43 @@
+{
+  // Type-aware lint reads this for the script files that no package project includes. No type check uses it.
+  // tsx, Vite and editors read it too for a file with no nearer tsconfig.json, so an option added here,
+  // such as `jsx` or `paths`, can change how a script runs or builds.
+  "compilerOptions": {
+    "module": "Node20",
+    "target": "ES2022",
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": [
+    ".github/scripts",
+    "*.mjs",
+    "*.mts",
+    "*.cjs",
+    ".*.mjs",
+    ".*.cjs",
+    "scripts",
+    "test",
+    "plugins",
+    "evals",
+    "cli/*.mjs",
+    "cli/*.ts",
+    "cli/test/*.mjs",
+    "extension/*.mjs",
+    "extension/*.ts",
+    "extension/bench",
+    "extension/scripts",
+    "extension/test"
+  ],
+  // A wildcard in `include` skips a .mjs file that has a .d.mts file beside it, so each one is named here.
+  "files": [
+    "scripts/isolated-editor.mjs",
+    "extension/test/browserchannels.mjs",
+    "extension/test/browserlock.mjs",
+    "extension/test/machineload.mjs",
+    "extension/test/observations.mjs",
+    "extension/test/source-parser.mjs"
+  ],
+  "exclude": ["evals/agent-review/fixtures", "**/test/fixtures", "**/dist", "**/shots"]
+}
