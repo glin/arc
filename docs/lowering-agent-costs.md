@@ -30,7 +30,14 @@ Run `/statusline` to select model, context used, context window, used tokens, an
 
 ```toml
 [tui]
-status_line = ["model-with-reasoning", "context-used", "context-window-size", "used-tokens", "five-hour-limit", "weekly-limit"]
+status_line = [
+  "model-with-reasoning",
+  "context-used",
+  "context-window-size",
+  "used-tokens",
+  "five-hour-limit",
+  "weekly-limit",
+]
 ```
 
 ### Posit Assistant in Positron

@@ -44696,19 +44696,20 @@ test('activation leaves no garbage collection observer when a field initializer 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   try {
     Object.assign(window, { createOutputChannel: () => ({ appendLine() {}, dispose() {} }) });
-    observed = vi
-      .spyOn(PerformanceObserver.prototype, 'observe')
-      .mockImplementation(function (this: PerformanceObserver, options) {
-        observe.call(this, options);
-        const types = options as { entryTypes?: readonly string[]; type?: string } | undefined;
-        if (types?.entryTypes?.includes('gc') || types?.type === 'gc') observing.add(this);
-      });
-    disconnected = vi
-      .spyOn(PerformanceObserver.prototype, 'disconnect')
-      .mockImplementation(function (this: PerformanceObserver) {
-        observing.delete(this);
-        disconnect.call(this);
-      });
+    observed = vi.spyOn(PerformanceObserver.prototype, 'observe').mockImplementation(function (
+      this: PerformanceObserver,
+      options,
+    ) {
+      observe.call(this, options);
+      const types = options as { entryTypes?: readonly string[]; type?: string } | undefined;
+      if (types?.entryTypes?.includes('gc') || types?.type === 'gc') observing.add(this);
+    });
+    disconnected = vi.spyOn(PerformanceObserver.prototype, 'disconnect').mockImplementation(function (
+      this: PerformanceObserver,
+    ) {
+      observing.delete(this);
+      disconnect.call(this);
+    });
     // The second identifier that the provider draws in its own code fails. In the field order of the provider, that draw
     // comes after the field of the performance counters.
     uuid = vi.spyOn(nodeCrypto, 'randomUUID').mockImplementation((options) => {

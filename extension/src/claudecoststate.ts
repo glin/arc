@@ -292,15 +292,13 @@ export function* matchingCostSupplementSteps(
     yield;
     const dependency = supplement.dependencies[index];
     const file = records.get(dependency.file);
-    if (
-      !(
-        file &&
-        file.complete !== false &&
-        !file.trailing &&
-        !file.trailingBytes &&
-        JSON.stringify(costStateDependency(file, index)) === JSON.stringify(dependency)
-      )
-    )
+    if (!(
+      file &&
+      file.complete !== false &&
+      !file.trailing &&
+      !file.trailingBytes &&
+      JSON.stringify(costStateDependency(file, index)) === JSON.stringify(dependency)
+    ))
       return false;
   }
   return true;

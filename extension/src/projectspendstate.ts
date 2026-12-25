@@ -1279,13 +1279,11 @@ function cacheExpiryLedger(value: unknown): CacheExpiryLedger | null {
       return null;
     if (held.verdict.kind === 'return' && !facts.truncated && !detail) return null;
   }
-  if (
-    !(
-      value.compactionBaseLongestGapMs === undefined ||
-      value.compactionBaseLongestGapMs === null ||
-      nonNegativeInteger(value.compactionBaseLongestGapMs)
-    )
-  )
+  if (!(
+    value.compactionBaseLongestGapMs === undefined ||
+    value.compactionBaseLongestGapMs === null ||
+    nonNegativeInteger(value.compactionBaseLongestGapMs)
+  ))
     return null;
   return {
     ...(compactionReturns === undefined ? {} : { compactionReturns: parsedReturns }),

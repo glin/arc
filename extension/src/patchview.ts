@@ -61,14 +61,12 @@ function patchFitsRecordedText(text: string, hunks: EditRecord['hunks']): boolea
           return false;
         }
       }
-      if (
-        !(
-          line.startsWith(' ') ||
-          line.startsWith('+') ||
-          line.startsWith('-') ||
-          line === '\\ No newline at end of file'
-        )
-      ) {
+      if (!(
+        line.startsWith(' ') ||
+        line.startsWith('+') ||
+        line.startsWith('-') ||
+        line === '\\ No newline at end of file'
+      )) {
         return false;
       }
     }

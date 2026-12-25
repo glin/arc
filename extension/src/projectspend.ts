@@ -3198,8 +3198,8 @@ export function* spendLedgerPieces(
     );
   yield (
     `{"workspace":${JSON.stringify(normalizeWorkspace(workspace))}` +
-      `,"parserGeneration":${PROJECT_SPEND_LEDGER_GENERATION}` +
-      `,"files":[`
+    `,"parserGeneration":${PROJECT_SPEND_LEDGER_GENERATION}` +
+    `,"files":[`
   );
   for (let at = 0; at < present.length; at++) yield (at ? ',' : '') + storedSpendText(checkpoint(present[at]));
   yield '],"displayFiles":[';

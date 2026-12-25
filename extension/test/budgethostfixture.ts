@@ -678,17 +678,18 @@ async function hostCoverage(
   const interval = vi.spyOn(globalThis, 'setInterval').mockReturnValue(inactiveInterval);
   // Garbage collection callbacks depend on when V8 runs them, independent of the fixture clock.
   const observe = PerformanceObserver.prototype.observe;
-  const observer = vi
-    .spyOn(PerformanceObserver.prototype, 'observe')
-    .mockImplementation(function (this: PerformanceObserver, options) {
-      if ('type' in options && options.type === 'gc') return;
-      if ('entryTypes' in options && options.entryTypes.includes('gc')) {
-        const entryTypes = options.entryTypes.filter((type) => type !== 'gc');
-        if (entryTypes.length > 0) observe.call(this, { ...options, entryTypes });
-        return;
-      }
-      observe.call(this, options);
-    });
+  const observer = vi.spyOn(PerformanceObserver.prototype, 'observe').mockImplementation(function (
+    this: PerformanceObserver,
+    options,
+  ) {
+    if ('type' in options && options.type === 'gc') return;
+    if ('entryTypes' in options && options.entryTypes.includes('gc')) {
+      const entryTypes = options.entryTypes.filter((type) => type !== 'gc');
+      if (entryTypes.length > 0) observe.call(this, { ...options, entryTypes });
+      return;
+    }
+    observe.call(this, options);
+  });
   const active = activate({ stubReadPasses: false, coverage: true });
   const events: HostCoverage['events'] = {};
   try {
