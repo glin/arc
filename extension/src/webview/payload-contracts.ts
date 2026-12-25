@@ -29,7 +29,6 @@ export interface ActivityRow {
   summaryHtml?: string;
   when?: string;
   absolute?: string;
-  spoken?: string;
   answerIndex?: number;
   count?: number;
   failed?: number;

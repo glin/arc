@@ -84,13 +84,7 @@ export const CARD_CONTENT_FIELDS: readonly string[] = [
 type ContentRow = Record<string, unknown> & { steps?: ContentRow[] };
 
 export function cardPrint(card: object): string {
-  const logContent = ({
-    absolute: _absolute,
-    spoken: _spoken,
-    hintDetail: _hintDetail,
-    steps,
-    ...row
-  }: ContentRow): object => ({
+  const logContent = ({ absolute: _absolute, hintDetail: _hintDetail, steps, ...row }: ContentRow): object => ({
     ...row,
     ...(steps ? { steps: steps.map(logContent) } : {}),
   });

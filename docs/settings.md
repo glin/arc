@@ -10,6 +10,7 @@ Search for **Arc** in VS Code settings. [Development](development.md#environment
 | `arc.projectCost.historyDays` | `0` | Limits Project cost indexing to recent source files. Zero reads all history. A period extending before the limit shows a lower bound. |
 | `arc.timeline.cardLayout` | `Auto` | Places files, subagents, and commits in Auto, One column, or Compact layout. |
 | `arc.timeline.promptPosition` | `Below the response` | Places a turn prompt above or below its response. |
+| `arc.timeline.response` | `Latest reply` | Shows the latest reply, every reply, or every reply and message in the response of an open turn. |
 | `arc.claudePath` | Empty | Overrides Claude CLI discovery for the next process Arc starts. |
 | `arc.codexPath` | Empty | Overrides Codex CLI discovery for the next process Arc starts. |
 | `arc.diagnostics.log` | `false` | Writes the diagnostics used for performance capture after the window reloads. |

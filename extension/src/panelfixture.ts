@@ -9,6 +9,7 @@ import { turnKey } from './domain/read.ts';
 import { formatRelative, modelLabels, railSessions, toCard } from './turnview.ts';
 import { labelCounts } from './turnlabels.ts';
 import type { SavedView } from './domain/views.ts';
+import type { ResponseTexts } from './view/timeline-layout.ts';
 import type { SavedRailFilter } from './domain/rail-filters.ts';
 import type { RailStatus } from './turnrail.ts';
 import type {
@@ -1236,8 +1237,9 @@ export function renderedCard(card: TurnCard): TurnCard & { summaryHtml: string }
 }
 
 // The panel payload with one session whose newest turn is `card`, and a second session to switch to.
-export function replyViews(card: TurnCard) {
-  const payload = { ...renderPayload(), timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } };
+export function replyViews(card: TurnCard, response: ResponseTexts = 'latest') {
+  const timelineLayout = { cardLayout: 'one-column', promptPosition: 'above', response };
+  const payload = { ...renderPayload(), timelineLayout };
   const first = renderedCard(card);
   const other = { ...first, key: `s2:${card.key}`, sessionId: 's2', sessionTitle: 'Codex parity sweep' };
   return { first: { ...payload, cards: [first] }, other: { ...payload, cards: [other], showing: 's2' } };

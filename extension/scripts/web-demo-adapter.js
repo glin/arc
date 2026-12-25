@@ -5,7 +5,7 @@
   let selected = ids[0];
   const placeRules = sample.placeRules;
   let trail = placeRules.visitPlace(placeRules.emptyTrail(), selected);
-  let layout = { cardLayout: 'two-columns', promptPosition: 'above' };
+  let layout = { cardLayout: 'two-columns', promptPosition: 'above', response: 'latest' };
   let views = sample.payloads[selected].views;
   let railFilters = sample.payloads[selected].railFilters;
   const pinnedTop = new Set(sample.payloads[selected].pinnedTop);
@@ -296,6 +296,8 @@
             layout = { ...layout, cardLayout: message.value };
           else if (message.key === 'promptPosition' && ['above', 'below'].includes(message.value))
             layout = { ...layout, promptPosition: message.value };
+          else if (message.key === 'response' && ['latest', 'replies', 'replies-and-messages'].includes(message.value))
+            layout = { ...layout, response: message.value };
           else break;
           deliver({ type: 'layout', layout });
           break;

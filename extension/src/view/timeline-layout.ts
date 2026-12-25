@@ -1,38 +1,49 @@
-// The timeline layout: where an open turn card draws its record and its prompt.
+// The timeline layout: where an open turn card draws its record and its prompt, and which texts its response shows.
 //
-// Two settings, each a VS Code setting under `arc.timeline`. The extension reads them and
+// Three settings, each a VS Code setting under `arc.timeline`. The extension reads them and
 // sends them with every render and after each setting change. The panel draws the Timeline
 // layout dialog from those values, so the dialog, Settings editor and open cards agree.
 
 export type CardLayout = 'compact' | 'one-column' | 'two-columns';
 export type PromptPosition = 'above' | 'below';
+export type ResponseTexts = 'latest' | 'replies' | 'replies-and-messages';
 
 export interface TimelineLayout {
   cardLayout: CardLayout;
   promptPosition: PromptPosition;
+  response: ResponseTexts;
 }
 
 export type TimelineLayoutKey = keyof TimelineLayout;
 
 export const CARD_LAYOUTS: readonly CardLayout[] = ['two-columns', 'one-column', 'compact'];
 export const PROMPT_POSITIONS: readonly PromptPosition[] = ['above', 'below'];
+export const RESPONSE_TEXTS: readonly ResponseTexts[] = ['latest', 'replies', 'replies-and-messages'];
 
-export const DEFAULT_TIMELINE_LAYOUT: TimelineLayout = { cardLayout: 'two-columns', promptPosition: 'below' };
+export const DEFAULT_TIMELINE_LAYOUT: TimelineLayout = {
+  cardLayout: 'two-columns',
+  promptPosition: 'below',
+  response: 'latest',
+};
 
 // The words the dialog draws, and the words the Settings editor shows for each value. Reader-facing
 // copy never says chip: Compact names the setting, and the explanation names what the figures hold.
 export const TIMELINE_LAYOUT_WORDS = {
   title: 'Timeline layout',
-  hintDetail: 'How an open turn shows its subagents, commits, files and prompt',
+  hintDetail: 'How an open turn shows its subagents, commits, files, prompt and response',
+  // The dialog of a saved page has no Response section.
+  savedHintDetail: 'How an open turn shows its subagents, commits, files and prompt',
   // The dialog's section headings.
   sections: {
     cardLayout: 'Card layout',
     promptPosition: 'Prompt',
+    response: 'Response',
   } satisfies Record<TimelineLayoutKey, string>,
   // The names a refused save uses for each setting, as the Settings editor titles them.
   settings: {
     cardLayout: 'Card layout',
     promptPosition: 'Prompt position',
+    response: 'Response',
   } satisfies Record<TimelineLayoutKey, string>,
   values: {
     cardLayout: {
@@ -44,6 +55,11 @@ export const TIMELINE_LAYOUT_WORDS = {
       above: 'Above the response',
       below: 'Below the response',
     } satisfies Record<PromptPosition, string>,
+    response: {
+      latest: 'Latest reply',
+      replies: 'Replies',
+      'replies-and-messages': 'Replies and messages',
+    } satisfies Record<ResponseTexts, string>,
   },
   // One sentence per value. The dialog shows it on its row, and the Settings editor shows it
   // under the value in focus.
@@ -59,6 +75,12 @@ export const TIMELINE_LAYOUT_WORDS = {
       above: 'The prompt leads the card, clamped to two lines.',
       below: 'The prompt follows the response, under its opening heading.',
     } satisfies Record<PromptPosition, string>,
+    response: {
+      latest: 'The response shows the latest reply. Earlier replies and messages are in Activity.',
+      replies: 'The response shows the latest reply, then the earlier replies, newest first. Messages are in Activity.',
+      'replies-and-messages':
+        'The response shows the latest reply, then the earlier replies and the messages, newest first.',
+    } satisfies Record<ResponseTexts, string>,
   },
 } as const;
 
@@ -66,6 +88,7 @@ export const TIMELINE_LAYOUT_WORDS = {
 export const TIMELINE_LAYOUT_SETTINGS = {
   cardLayout: 'timeline.cardLayout',
   promptPosition: 'timeline.promptPosition',
+  response: 'timeline.response',
 } as const satisfies Record<TimelineLayoutKey, string>;
 
 export type TimelineLayoutSetting = (typeof TIMELINE_LAYOUT_SETTINGS)[TimelineLayoutKey];
@@ -105,6 +128,10 @@ export function isPromptPosition(value: unknown): value is PromptPosition {
   return typeof value === 'string' && (PROMPT_POSITIONS as readonly string[]).includes(value);
 }
 
+export function isResponseTexts(value: unknown): value is ResponseTexts {
+  return typeof value === 'string' && (RESPONSE_TEXTS as readonly string[]).includes(value);
+}
+
 // A value a reader typed by hand into their settings file can be anything. An unknown value
 // draws the default rather than a card with no layout.
 export function timelineLayout(raw: unknown): TimelineLayout {
@@ -114,6 +141,7 @@ export function timelineLayout(raw: unknown): TimelineLayout {
     promptPosition: isPromptPosition(record.promptPosition)
       ? record.promptPosition
       : DEFAULT_TIMELINE_LAYOUT.promptPosition,
+    response: isResponseTexts(record.response) ? record.response : DEFAULT_TIMELINE_LAYOUT.response,
   };
 }
 

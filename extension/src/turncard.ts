@@ -473,13 +473,12 @@ export interface ActivityRow {
   id?: string;
   at?: number;
   messageKind?: SaidCard['kind'];
-  // A message that the response draws whole. The row holds its time and its first line, in `line`.
+  // A reply that `replies` lists. Its row holds no text, because `replies` holds the HTML.
   brief?: true;
   text?: string;
   summaryHtml?: string;
   when?: string;
   absolute?: string;
-  spoken?: string;
   answerIndex?: number;
   count?: number;
   failed?: number;
@@ -5531,8 +5530,8 @@ export function logOf(
   const recorded = messagesOf(turn, now);
   const messages = recorded.flatMap(({ message, response }) => (response ? [] : [message]));
   const plain = { status: 'done' as const, code: '', figure: '', since: null, title: '' };
-  // The response draws a listed reply whole, so its row holds one line of it. The row of the response and the rows of
-  // commentary sent to the reader count as messages, not as replies.
+  // A listed reply has its HTML in `replies`, so its row holds its first line alone. The row of the response and the rows
+  // of commentary sent to the reader count as messages, not as replies.
   const briefRow = (message: SaidCard, response: boolean, source: object): ActivityRow => ({
     ...plain,
     kind: 'message',
@@ -5548,7 +5547,6 @@ export function logOf(
     ...plain,
     kind: 'message',
     messageKind: message.kind,
-    spoken: [message.kind === 'answer' ? CARD_ACTIONS.saidReplied : '', message.absolute].filter(Boolean).join(', '),
     line: '',
   });
   const waiting = pending ? [...turn.laterPrompts, pending] : turn.laterPrompts;

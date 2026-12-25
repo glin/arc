@@ -2,10 +2,19 @@ import assert from 'node:assert';
 import { Fragment, h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { test, vi } from 'vitest';
-import { CARD_LAYOUTS, cardBodyColumns, PROMPT_POSITIONS, type CardLayout } from '../view/timeline-layout.ts';
+import {
+  CARD_LAYOUTS,
+  cardBodyColumns,
+  DEFAULT_TIMELINE_LAYOUT,
+  PROMPT_POSITIONS,
+  RESPONSE_TEXTS,
+  type CardLayout,
+  type ResponseTexts,
+} from '../view/timeline-layout.ts';
 import { CARD_GLYPHS, groupCommitRows } from '../view/card-presentation.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
 import {
+  cardPrint,
   commandPieces,
   createCardRenderer,
   recordSectionLabel,
@@ -46,6 +55,7 @@ import { commitRecordCards, LONGEST_MAKER, type CommitRecordCase } from '../turn
 import { RepositoryCommits } from '../gitcommits.ts';
 import { recordCommits } from '../transcript.ts';
 import { turn } from '../turnfixtures.ts';
+import { renderedCard } from '../panelfixture.ts';
 import { commitCard, dispatchedAgentCard, toCard, withLiveActivity } from '../turncard.ts';
 
 // Click events used by the file's minimal DOM implementation.
@@ -306,7 +316,14 @@ class FakeElement extends FakeNode {
 class FakeDocument {
   activeElement: FakeElement | null = null;
   createElement(tag: string): FakeElement {
-    return new FakeElement(tag, this);
+    const node = new FakeElement(tag, this);
+    // The card reads the text of parsed HTML from a template.
+    if (tag === 'template') {
+      const content = { textContent: '' };
+      const innerHTML = { set: (html: string) => (content.textContent = html.replace(/<[^>]*>/g, '')) };
+      Object.defineProperties(node, { content: { value: content }, innerHTML });
+    }
+    return node;
   }
   createElementNS(_namespace: string, tag: string): FakeElement {
     return new FakeElement(tag, this);
@@ -1681,8 +1698,14 @@ test('the card body follows each Timeline layout', () => {
   for (const cardLayout of CARD_LAYOUTS) {
     for (const promptPosition of PROMPT_POSITIONS) {
       const name = `${cardLayout}:${promptPosition}`;
-      assert.deepEqual(cardBodyColumns({ cardLayout, promptPosition }, true), expected[name]);
-      assert.deepEqual(cardBodyColumns({ cardLayout, promptPosition }, false), expected[`compact:${promptPosition}`]);
+      assert.deepEqual(
+        cardBodyColumns({ ...DEFAULT_TIMELINE_LAYOUT, cardLayout, promptPosition }, true),
+        expected[name],
+      );
+      assert.deepEqual(
+        cardBodyColumns({ ...DEFAULT_TIMELINE_LAYOUT, cardLayout, promptPosition }, false),
+        expected[`compact:${promptPosition}`],
+      );
     }
   }
 });
@@ -1935,12 +1958,14 @@ function drawHeads(
   expanded = false,
   platform = 'Win32',
   onDetail: (detail: StatDetailList) => void = () => {},
+  response: () => ResponseTexts = () => 'latest',
+  onAnnotate: () => void = () => {},
 ) {
   const noop = () => {};
   const renderer = createCardRenderer({
     platform,
     post: noop,
-    layout: () => ({ cardLayout, promptPosition: 'above' }),
+    layout: () => ({ cardLayout, promptPosition: 'above', response: response() }),
     statDetails: {
       mount: () => noop,
       update: (_node: unknown, _stat: unknown, detail: StatDetailList) => onDetail(detail),
@@ -1950,7 +1975,7 @@ function drawHeads(
       subscribe: () => noop,
       connectCard: noop,
       writeContext: noop,
-      renderAnnotations: noop,
+      renderAnnotations: onAnnotate,
       refreshSelection: noop,
       headTitle: (card: CardView) => card.statusWord,
     },
@@ -1971,6 +1996,305 @@ function drawHeads(
   return { renderer, draw };
 }
 
+// Two earlier replies, two messages and a Codex message to the reader around four tool calls. `after` puts the message to
+// the reader after the final answer. `marked` adds an answer that is not a reply.
+function spokenTurn(overrides: { status?: 'done' | 'running'; after?: boolean; marked?: boolean } = {}): CardView {
+  const said = (text: string, stepsBefore: number, at: number, toReader = false) => ({
+    sourceId: text,
+    kind: 'commentary' as const,
+    text,
+    at,
+    stepsBefore,
+    status: 'done' as const,
+    ...(toReader ? { toReader: true as const } : {}),
+  });
+  const answer = (text: string, stepsBefore: number, at: number) => ({ text, stepsBefore, at });
+  const card = toCard(
+    turn({
+      agent: 'codex',
+      prompt: '',
+      summary: 'Final answer',
+      answers: [
+        answer('First answer', 1, 1_000),
+        ...(overrides.marked
+          ? [{ ...answer('No response requested.', 1, 1_500), notResponse: 'no-response-requested' }]
+          : []),
+        answer('Second answer', 2, 3_000),
+        answer('Final answer', 4, 5_000),
+      ],
+      updates: [
+        said('First note', 0, 500),
+        said('Second note', 2, 2_000),
+        said('Told you', overrides.after ? 4 : 3, overrides.after ? 6_000 : 4_000, true),
+      ],
+      stepCount: 4,
+      stepKinds: ['reads', 'reads', 'reads', 'reads'],
+    } as never),
+    false,
+    10_000,
+  );
+  return { ...renderedCard(card), status: overrides.status ?? 'done' } as unknown as CardView;
+}
+
+// The texts that a drawn card holds, in page order. `top` is the response, and a bubble says whether its text is whole.
+function drawnTexts(host: FakeElement, card: CardView) {
+  const names = new Map((card.activity ?? []).map((row) => [row.id, row.text ?? row.line]));
+  const inside = (selector: string) =>
+    host
+      .querySelectorAll(`${selector} .actrow`)
+      .filter((node) => !node.closest('.actlist')?.hasAttribute('hidden'))
+      .map((node) => {
+        const name = names.get(node.dataset.row) ?? '';
+        if (!node.classList.contains('message')) return `step: ${name}`;
+        const kind = node.classList.contains('reply') ? 'reply' : 'note';
+        // A line draws its own text after the hidden time.
+        return node.classList.contains('said')
+          ? `${kind}: ${name}`
+          : `${kind} line: ${fakeText(node.querySelector('.acttext')!.children.at(-1)!)}`;
+      });
+  const top = host.querySelector('.sec > .summary');
+  return {
+    top: top?.dataset.message ? 'message to the reader' : top ? 'response' : undefined,
+    under: inside('.earliertexts'),
+    activity: inside('.actlist'),
+    view: host.querySelector('.actviewstate') ? 'named' : 'bare',
+    pressed: host.querySelectorAll('.actcount[aria-pressed]').map((node) => node.getAttribute('aria-pressed')),
+  };
+}
+
+test('the response and Activity draw each text whole once under every Response value', async () => {
+  await withFakeDocument(async (doc) => {
+    let value: ResponseTexts = 'latest';
+    const { renderer, draw } = drawHeads(doc, { value: false }, 'compact', false, 'Win32', undefined, () => value);
+    const card = spokenTurn();
+    const drawn: Record<string, ReturnType<typeof drawnTexts>> = {};
+    for (value of RESPONSE_TEXTS) drawn[value] = drawnTexts(await draw(card), card);
+    // The list of a finished card leaves out what the response draws, and goes when nothing is left.
+    assert.deepEqual(drawn, {
+      latest: {
+        top: 'response',
+        under: [],
+        activity: [
+          'note: First note',
+          'reply: First answer',
+          'note: Second note',
+          'reply: Second answer',
+          'reply: Told you',
+        ],
+        view: 'named',
+        pressed: ['false', 'false'],
+      },
+      replies: {
+        top: 'response',
+        under: ['reply: Told you', 'reply: Second answer', 'reply: First answer'],
+        activity: ['note: First note', 'note: Second note'],
+        view: 'named',
+        pressed: ['false', 'false'],
+      },
+      'replies-and-messages': {
+        top: 'response',
+        under: [
+          'reply: Told you',
+          'reply: Second answer',
+          'note: Second note',
+          'reply: First answer',
+          'note: First note',
+        ],
+        activity: [],
+        view: 'bare',
+        pressed: ['false', 'false'],
+      },
+    });
+
+    // The newest entry is on top, also when it is a message to the reader. The response then draws under it, or in
+    // Activity, and keeps the comment part of the response.
+    const told = spokenTurn({ after: true });
+    for (value of RESPONSE_TEXTS) {
+      const host = await draw(told);
+      const { top, under, activity } = drawnTexts(host, told);
+      assert.equal(top, 'message to the reader', value);
+      assert.equal(value === 'latest' ? activity.at(-1) : under[0], 'reply: Final answer', value);
+      const response = host.querySelectorAll('[data-response]');
+      assert.deepEqual(
+        response.map((node) => [node.classList.contains('said'), node.classList.contains('answer')]),
+        [[true, false]],
+        value,
+      );
+    }
+
+    // An answer that is not a reply stays in Activity, and the response draws what it draws without that answer.
+    const marked = spokenTurn({ marked: true });
+    for (value of RESPONSE_TEXTS) {
+      const { under, activity } = drawnTexts(await draw(marked), marked);
+      const left = 'reply: No response requested.';
+      assert.deepEqual([under, activity.includes(left)], [drawn[value].under, true], value);
+      assert.deepEqual(
+        activity.filter((row) => row !== left),
+        drawn[value].activity,
+        value,
+      );
+    }
+
+    // A redraw of an open card follows a changed setting.
+    value = 'latest';
+    const host = await draw(card);
+    value = 'replies';
+    await act(() => renderer.refresh(host as unknown as CardHost));
+    assert.deepEqual(drawnTexts(host, card), drawn.replies);
+  });
+});
+
+test('the Activity views hold the whole record beside the response', async () => {
+  await withFakeDocument(async (doc) => {
+    let value: ResponseTexts = 'replies-and-messages';
+    let host!: FakeElement;
+    // The rows that each sweep for comments finds.
+    const swept: number[] = [];
+    const { draw } = drawHeads(
+      doc,
+      { value: false },
+      'compact',
+      false,
+      'Win32',
+      undefined,
+      () => value,
+      () => swept.push(host?.querySelectorAll('.actlist .actrow').length ?? 0),
+    );
+    const card = spokenTurn();
+    const all = [
+      'note line: First note',
+      'step: 1 earlier tool call',
+      'reply line: First answer',
+      'step: 1 earlier tool call',
+      'note line: Second note',
+      'reply line: Second answer',
+      'step: 1 earlier tool call',
+      'reply line: Told you',
+      'step: 1 earlier tool call',
+      'reply line: Final answer',
+    ];
+    const texts = all.filter((row) => !row.startsWith('step'));
+    host = await draw(card);
+    const press = (node: FakeElement | null) => act(() => node!.press());
+    const action = () => host.querySelector('.actviewaction')!;
+    const activity = () => drawnTexts(host, card).activity;
+    const opened = drawnTexts(host, card);
+    assert.deepEqual([opened.activity, opened.view], [[], 'bare']);
+    swept.length = 0;
+    action().focus();
+    await press(action());
+    assert.deepEqual(activity(), all);
+    assert.deepEqual(swept, [all.length], 'the rows that a press added were not searched for comments');
+    // The response draws every text, so the view that the card opened with has no list. The focus stays on the control.
+    await press(action());
+    assert.deepEqual(drawnTexts(host, card), opened);
+    assert.equal(doc.activeElement, action());
+    // The counts hold every text of their kind. The rows of the response and of a message to the reader are messages.
+    await press(host.find(`activity-replies:${card.key}`));
+    assert.deepEqual(activity(), ['reply line: First answer', 'reply line: Second answer']);
+    await press(host.find(`activity-messages:${card.key}`));
+    assert.deepEqual(activity(), texts);
+    assert.deepEqual(drawnTexts(host, card).pressed, ['true', 'false']);
+
+    // The Activity word opens the whole record of a card whose list is empty.
+    const word = await draw(card);
+    assert.equal(word.find(`activity:${card.key}`)!.getAttribute('aria-expanded'), 'false');
+    await press(word.find(`activity:${card.key}`));
+    assert.deepEqual(drawnTexts(word, card).activity, all);
+
+    // With other values the action returns to the texts that the response leaves out.
+    value = 'replies';
+    const back = await draw(card);
+    const first = drawnTexts(back, card);
+    await press(back.querySelector('.actviewaction'));
+    await press(back.querySelector('.actviewaction'));
+    assert.deepEqual(drawnTexts(back, card), first);
+
+    // A running card opens with everything.
+    const running = spokenTurn({ status: 'running' });
+    value = 'latest';
+    assert.deepEqual(
+      drawnTexts(await draw(running), running).activity,
+      all.map((row, index) => (index === all.length - 1 ? row : row.replace(' line', ''))),
+    );
+  });
+});
+
+test('a turn with one reply or none draws its messages as Activity alone did', async () => {
+  await withFakeDocument(async (doc) => {
+    let value: ResponseTexts = 'latest';
+    const { draw } = drawHeads(doc, { value: false }, 'compact', false, 'Win32', undefined, () => value);
+    const spoken = (summary: string) => {
+      const update = { sourceId: 'n', kind: 'commentary', text: 'A note', at: 500, stepsBefore: 0, status: 'done' };
+      const answers = summary ? [{ text: summary, at: 900, stepsBefore: 1 }] : [];
+      return renderedCard(
+        toCard(turn({ prompt: '', summary, answers, updates: [update], stepCount: 1 } as never), false, 10_000),
+      ) as unknown as CardView;
+    };
+    const [one, none] = [spoken('Done'), spoken('')];
+    for (value of ['latest', 'replies'] as const) {
+      const { under, activity, pressed } = drawnTexts(await draw(one), one);
+      assert.deepEqual([under, activity, pressed], [[], ['note: A note'], ['true']], value);
+    }
+    // Without a reply there is nothing for a message to stand under.
+    for (value of RESPONSE_TEXTS) {
+      const { top, under, activity } = drawnTexts(await draw(none), none);
+      assert.deepEqual([top, under, activity], [undefined, [], ['note: A note']], value);
+    }
+  });
+});
+
+test('a text takes the date of its time at midnight without a redraw', async () => {
+  await withFakeDocument(async (doc) => {
+    const response = () => 'replies' as const;
+    const { renderer, draw } = drawHeads(doc, { value: false }, 'compact', false, 'Win32', undefined, response);
+    const card = spokenTurn();
+    const host = await draw(card);
+    const later = structuredClone(card);
+    for (const row of later.activity!) row.absolute = 'Yesterday, 1:00 PM';
+    assert.equal(cardPrint(later), cardPrint(card), 'the new date asks for a redraw');
+    const said = () => host.querySelector('.earliertexts .said')!;
+    const [bubble, text] = [said(), said().querySelector('.summary')];
+    renderer.refreshClock(host as unknown as CardHost, later);
+    assert.equal(said().querySelector('.actglyph')!.title, 'Replied Yesterday, 1:00 PM');
+    assert.equal(fakeText(said().querySelector('.saidonly')!), 'Replied, Yesterday, 1:00 PM');
+    // A row that a press draws after the update takes the new time too.
+    await act(() => host.querySelector('.actviewaction')!.press());
+    const row = host.querySelector('.actrow.brief.reply')!;
+    assert.equal(row.title, 'Replied Yesterday, 1:00 PM');
+    assert.equal(fakeText(row.querySelector('.saidonly')!), 'Replied, Yesterday, 1:00 PM');
+    assert.deepEqual([said() === bubble, said().querySelector('.summary') === text], [true, true]);
+  });
+});
+
+test('a text that the reader opened stays open in another host, in another place and under a recorded id', async () => {
+  await withFakeDocument(async (doc) => {
+    let value: ResponseTexts = 'replies-and-messages';
+    const { renderer, draw } = drawHeads(doc, { value: false }, 'compact', false, 'Win32', undefined, () => value);
+    const card = spokenTurn();
+    const whole = (host: FakeElement) =>
+      host.querySelectorAll('.is-full').map((node) => node.closest('.actrow')!.dataset.row);
+    const host = await draw(card);
+    const id = card.activity!.find((row) => row.text === 'First note')!.id!;
+    await act(() => host.find(`saidmore:${card.key}:${id}`)!.press());
+    assert.deepEqual(whole(host), [id]);
+    value = 'latest';
+    const again = await draw(card);
+    assert.deepEqual(whole(again), [id]);
+    // Codex records a live message under another id.
+    const swap = (text: string) => text.replaceAll(id, 'commentary:501:0');
+    const recorded = JSON.parse(swap(JSON.stringify(card))) as CardView;
+    await act(() =>
+      renderer.draw(again as unknown as CardHost, recorded, {
+        isExpanded: () => false,
+        setExpanded() {},
+        expandedChanged() {},
+      } as never),
+    );
+    assert.deepEqual(whole(again), ['commentary:501:0']);
+  });
+});
+
 test('a turn card draws a comment that changes right after the card mounts', async () => {
   await withFakeDocument(async (doc) => {
     const listeners = new Set<() => void>();
@@ -1978,7 +2302,7 @@ test('a turn card draws a comment that changes right after the card mounts', asy
     let sweeps = 0;
     const renderer = createCardRenderer({
       post: noop,
-      layout: () => ({ cardLayout: 'compact', promptPosition: 'above' }),
+      layout: () => ({ ...DEFAULT_TIMELINE_LAYOUT, cardLayout: 'compact', promptPosition: 'above' }),
       statDetails: { mount: () => noop, update: noop },
       read: { subscribe: () => noop, isRead: () => true, canMark: () => false, mark: noop, markMany: () => false },
       comments: {

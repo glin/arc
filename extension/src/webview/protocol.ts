@@ -50,9 +50,11 @@ import {
 import {
   isCardLayout,
   isPromptPosition,
+  isResponseTexts,
   type CardLayout,
   type TimelineLayout,
   type PromptPosition,
+  type ResponseTexts,
 } from '../view/timeline-layout.ts';
 import type { CardView, RailCardView } from './payload-contracts.ts';
 import { READ_LIMIT, type ReaderReadEvent } from '../domain/read.ts';
@@ -504,6 +506,7 @@ export type PanelToHost =
   | { type: 'sessionMembership'; action: 'pin'; session: string; openPinned?: boolean }
   | { type: 'setLayout'; key: 'cardLayout'; value: CardLayout }
   | { type: 'setLayout'; key: 'promptPosition'; value: PromptPosition }
+  | { type: 'setLayout'; key: 'response'; value: ResponseTexts }
   | { type: 'exportSession'; session: string }
   | { type: 'saveState'; state: unknown }
   // Panel usage metrics: the counts since the page last posted, and its committed queries in commit order.
@@ -944,8 +947,10 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return { type: 'projectSpend', projectSpend: m.projectSpend as ProjectSpend | null };
     case 'layout': {
       const layout = record(m.layout);
-      return layout && isCardLayout(layout.cardLayout) && isPromptPosition(layout.promptPosition)
-        ? { type: 'layout', layout: { cardLayout: layout.cardLayout, promptPosition: layout.promptPosition } }
+      if (!layout) return null;
+      const { cardLayout, promptPosition, response } = layout;
+      return isCardLayout(cardLayout) && isPromptPosition(promptPosition) && isResponseTexts(response)
+        ? { type: 'layout', layout: { cardLayout, promptPosition, response } }
         : null;
     }
     case 'live':
@@ -1529,6 +1534,9 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       }
       if (m.key === 'promptPosition' && isPromptPosition(m.value)) {
         return { type: 'setLayout', key: 'promptPosition', value: m.value };
+      }
+      if (m.key === 'response' && isResponseTexts(m.value)) {
+        return { type: 'setLayout', key: 'response', value: m.value };
       }
       return null;
     case 'exportSession':

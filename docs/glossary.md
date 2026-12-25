@@ -17,9 +17,10 @@ A **read-only launch policy** retains launch restrictions through session contin
 | **Chip row** | The line of chips under a turn card's head row. | Use it for the line as a whole. Do not call it a stat row or a figure row. |
 | **Chip popover** | The detail under a chip, including file, subagent, and commit rows. | Use **chip popover** in code, tests, and documentation. Reader-facing copy names its content. |
 | **About these figures** | The closed disclosure of standing explanations at a chip popover's foot. | Code calls its lines **notes**. A line that changes how the figure reads stays in the visible footer. |
-| **Timeline layout** | The Card layout and Prompt position settings for an open turn card's record and prompt. | Use it for the pair of settings and for the dialog's title. The settings are `arc.timeline.cardLayout` and `arc.timeline.promptPosition`. |
+| **Timeline layout** | The Card layout, Prompt position and Response settings for an open turn card. | Use it for the three settings and for the dialog's title. The settings are `arc.timeline.cardLayout`, `arc.timeline.promptPosition` and `arc.timeline.response`. |
 | **Card layout** | The Timeline layout setting for records. | Its values are Auto, One column, and Compact. |
 | **Prompt position** | The Timeline layout setting for prompt placement: Above the response or Below the response. | Use **prompt** for what the reader typed, and **the Prompt position setting** when the sentence is about the setting. |
+| **Response setting** | The Timeline layout setting for the texts that the response of a turn draws: Latest reply, Replies, or Replies and messages. | Use **response** for the text itself, and **the Response setting** when the sentence is about the setting. |
 | **Prompt box** | The input region for writing prompts, answering requests, attaching files, and choosing prompt settings. | Use for the complete input region. |
 | **Prompt text field** | The editable text area inside the prompt box. | Use when describing typing, selection, history, or text-only sizing. |
 

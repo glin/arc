@@ -9,6 +9,7 @@ import { HISTORY_BUDGET_MAX_MIB, HISTORY_BUDGET_MIN_MIB } from './historypages.t
 import {
   CARD_LAYOUTS,
   PROMPT_POSITIONS,
+  RESPONSE_TEXTS,
   TIMELINE_LAYOUT_WORDS,
   TIMELINE_LAYOUT_SETTINGS,
   saveTimelineLayout,
@@ -134,6 +135,7 @@ test('the Timeline layout settings contribute the values the panel draws', () =>
   for (const [key, values] of [
     ['cardLayout', CARD_LAYOUTS],
     ['promptPosition', PROMPT_POSITIONS],
+    ['response', RESPONSE_TEXTS],
   ] as const) {
     const name = settingName(TIMELINE_LAYOUT_SETTINGS[key]);
     assert.deepEqual(props[name].enum, [...values], `${name} contributes values the panel does not draw`);
@@ -397,9 +399,17 @@ test('a layout press saves the setting its key names, and a refused save tells t
   };
   await saveTimelineLayout('cardLayout', 'two-columns', save, (message) => told.push(message));
   await saveTimelineLayout('promptPosition', 'below', save, (message) => told.push(message));
+  await saveTimelineLayout('response', 'replies', save, (message) => told.push(message));
   assert.deepEqual(
     [saved, told],
-    [[`${SECTION}.timeline.cardLayout=two-columns`, `${SECTION}.timeline.promptPosition=below`], []],
+    [
+      [
+        `${SECTION}.timeline.cardLayout=two-columns`,
+        `${SECTION}.timeline.promptPosition=below`,
+        `${SECTION}.timeline.response=replies`,
+      ],
+      [],
+    ],
     'a layout press saved another setting, or a saved press told the reader something went wrong',
   );
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
@@ -425,8 +435,17 @@ test('a layout press saves the setting its key names, and a refused save tells t
     },
     (message) => told.push(message),
   );
+  await saveTimelineLayout(
+    'response',
+    'replies-and-messages',
+    async () => {
+      throw new Error('Unable to write into user settings');
+    },
+    (message) => told.push(message),
+  );
   assert.deepEqual(told, [
     'Arc: The Prompt position setting did not change to Below the response. The timeline keeps its current layout.',
     'Arc: The Card layout setting did not change to Compact. The timeline keeps its current layout.',
+    'Arc: The Response setting did not change to Replies and messages. The timeline keeps its current layout.',
   ]);
 });

@@ -167,7 +167,7 @@ import {
 } from './codexopenings';
 import { baselineUri, turnFileUri, PATCH_SCHEME } from './uris';
 import { readSetting, writeSetting } from './config';
-import { saveTimelineLayout } from './view/timeline-layout';
+import { saveTimelineLayout, timelineLayout } from './view/timeline-layout';
 import { relativeChangeAt } from './view/time';
 import { exportSavedSession, savedExportSource, writeSavedSession } from './sessionexport';
 import type { ExportIdentity, ExportReaderState } from './domain/export-model';
@@ -6152,14 +6152,16 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (
           change.affectsConfiguration(settingName('timeline.cardLayout')) ||
-          change.affectsConfiguration(settingName('timeline.promptPosition'))
+          change.affectsConfiguration(settingName('timeline.promptPosition')) ||
+          change.affectsConfiguration(settingName('timeline.response'))
         ) {
           void this.post({
             type: 'layout',
-            layout: {
+            layout: timelineLayout({
               cardLayout: readSetting('timeline.cardLayout'),
               promptPosition: readSetting('timeline.promptPosition'),
-            },
+              response: readSetting('timeline.response'),
+            }),
           });
         }
         if (!change.affectsConfiguration('workbench.iconTheme')) {
@@ -15598,6 +15600,7 @@ export class PanelProvider implements vscode.Disposable {
           timelineLayout: {
             cardLayout: readSetting('timeline.cardLayout'),
             promptPosition: readSetting('timeline.promptPosition'),
+            response: readSetting('timeline.response'),
           },
           olderHistory,
           diagnosis,

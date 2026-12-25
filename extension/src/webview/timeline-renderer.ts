@@ -754,7 +754,9 @@ function SessionHeading({
             'aria-expanded': 'false',
             'aria-label': TIMELINE_LAYOUT_WORDS.title,
             'data-hint': TIMELINE_LAYOUT_WORDS.title,
-            'data-hint-detail': TIMELINE_LAYOUT_WORDS.hintDetail,
+            'data-hint-detail': options.cardOptions.readOnly
+              ? TIMELINE_LAYOUT_WORDS.savedHintDetail
+              : TIMELINE_LAYOUT_WORDS.hintDetail,
             onClick(event: MouseEvent) {
               options.toggleLayoutDialog(event.currentTarget as HTMLElement);
             },
@@ -896,6 +898,20 @@ interface ReadingAnchor {
 // A row keeps its id when a draw rebuilds it, and so does the text that it opens.
 const placeId = (node: HTMLElement): string | undefined =>
   node.matches('.actfull') ? node.id : node.matches('.actrow') ? node.dataset.row : undefined;
+
+// A reply moves from the top of the response to a bubble, which rebuilds its blocks. Finds the same block there, or the
+// whole reply when its bound cuts the block off.
+const movedBlock = (host: HTMLElement, block: HTMLElement): HTMLElement | undefined => {
+  const reply = block.parentElement;
+  const moved = Array.from(host.querySelectorAll<HTMLElement>('.said .summary')).find(
+    (text) => text.textContent === reply?.textContent,
+  );
+  const found = reply && (moved?.children[Array.from(reply.children).indexOf(block)] as HTMLElement | undefined);
+  const bubble = found?.closest<HTMLElement>('.said');
+  if (!found || !bubble) return undefined;
+  const cut = bubble.querySelector('.saidtext')!.getBoundingClientRect().bottom;
+  return found.getBoundingClientRect().top >= cut ? bubble : found;
+};
 
 interface SelectionPoint {
   key: string;
@@ -1084,16 +1100,20 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   };
 
   // Puts the topmost held row that still shows back in its place. A draw can rebuild a row under another run, close the
-  // run that holds it, or replace the blocks of a response. The top of the card holds the place when no row is left.
+  // run that holds it, or move the blocks of a response. The top of the card holds the place when no row is left.
   const restorePlace = (anchor: ReadingAnchor | null) => {
     const host = anchor && hosts.get(anchor.key);
     if (!host || !options.document.scrollingElement) return;
+    // A text can have a whole row in the response and a brief one in Activity. The first one of an id is the whole one.
     const drawn = new Map(
-      Array.from(host.querySelectorAll<HTMLElement>('.actrow, .actfull'), (row) => [placeId(row), row]),
+      Array.from(host.querySelectorAll<HTMLElement>('.actrow, .actfull'), (row): [string | undefined, HTMLElement] => [
+        placeId(row),
+        row,
+      ]).reverse(),
     );
     let moved = host.getBoundingClientRect().top - anchor.top;
     for (const { node, id, top } of anchor.rows) {
-      const row = host.contains(node) ? node : id === undefined ? undefined : drawn.get(id);
+      const row = host.contains(node) ? node : id === undefined ? movedBlock(host, node) : drawn.get(id);
       if (row?.getClientRects().length) {
         moved = row.getBoundingClientRect().top - top;
         break;

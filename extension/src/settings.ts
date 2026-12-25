@@ -22,11 +22,13 @@ const SETTINGS = {
   // The Claude Code executable path. Empty uses the `claude` command on PATH.
   claudePath: '',
   codexPath: '',
-  // Where an open turn card draws its files, subagents and commits, and where its prompt sits.
+  // Where an open turn card draws its files, subagents and commits, where its prompt sits, and which texts its response
+  // shows.
   // `view/timeline-layout.ts` defines the values.
   // `settings.test.ts` checks the contributed enums against those values.
   'timeline.cardLayout': DEFAULT_TIMELINE_LAYOUT.cardLayout as string,
   'timeline.promptPosition': DEFAULT_TIMELINE_LAYOUT.promptPosition as string,
+  'timeline.response': DEFAULT_TIMELINE_LAYOUT.response as string,
 };
 
 // Restricts setting keys to this table so mistyped keys fail typechecking.

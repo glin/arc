@@ -248,7 +248,7 @@ const RENDER: Extract<HostToPanel, { type: 'render' }> = {
   projectSpend: null,
   diagnosis: null,
   startup: null,
-  timelineLayout: { cardLayout: 'compact', promptPosition: 'above' },
+  timelineLayout: { cardLayout: 'compact', promptPosition: 'above', response: 'latest' },
 };
 
 const SELECTION: Extract<HostToPanel, { type: 'selection' }> = {
@@ -338,8 +338,8 @@ const HOST: Array<{ raw: unknown; parsed: HostToPanel }> = [
     parsed: { type: 'savePinnedSetupResult', attempt: PIN_SAVE_ATTEMPT, saved: false },
   },
   {
-    raw: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below' } },
-    parsed: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below' } },
+    raw: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below', response: 'replies' } },
+    parsed: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below', response: 'replies' } },
   },
   {
     raw: { type: 'labelEditor', session: 's1', heading: 'Labels for one', rows: [LABEL_ROW] },
@@ -1307,8 +1307,10 @@ test('a malformed message from the extension is refused', () => {
     { type: 'fileStaging', session: null, token: 't1', pending: true },
     { type: 'fileStagingRejected', session: 's1' },
     { type: 'askRejected', session: 's1', id: 1 },
-    { type: 'layout', layout: { cardLayout: 'three-columns', promptPosition: 'above' } },
-    { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'beside' } },
+    { type: 'layout', layout: { cardLayout: 'three-columns', promptPosition: 'above', response: 'latest' } },
+    { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'beside', response: 'latest' } },
+    { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above', response: 'above' } },
+    { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above' } },
     { type: 'live', live: [LIVE] },
     { type: 'live', session: 's1' },
     { type: 'live', session: 's1', live: { kind: 'prompt' } },
@@ -1455,7 +1457,13 @@ test('a saved rail filter crossing the wire is checked field by field', () => {
     key: 'promptPosition',
     value: 'below',
   });
+  assert.deepEqual(parsePanelToHost({ type: 'setLayout', key: 'response', value: 'replies' }), {
+    type: 'setLayout',
+    key: 'response',
+    value: 'replies',
+  });
   for (const raw of [
+    { type: 'setLayout', key: 'response', value: 'below' },
     { type: 'setLayout', key: 'cardLayout', value: 'below' },
     { type: 'setLayout', key: 'details', value: 'chips' },
     { type: 'setLayout', key: 'prompt', value: 'after' },

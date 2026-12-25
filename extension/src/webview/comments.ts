@@ -164,8 +164,7 @@ export interface CommentRenderer {
   adopt(value: unknown, removeMissingEdits?: boolean): void;
   reset(): void;
   headTitle(card: CommentCard): string;
-  // `showReplies` shows the replies that the card holds back. A comment or a draft on one of them calls it.
-  connectCard(node: HTMLElement, card: CommentCard, showReplies?: () => void): () => void;
+  connectCard(node: HTMLElement, card: CommentCard): () => void;
   cardFor(node: Element): CommentCard | null;
   writeContext(node: HTMLElement, card: CommentCard, where: TurnMenuNode): void;
   renderAnnotations(body: HTMLElement, card: CommentCard): void;
@@ -189,23 +188,21 @@ export interface CommentRenderer {
 }
 
 const SAID_ROW = '.actrow.message[data-message]';
-// Text that enters no quote: the lines between replies, their control, a folded reply, and a row that repeats a reply.
+// Text that enters no quote: the hidden time of a text, and an Activity row that holds one line of a text that the
+// response draws.
 const UNQUOTED = '[data-unquoted]';
-const FOLDED = '.summary[data-unquoted]';
 const PROMPT_LEAD_LABEL = '.promptlead > .sectionheading';
 
 // Only answer blocks and messages with commentable IDs accept Activity log comments.
 export function outsideCommentMarks(node: Element | null): boolean {
   // Exclude the prompt heading before the response so it does not shift stored response offsets.
-  // Exclude the unquoted text too. A folded reply still takes marks, because a comment on it opens the fold.
-  if (node?.closest(PROMPT_LEAD_LABEL) || (node?.closest(UNQUOTED) && !node.closest(FOLDED))) {
+  if (node?.closest(PROMPT_LEAD_LABEL) || node?.closest(UNQUOTED)) {
     return true;
   }
+  if (!node || node.closest('.answer')) return false;
   // Reject messages with IDs that saved comments cannot retain. An empty ID would attach the comment to the final response.
-  const said = node?.closest<HTMLElement>(SAID_ROW);
-  return (
-    !!node?.closest('.actlist') && !node.closest('.answer') && !(said && commentableMessageId(said.dataset.message))
-  );
+  const said = node.closest<HTMLElement>(SAID_ROW);
+  return said ? !commentableMessageId(said.dataset.message) : !!node.closest('.actlist');
 }
 
 const QUOTE_BLOCKS = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, summary, .row, .prompt';
@@ -302,7 +299,6 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const listeners = new Set<() => void>();
   const releaseListeners = new Set<() => void>();
   const cards = new WeakMap<HTMLElement, CommentCard>();
-  const showReplies = new WeakMap<HTMLElement, () => void>();
 
   const el = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -381,7 +377,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     // Answer blocks keep their `answer:` part even inside a message. Other messages, in Activity and in the response, use their own `said:` part.
     const said = node.closest<HTMLElement>(`${SAID_ROW}, .summary[data-message]`);
-    return said?.dataset.message ? saidPart(said.dataset.message) : 'summary';
+    return said?.dataset.message && !said.matches('[data-response]') ? saidPart(said.dataset.message) : 'summary';
   };
 
   const contentRange = (block: Element): Range => {
@@ -517,10 +513,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const at = start instanceof Element ? start : start.parentElement;
     const endOfStart = start instanceof Text ? start.length : start.childNodes.length;
     if (
-      at?.closest('.replyline') ||
+      at?.closest(`.said ${UNQUOTED}`) ||
       (range.startOffset === endOfStart && !at?.closest('.notesec') && !outsideCommentMarks(at))
     ) {
-      // A selection can start after the last character of the previous part, or on the line above a reply.
+      // A selection can start after the last character of the previous part, or in the hidden time of a text.
       const first = textRuns(range.commonAncestorContainer).find(
         ({ node, control }) =>
           !control &&
@@ -1290,7 +1286,6 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const parts: CommentPart[] = [];
     for (const { node, control } of textRuns(root)) {
       if (control || !range.intersectsNode(node) || outsideCommentMarks(node.parentElement)) continue;
-      if (node.parentElement?.closest(FOLDED)) continue;
       const from = node === range.startContainer ? range.startOffset : 0;
       const to = node === range.endContainer ? range.endOffset : node.length;
       if (!node.data.slice(from, to).trim()) continue;
@@ -2215,6 +2210,21 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return { nearest };
   };
 
+  // The controls that show the whole of each text whose cut hides a part of the range.
+  const showsHidden = (host: HTMLElement, range: Range): HTMLElement[] =>
+    Array.from(host.querySelectorAll<HTMLElement>('.said .saidtext:not(.is-full)')).flatMap((text) => {
+      if (!range.intersectsNode(text)) return [];
+      const part = document.createRange();
+      part.selectNodeContents(text);
+      if (text.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+      if (text.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      const cut = text.getBoundingClientRect().bottom;
+      const more = text.closest('.said')!.querySelector<HTMLElement>('.more[aria-expanded="false"]');
+      return more && !more.hidden && Array.from(part.getClientRects()).some((rect) => rect.bottom > cut + 1)
+        ? [more]
+        : [];
+    });
+
   const restoreDraft = (host: HTMLElement) => {
     if (!host.isConnected || host.closest('[hidden]') || noteBeingWritten() || markOpen?.pinned) return;
     const pending = drafts.get(showing);
@@ -2235,11 +2245,6 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         let part = draft.part;
         if (!range && placement && draft.quote) {
           const block = placement.locate(draft, draft.heading);
-          if (block?.node.closest(FOLDED)) {
-            // The observer below tries again once the reply shows.
-            showReplies.get(host)?.();
-            continue;
-          }
           if (block) {
             range = rangeAt(scope, block, draft);
             if (range) part = block.part;
@@ -2247,6 +2252,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           range ??= nearest;
         }
         if (!range && draft.quote) continue;
+        const hiding = range ? showsHidden(host, range) : [];
+        if (hiding.length) {
+          // Show the whole text first. The observer below then opens the editor on words that show.
+          for (const more of hiding) more.click();
+          break;
+        }
         const back = host.querySelector<HTMLElement>('.head');
         const rect = (range ?? back ?? host).getBoundingClientRect();
         const startBlock = range?.startContainer.parentElement?.closest(QUOTE_BLOCKS);
@@ -2284,9 +2295,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (!waiting) {
       stopWatchingDraft(host);
     } else if (!draftObservers.has(host) && typeof MutationObserver === 'function') {
-      // Disclosures can reveal the quote without redrawing the card.
+      // Disclosures and Show all can reveal the quote without redrawing the card.
       const observer = new MutationObserver(() => restoreDraft(host));
-      observer.observe(host, { subtree: true, childList: true, attributeFilter: ['hidden', 'open'] });
+      observer.observe(host, { subtree: true, childList: true, attributeFilter: ['hidden', 'open', 'aria-expanded'] });
       draftObservers.set(host, observer);
     }
   };
@@ -2354,7 +2365,6 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (notes) markBlock(block, notes);
       }
     }
-    if (Array.from(located.keys()).some(({ node }) => node.closest(FOLDED))) showReplies.get(host)?.();
     if (away.length) {
       const row = el('div', 'offline notesec');
       const mark = lineMark(away, '');
@@ -2592,9 +2602,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         (card.marks?.length ? ` \u00b7 ${card.marks.map((mark) => mark.word).join(', ')}` : '')
       );
     },
-    connectCard(node, card, show) {
+    connectCard(node, card) {
       cards.set(node, card);
-      if (show) showReplies.set(node, show);
       return () => {
         if (cards.get(node) === card) {
           stopWatchingDraft(node);

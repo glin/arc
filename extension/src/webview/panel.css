@@ -1682,17 +1682,17 @@ button.actrow.hasmore:hover {
   height: 1em;
   flex: none;
 }
-.actrow.message:is(.answer, .brief) .actglyph {
+.actrow.message.reply .actglyph {
   top: 0.125em;
 }
-.actrow.message:not(.answer, .brief) .actglyph {
+.actrow.message:not(.reply) .actglyph {
   color: inherit;
 }
 .acttext {
   flex: 1 1 0;
   min-width: 0;
 }
-/* A reply that the response draws whole, as one line at its place in the log. */
+/* A text that the response draws whole, as one line at its place in the log. */
 .actrow.brief .acttext {
   overflow: hidden;
   color: var(--idle);
@@ -1715,10 +1715,10 @@ button.actrow.hasmore:hover {
 .actrow.message .more {
   margin-top: 0.15em;
 }
-.actrow:is(.answer, .brief) .actglyph {
+.actrow.reply .actglyph {
   color: var(--vscode-foreground);
 }
-.actrow:is(.answer, .brief) .actglyph::before {
+.actrow.reply .actglyph::before {
   left: 0.17em;
   top: 0.25em;
   width: 0.75em;
@@ -1726,7 +1726,7 @@ button.actrow.hasmore:hover {
   border-radius: 0.25em;
   background: currentColor;
 }
-.actrow:is(.answer, .brief) .actglyph::after {
+.actrow.reply .actglyph::after {
   left: 0.33em;
   top: 0.7em;
   width: 0.3em;
@@ -2198,10 +2198,11 @@ button.sessionparent:focus-visible .sessionparenttitle {
 /* A single message can run to thousands of characters, and several of them would push the
    log and the files off the bottom of the card. So a long one opens bounded and offers the
    rest. No inner scroll region: a scrollbar inside a scrolling panel hides what it holds.
-   A narration opens at six lines, which is 9em at the summary's line height, and a reply
-   keeps 36em. The block measures where the last whole line above the bound ends and writes
-   that into `--saidcut`. So the cut never runs through a line, a row or a picture. It is
-   unset until then, and the bare bound stands for the one frame that takes. */
+   A text opens at six lines, which is 9em at the summary's line height. On a saved page a
+   reply in Activity keeps 36em. The block measures where the last whole line above the bound
+   ends and writes that into `--saidcut`. So the cut never runs through a line, a row or a
+   picture. A text within its bound has no `--saidcut`, so each bare bound here must equal the
+   one in `SAID_BOUND`. */
 /* The gutter a comment mark hangs in, held open inside the block rather than beside it.
    `overflow: hidden` clips both axes, and there is no way to ask for one: `overflow-x:
    visible` beside `overflow-y: hidden` computes to `auto`, which is a scrollbar. So the block
@@ -2217,7 +2218,7 @@ button.sessionparent:focus-visible .sessionparenttitle {
   max-height: var(--saidcut, 9em);
   overflow: hidden;
 }
-.actrow.answer .saidtext:not(.is-full) {
+.saidtext.savedreply:not(.is-full) {
   max-height: var(--saidcut, 36em);
 }
 /* The gap between the parts of a row is half the row's own text size. The subagent row's
@@ -2884,7 +2885,13 @@ body.vscode-high-contrast-light :is(pre code, code:not(pre code) .cmark:not(.dul
 .more:hover {
   text-decoration: underline;
 }
-/* The line above each reply after the first. */
+/* The earlier texts under the newest reply. */
+.earliertexts {
+  margin-top: 0.7em;
+  padding-top: 0.45em;
+  border-top: 1px solid var(--edge);
+}
+/* The line above each reply after the first, on a saved page. */
 .replyline {
   margin: 1em 0 0.5em;
   padding-top: 0.7em;

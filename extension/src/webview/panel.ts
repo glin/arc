@@ -619,6 +619,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     document,
     events: { document: onDocument, window: onWindow },
     layout: () => layout,
+    readOnly: kernel.readOnly,
     post(message) {
       vscode.postMessage(message);
     },
@@ -1016,7 +1017,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     saveOpen,
     // A closed card draws no layout-dependent body. Keep its print while the layout changes.
     cardPrint: (card) =>
-      `${open.has(card.key) ? `${layout.cardLayout}:${layout.promptPosition}` : ''}:${cardPrint(card)}`,
+      `${open.has(card.key) ? `${layout.cardLayout}:${layout.promptPosition}:${layout.response}` : ''}:${cardPrint(card)}`,
     interactions: commentsRenderer,
     beforeCardDraw(node) {
       commentsRenderer.beforeCardDraw(node);

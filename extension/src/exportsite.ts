@@ -146,7 +146,6 @@ export function exportCard(value: ReturnType<typeof toCard> | ReturnType<typeof 
           text: row.text,
           when: row.when,
           absolute: row.absolute,
-          spoken: row.spoken,
           answerIndex: row.answerIndex,
           name: row.name,
           count: row.count,

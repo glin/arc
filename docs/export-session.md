@@ -26,7 +26,7 @@ Capture excludes raw tool arguments and results, hidden reasoning, patches, atta
 
 [`exportsite.ts`](../extension/src/exportsite.ts) streams encoded card blocks into HTML. [`webview/export-host.ts`](../extension/src/webview/export-host.ts) decodes only the selected page range. Initial selection and each Older turns request admit at most 20 cards. Loaded cards remain within a 32 MiB decoded-data target. A single admitted card exceeding that target occupies a page alone and retains its complete text.
 
-Selecting another session releases preceding cards. Older turns replaces them when combined data exceeds the target. Browser history restores the selected session and bounded page position. Keyboard navigation follows the [web demo platform shortcuts](demo-assets.md#static-web-demo).
+Selecting another session releases preceding cards. Older turns replaces them when combined data exceeds the target. Browser history restores the selected session and bounded page position. The Timeline layout dialog has no Response section, because a saved page [draws every reply](turn-cards.md#card-and-disclosure-contracts). Keyboard navigation follows the [web demo platform shortcuts](demo-assets.md#static-web-demo).
 
 Encoded HTML nodes remain in the document, so total file size and browser memory still grow with capture size. The raw turn limit does not bound Markdown expansion, DOM storage, or browser heap use.
 

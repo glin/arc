@@ -4806,7 +4806,7 @@ test('a comment whose words stream into a line already drawn moves onto that lin
 });
 
 test(
-  'comments and drafts on the replies of a turn keep their part and open the fold',
+  'comments and drafts on the replies of a turn keep their part in the response and in Activity',
   { timeout: 90_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -4823,7 +4823,7 @@ test(
         await page.evaluate(`window.postMessage(${JSON.stringify(message)}, '*')`);
         await page.evaluate(SETTLED);
       };
-      const { sessionId, views, card } = (() => {
+      const { sessionId, views, latest, card } = (() => {
         const texts = ['Alpha reply.', 'Beta reply.', 'Gamma reply.', 'Delta reply.', 'Omega reply.'];
         const answers = texts.map((text, n) => ({ text, at: NOW - 500_000 + n * 60_000, stepsBefore: n }));
         const made = toCard(
@@ -4852,7 +4852,7 @@ test(
           false,
           NOW,
         );
-        return { sessionId: made.sessionId, card: made, views: replyViews(made) };
+        return { sessionId: made.sessionId, card: made, views: replyViews(made, 'replies'), latest: replyViews(made) };
       })();
       const saved = (part: string, quote: string) => ({
         id: `saved-${part}`,
@@ -4874,7 +4874,6 @@ test(
         if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
         await page.evaluate(SETTLED);
       };
-      const more = page.locator('.earlierreplies');
       const select = async (start: string, end: string) => {
         await page.evaluate(
           ([from, to]) => {
@@ -4904,74 +4903,81 @@ test(
           return { part: note.part, quote: note.quote.replace(/\s+/g, ' ') };
         });
 
-      // The list is Alpha, Beta, Gamma, Delta, the reader message and Omega. The first three fold.
+      // Omega is on top, with the reader message, Delta, Gamma, Beta and Alpha under it.
       await open(views.first);
-      assert.equal(await more.textContent(), 'Show 3 earlier replies');
-      // A selection that starts in the prompt, or spans two replies, quotes no folded text and no line between replies.
-      await (await select('Keep me posted.', 'Omega reply.')).press('Enter');
+      // A selection across replies quotes no time and no Activity row.
+      await (await select('Keep me posted.', 'Delta reply.')).press('Enter');
       const across = await written();
       assert.equal(across.part, 'prompt');
-      assert.match(across.quote, /^Keep me posted\..*Delta reply\. Told you\. Omega reply\.$/);
-      assert.doesNotMatch(across.quote, /Alpha|Beta|Gamma|Marked|earlier|after|\d:\d\d|Replied/);
-      const area = await select('Delta reply.', 'Omega reply.');
+      assert.match(across.quote, /^Keep me posted\..*Omega reply\. Told you\. Delta reply\.$/);
+      assert.doesNotMatch(across.quote, /Alpha|Beta|Gamma|Marked|after|\d:\d\d|Replied/);
+      const area = await select('Omega reply.', 'Delta reply.');
       // A draft across several replies returns to the same words.
       await post(views.other);
       await post(views.first);
       await area.waitFor({ timeout: 5_000 });
-      assert.deepEqual(await page.locator('.sec > .summary .csel').allTextContents(), [
-        'Delta reply.',
-        'Told you.',
+      assert.deepEqual(await page.locator('.turn .summary .csel').allTextContents(), [
         'Omega reply.',
+        'Told you.',
+        'Delta reply.',
       ]);
-      assert.equal(await page.locator('.replyline .csel, .actrow .csel').count(), 0);
       await area.press('Enter');
-      assert.deepEqual(await written(), { part: 'answer:0', quote: 'Delta reply. Told you. Omega reply.' });
+      assert.deepEqual(await written(), { part: 'summary', quote: 'Omega reply. Told you. Delta reply.' });
       await (await select('Told you.', 'Told you.')).press('Enter');
       const told = card.saidMessages.find((message) => message.text === 'Told you.')!;
       assert.deepEqual(await written(), { part: `said:${told.id}`, quote: 'Told you.' });
       await (await select('Omega reply.', 'Omega reply.')).press('Enter');
       assert.deepEqual(await written(), { part: 'summary', quote: 'Omega reply.' });
 
-      // A comment that is not on a folded reply leaves the fold shut. One on a folded reply opens it, also when the
-      // saved part names another answer.
-      for (const [part, quote, folds] of [
-        [`said:${told.id}`, 'Told you.', true],
-        ['answer:2', 'Gamma reply.', false],
-        ['answer:0', 'Alpha reply.', false],
-      ] as const) {
-        await open({ ...views.first, comments: [saved(part, quote)] });
-        assert.equal(await more.count(), folds ? 1 : 0, quote);
-        const marked = page.locator('.sec > .summary').filter({ has: page.locator('.linemark') });
-        assert.equal(await marked.locator('.cmark').textContent(), quote);
-        assert.ok(await marked.isVisible(), quote);
-        // No mark stands on a folded reply, and a reply has no cut that hides one.
-        assert.equal(await page.locator('.summary[hidden] .linemark, .linemark[data-clipped]').count(), 0, quote);
-        assert.equal(await page.locator('.actrow .linemark, .offlinemark').count(), 0, quote);
-      }
+      // The one whole text of a reply takes the comment, also when the saved part names another answer and when the
+      // whole record in Activity holds a brief row of the reply.
+      for (const [set, place] of [
+        [views, '.earliertexts'],
+        [latest, '.actlist'],
+      ] as const)
+        for (const [part, quote] of [
+          [`said:${told.id}`, 'Told you.'],
+          ['answer:2', 'Gamma reply.'],
+          ['answer:0', 'Alpha reply.'],
+        ] as const) {
+          await open({ ...set.first, comments: [saved(part, quote)] });
+          await page.getByText('Show all activity').click();
+          await page.evaluate(SETTLED);
+          assert.equal(await page.locator(`.turn ${place} .summary .cmark`).textContent(), quote);
+          assert.equal(await page.locator('.turn :is(.linemark, .cmark)').count(), 2, quote);
+          assert.equal(await page.locator('.actrow.brief .linemark, .offlinemark').count(), 0, quote);
+        }
 
       // An edit draft returns through the mark of its comment.
       const noted = { ...views.first, comments: [saved('answer:4', 'Alpha reply.')] };
       await open(noted);
-      await page.locator('.sec > .summary .linemark').click();
+      await page.locator('.earliertexts .linemark').click();
       await page.locator('.markfloat').getByRole('button', { name: 'Edit this comment' }).click();
       await page.locator('.markfloat .notearea').fill('An edit.');
       await post({ ...views.other, comments: noted.comments });
       await post(noted);
       await page.locator('.markfloat .notearea').waitFor({ timeout: 5_000 });
-      assert.equal(await more.count(), 0);
 
-      // A new draft whose words now stand only in a folded reply opens the fold and returns there.
+      // A new draft whose words now stand only in an earlier reply returns there. The cut of that reply hides them, so the
+      // whole reply shows first.
       await open(views.first);
       const draft = await select('Omega reply.', 'Omega reply.');
       await post(views.other);
       const { first } = views;
       const moved = structuredClone(first);
       moved.cards[0].summaryHtml = '<p>Another ending.</p>';
-      moved.cards[0].replies![0].summaryHtml = '<p>Omega reply.</p>';
+      moved.cards[0].replies![0].summaryHtml = `${'<p>A line above.</p>'.repeat(20)}<p>Omega reply.</p>`;
       await post(moved);
       await draft.waitFor({ timeout: 5_000 });
-      assert.equal(await more.count(), 0);
-      assert.equal(await page.locator('.sec > .summary .csel').textContent(), 'Omega reply.');
+      const words = page.locator('.earliertexts .csel');
+      assert.equal(await words.textContent(), 'Omega reply.');
+      assert.ok(
+        await words.evaluate(
+          (node) =>
+            node.getBoundingClientRect().bottom <= node.closest('.saidtext')!.getBoundingClientRect().bottom + 1,
+        ),
+        'the draft returned on words that the cut of its reply hides',
+      );
       assert.deepEqual(failures, [], 'the panel threw while the comments were drawn');
     } finally {
       await browser.close();

@@ -1,5 +1,5 @@
 import { Fragment, h, render, type ComponentChild, type ComponentChildren } from 'preact';
-import { useCallback, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   ARRIVAL_WORD,
   NO_BREAK_SPACE,
@@ -23,7 +23,6 @@ import {
   controlPlace,
   enhanceSummary,
   restoreDisclosures,
-  type ControlPlace,
   type DisclosureSnapshot,
 } from './summary.ts';
 import { foldMark } from './icons.ts';
@@ -46,7 +45,12 @@ import {
   singleCommitGroup,
   writtenCommitRows,
 } from './card-rows.ts';
-import { cardBodyColumns, type CardBodyPart, type TimelineLayout } from '../view/timeline-layout.ts';
+import {
+  cardBodyColumns,
+  type CardBodyPart,
+  type ResponseTexts,
+  type TimelineLayout,
+} from '../view/timeline-layout.ts';
 import type { ActivityRow, CardView, ReplyView } from './payload-contracts.ts';
 
 export type { CardChip } from './stat-chip.ts';
@@ -202,8 +206,6 @@ function Summary({
     class: headline ? 'headline' : kind === 'answer' ? 'summary answer' : 'summary',
     'data-answer': kind === 'answer' ? name : undefined,
     'data-message': kind === 'said' ? name : undefined,
-    // A folded reply stays in the page for its comments, and enters no quote.
-    'data-unquoted': !headline && hidden ? '' : undefined,
     hidden,
     ref: root,
     dangerouslySetInnerHTML: { __html: html },
@@ -693,9 +695,9 @@ export function reclipMessages(body: HTMLElement): void {
   }
 }
 
-// Message bounds in units of the block's font size. Narration spans six lines at 1.5 line height.
-// Replies use 36em. Matching CSS fallbacks apply before the first measurement.
-const SAID_BOUND = { narration: 9, reply: 36 };
+// Text bounds in units of the block's font size. The usual one spans six lines at 1.5 line height. A saved page bounds a
+// reply in Activity at the longer one. The stylesheet repeats both for a text that has no measured cut.
+const SAID_BOUND = { usual: 9, savedReply: 36 };
 
 // Find the last complete text line, table row or image within the bound.
 // Markdown spacing prevents a line-height multiple from locating complete lines.
@@ -756,58 +758,129 @@ function snapCut(node: HTMLElement, bound: number): number {
   return best > top ? best - top : 0;
 }
 
-// Bounds each mid-turn message by its font size and measures overflow while both disclosures are open.
+// A text that the card draws under a bubble: an earlier reply or a message.
+interface SaidText {
+  id: string;
+  reply: boolean;
+  // The comment part: `summary`, `answer:N` or `said:<id>`.
+  part: string;
+  html: string;
+  absolute?: string;
+}
+
+// The HTML of a listed reply is in `replies`, or in the card's `summaryHtml` for the response. Every other message row
+// holds its own.
+function saidText(card: CardView, row: ActivityRow): SaidText {
+  const listed = card.replies?.find((reply) => reply.id === row.id);
+  const part = listed?.part ?? (row.messageKind === 'answer' ? `answer:${row.answerIndex ?? 0}` : `said:${row.id}`);
+  const html = part === 'summary' ? card.summaryHtml : (listed ?? row).summaryHtml;
+  return { id: row.id!, reply: isReply(row), part, html: html ?? '', absolute: row.absolute };
+}
+
+// What the response draws: the newest reply on top, and under it the earlier texts that the setting names, newest first.
+// `top` is absent when the card lists no replies. Without any reply, the messages stay in Activity. So does an answer that
+// is no reply, such as a repeated notice, under every value.
+export function responseTexts(
+  card: Pick<CardView, 'replies' | 'activity' | 'summaryHtml'>,
+  shown: ResponseTexts,
+): { top?: ReplyView; earlier: ActivityRow[] } {
+  const top = card.replies?.at(-1);
+  if (shown === 'latest' || (!top && !card.summaryHtml)) return { top, earlier: [] };
+  const listed = new Set(card.replies?.map((reply) => reply.id));
+  const earlier = (card.activity ?? []).filter(
+    (row) =>
+      row.kind === 'message' &&
+      row.id !== top?.id &&
+      (listed.has(row.id ?? '') || (shown === 'replies-and-messages' && row.messageKind === 'commentary')),
+  );
+  return { top, earlier: earlier.reverse() };
+}
+
+// The texts that the response draws, by id. Activity holds one line of each.
+function idsInResponse(card: CardView, options: CardRenderOptions): Set<string> {
+  // A saved page draws every listed reply in the response.
+  if (options.readOnly) return new Set(card.replies?.map((reply) => reply.id));
+  const { top, earlier } = responseTexts(card, options.layout().response);
+  return new Set([top?.id, ...earlier.map((row) => row.id)].filter((id) => id !== undefined));
+}
+
+export type ActivityFilter = 'everything' | 'messages' | 'replies' | 'unshown';
+
+// The rows of one Activity view. `unshown` holds the messages and replies that the response does not draw.
+export function activityRows(
+  rows: readonly ActivityRow[],
+  filter: ActivityFilter,
+  inResponse: ReadonlySet<string>,
+): ActivityRow[] {
+  if (filter === 'everything') return [...rows];
+  return rows.filter(
+    (row) =>
+      row.kind === 'message' &&
+      (filter !== 'replies' || row.messageKind === 'answer') &&
+      (filter !== 'unshown' || !inResponse.has(row.id ?? '')),
+  );
+}
+
+// Which texts of a card the reader opened with Show all, and which ones are longer than their bound.
+interface CardTexts {
+  whole: ReadonlySet<string>;
+  over: Readonly<Record<string, boolean>>;
+  show(ids: readonly string[], whole: boolean): void;
+  onOverflow(id: string, over: boolean): void;
+}
+
+// Bounds each text by its font size and measures overflow while the card and its section are open.
 // Observes the block and its body so resizing and loaded images update the cut.
-// Writes a changed cut only, preventing observer loops. Reports overflow to the section for its Shift action.
+// Writes a changed cut only, preventing observer loops. Reports overflow to the card for the Shift action of Activity.
 function SaidBlock({
   card,
-  entry,
-  expanded,
+  text,
   shown,
-  full,
-  onOverflow,
-  onFull,
+  texts,
   options,
 }: {
   card: CardView;
-  entry: NonNullable<CardView['saidMessages']>[number];
-  expanded: boolean;
+  text: SaidText;
   shown: boolean;
-  full: boolean;
-  onOverflow(id: string, over: boolean): void;
-  onFull(id: string, value: boolean): void;
+  texts: CardTexts;
   options: CardRenderOptions;
 }) {
   const block = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const shrank = useRef(false);
   const [overflow, setOverflow] = useState(false);
-  const answer = entry.kind === 'answer';
+  const { id, reply, part, html, absolute } = text;
+  const { onOverflow } = texts;
+  const answer = part.startsWith('answer:') ? part.slice('answer:'.length) : undefined;
+  const full = texts.whole.has(id);
+  const savedReply = !!options.readOnly && reply;
+  const bound = savedReply ? SAID_BOUND.savedReply : SAID_BOUND.usual;
   // Sanitize the element ID for CSS selectors. Keep the raw message ID in `data-control`.
-  const blockId = `${disclosureId(card, 'said')}-${entry.id.replace(/[^\w-]/g, '-')}`;
+  const blockId = `${disclosureId(card, 'said')}-${id.replace(/[^\w-]/g, '-')}`;
   useLayoutEffect(() => {
     const node = block.current;
-    if (!node || !expanded || !shown) {
+    if (!node || !shown) {
       return undefined;
     }
     const measure = () => {
       const size = parseFloat(getComputedStyle(node).fontSize);
-      const bound = size * (answer ? SAID_BOUND.reply : SAID_BOUND.narration);
+      const limit = size * bound;
       // Measure overflow independently of the reader's expansion choice.
       // Messages that fit must not show a toggle that disappears when pressed.
-      const over = node.scrollHeight > bound + 2;
+      const over = node.scrollHeight > limit + 2;
       const clipped = !full && over;
       if (clipped) {
-        const cut = snapCut(node, bound);
-        const next = cut ? `${cut}px` : '';
+        const next = `${snapCut(node, limit) || limit}px`;
         if (node.style.getPropertyValue('--saidcut') !== next) {
           node.style.setProperty('--saidcut', next);
         }
       } else {
         node.style.removeProperty('--saidcut');
       }
+      // The control takes its room at once, before the timeline puts the reading place back.
+      if (more.current) more.current.hidden = !over;
       setOverflow((was) => (was === over ? was : over));
-      onOverflow(entry.id, over);
+      onOverflow(id, over);
       const focused = document.activeElement;
       if (clipFocus(node, clipped)) {
         options.comments?.marksClipped(focused);
@@ -828,7 +901,7 @@ function SaidBlock({
       watch.disconnect();
       node.removeEventListener('toggle', measure, true);
     };
-  }, [expanded, shown, full, entry.summaryHtml, entry.id, answer, onOverflow]);
+  }, [shown, full, html, id, bound, onOverflow]);
   // Keep the collapse button in view after shortening the message. Focus remains on the button.
   useLayoutEffect(() => {
     if (!shrank.current) {
@@ -842,11 +915,13 @@ function SaidBlock({
   return h(
     'div',
     {
-      // data-answer retains the newest-first earlierAnswers index used by response comments.
-      class: `actrow message commentary done said${answer ? ' answer' : ''}`,
-      'data-row': entry.id,
-      'data-message': entry.id,
-      'data-answer': answer ? String(entry.answerIndex ?? 0) : undefined,
+      // data-answer retains the newest-first earlierAnswers index used by response comments. data-response marks the
+      // response itself, which is an earlier reply when a message to the reader follows it.
+      class: `actrow message commentary done said${reply ? ' reply' : ''}${answer ? ' answer' : ''}`,
+      'data-row': id,
+      'data-message': id,
+      'data-answer': answer,
+      'data-response': part === 'summary' ? '' : undefined,
     },
     [
       // Put the time tooltip on the bubble so links retain their own tooltips.
@@ -854,20 +929,14 @@ function SaidBlock({
       h('span', {
         class: 'actglyph',
         'aria-hidden': 'true',
-        title: answer
-          ? [cardWords().saidReplied, entry.absolute].filter(Boolean).join(' ')
-          : entry.absolute || undefined,
+        title: saidTitle(reply, absolute) || undefined,
       }),
       h('div', { class: 'acttext' }, [
-        h(
-          'span',
-          { class: 'saidonly' },
-          [answer ? cardWords().saidReplied : '', entry.absolute].filter(Boolean).join(', '),
-        ),
+        h('span', { class: 'saidonly', 'data-unquoted': '' }, saidSpoken(reply, absolute)),
         h(
           'div',
-          { class: `saidtext${full ? ' is-full' : ''}`, id: blockId, ref: block },
-          h(Summary, { html: entry.summaryHtml ?? '', card, options }),
+          { class: `saidtext${savedReply ? ' savedreply' : ''}${full ? ' is-full' : ''}`, id: blockId, ref: block },
+          h(Summary, { html, card, options }),
         ),
         h(
           'button',
@@ -877,13 +946,13 @@ function SaidBlock({
             hidden: !overflow,
             'aria-expanded': String(full),
             'aria-controls': blockId,
-            'data-control': `saidmore:${card.key}:${entry.id}`,
+            'data-control': `saidmore:${card.key}:${id}`,
             onClick(event: MouseEvent) {
               stop(event);
               if (full) {
                 shrank.current = true;
               }
-              onFull(entry.id, !full);
+              texts.show([id], !full);
             },
           },
           full ? cardWords().saidLess : cardWords().saidMore,
@@ -893,20 +962,30 @@ function SaidBlock({
   );
 }
 
-// The time of a reply in words, for its brief row and for the line above it in the response.
-const replySpoken = (absolute = '') => [cardWords().saidReplied, absolute].filter(Boolean).join(', ');
-const replyTitle = (absolute = '') => [cardWords().saidReplied, absolute].filter(Boolean).join(' ');
+// The time of a text in words. A reply says so.
+const saidWords = (reply: boolean, absolute = '') => [reply ? cardWords().saidReplied : '', absolute].filter(Boolean);
+const saidSpoken = (reply: boolean, absolute?: string) => saidWords(reply, absolute).join(', ');
+const saidTitle = (reply: boolean, absolute?: string) => saidWords(reply, absolute).join(' ');
+const isReply = (row: ActivityRow) => !!row.brief || row.messageKind === 'answer';
 
-// A reply that the response draws whole. Its row marks the place with the first line, and opens nothing.
+// The first line of a message, as plain text from the HTML that its row holds.
+function firstLine(html = ''): string {
+  const parsed = document.createElement('template');
+  parsed.innerHTML = html.replace(/<br\s*\/?>/g, '\n');
+  return (parsed.content.textContent ?? '').split('\n').find((line) => line.trim()) ?? '';
+}
+
+// A text that the response draws whole. Its row marks the place with the first line, and opens nothing.
 // Without `.answer` and `data-message` the row takes no comment.
 function BriefRow({ row }: { row: ActivityRow }) {
+  const reply = isReply(row);
+  const line = useMemo(() => (row.brief ? row.line : firstLine(row.summaryHtml)), [row.line, row.summaryHtml]);
   return h(
     'div',
     {
-      class: 'actrow message commentary done brief',
-      title: replyTitle(row.absolute),
+      class: `actrow message commentary done brief${reply ? ' reply' : ''}`,
+      title: saidTitle(reply, row.absolute) || undefined,
       'data-row': row.id,
-      'data-brief': row.id,
       'data-unquoted': '',
     },
     [
@@ -914,7 +993,7 @@ function BriefRow({ row }: { row: ActivityRow }) {
       h(
         'div',
         { class: 'acttext' },
-        inlineText<ComponentChild>([h('span', { class: 'saidonly' }, replySpoken(row.absolute)), row.line]),
+        inlineText<ComponentChild>([h('span', { class: 'saidonly' }, saidSpoken(reply, row.absolute)), line]),
       ),
     ],
   );
@@ -1131,21 +1210,23 @@ function ActivitySection({
   expanded,
   options,
   fold,
+  texts,
+  annotate,
 }: {
   card: CardView;
   clock(): CardView;
   expanded: boolean;
   options: CardRenderOptions;
   fold: ReplyFold;
+  texts: CardTexts;
+  annotate(): void;
 }) {
   const [shownChoice, setShownChoice] = useState<boolean | null>(null);
-  const [full, setFull] = useState<Record<string, boolean>>({});
-  const [over, setOver] = useState<Record<string, boolean>>({});
   const [runChoice, setRunChoice] = useState<Record<string, boolean>>({});
   const [lineOpen, setLineOpen] = useState<Record<string, boolean>>({});
   const [held, setHeld] = useState<Record<string, boolean>>({});
-  type ActivityFilter = 'everything' | 'messages' | 'replies';
-  const defaultFilter: ActivityFilter = card.status === 'done' ? 'messages' : 'everything';
+  const doneFilter: ActivityFilter = options.readOnly ? 'messages' : 'unshown';
+  const defaultFilter: ActivityFilter = card.status === 'done' ? doneFilter : 'everything';
   const [automaticFilter, setAutomaticFilter] = useState<ActivityFilter>(defaultFilter);
   const [filterChoice, setFilterChoice] = useState<ActivityFilter | null>(null);
   const previousStatus = useRef(card.status);
@@ -1162,64 +1243,22 @@ function ActivitySection({
   // Suppress synthetic clicks during a keyboard Shift action to avoid applying the bulk action twice.
   const keyed = useRef(false);
   const listId = disclosureId(card, 'activity');
-  const shown = shownChoice ?? true;
-  const filter = filterChoice ?? automaticFilter;
-  const rows = (card.activity ?? []).filter(
-    (row) =>
-      filter === 'everything' ||
-      (filter === 'replies' ? row.kind === 'message' && row.messageKind === 'answer' : row.kind === 'message'),
-  );
-  const messages = rows
-    .filter((row) => row.kind === 'message' && !row.brief)
-    .map((row) => ({
-      id: row.id!,
-      kind: row.messageKind!,
-      at: row.at!,
-      text: row.text!,
-      when: row.when!,
-      absolute: row.absolute!,
-      summaryHtml: row.summaryHtml,
-      answerIndex: row.answerIndex,
-    }));
-  const allMessages = (card.activity ?? []).filter((row) => row.kind === 'message');
-  // A choice made in this section draws rows after a clock update that drew nothing, so a brief row takes its time from
+  const inResponse = idsInResponse(card, options);
+  const all = card.activity ?? [];
+  const allMessages = activityRows(all, 'messages', inResponse);
+  const unshown = activityRows(all, 'unshown', inResponse);
+  const chosen = filterChoice ?? automaticFilter;
+  // The two views are one when the response draws no message of this card.
+  const filter = chosen === 'unshown' && unshown.length === allMessages.length ? 'messages' : chosen;
+  // The response draws every message, so this view has no list.
+  const bare = filter === 'unshown' && !unshown.length;
+  const shown = (shownChoice ?? true) && !bare;
+  // A choice made in this section draws rows after a clock update that drew nothing, so a message takes its time from
   // the newest clock fields.
-  const briefs = new Map((clock().activity ?? []).filter((row) => row.brief).map((row) => [row.id, row]));
-  // A message that Codex records takes another id, and one for the reader moves to the response. Either way its element
-  // goes, so keep the place of a focused control in it.
-  const drawnMessages = useRef(allMessages);
-  const heldFocus = useRef<{ block: HTMLElement; id: string; text: string; control: ControlPlace } | null>(null);
-  const focused = document.activeElement;
-  const focusedBlock = focused?.closest<HTMLElement>('.said');
-  const focusedMessage = drawnMessages.current.find((row) => row.id === focusedBlock?.dataset.message);
-  heldFocus.current =
-    focusedBlock && focusedMessage && list.current?.contains(focusedBlock)
-      ? {
-          block: focusedBlock,
-          id: focusedMessage.id!,
-          text: focusedMessage.text ?? '',
-          control: controlPlace(focusedBlock, focused!),
-        }
-      : null;
-  drawnMessages.current = allMessages;
-  useLayoutEffect(() => {
-    const held = heldFocus.current;
-    heldFocus.current = null;
-    if (!held || held.block.isConnected || document.activeElement !== document.body) {
-      return;
-    }
-    // The recorded text can be longer than the live text was.
-    const recorded = (card.saidMessages ?? [])
-      .filter((message) => message.id !== held.id && held.text && message.text.startsWith(held.text))
-      .at(-1);
-    const block = Array.from(
-      list.current?.closest('.body')?.querySelectorAll<HTMLElement>('[data-message]') ?? [],
-    ).find((node) => node.dataset.message === recorded?.id);
-    const control = block && controlAt(block, held.control);
-    // A control under the cut of the recorded message has a box but does not show.
-    const shows = !!control?.getClientRects().length && control.dataset.clipped === undefined;
-    (shows ? control : word.current)?.focus({ preventScroll: true });
-  });
+  const times = new Map((clock().activity ?? []).map((row) => [row.id, row.absolute]));
+  const rows = activityRows(all, filter, inResponse).map((row) =>
+    row.kind === 'message' ? { ...row, absolute: times.get(row.id) ?? row.absolute } : row,
+  );
   useLayoutEffect(() => {
     const becameDone = previousStatus.current !== 'done' && card.status === 'done';
     previousStatus.current = card.status;
@@ -1239,12 +1278,23 @@ function ActivitySection({
       pendingDoneFilter.current = true;
       return;
     }
-    setAutomaticFilter('messages');
+    setAutomaticFilter(doneFilter);
   }, [card.status, filterChoice]);
+  // A change of the view draws in this section alone, so the card does not mark the comments of the rows it adds.
+  const annotated = useRef(filter);
+  useLayoutEffect(() => {
+    if (annotated.current === filter) return;
+    annotated.current = filter;
+    annotate();
+  }, [filter]);
   const chooseFilter = (choice: ActivityFilter) => {
     pendingDoneFilter.current = false;
     setShownChoice(true);
     setFilterChoice(choice);
+  };
+  const open = () => {
+    if (bare) chooseFilter('everything');
+    else setShownChoice(true);
   };
   const toolDetail = (category: NonNullable<CardView['activityToolCategories']>[number]): StatDetailList => {
     const tally = (card.toolTally ?? []).filter((item) => item.category === category.key);
@@ -1342,53 +1392,33 @@ function ActivitySection({
     }
     setShownChoice(false);
   };
-  // A message that fits has nothing more to show and nothing to shorten.
-  const anyMore = messages.some((entry) => over[entry.id] && !full[entry.id]);
-  const anyFull = messages.some((entry) => over[entry.id] && full[entry.id]);
-  // Blocks report overflow. Retain unchanged state to avoid repeated section renders and measurements.
-  const onOverflow = useCallback((id: string, value: boolean) => {
-    setOver((held) => (!!held[id] === value ? held : { ...held, [id]: value }));
-  }, []);
-  const onFull = useCallback((id: string, value: boolean) => {
-    setFull((held) => ({ ...held, [id]: value }));
-  }, []);
-  const whole = () => {
-    const next: Record<string, boolean> = { ...full };
-    for (const entry of messages) {
-      next[entry.id] = true;
-    }
-    return next;
-  };
-  // The response holds the listed replies whole, so showing every message whole also opens its fold.
+  // The Shift action covers every text that the card draws under a bubble, in the response and in this list.
+  const bounded = [
+    ...(options.readOnly ? [] : responseTexts(card, options.layout().response).earlier),
+    ...rows.filter((row) => row.kind === 'message' && !inResponse.has(row.id!)),
+  ].map((row) => row.id!);
+  // A text that fits has nothing more to show and nothing to shorten.
+  const anyMore = bounded.some((id) => texts.over[id] && !texts.whole.has(id));
+  const anyFull = bounded.some((id) => texts.over[id] && texts.whole.has(id));
+  // A saved page can hold back earlier replies, so showing every message whole also opens its fold.
   const folded = foldedReplies(card, fold).length > 0;
   const bulk = () => {
     word.current?.focus();
-    if (!shown) {
-      setShownChoice(true);
-      setFull(whole());
+    if (!shown) open();
+    if (!shown || anyMore || folded) {
+      texts.show(bounded, true);
       fold.show();
-      return;
-    }
-    if (anyMore || folded) {
-      if (anyMore) setFull(whole());
-      fold.show();
-      return;
-    }
-    if (anyFull) {
-      const next = { ...full };
-      for (const entry of messages) {
-        next[entry.id] = false;
-      }
-      setFull(next);
+    } else if (anyFull) {
+      texts.show(bounded, false);
     }
   };
   const plainAction = shown ? cardWords().saidCollapse : cardWords().saidExpand;
   const filterName =
     filter === 'replies'
       ? `, ${cardWords().logShowingReplies}`
-      : filter === 'messages'
-        ? `, ${cardWords().logShowingMessages}`
-        : '';
+      : filter === 'everything' || bare
+        ? ''
+        : `, ${cardWords().logShowingMessages}`;
   const shiftAction = keyText(
     !shown
       ? cardWords().saidOpenWholeDetail
@@ -1457,7 +1487,7 @@ function ActivitySection({
               } else if (shown) {
                 hide();
               } else {
-                setShownChoice(true);
+                open();
               }
             },
             onKeyDown(event: KeyboardEvent) {
@@ -1538,15 +1568,17 @@ function ActivitySection({
       ]),
     ),
     h('div', { class: 'actview' }, [
-      h(
-        'span',
-        { class: 'actviewstate' },
-        filter === 'everything'
-          ? cardWords().logAllActivity
-          : filter === 'replies'
-            ? cardWords().logRepliesView
-            : cardWords().logMessagesView,
-      ),
+      bare
+        ? null
+        : h(
+            'span',
+            { class: 'actviewstate' },
+            filter === 'everything'
+              ? cardWords().logAllActivity
+              : filter === 'replies'
+                ? cardWords().logRepliesView
+                : cardWords().logMessagesView,
+          ),
       !options.readOnly || card.activity?.some((row) => row.kind !== 'message')
         ? h(
             'button',
@@ -1554,7 +1586,8 @@ function ActivitySection({
               class: 'actviewaction',
               onClick(event: MouseEvent) {
                 stop(event);
-                chooseFilter(filter === 'everything' ? 'messages' : 'everything');
+                // Return to the view that a finished card opens with, also when that view has no list.
+                chooseFilter(filter === 'everything' ? doneFilter : 'everything');
               },
             },
             filter === 'everything' ? cardWords().logShowMessagesOnly : cardWords().logShowAllActivity,
@@ -1582,7 +1615,7 @@ function ActivitySection({
           const next = event.relatedTarget as Element | null;
           if (pendingDoneFilter.current && (!next || !list.current?.contains(next))) {
             pendingDoneFilter.current = false;
-            setAutomaticFilter('messages');
+            setAutomaticFilter(doneFilter);
           }
           if (next && (!list.current?.contains(next) || !next.closest('button[data-logrow]'))) {
             focusedRow.current = null;
@@ -1618,22 +1651,17 @@ function ActivitySection({
           ? h('p', { class: 'actempty' }, cardWords().logNoMessages)
           : null,
         ...rows.map((row, index) => {
-          if (row.brief) {
-            return h(BriefRow, { row: briefs.get(row.id) ?? row, key: row.id });
-          }
           if (row.kind === 'message') {
-            const entry = messages.find((message) => message.id === row.id)!;
-            return h(SaidBlock, {
-              card,
-              entry,
-              expanded,
-              shown,
-              full: !!full[entry.id],
-              onOverflow,
-              onFull,
-              options,
-              key: entry.id,
-            });
+            return inResponse.has(row.id!)
+              ? h(BriefRow, { row, key: row.id })
+              : h(SaidBlock, {
+                  card,
+                  text: saidText(card, row),
+                  shown: expanded && shown,
+                  texts,
+                  options,
+                  key: row.id,
+                });
           }
           if (row.kind !== 'run') {
             const id = row.id ?? row.sourceId ?? `${row.kind}:${index}`;
@@ -1752,10 +1780,10 @@ function ActivitySection({
   ]);
 }
 
-// How many of the newest replies a card shows when the reader first opens it.
+// How many of the newest replies a card of a saved page shows when the reader first opens it.
 const REPLIES_SHOWN = 3;
 
-// The replies that a card holds back, by id. `show` shows them for as long as the panel lives.
+// The replies that a card of a saved page holds back, by id. `show` shows them for as long as the page lives.
 interface ReplyFold {
   hidden: ReadonlySet<string>;
   show(): void;
@@ -1769,8 +1797,41 @@ function foldedReplies(card: CardView, fold: ReplyFold): ReplyView[] {
   return (card.replies ?? []).filter((reply) => fold.hidden.has(reply.id));
 }
 
-// The response alone, or every reply of the turn, oldest first, with a line between two of them.
-function Response({ card, options, fold }: { card: CardView; options: CardRenderOptions; fold: ReplyFold }) {
+// The newest reply whole, and under it the earlier texts that the setting names.
+function Response({
+  card,
+  expanded,
+  options,
+  texts,
+}: {
+  card: CardView;
+  expanded: boolean;
+  options: CardRenderOptions;
+  texts: CardTexts;
+}) {
+  const { top, earlier } = responseTexts(card, options.layout().response);
+  const html = (!top || top.part === 'summary' ? card.summaryHtml : top.summaryHtml) ?? '';
+  // The newest reply keeps its element when the turn gains or loses the list, so its open disclosures stay open.
+  const drawn = useRef({ key: 0, id: top?.id, html });
+  if (drawn.current.id !== top?.id && drawn.current.html !== html) drawn.current.key += 1;
+  drawn.current = { key: drawn.current.key, id: top?.id, html };
+  return h(Fragment, {}, [
+    h(Summary, { html, card, options, part: top?.part, key: `top:${drawn.current.key}` }),
+    earlier.length
+      ? h(
+          'div',
+          { class: 'earliertexts', key: 'earlier' },
+          earlier.map((row) =>
+            h(SaidBlock, { card, text: saidText(card, row), shown: expanded, texts, options, key: row.id }),
+          ),
+        )
+      : null,
+  ]);
+}
+
+// The response of a saved page: the response alone, or every reply of the turn, oldest first, with a line between two of
+// them.
+function SavedResponse({ card, options, fold }: { card: CardView; options: CardRenderOptions; fold: ReplyFold }) {
   // A reply keeps its element when its turn gains or loses the list, so its open disclosures stay open.
   const drawn = useRef<{ key: string; html: string }[]>([]);
   const keys = useRef(new Map<string, string>());
@@ -1809,14 +1870,12 @@ function Response({ card, options, fold }: { card: CardView; options: CardRender
             key: 'earlier',
             'aria-expanded': 'false',
             'data-control': `replies:${card.key}`,
-            'data-unquoted': '',
             onClick(event: MouseEvent) {
               stop(event);
               // The control goes away, so focus moves to the first reply that it shows.
               revealed.current =
-                (event.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>(
-                  '.summary[data-unquoted]',
-                ) ?? null;
+                (event.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>('.summary[hidden]') ??
+                null;
               fold.show();
             },
           },
@@ -1830,13 +1889,13 @@ function Response({ card, options, fold }: { card: CardView; options: CardRender
   ]);
 }
 
-// The line above a reply says how long ago it came. The shared clock keeps the age current, and the hover gives the time.
+// The line above a reply of a saved page gives its age at capture, and the hover gives the time.
 function ReplyLine({ reply, hidden }: { reply: ReplyView; hidden: boolean }) {
   return h(
     'div',
-    { class: 'replyline', 'data-reply': reply.id, 'data-unquoted': '', hidden },
+    { class: 'replyline', hidden },
     inlineText<ComponentChild>([
-      reply.at ? h('span', { class: 'saidonly' }, replySpoken(reply.absolute)) : null,
+      reply.at ? h('span', { class: 'saidonly' }, saidSpoken(true, reply.absolute)) : null,
       reply.at
         ? h(
             'span',
@@ -1854,12 +1913,16 @@ function CardsBody({
   expanded,
   options,
   fold,
+  texts,
+  annotate,
 }: {
   card: CardView;
   clock(): CardView;
   expanded: boolean;
   options: CardRenderOptions;
   fold: ReplyFold;
+  texts: CardTexts;
+  annotate(): void;
 }) {
   if (options.readonlyBody) return h(Fragment, {}, options.readonlyBody(card));
   const rows: ComponentChildren[] = [];
@@ -1894,12 +1957,20 @@ function CardsBody({
     }
     if (name === 'response') {
       return card.summaryHtml || card.replies?.length
-        ? [h(Section, { title: 'Response', hiddenTitle: true, key: 'summary' }, h(Response, { card, options, fold }))]
+        ? [
+            h(
+              Section,
+              { title: 'Response', hiddenTitle: true, key: 'summary' },
+              options.readOnly
+                ? h(SavedResponse, { card, options, fold })
+                : h(Response, { card, expanded, options, texts }),
+            ),
+          ]
         : [];
     }
     if (name === 'activity') {
       return card.activity?.length
-        ? [h(ActivitySection, { card, clock, expanded, options, fold, key: 'activity' })]
+        ? [h(ActivitySection, { card, clock, expanded, options, fold, texts, annotate, key: 'activity' })]
         : [];
     }
     return record;
@@ -2008,6 +2079,58 @@ function withRecordRows(card: CardView, chip: ChipView): ChipView {
   return { ...chip, detailList: { ...chip.detailList, heading, rows } };
 }
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
+// The replies and messages of a card. A response that no list holds has the id `summary`.
+function textsOf(card: CardView): { id: string; text: string }[] {
+  const response = card.replies?.find((reply) => reply.part === 'summary')?.id ?? 'summary';
+  return [...(card.saidMessages ?? []), ...(card.summary ? [{ id: response, text: card.summary }] : [])];
+}
+
+// A message that Codex records takes another id than its live copy, and so does a lone response that joins a list. `onMove`
+// gets both ids. A text can also change its place between the top, the texts under it and Activity. Its element goes in
+// each case, so keep the place of a focused control in it.
+function useMovedTexts(
+  card: CardView,
+  body: { readonly current: HTMLElement | null },
+  onMove: (was: string, now: string) => void,
+): void {
+  const drawn = useRef(card);
+  const before = textsOf(drawn.current);
+  const now = textsOf(card);
+  const known = new Set(before.map(({ id }) => id).filter((id) => id !== 'summary'));
+  // The recorded text can be longer than the live text was.
+  const nextId = (was: string): string | undefined => {
+    if (was !== 'summary' && now.some(({ id }) => id === was)) return was;
+    const text = before.find(({ id }) => id === was)?.text;
+    return text ? now.filter((entry) => !known.has(entry.id) && entry.text.startsWith(text)).at(-1)?.id : undefined;
+  };
+  for (const { id } of before) {
+    const next = nextId(id);
+    if (next !== undefined && next !== id) onMove(id, next);
+  }
+  const TOP = '.sec > .summary';
+  const focused = document.activeElement;
+  const at = focused?.closest<HTMLElement>(`.said, ${TOP}`);
+  const block = at && body.current?.contains(at) ? at : null;
+  const id = block?.dataset.row ?? drawn.current.replies?.at(-1)?.id ?? 'summary';
+  const held = block && { block, control: controlPlace(block, focused!), next: nextId(id) };
+  drawn.current = card;
+  useLayoutEffect(() => {
+    if (!held || held.block.isConnected || document.activeElement !== document.body) return;
+    const drawnAt = Array.from(body.current?.querySelectorAll<HTMLElement>('.said') ?? []).find(
+      (node) => node.dataset.row === held.next,
+    );
+    const top =
+      (card.replies?.at(-1)?.id ?? 'summary') === held.next ? body.current?.querySelector<HTMLElement>(TOP) : null;
+    const place = top ?? drawnAt;
+    const control = place && controlAt(place, held.control);
+    // A control under the cut of a text has a box but does not show.
+    const shows = !!control?.getClientRects().length && control.dataset.clipped === undefined;
+    (shows ? control : body.current?.querySelector<HTMLElement>('.actword'))?.focus({ preventScroll: true });
+  });
+}
+
 function Card({
   card,
   host,
@@ -2016,6 +2139,7 @@ function Card({
   updates,
   clocks,
   folds,
+  opened,
 }: {
   card: CardView;
   host: CardHost;
@@ -2024,8 +2148,11 @@ function Card({
   updates: WeakMap<CardHost, () => void>;
   // The newest clock fields per host, which arrive without a redraw.
   clocks: WeakMap<CardHost, CardView>;
-  // The replies that each turn holds back, by turn. An entry stands from the first time the reader opens the card.
+  // The replies that each turn of a saved page holds back, by turn. An entry stands from the first time the reader opens
+  // the card.
   folds: Map<string, ReadonlySet<string>>;
+  // The texts that the reader opened with Show all, by turn.
+  opened: Map<string, ReadonlySet<string>>;
 }) {
   const [, setRevision] = useState(0);
   const repaint = useCallback(() => {
@@ -2039,14 +2166,41 @@ function Card({
   const expanded = expandable && openState.isExpanded();
   const read = options.readonlyBody ? true : options.read!.isRead(card);
   const bodyId = disclosureId(card, 'body');
-  const foldKey = JSON.stringify([card.sessionId, card.key]);
-  if (expanded && !folds.has(foldKey)) folds.set(foldKey, earlierReplyIds(card));
-  const showReplies = useCallback(() => {
-    if (folds.get(foldKey)?.size === 0) return;
-    folds.set(foldKey, new Set());
-    repaint();
-  }, [foldKey, folds, repaint]);
-  const fold: ReplyFold = { hidden: folds.get(foldKey) ?? earlierReplyIds(card), show: showReplies };
+  const turnId = JSON.stringify([card.sessionId, card.key]);
+  if (options.readOnly && expanded && !folds.has(turnId)) folds.set(turnId, earlierReplyIds(card));
+  const fold: ReplyFold = {
+    hidden: options.readOnly ? (folds.get(turnId) ?? earlierReplyIds(card)) : NO_IDS,
+    show() {
+      if (!options.readOnly || folds.get(turnId)?.size === 0) return;
+      folds.set(turnId, NO_IDS);
+      repaint();
+    },
+  };
+  const [over, setOver] = useState<Record<string, boolean>>({});
+  // Blocks report overflow. Retain unchanged state to avoid repeated card renders and measurements.
+  const onOverflow = useCallback((id: string, value: boolean) => {
+    setOver((held) => (!!held[id] === value ? held : { ...held, [id]: value }));
+  }, []);
+  const showTexts = (ids: readonly string[], whole: boolean) => {
+    const next = new Set(opened.get(turnId));
+    for (const id of ids) {
+      if (whole) next.add(id);
+      else next.delete(id);
+    }
+    opened.set(turnId, next);
+  };
+  useMovedTexts(card, body, (was, now) => {
+    if (opened.get(turnId)?.has(was)) showTexts([now], true);
+  });
+  const texts: CardTexts = {
+    whole: opened.get(turnId) ?? NO_IDS,
+    over,
+    show(ids, whole) {
+      showTexts(ids, whole);
+      repaint();
+    },
+    onOverflow,
+  };
   const compaction = card.kind === 'compaction';
   const glyph = CARD_GLYPHS[compaction ? 'compaction' : (card.status as keyof typeof CARD_GLYPHS)] || '\u25CB';
 
@@ -2059,7 +2213,7 @@ function Card({
       updates.delete(host);
     };
   }, [host, repaint, updates]);
-  useLayoutEffect(() => options.comments?.connectCard(host, card, showReplies), [host, card, showReplies]);
+  useLayoutEffect(() => options.comments?.connectCard(host, card), [host, card]);
 
   const writeContext = () => {
     if (options.readonlyBody) return;
@@ -2281,7 +2435,7 @@ function Card({
     h(
       'div',
       { class: 'body', id: expandable ? bodyId : undefined, hidden: !expanded, ref: body },
-      h(CardsBody, { card, clock, expanded, fold, options }),
+      h(CardsBody, { card, clock, expanded, fold, texts, options, annotate: writeNotes }),
     ),
   ]);
 }
@@ -2336,37 +2490,16 @@ function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefi
     if (node && node.title !== title) node.title = title;
   };
   // Write into the text node that the card drew, so a later redraw still reaches it.
-  const setSpoken = (node: HTMLElement, absolute: string | undefined) => {
+  const setSpoken = (node: HTMLElement, words: string) => {
     const spoken = node.querySelector('.saidonly')?.firstChild as Text | null | undefined;
-    const words = replySpoken(absolute);
     if (spoken && spoken.data !== words) spoken.data = words;
   };
-  for (const brief of host.querySelectorAll<HTMLElement>('[data-brief]')) {
-    const row = rows.find((candidate) => candidate.id === brief.dataset.brief);
+  for (const node of host.querySelectorAll<HTMLElement>('.actrow.message')) {
+    const row = rows.find((candidate) => candidate.id === node.dataset.row);
     if (!row) continue;
-    setTitle(brief, replyTitle(row.absolute));
-    setSpoken(brief, row.absolute);
-  }
-  for (const line of host.querySelectorAll<HTMLElement>('[data-reply]')) {
-    const reply = card.replies?.find((candidate) => candidate.id === line.dataset.reply);
-    if (!reply) continue;
-    setTitle(line.querySelector('.replywhen'), reply.absolute);
-    setSpoken(line, reply.absolute);
-  }
-  for (const message of host.querySelectorAll<HTMLElement>('.actrow.message[data-message]')) {
-    const row = rows.find((candidate) => candidate.id === message.dataset.message);
-    if (!row) {
-      continue;
-    }
-    const title =
-      row.messageKind === 'answer' ? [cardWords().saidReplied, row.absolute].filter(Boolean).join(' ') : row.absolute;
-    if (message.title !== title) {
-      message.title = title || '';
-    }
-    const spoken = message.querySelector('.saidonly');
-    if (spoken && spoken.textContent !== row.spoken) {
-      spoken.textContent = row.spoken || '';
-    }
+    // The bubble of a text holds the title, so that its links keep their own.
+    setTitle(node.matches('.brief') ? node : node.querySelector('.actglyph'), saidTitle(isReply(row), row.absolute));
+    setSpoken(node, saidSpoken(isReply(row), row.absolute));
   }
   for (const button of host.querySelectorAll<HTMLElement>('button[data-logrow]')) {
     const row = rows.find((candidate) => candidate.id === button.dataset.logrow);
@@ -2446,13 +2579,14 @@ export function createCardRenderer(options: CardRenderOptions): CardRenderer {
   const updates = new WeakMap<CardHost, () => void>();
   const clocks = new WeakMap<CardHost, CardView>();
   const folds = new Map<string, ReadonlySet<string>>();
+  const opened = new Map<string, ReadonlySet<string>>();
   return {
     draw(host, card, openState) {
       host.className = card.kind === 'compaction' ? 'compaction' : `turn ${card.status}`;
       host.dataset.key = card.key;
       host.dataset.session = card.sessionId;
       clocks.set(host, card);
-      render(h(Card, { key: card.key, card, host, openState, options, updates, clocks, folds }), host);
+      render(h(Card, { key: card.key, card, host, openState, options, updates, clocks, folds, opened }), host);
     },
     refresh(host) {
       updates.get(host)?.();

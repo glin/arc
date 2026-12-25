@@ -5,6 +5,7 @@ import { Fragment, h, render } from 'preact';
 import {
   CARD_LAYOUTS,
   PROMPT_POSITIONS,
+  RESPONSE_TEXTS,
   TIMELINE_LAYOUT_WORDS,
   type TimelineLayout,
   type TimelineLayoutKey,
@@ -21,6 +22,8 @@ export interface LayoutDialogOptions {
     window(type: string, listener: EventListener, options?: boolean | AddEventListenerOptions): void;
   };
   layout(): TimelineLayout;
+  // A saved page draws its response in one way, so its dialog has no Response section.
+  readOnly?: boolean;
   post(message: PanelToHost): void;
 }
 
@@ -33,6 +36,12 @@ export interface LayoutDialog {
   isOpen(): boolean;
 }
 
+const VALUES = {
+  cardLayout: CARD_LAYOUTS,
+  promptPosition: PROMPT_POSITIONS,
+  response: RESPONSE_TEXTS,
+} satisfies Record<TimelineLayoutKey, readonly string[]>;
+
 function Section({
   setting,
   layout,
@@ -43,7 +52,6 @@ function Section({
   post(message: PanelToHost): void;
 }) {
   const nameId = `${LAYOUT_DIALOG_ID}-${setting}`;
-  const values = setting === 'cardLayout' ? CARD_LAYOUTS : PROMPT_POSITIONS;
   const words = TIMELINE_LAYOUT_WORDS.values[setting] as Record<string, string>;
   const explanations = TIMELINE_LAYOUT_WORDS.explanations[setting] as Record<string, string>;
   return h('div', { class: 'railfiltersection' }, [
@@ -51,7 +59,7 @@ function Section({
     h(
       'div',
       { class: 'layoutchoices', role: 'radiogroup', 'aria-labelledby': nameId },
-      values.map((value) => {
+      VALUES[setting].map((value) => {
         const checked = layout[setting] === value;
         return h(
           'button',
@@ -64,11 +72,7 @@ function Section({
             'data-control': `layout:${setting}:${value}`,
             key: value,
             onClick() {
-              post(
-                setting === 'cardLayout'
-                  ? { type: 'setLayout', key: 'cardLayout', value: value as TimelineLayout['cardLayout'] }
-                  : { type: 'setLayout', key: 'promptPosition', value: value as TimelineLayout['promptPosition'] },
-              );
+              post({ type: 'setLayout', key: setting, value } as PanelToHost);
             },
           },
           h('span', { class: 'launchname', title: explanations[value] }, words[value]),
@@ -94,13 +98,9 @@ export function createLayoutDialog(options: LayoutDialogOptions): LayoutDialog {
       anchor
         ? h(Fragment, {}, [
             h('div', { class: 'launchhead', key: 'head' }, TIMELINE_LAYOUT_WORDS.title),
-            h(Section, { setting: 'cardLayout', layout: options.layout(), post: options.post, key: 'cardLayout' }),
-            h(Section, {
-              setting: 'promptPosition',
-              layout: options.layout(),
-              post: options.post,
-              key: 'promptPosition',
-            }),
+            ...(Object.keys(VALUES) as TimelineLayoutKey[])
+              .filter((setting) => setting !== 'response' || !options.readOnly)
+              .map((setting) => h(Section, { setting, layout: options.layout(), post: options.post, key: setting })),
           ])
         : null,
       pop,

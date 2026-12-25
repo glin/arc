@@ -8,6 +8,8 @@ import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { keyText } from './domain/keys.ts';
 import { CARD_ACTIONS } from './turnview.ts';
 import { startCodeHighlighting } from './codehighlight.ts';
+import type { Locator } from 'playwright-core';
+import type { ResponseTexts } from './view/timeline-layout.ts';
 import { imageFileFor, renderRichMarkdown } from './richtext.ts';
 import { NOW, pageHtml, renderedCard, renderPayload, replyViews, themed } from './panelfixture.ts';
 import { toCard } from './turncard.ts';
@@ -708,8 +710,10 @@ test('a mid-turn message with no time draws none, and the hovers stay paired', {
           const meta = block.querySelector('.saidonly');
           return meta && meta.textContent.trim() || null;
         }),
-        clocks: blocks.filter((block) => block.title && block.title !== 'Replied')
-          .map((block) => ({ words: block.querySelector('.saidonly').textContent, hover: block.title })),
+        // The bubble holds the time, so that a link in the text keeps its own title.
+        clocks: blocks.map((block) => ({ block, hover: block.title || block.querySelector('.actglyph').title }))
+          .filter(({ block, hover }) => !block.title && hover && hover !== 'Replied')
+          .map(({ block, hover }) => ({ words: block.querySelector('.saidonly').textContent, hover })),
       };
     })()`)) as {
       blocks: number;
@@ -1446,7 +1450,7 @@ const numbered = (from: number, to: number) =>
     ].join('\n\n'),
   );
 
-test('a turn with thirty replies opens with three and never folds a shown one', { timeout: 90_000 }, async (t) => {
+test('the text that the reader looks at keeps its place when a reply arrives', { timeout: 90_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
@@ -1461,133 +1465,67 @@ test('a turn with thirty replies opens with three and never folds a shown one', 
       await page.evaluate(`window.postMessage(${JSON.stringify(message)}, '*')`);
       await page.evaluate(SETTLED);
     };
-    const update = (texts: string[], places?: number[]) => ({
-      type: 'activity',
-      session: 's1',
-      card: renderedCard(replied(texts, places)),
-    });
-    const first = (texts: string[], places?: number[]) => replyViews(replied(texts, places)).first;
-    const { other } = replyViews(replied(numbered(1, 30)));
-    const head = page.locator('.turn .head');
-    const more = page.locator('.earlierreplies');
-    // Which replies show, and how many lines stand between them.
-    const drawn = () =>
-      page.evaluate(() => {
-        const shown = (selector: string) =>
-          [...document.querySelectorAll<HTMLElement>(`.turn .sec > ${selector}`)]
-            .filter((node) => node.getClientRects().length)
-            .map((node) => (node.querySelector('p') ?? node).textContent);
-        return { replies: shown('.summary'), lines: shown('.replyline').length };
-      });
-    const names = (from: number, to: number) => numbered(from, to).map((text) => text.split('\n')[0]);
-
-    await page.setContent(themed(pageHtml()));
-    await post(first(numbered(1, 30)));
-    await head.click();
-    const opened = await drawn();
-    assert.deepEqual(opened.replies, names(28, 30));
-    assert.equal(opened.lines, 3);
-    assert.equal(await more.textContent(), 'Show 27 earlier replies');
-    // The Activity row of a listed reply is plain text: no Tab stop and no comment part.
-    const rows = page.locator('.turn .actrow.brief');
-    assert.equal(await rows.count(), 30);
-    assert.equal(await page.locator('.turn .actrow.brief :is(button, a, [tabindex], .summary)').count(), 0);
-    assert.equal(await page.locator('.turn .actrow.brief:is(.answer, [data-message], [data-answer])').count(), 0);
-    // A row shows no time of its own. Hovering over it gives the time.
-    const { replies: listed } = renderedCard(replied(numbered(1, 30)));
-    assert.equal(await rows.first().getAttribute('title'), `Replied ${listed![0].absolute}`);
-    assert.deepEqual(
-      await rows
-        .first()
-        .locator('.acttext > *')
-        .evaluateAll((nodes) => nodes.map((node) => node.className)),
-      ['saidonly'],
-    );
-    // The line in the response gives an age that the shared clock keeps current.
-    const line = page.locator('.turn .replyline').last();
-    const age = line.locator('.replywhen');
-    assert.match((await age.textContent())!, / ago$/);
-    assert.equal(await age.getAttribute('data-at'), String(listed!.at(-1)!.at));
-
-    // The full local time gains its date the next day, without a redraw of the card.
-    // The first update after a press redraws the card, so an unchanged one comes first.
-    await post(update(numbered(1, 30)));
-    const later = update(numbered(1, 30));
-    for (const entry of [...later.card.activity, ...later.card.replies!]) entry.absolute = 'Yesterday, 1:00 PM';
-    // The Replies filter leaves out the row of the response, which returns after the update.
-    const replies = page.locator('.turn [data-control^="activity-replies:"]');
-    await replies.click();
-    assert.equal(await rows.count(), 29);
-    await post(later);
-    await replies.click();
-    assert.equal(await rows.count(), 30);
-    assert.equal(await rows.last().getAttribute('title'), 'Replied Yesterday, 1:00 PM');
-    assert.equal(await rows.last().locator('.saidonly').textContent(), 'Replied, Yesterday, 1:00 PM');
-    assert.equal(await rows.first().getAttribute('title'), 'Replied Yesterday, 1:00 PM');
-    assert.equal(await rows.first().locator('.saidonly').textContent(), 'Replied, Yesterday, 1:00 PM');
-    assert.equal(await age.getAttribute('title'), 'Yesterday, 1:00 PM');
-    assert.equal(await line.locator('.saidonly').textContent(), 'Replied, Yesterday, 1:00 PM');
-
-    // The reader is in the middle of reply 28 when three more arrive.
-    const reading = page.locator('.turn .sec > .summary').filter({ hasText: 'Reply 28.' });
-    await reading.evaluate((node) => ((node as HTMLElement & { held?: boolean }).held = true));
-    const passage = reading.getByText('Paragraph 30 of it.');
-    await passage.evaluate((node) => node.scrollIntoView({ block: 'center' }));
-    await page.evaluate(SETTLED);
-    const top = () => passage.evaluate((node) => node.getBoundingClientRect().top);
-    const place = await top();
-    const inPlace = async (when: string) => {
-      const now = await top();
-      assert.ok(Math.abs(now - place) <= 1, `the passage moved from ${place}px to ${now}px ${when}`);
+    const update = (texts: string[]) => ({ type: 'activity', session: 's1', card: renderedCard(replied(texts)) });
+    const open = async (to: number, response: ResponseTexts) => {
+      await page.goto('about:blank');
+      await page.setContent(themed(pageHtml()));
+      await post(replyViews(replied(numbered(1, to)), response).first);
+      await page.locator('.turn .head').click();
+      // Room under the card lets its last text scroll to any place.
+      await page.evaluate(() => (document.body.style.paddingBottom = '100vh'));
+      await page.evaluate(SETTLED);
     };
+    const top = (node: Locator) => node.evaluate((element) => element.getBoundingClientRect().top);
+    const said = page.locator('.turn .said').filter({ hasText: 'Reply 28.' });
+    const passage = (line: number) => page.locator('.turn .body').getByText(`Paragraph ${line} of it.`).first();
+    const look = async (node: Locator) => {
+      await node.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      await page.evaluate(SETTLED);
+      return top(node);
+    };
+    const inPlace = async (node: Locator, place: number, when: string) => {
+      const now = await top(node);
+      assert.ok(Math.abs(now - place) <= 1, `the text moved from ${place}px to ${now}px ${when}`);
+    };
+
+    // The reader is in the middle of an earlier reply that they opened when three more arrive.
+    await open(30, 'replies');
+    await said.locator('button.more').click();
+    let place = await look(passage(30));
     await post(update(numbered(1, 33)));
-    assert.deepEqual((await drawn()).replies, names(28, 33));
-    assert.equal(await reading.evaluate((node) => (node as HTMLElement & { held?: boolean }).held), true);
-    await inPlace('when three replies arrived');
-    // A withdrawn reply folds nothing.
-    const places = Array.from({ length: 33 }, (_, n) => n).filter((n) => n !== 28);
-    const withdrawn = [...numbered(1, 28), ...numbered(30, 33)];
-    await post(update(withdrawn, places));
-    const kept = [...names(28, 28), ...names(30, 33)];
-    assert.deepEqual((await drawn()).replies, kept);
-    await inPlace('when a reply was withdrawn');
-    // A closed card, a session switch and a full render keep the same replies.
-    await head.click();
-    await head.click();
-    await post(other);
-    await post(first(withdrawn, places));
-    if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
-    assert.deepEqual((await drawn()).replies, kept);
-    assert.equal(await more.textContent(), 'Show 27 earlier replies');
+    assert.equal(await said.locator('button.more').getAttribute('aria-expanded'), 'true');
+    await inPlace(passage(30), place, 'when three replies arrived above it');
+    // The choice survives a closed card and a session switch.
+    await page.locator('.turn .head').click();
+    await page.locator('.turn .head').click();
+    await post(replyViews(replied(numbered(1, 33)), 'replies').other);
+    await post(replyViews(replied(numbered(1, 33)), 'replies').first);
+    assert.equal(await said.locator('button.more').getAttribute('aria-expanded'), 'true');
 
-    // The control shows the rest, goes away, and hands its focus to the first of them.
-    await more.focus();
-    await page.keyboard.press('Enter');
-    await page.waitForFunction(() => !document.querySelector('.earlierreplies'));
-    assert.equal((await drawn()).replies.length, 32);
-    assert.equal(await page.evaluate(() => document.activeElement?.querySelector('p')?.textContent), 'Reply 1.');
-    await post(other);
-    await post(first(withdrawn, places));
-    if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
-    assert.equal((await drawn()).replies.length, 32);
-
-    // A reload folds again. Shift on the Activity word shows every message whole, so it opens the fold.
-    await page.goto('about:blank');
-    await page.setContent(themed(pageHtml()));
-    // An ordinary message that fits stays whole in Activity.
-    const note = { sourceId: 'note', kind: 'commentary', text: 'A short note.', status: 'done' } as const;
-    const noted = replied(numbered(1, 4), undefined, [{ ...note, at: NOW - 3_590_000, stepsBefore: 1 }]);
-    await post(replyViews(noted).first);
-    await head.click();
-    assert.equal(await more.textContent(), 'Show 1 earlier reply');
-    const word = page.locator('.turn .activitysec .actword');
-    assert.equal(await word.getAttribute('data-hint-detail'), keyText(CARD_ACTIONS.saidWholeDetail, HOST));
-    await word.focus();
-    await page.keyboard.press('Shift+Enter');
-    await page.waitForFunction(() => !document.querySelector('.earlierreplies'));
-    assert.deepEqual((await drawn()).replies, names(1, 4));
-    // No message is cut, so Shift has nothing left to do and the hint promises nothing.
-    assert.equal(await word.getAttribute('data-hint-detail'), null);
+    // The reader is in the newest reply when it moves under the next one. A line above the cut keeps its place.
+    for (const response of ['replies', 'latest'] as const) {
+      await open(28, response);
+      // The card holds the place of its own top while that top shows.
+      await page.evaluate(() => scrollTo(0, 0));
+      const heading = await top(page.locator('.turn .head'));
+      const line = await top(passage(3));
+      await page.evaluate((by) => scrollBy(0, by), line - 120);
+      await page.evaluate(SETTLED);
+      assert.ok((await top(page.locator('.turn .head'))) < heading);
+      place = await top(passage(3));
+      await post(update(numbered(1, 29)));
+      await inPlace(passage(3), place, `in the moved reply under ${response}`);
+      // A line under the cut goes, so the start of its reply takes the place.
+      await open(28, response);
+      await look(passage(30));
+      const first = await page.evaluate(() => {
+        const lines = [...document.querySelectorAll('.turn .sec > .summary > *')];
+        const seen = document.querySelector('.sessionsection .sessionrow')!.getBoundingClientRect().bottom;
+        return lines.map((node) => node.getBoundingClientRect()).find((box) => box.bottom > seen)!.top;
+      });
+      await post(update(numbered(1, 29)));
+      await inPlace(said, first, `when the line went under the cut under ${response}`);
+    }
     assert.deepEqual(failures, [], 'the panel threw while drawing the replies');
   } finally {
     await browser.close();
@@ -1595,7 +1533,7 @@ test('a turn with thirty replies opens with three and never folds a shown one', 
 });
 
 test(
-  'a lone response has no line and no row, and a new list keeps its element and the focus',
+  'a lone response has no row, and the newest reply keeps its element and the focus',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -1618,19 +1556,27 @@ test(
       assert.equal(await page.locator('.turn .activitysec').count(), 0);
       const summary = page.locator('.turn .sec > .summary').first();
       await summary.evaluate((node) => ((node as HTMLElement & { held?: boolean }).held = true));
-      const next = renderedCard(replied(['The first reply.', 'The second reply.']));
-      await page.evaluate(
-        `window.postMessage(${JSON.stringify({ type: 'activity', session: 's1', card: next })}, '*')`,
-      );
-      await page.locator('.turn .replyline').waitFor();
+      const update = async (texts: string[]) => {
+        const card = renderedCard(replied(texts));
+        await page.evaluate(`window.postMessage(${JSON.stringify({ type: 'activity', session: 's1', card })}, '*')`);
+        await page.evaluate(SETTLED);
+      };
+      const linked = 'See [the guide](https://example.invalid/guide).';
+      await update(['An earlier reply.', 'The first reply.']);
+      assert.equal(await page.locator('.turn .said').count(), 1);
       assert.deepEqual(
         await summary.evaluate((node) => [(node as HTMLElement & { held?: boolean }).held, node.textContent?.trim()]),
         [true, 'The first reply.'],
       );
+      // Focus follows a link when its reply moves under the next one.
+      await update(['An earlier reply.', linked]);
+      await summary.locator('a').focus();
+      await update(['An earlier reply.', linked, 'The next reply.']);
+      assert.ok(await page.locator('.turn .said a').evaluate((node) => node === document.activeElement));
 
       // Codex shows a message live as an ordinary one. When it records the message, the response lists it.
       const text = `See [the guide](https://example.invalid/guide). ${'A sentence that fills the message. '.repeat(80)}`;
-      // The recorded message can also stay an ordinary one, which is cut again. Its last link is then under the cut.
+      // The recorded message can also stay an ordinary one. Its last link is under the cut.
       const ending = `${text}\n\n[The end](https://example.invalid/end)`;
       const told = (recorded: boolean, toReader = recorded, text = ending) =>
         renderedCard(
@@ -1665,7 +1611,8 @@ test(
           ['a:has-text("the guide")', true, '.turn .sec > .summary[data-message] a:has-text("the guide")'],
           ['button.more', true, '.turn .actword'],
           ['a:has-text("the guide")', false, '.turn .said a:has-text("the guide")'],
-          ['a:has-text("The end")', false, '.turn .actword'],
+          // A text that the reader opened with Show all stays open.
+          ['a:has-text("The end")', false, '.turn .said a:has-text("The end")'],
         ] as const) {
           const recorded = told(true, toReader);
           const payload = (card: typeof live) => ({ ...lone.first, cards: [card, older] });

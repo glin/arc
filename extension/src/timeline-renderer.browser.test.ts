@@ -5104,6 +5104,24 @@ test('turn menus cover static and compaction headings while Codex retains comple
       'Recorded Codex',
     ]);
     assert.equal(await exported.locator('[data-key="s1:static"]').getByRole('heading', { name: /Codex/ }).count(), 1);
+    // The gear names no Response section, which the dialog of a saved page leaves out.
+    assert.equal(
+      await exported.locator('#list .sessionlayout').first().getAttribute('data-hint-detail'),
+      'How an open turn shows its subagents, commits, files and prompt',
+    );
+    // An unlisted answer in Activity shows whole up to the longer limit of a saved page, and offers no Show all.
+    const answer = { kind: 'message', messageKind: 'answer', answerIndex: 0, id: 'answer:1:0', status: 'done' };
+    const row = { ...answer, line: '', since: null, summaryHtml: '<p>One line of the answer.</p>'.repeat(10) };
+    await post(exported, { ...payload, cards: [{ ...base, status: 'done', replies: undefined, activity: [row] }] });
+    await exported.locator('.turn .head').click();
+    const said = exported.locator('.turn .actlist .said');
+    const drawn = await said.locator('.saidtext').evaluate((node) => ({
+      em: node.scrollHeight / parseFloat(getComputedStyle(node).fontSize),
+      cut: node.scrollHeight - node.clientHeight,
+    }));
+    assert.ok(drawn.em > 9 && drawn.em < 36, `the answer is ${drawn.em}em tall, outside the two limits`);
+    assert.ok(drawn.cut <= 1, `the stylesheet hides ${drawn.cut}px of the answer`);
+    assert.equal(await said.locator('button.more').isVisible(), false);
     // A read-only panel cannot unarchive, so its archived heading draws no button in the pin's place.
     await post(exported, { ...payload, hidden: ['s1'] });
     assert.equal(await exported.locator('#list .sessionrow[data-session="s1"].is-archived').count(), 1);
@@ -6802,8 +6820,8 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
       hidden: false,
       role: 'dialog',
       label: 'Timeline layout',
-      groups: ['Card layout', 'Prompt'],
-      checked: ['layout:cardLayout:two-columns', 'layout:promptPosition:below'],
+      groups: ['Card layout', 'Prompt', 'Response'],
+      checked: ['layout:cardLayout:two-columns', 'layout:promptPosition:below', 'layout:response:latest'],
       // Each row names its value and explains it on hover, in the words the Settings editor shows.
       rows: [
         [
@@ -6817,6 +6835,15 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
         ],
         ['Above the response', 'The prompt leads the card, clamped to two lines.'],
         ['Below the response', 'The prompt follows the response, under its opening heading.'],
+        ['Latest reply', 'The response shows the latest reply. Earlier replies and messages are in Activity.'],
+        [
+          'Replies',
+          'The response shows the latest reply, then the earlier replies, newest first. Messages are in Activity.',
+        ],
+        [
+          'Replies and messages',
+          'The response shows the latest reply, then the earlier replies and the messages, newest first.',
+        ],
       ],
       focused: 'layout:cardLayout:two-columns',
       expanded: 'true',
@@ -6835,12 +6862,16 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
     assert.deepEqual(posted, [{ type: 'setLayout', key: 'cardLayout', value: 'one-column' }]);
 
     // The dialog draws the value the host confirms, not the press.
-    assert.deepEqual((await read()).checked, ['layout:cardLayout:two-columns', 'layout:promptPosition:below']);
+    assert.deepEqual((await read()).checked, opened.checked);
     await page.evaluate(
-      "window.postMessage({ type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above' } }, '*')",
+      "window.postMessage({ type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above', response: 'replies' } }, '*')",
     );
     await page.evaluate(SETTLED);
-    assert.deepEqual((await read()).checked, ['layout:cardLayout:one-column', 'layout:promptPosition:above']);
+    assert.deepEqual((await read()).checked, [
+      'layout:cardLayout:one-column',
+      'layout:promptPosition:above',
+      'layout:response:replies',
+    ]);
 
     await page.keyboard.press('Escape');
     await page.evaluate(SETTLED);
@@ -6870,6 +6901,8 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
       'layout:promptPosition:above',
       'Tab from the Card layout row did not reach the Prompt row',
     );
+    await page.keyboard.press('Tab');
+    assert.equal((await read()).focused, 'layout:response:replies', 'Tab did not reach the Response row');
     await page.evaluate(
       `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))`,
     );

@@ -85,6 +85,26 @@
           "default": "below",
           "description": "Where an open turn card shows the prompt that started the turn: above the response, or below it."
         },
+        "arc.timeline.response": {
+          "type": "string",
+          "enum": [
+            "latest",
+            "replies",
+            "replies-and-messages"
+          ],
+          "enumItemLabels": [
+            "Latest reply",
+            "Replies",
+            "Replies and messages"
+          ],
+          "enumDescriptions": [
+            "The response shows the latest reply. Earlier replies and messages are in Activity.",
+            "The response shows the latest reply, then the earlier replies, newest first. Messages are in Activity.",
+            "The response shows the latest reply, then the earlier replies and the messages, newest first."
+          ],
+          "default": "latest",
+          "description": "Which texts the response of an open turn card shows under the latest reply. Activity can always show the whole record."
+        },
         "arc.codexPath": {
           "type": "string",
           "default": "",
