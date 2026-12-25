@@ -33,6 +33,12 @@ jobs:
             package-lock.json
             extension/package-lock.json
             cli/package-lock.json
+      # The runner's own temporary folder has a short name, RUNNER~1, which Git reports in its long form.
+      - name: Use a temporary folder with a long name
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          $folder = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\temporary"
+          "TEMP=$folder", "TMP=$folder" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       # The panel shot tests call `magick`. The Windows image has it.
       - name: Install ImageMagick
         id: system-setup
