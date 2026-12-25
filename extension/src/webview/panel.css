@@ -6284,7 +6284,7 @@ body {
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: var(--t-small);
+  font-size: var(--t-body);
   font-weight: 600;
   text-align: left;
   text-transform: inherit;
@@ -6319,6 +6319,7 @@ body {
    the longest of them. */
 .railbucketname {
   flex: 0 1 auto;
+  color: var(--vscode-foreground);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6362,8 +6363,8 @@ body {
   outline-offset: -2px;
 }
 /* The mark that tells a saved view's section from a bucket the clock made, down the left edge
-   of every card under the heading. The heading itself carries none: it is upper-cased and
-   spaced apart already, and a bar behind a folded section would mark a run of nothing.
+   of every card under the heading. The heading itself carries none, because a bar
+   behind a folded section would mark a run of nothing.
    Provisional: the owner rejected indented cards in another candidate, and this rule is the
    whole of it. */
 .railviewedge {
