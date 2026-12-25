@@ -159,8 +159,14 @@ jobs:
           path: ${{ runner.temp }}/arc-*
           if-no-files-found: ignore
 
+  # The integration lanes take two shards. The first also runs the unit and smoke lanes, because the second holds the
+  # slowest extension test file.
   node:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -201,16 +207,17 @@ jobs:
         if: ${{ !cancelled() && steps.extension-setup.outcome == 'success' }}
         run: node extension/node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell
       - name: Direct unit tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         env:
           ARC_TEST_REPORT_DIR: ${{ runner.temp }}/arc-units
           ARC_TEST_ROOT_SETUP_FAILED: ${{ steps.root-setup.outcome != 'success' && '1' || '' }}
           ARC_TEST_EXTENSION_SETUP_FAILED: ${{ steps.extension-setup.outcome != 'success' && '1' || '' }}
           ARC_TEST_CLI_SETUP_FAILED: ${{ steps.cli-setup.outcome != 'success' && '1' || '' }}
         run: npm run test:unit
-      - name: Integration and smoke tests
+      - name: Integration and smoke tests, part ${{ matrix.shard }} of 2
         if: ${{ !cancelled() }}
         env:
+          ARC_TEST_SHARD: ${{ matrix.shard }}/2
           ARC_TEST_REPORT_DIR: ${{ runner.temp }}/arc-integration
           ARC_TEST_ROOT_SETUP_FAILED: ${{ steps.root-setup.outcome != 'success' && '1' || '' }}
           ARC_TEST_EXTENSION_SETUP_FAILED: ${{ steps.extension-setup.outcome != 'success' && '1' || '' }}

@@ -64,6 +64,8 @@ Update `scripts/test-admission.json` when adding expensive cases or expanding a 
 
 Independent CI checks continue when their setup permits execution. Browser setup failures block browser categories. Jobs retain failed status, publish summaries, and upload available reports. Packaging requires successful checks.
 
+The tests workflow splits `npm run test:integration` over two `node` jobs through `ARC_TEST_SHARD`, and the first job also runs the unit and smoke lanes. A job fails when one of its split lanes runs no test. Without the variable, the command runs every lane whole.
+
 ### Browser selection
 
 Every Vitest configuration sets at most four workers. The test runners also lower a larger `--maxWorkers` argument or `VITEST_MAX_WORKERS` value to four, and print that they did. A smaller value lowers a lane. A direct Vitest run applies `VITEST_MAX_WORKERS` over its configuration without that cap. A machine-wide lock serializes browser lanes. Sixteen shared slots bound browser launches, including direct Vitest, IDE, and screenshot runs. Compare queue wait separately from execution time.

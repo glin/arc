@@ -188,7 +188,7 @@ export function suiteLanes(cwd = root, mode = 'all') {
       { browser: true, vitest: true },
     ),
   ];
-  // The tests that at least one system never runs. The run fails when a package runs none of them.
+  // The tests that at least one system never runs. The run fails when a tagged lane runs none.
   const tagged = { tagged: true };
   const platform = [
     integration.find((entry) => entry.id === 'cli-build'),
@@ -459,7 +459,7 @@ async function collectLanes({
         category.failures.push(categoryFailure(category, cwd));
       if (lane.tagged && category.status === 'passed' && !category.ran) {
         category.status = 'failed';
-        category.reason = `No tagged test of the ${lane.package} package ran.`;
+        category.reason = `The ${lane.id} lane ran no tagged test.`;
         category.failures.push(categoryFailure(category, cwd));
       }
       category.logHash = hash(readFileSync(log));

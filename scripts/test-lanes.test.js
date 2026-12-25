@@ -508,6 +508,33 @@ test('GitHub workflows retain complete categories and pin each action', () => {
   assert.deepEqual(unpinned, [], 'A tag can move to other code. Name the full commit SHA, then `# vX.Y.Z`.');
 });
 
+test('the integration shards of the GitHub node job select every lane, and split only the Vitest lanes', () => {
+  const workflow = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/tests.yml'), 'utf8');
+  const job = workflow.split(/^ {2}(?=[\w-]+:$)/m).find((block) => block.startsWith('node:'));
+  const indexes = /^ {8}shard: \[([\d, ]+)\]$/m.exec(job)[1].split(', ');
+  const count = indexes.length;
+  assert.match(job, new RegExp(`^ {10}ARC_TEST_SHARD: \\$\\{\\{ matrix\\.shard \\}\\}/${count}$`, 'm'));
+  const whole = integration.integrationLanes(repositoryRoot);
+  const shards = indexes.map((index) => integration.integrationLanes(repositoryRoot, false, `${index}/${count}`));
+  for (const lane of whole) {
+    const selected = shards.flatMap((lanes, at) =>
+      lanes.filter((entry) => entry.id === lane.id).map((entry) => [indexes[at], entry.args, entry.tagged]),
+    );
+    assert.equal(lane.tagged, undefined, lane.id);
+    const split = ['root-subprocess', 'extension-integration'].includes(lane.id);
+    assert.deepEqual(
+      selected,
+      // A tagged lane fails when it runs no test, so a shard cannot pass with every test skipped.
+      split
+        ? indexes.map((index) => [index, [...lane.args, `--shard=${index}/${count}`], true])
+        : [['1', lane.args, undefined]],
+      lane.id,
+    );
+  }
+  for (const value of ['', '0/2', '3/2', '1', '1/2 '])
+    assert.throws(() => integration.integrationLanes(repositoryRoot, false, value), /ARC_TEST_SHARD/, value);
+});
+
 test('the GitHub host work job runs on the platform and Node version that the counts record', () => {
   const workflow = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/tests.yml'), 'utf8');
   const job = workflow.split(/^ {2}(?=[\w-]+:$)/m).find((block) => block.startsWith('host-work:'));
@@ -601,12 +628,12 @@ test('the default runs direct units and the complete command adds every integrat
   assert.equal(scripts['test:integration'], 'node scripts/test-integration.mjs');
   assert.equal(scripts['test:browser'], 'node extension/test.mjs browser');
   assert.equal(scripts['test:all'], 'node scripts/test-suite.mjs all');
-  const groups = integration.integrationLanes(repositoryRoot, true, 'npm-cli.js');
+  const groups = integration.integrationLanes(repositoryRoot, true);
   assert.deepEqual(
     groups.map((entry) => entry.id),
     ['root-subprocess', 'extension-integration', 'panel-mockup', 'hook-smoke', 'cli-build', 'cli-smoke', 'browser'],
   );
-  assert.deepEqual(integration.integrationLanes(repositoryRoot, false, 'npm-cli.js'), groups.slice(0, -1));
+  assert.deepEqual(integration.integrationLanes(repositoryRoot, false), groups.slice(0, -1));
   const extension = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'extension/package.json'))).scripts;
   assert.equal(extension['test:integration'], 'node test.mjs node --tags-filter=subprocess');
   const cli = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'cli/package.json'))).scripts;
@@ -641,7 +668,7 @@ test.each(['default', 'unit', 'integration'])('%s lanes publish child output bef
       ? defaults.defaultLanes(repositoryRoot)
       : wrapper === 'unit'
         ? units.unitLanes(repositoryRoot)
-        : integration.integrationLanes(repositoryRoot, true, 'npm-cli.js');
+        : integration.integrationLanes(repositoryRoot, true);
   const run = (entries, options, write, writeError) =>
     runChecks(entries, {
       ...options,
@@ -1231,7 +1258,8 @@ test('CI continues independent categories after unit and browser setup failures 
   const integrationStep = steps.find((step) => step.startsWith('name: Integration and smoke tests'));
   const admits = (step, cancelled) => {
     const condition = step.match(/if: (.*)/)[1].trim();
-    assert.equal(condition, '${{ !cancelled() }}');
+    // The unit lanes run in the first shard alone.
+    assert.equal(condition, step === unitsStep ? '${{ !cancelled() && matrix.shard == 1 }}' : '${{ !cancelled() }}');
     return !cancelled;
   };
   assert.ok(admits(unitsStep, false));
