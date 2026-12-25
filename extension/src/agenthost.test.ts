@@ -16,6 +16,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import {
   AgentHost,
+  EXIT_GRACE_MS,
   AgentHostTimer,
   AgentPlan,
   AgentPlanSource,
@@ -1747,6 +1748,7 @@ function fakeHost(
     idleDurationMs?: number;
     timer?: AgentHostTimer;
     exitGraceMs?: number;
+    platform?: NodeJS.Platform;
     onEvent?: (event: SessionEvent) => void;
     onNativeObservation?: import('./agenthost').HostOptions['onNativeObservation'];
     onStateChange?: (state: SessionState) => void;
@@ -1778,6 +1780,7 @@ function fakeHost(
     idleDurationMs: lifecycle.idleDurationMs ?? 60_000,
     timer: lifecycle.timer,
     exitGraceMs: lifecycle.exitGraceMs,
+    platform: lifecycle.platform,
     recoverySource: lifecycle.recoverySource,
     onBusyStop: lifecycle.onBusyStop,
     spawner: (_command, args, _cwd, env, _agent, _cli, _inherited, sessionToken) => {
@@ -4767,23 +4770,65 @@ test('a busy session stops being busy when its child dies mid-turn', async () =>
   assert.equal(session.state().busy, false, 'a dead agent shown as working would never clear');
 });
 
-test('disposing the host ends every child it started', async () => {
-  const { host, children } = fakeHost();
-  const a = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
-  children[0].answerHandshake();
-  await a;
-  const b = host.session('two', claudePlan(CLAUDE, { cwd: WS }));
-  children[1].answerHandshake();
-  await b;
-  host.dispose();
-  // Disposal closes child input first and kills only children that remain running. This gives the CLI time to save settings.
+test.each([
+  ['darwin', true],
+  ['linux', true],
+  ['win32', false],
+] as const)(
+  'disposing the host on %s closes every input and signals each running child at once: %s',
+  async (platform, signaled) => {
+    vi.useFakeTimers();
+    const { host, children } = fakeHost(undefined, undefined, { platform });
+    const open = async (key: string) => {
+      const opening = host.session(key, claudePlan(CLAUDE, { cwd: WS, resume: key }));
+      const child = children.at(-1)!;
+      child.answerHandshake();
+      return { session: await opening, child };
+    };
+    const busy = await open('busy');
+    const pending: Promise<unknown>[] = [busy.session.prompt('Run the long scan')];
+    const idle = await open('idle');
+    const exited = await open('exited');
+    exited.child.exit(0);
+    const retiring = await open('retiring');
+    pending.push(host.retireSession('retiring'));
+    assert.equal(retiring.child.ended, true, 'the retirement did not start');
+    pending.push(host.session('failed', claudePlan(CLAUDE, { cwd: WS, resume: 'failed' })));
+    const failed = children.at(-1)!;
+    failed.rejectControl('initialize', 'refused');
+    pending.push(host.session('opening', claudePlan(CLAUDE, { cwd: WS, resume: 'opening' })));
+    const opening = children.at(-1)!;
+    pending.push(
+      host.renameSession('claude', 'renamed', 'Complete name', () =>
+        claudeRenamePlan(CLAUDE, { cwd: WS, resume: 'renamed', title: 'Complete name' }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(children.length, 7);
+    const rename = children.at(-1)!;
+    for (const work of pending) work.catch(() => undefined);
+    const running = { busy: busy.child, idle: idle.child, retiring: retiring.child, failed, opening, rename };
+    const killed = () => Object.fromEntries(Object.entries(running).map(([name, child]) => [name, child.killed]));
+    const every = (value: boolean) => Object.fromEntries(Object.keys(running).map((name) => [name, value]));
+    assert.deepEqual(killed(), every(false), 'a child got a signal before the host closed');
 
-  assert.deepEqual(
-    children.map((c) => c.ended),
-    [true, true],
-  );
-  assert.deepEqual(host.states(), []);
-});
+    const inputsAtSignal: boolean[] = [];
+    for (const child of Object.values(running)) {
+      child.kill = () => {
+        child.killed = true;
+        inputsAtSignal.push(Object.values(running).every((one) => one.ended));
+        throw new Error('the signal failed');
+      };
+    }
+    host.dispose();
+    const closed = Object.fromEntries(Object.entries(running).map(([name, child]) => [name, child.ended]));
+    assert.deepEqual(closed, every(true), 'a child kept its input open');
+    assert.deepEqual(host.states(), []);
+    assert.deepEqual(killed(), every(signaled));
+    assert.ok(inputsAtSignal.every(Boolean), 'a signal came before an input closed');
+    assert.equal(exited.child.killed, false, 'an exited child was signaled');
+  },
+);
 
 test('idle and targeted retirement react to final background completion without another turn', async () => {
   for (const mode of ['idle', 'targeted']) {
@@ -6059,7 +6104,6 @@ test('a replacement writer waits for confirmed exit after the kill backstop', as
   const { host, children } = fakeHost(undefined, undefined, {
     timer,
     idleDurationMs: 20,
-    exitGraceMs: 10,
   });
   const first = host.session('one', claudePlan(CLAUDE, { cwd: WS, sessionId: 'sess-1' }));
   children[0].answerHandshake();
@@ -6068,7 +6112,9 @@ test('a replacement writer waits for confirmed exit after the kill backstop', as
   timer.fire(0);
 
   const replacement = host.session('one', claudePlan(CLAUDE, { cwd: WS, resume: 'sess-1' }));
-  await vi.advanceTimersByTimeAsync(30);
+  await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS - 1);
+  assert.equal(children[0].killed, false, 'the replaced child got a signal inside its exit grace');
+  await vi.advanceTimersByTimeAsync(1);
   vi.useRealTimers();
   assert.equal(children[0].killed, true, 'the shutdown backstop never asked the old child to stop');
   assert.equal(children.length, 1, 'calling kill was treated as confirmed exit and started a second writer');

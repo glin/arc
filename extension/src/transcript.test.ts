@@ -11706,6 +11706,47 @@ test('the incremental Claude usage reducer tracks compactions and the session sp
   assert.equal(resumed.compactionCount(), 2);
 });
 
+// Claude writes these records after a stop signal ends it during a tool call. Eight of them carry no time.
+test.each([
+  ['a new session', 0],
+  ['a resumed session whose process end reads before the turn', -36_000],
+])('a Claude that a signal ends during a tool call leaves a stopped turn in %s', (_session, startedAt) => {
+  const untimed = (type: string) => ({ type, sessionId: 'sess' });
+  const attachment = (type: string) => ({ type: 'attachment', timestamp: at(12), attachment: { type } });
+  const cut = toolResult('cut', 12);
+  const ending = [
+    untimed('last-prompt'),
+    { ...untimed('data-flow-records'), records: [{ tool_name: 'Bash', tool_use_id: 'cut', no_message: true }] },
+    untimed('api-request-route'),
+    costState(ms(startedAt), 12_000),
+    {
+      ...cut,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'cut', is_error: true, content: 'Exit code 137' }],
+      },
+      toolUseResult: 'Error: Exit code 137',
+    },
+    ...['prompt_snapshot', 'deferred_tools_delta', 'mcp_instructions_delta', 'total_tokens_reminder'].map(attachment),
+    ...['last-prompt', 'session-owner', 'atis-latch', 'api-request-route'].map(untimed),
+  ];
+  assert.equal(ending.filter((record) => !('timestamp' in record)).length, 8);
+  const records = [
+    userPrompt('an earlier question', 0),
+    assistantAnswer('an earlier answer', 1),
+    userPrompt('Run the long scan', 10),
+    assistantTool('Bash', 11, 'cut', { command: 'scan' }),
+    ...ending,
+  ];
+  const read = localAnswerStatuses(records, ms(13));
+  assert.deepEqual([read.full, read.rail, read.index], ['stopped', 'stopped', 'stopped']);
+  for (const outcome of [read.turns.at(-1), read.railOutcome, read.indexOutcome]) {
+    assert.equal(outcome?.finished, false);
+    assert.equal(outcome?.interrupted, false);
+    assert.equal(outcome?.processEndedAt, ms(startedAt + 12));
+  }
+});
+
 test('a Claude process end stops an unfinished rail turn in full and indexed reads', () => {
   const records = [
     userPrompt('run the command', 0),

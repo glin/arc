@@ -1228,6 +1228,8 @@ export interface HostOptions {
   // How long shutdown waits before asking the operating system to terminate the child.
   // Injected so lifecycle tests do not wait on the production grace period.
   exitGraceMs?: number;
+  // The platform whose rule host disposal follows. Tests inject each supported platform.
+  platform?: NodeJS.Platform;
   // The opening-exchange deadline. Tests inject a shorter duration.
   openingDeadlineMs?: number;
   // The session clock. Tests control Stop-ending expiry through this value.
@@ -4335,12 +4337,22 @@ export class AgentHost {
   // child to exit, so two writers never share a transcript. Host disposal ends them.
   private readonly renamingSessions = new Map<string, Promise<void>>();
   private readonly renameChildren = new Set<AgentSession>();
+  // Every child that this host spawned and that has not exited, including retiring children and failed openings.
+  private readonly runningChildren = new Set<ChildLike>();
   private idleDurationMs: number;
   private disposed = false;
 
   constructor(private readonly options: HostOptions) {
     this.recovery = options.recovery;
-    this.spawner = options.spawner ?? spawnCli;
+    const spawner = options.spawner ?? spawnCli;
+    this.spawner = (...launch) => {
+      const child = spawner(...launch);
+      this.runningChildren.add(child);
+      const ended = () => this.runningChildren.delete(child);
+      child.on('exit', ended);
+      child.on('close', ended);
+      return child;
+    };
     this.timer = options.timer ?? AGENT_HOST_TIMER;
     this.idleDurationMs = options.idleDurationMs;
   }
@@ -5270,6 +5282,7 @@ export class AgentHost {
     for (const key of [...this.retirementTimers.keys()]) this.cancelRetirement(key);
     for (const session of this.sessions.values()) void this.close(session);
     for (const child of this.renameChildren) void child.dispose();
+    this.signalRunningChildren();
     this.sessions.clear();
     this.renameChildren.clear();
     this.renamingSessions.clear();
@@ -5284,6 +5297,20 @@ export class AgentHost {
       requested.resolve();
     }
     this.targetedRetirements.clear();
+  }
+
+  // The extension host can exit before the exit grace ends, and Claude finishes its work after its input closes. Each
+  // running child therefore gets SIGTERM now, busy or idle. Windows ends the children with the extension host, and
+  // `kill` there ends a child at once, before it can write its last records.
+  private signalRunningChildren(): void {
+    if ((this.options.platform ?? process.platform) === 'win32') return;
+    for (const child of this.runningChildren) {
+      try {
+        child.kill();
+      } catch {
+        // A failed signal leaves this child to its closed input. The remaining children still get theirs.
+      }
+    }
   }
 
   // Archive retirement ignores the background hold, so a job that the session still runs can end with its child.
