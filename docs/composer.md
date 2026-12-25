@@ -42,8 +42,10 @@ Recall uses a polite ARIA live region separate from agent request announcements 
 
 ## Box height
 
-[`webview/composer-presentation.ts`](../extension/src/webview/composer-presentation.ts) owns sizing and sash input. [`webview/panel.ts`](../extension/src/webview/panel.ts) owns collapse and restoration. [`webview/composer.browser.test.ts`](../extension/src/webview/composer.browser.test.ts) covers collapsed startup, delayed replies, and recovery.
+[`webview/composer-presentation.ts`](../extension/src/webview/composer-presentation.ts) owns the minimum height that the reader sets for the Prompt text field, the sash input, and the room under the timeline. [`webview/panel.ts`](../extension/src/webview/panel.ts) owns collapse and restoration. [`webview/composer.browser.test.ts`](../extension/src/webview/composer.browser.test.ts) covers collapsed startup, delayed replies, and recovery.
 
 Collapse must keep completion and settings closed while retaining completion for visible comment editors. Accepted recovery and queue editing reveal only the selected target. Offscreen recovery preserves text without changing visibility or focus.
+
+[`webview/composer.ts`](../extension/src/webview/composer.ts) sizes the Prompt text field to its text when it draws, and again when the field has a width other than the one it was last sized at. When the page is scrolled down to its end as that second sizing starts, it is scrolled to the new end afterwards.
 
 The saved minimum uses em units. Short windows clamp drawn height without changing the saved value. The ceiling reserves the active session heading and body top padding.

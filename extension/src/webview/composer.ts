@@ -93,6 +93,8 @@ interface ComposerOptions {
       options?: boolean | AddEventListenerOptions,
     ): void;
   };
+  // Publishes the room under the timeline for the height the Composer has now.
+  measureFoot(): void;
   sendToHost(message: PanelToHost): void;
   submissionNotice(session: string, words: string | null): void;
   isFileStaging(session: string | null): boolean;
@@ -756,7 +758,10 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       walkTimer = null;
     }, WALK_ANNOUNCE_MS);
   };
-  const grow = () => {
+  // The width of the Prompt text field when size() last set its height.
+  let measured = 0;
+  const width = () => prompt.getBoundingClientRect().width;
+  const size = () => {
     const floor = prompt.style.getPropertyValue('--prompt-floor');
     prompt.style.removeProperty('--prompt-floor');
     prompt.style.height = 'auto';
@@ -765,6 +770,10 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       prompt.style.setProperty('--prompt-floor', floor);
     }
     prompt.style.height = `${height}px`;
+    measured = width();
+  };
+  const grow = () => {
+    size();
     const identity = pendingSkillDraw;
     pendingSkillDraw = null;
     drawSkills(identity?.edit, identity?.restored);
@@ -852,6 +861,39 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
     slashPopover.style.left = `${Math.max(6, Math.min(at.left, window.innerWidth - box.width - 6))}px`;
     slashPopover.style.width = `${Math.max(0, Math.min(at.width, window.innerWidth - 12))}px`;
   };
+  // A draw can measure the Prompt text field while it still has an earlier width, and a new width wraps the text again.
+  // The field is sized again when its width is not the one size() measured. The last reported width would miss a width
+  // that came and went between two reports, while the height set there stays. The work waits for the next frame: a
+  // height set inside the callback raises the "ResizeObserver loop" error.
+  if (typeof ResizeObserver === 'function') {
+    let waiting = false;
+    // A hidden field has no width, and size() would set it no height.
+    const stale = () => prompt.isConnected && width() > 0 && width() !== measured;
+    new ResizeObserver(() => {
+      if (waiting || !stale()) {
+        return;
+      }
+      waiting = true;
+      requestAnimationFrame(() => {
+        waiting = false;
+        if (!stale()) {
+          return;
+        }
+        const page = document.scrollingElement!;
+        const atEnd = page.scrollTop > 0 && page.scrollHeight - page.clientHeight - page.scrollTop <= 1;
+        size();
+        // The text is unchanged, so the drawn skill marks only move.
+        syncSkillLayer();
+        // The open completion menu stands against the field's new edge.
+        placeSlash();
+        if (atEnd) {
+          // Publish the room under the timeline now, so the new end exists before the scroll.
+          options.measureFoot();
+          page.scrollTop = page.scrollHeight;
+        }
+      });
+    }).observe(prompt);
+  }
   const drawSlash = (preserveScroll = false) => {
     const entries = hidden && slashBox === prompt ? [] : rows();
     if (slashAt >= entries.length) {

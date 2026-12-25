@@ -260,9 +260,9 @@
     "matricesSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   "extension/src/webview/composer.browser.test.ts": {
-    "reason": "Prompt controls must preserve permissions, saved defaults, completion, history, delayed replies, keyboard access, and focus. The Remote Control item must open its link popover by press and drop its words only when the row would wrap. A returned send must keep its notice through a session switch and newer typing. Stop, Escape, and the live card must target the same reader compaction while Enter still sends the draft. The case uses native browser keys and a button press. On a Mac, Control+P and Control+F must stay inside the prompt box and Shift+F10 must open card and turn menus, and neither must change on Windows or Linux.",
-    "cases": 87,
-    "matricesSha256": "1fb3a0216ab5221c5d1a3821ecdd18b8558ee1cb3714950739eecf6f6e40db5b"
+    "reason": "Prompt controls must preserve permissions, saved defaults, completion, history, delayed replies, keyboard access, and focus. The Remote Control item must open its link popover by press and drop its words only when the row would wrap. A returned send must keep its notice through a session switch and newer typing. Stop, Escape, and the live card must target the same reader compaction while Enter still sends the draft. The case uses native browser keys and a button press. On a Mac, Control+P and Control+F must stay inside the prompt box and Shift+F10 must open card and turn menus, and neither must change on Windows or Linux. A Prompt box whose width changes without a draw must take the height its new wrapping needs, which only a real layout and ResizeObserver report.",
+    "cases": 88,
+    "matricesSha256": "724e8e94fec2c981ac2f7c37c053618c28772c9a395d18fac29a824b18781edd"
   },
   "extension/src/webview/queue-live.browser.test.ts": {
     "reason": "Queued and live prompts must preserve mounted browser input, focus, and submission actions.",

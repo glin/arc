@@ -813,6 +813,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   });
   // The prompt box owner mounts stable controls and routes their actions to the host.
   composerRenderer = createComposerRenderer({
+    measureFoot: () => composerPresentation?.measure(),
     readOnly: kernel.readOnly,
     words: ACTIONS,
     recovery: savedState,

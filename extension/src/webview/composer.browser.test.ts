@@ -5116,6 +5116,28 @@ test(
       assert.equal(await prompt.inputValue(), '~/Projects/wo', 'Escape did not leave Tab for focus traversal');
       await post(page, { type: 'pathCompletion', ...request, rows: [row] });
       assert.equal(await page.locator('#slashpop').getAttribute('hidden'), '', 'a stale reply reopened completion');
+      // A narrower field grows upwards with a long draft. The open menu moves with its top edge.
+      const multiline = `${'a synthetic draft of ordinary words '.repeat(3)}~/Projects/wo`;
+      await prompt.fill(multiline);
+      await page.clock.fastForward(500);
+      const again = (await page.evaluate(
+        `window.__posted.filter((message) => message.type === 'pathCompletion').at(-1)`,
+      )) as { session: string; request: number; token: string; caret: number };
+      await post(page, { type: 'pathCompletion', ...again, rows: [row] });
+      await page.locator('#slashpop').waitFor();
+      const short = await prompt.evaluate((node) => (node as HTMLElement).offsetHeight);
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.waitForFunction((value) => document.getElementById('prompt')!.offsetHeight > value, short, {
+        timeout: 5_000,
+      });
+      await page.waitForFunction(
+        () => {
+          const edge = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+          return !document.getElementById('slashpop')!.hidden && edge('slashpop').bottom <= edge('prompt').top;
+        },
+        undefined,
+        { timeout: 5_000 },
+      );
     } finally {
       await browser.close();
     }
@@ -6667,6 +6689,133 @@ test('lowering long text restores automatic prompt sizing after it clears', { ti
       Math.abs(afterDrag - startingHeight) <= 2,
       'clearing long text after a downward drag kept the automatic text height as the saved floor',
     );
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the prompt text field takes a new height when only its width changes', { timeout: 60_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    const failures: string[] = [];
+    page.on('pageerror', (error) => failures.push(String(error)));
+    // A "ResizeObserver loop" error reaches window.onerror and no pageerror event.
+    await page.setViewportSize({ width: 420, height: 720 });
+    await page.setContent(themed(pageHtml()));
+    await page.evaluate(`window.loops = []; window.addEventListener('error', (e) => window.loops.push(e.message))`);
+    await post(page, renderPayload());
+    await page.evaluate(SETTLED);
+    const prompt = page.locator('#prompt');
+    const height = () => prompt.evaluate((node) => (node as HTMLElement).offsetHeight);
+    const reaches = (expected: number) =>
+      page.waitForFunction((value) => document.getElementById('prompt')!.offsetHeight === value, expected, {
+        timeout: 5_000,
+      });
+    const narrowed = (left: string) =>
+      page.evaluate((value) => document.body.style.setProperty('--list-left', value), left);
+
+    // A draw lands while the field still stands beside a session list that the panel no longer shows.
+    const empty = await height();
+    await narrowed('300px');
+    await post(page, renderPayload());
+    await page.evaluate(SETTLED);
+    await narrowed('0px');
+    await reaches(empty);
+
+    // A long draft typed narrow needs fewer lines once the field is wide, and the same lines narrow again.
+    await page.setViewportSize({ width: 300, height: 720 });
+    await page.evaluate(SETTLED);
+    await prompt.fill('a synthetic draft of ordinary words '.repeat(6));
+    const narrow = await height();
+    await page.setViewportSize({ width: 640, height: 720 });
+    await page.waitForFunction((value) => document.getElementById('prompt')!.offsetHeight < value, narrow, {
+      timeout: 5_000,
+    });
+    const wide = await height();
+
+    // A timeline at its end stays there when a narrower field grows over it. --list-left narrows the field alone, so
+    // the timeline text does not wrap again. The page picks the least narrowing that gives this font one more line, and
+    // a small one keeps the controls under the field on their rows.
+    await prompt.fill('a synthetic draft of ordinary words '.repeat(12));
+    const long = await height();
+    const step = await prompt.evaluate((node) => {
+      const box = node as HTMLTextAreaElement;
+      const set = box.style.height;
+      let found = 0;
+      for (let left = 4; !found && left <= 200; left += 4) {
+        document.body.style.setProperty('--list-left', `${left}px`);
+        box.style.height = 'auto';
+        found = box.scrollHeight > Number.parseFloat(set) ? left : 0;
+        box.style.height = set;
+      }
+      document.body.style.setProperty('--list-left', '0px');
+      return found;
+    });
+    assert.ok(step > 0, 'no narrowing gives the draft another line');
+    // The room under the timeline follows the field a frame or more later. Scroll once it has.
+    await page.waitForFunction(() => {
+      const size = (id: string) => document.getElementById(id)!.getBoundingClientRect().height;
+      const foot = Number.parseFloat(document.body.style.getPropertyValue('--foot-height'));
+      return Math.abs(foot - size('composer') - size('statusbar')) < 1;
+    });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    assert.ok(await page.evaluate(() => window.scrollY > 0), 'the timeline is too short to stand at an end');
+    await narrowed(`${step}px`);
+    await page.waitForFunction((value) => document.getElementById('prompt')!.offsetHeight > value, long, {
+      timeout: 5_000,
+    });
+    await page.waitForFunction(
+      () => document.documentElement.scrollHeight - innerHeight - window.scrollY <= 1,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await narrowed('0px');
+    await reaches(long);
+
+    // A draft past the height cap keeps its caret and scroll place. Its height stays, so count the sizings instead.
+    await prompt.fill('a synthetic draft of ordinary words '.repeat(80));
+    const state = () =>
+      prompt.evaluate((node) => {
+        const box = node as HTMLTextAreaElement;
+        return [box.selectionStart, box.selectionEnd, box.scrollTop];
+      });
+    await prompt.evaluate((node) => {
+      const box = node as HTMLTextAreaElement;
+      box.setSelectionRange(40, 44);
+      box.scrollTop = 30;
+      const counted = window as unknown as { sized: number };
+      counted.sized = 0;
+      new MutationObserver(() => (counted.sized += 1)).observe(box, { attributeFilter: ['style'] });
+    });
+    const before = await state();
+    assert.ok((before[2] ?? 0) > 0, 'the draft does not scroll');
+    for (const left of ['60px', '0px']) {
+      const sized = await page.evaluate(() => (window as unknown as { sized: number }).sized);
+      await narrowed(left);
+      await page.waitForFunction((value) => (window as unknown as { sized: number }).sized > value, sized, {
+        timeout: 5_000,
+      });
+      assert.deepEqual(await state(), before);
+    }
+    await prompt.fill('a synthetic draft of ordinary words '.repeat(6));
+
+    // A field that was collapsed while an update landed and the panel widened is sized when it returns.
+    await page.setViewportSize({ width: 300, height: 720 });
+    await reaches(narrow);
+    await page.locator('#composer-collapse').click();
+    await post(page, renderPayload());
+    await page.setViewportSize({ width: 640, height: 720 });
+    await page.evaluate(SETTLED);
+    await page.locator('#composer-restore').click();
+    await reaches(wide);
+
+    assert.deepEqual(await page.evaluate('window.loops'), []);
+    assert.deepEqual(failures, []);
   } finally {
     await browser.close();
   }
