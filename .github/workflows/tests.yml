@@ -24,6 +24,29 @@ env:
   ARC_TEST_MEMORY_FLOOR_GB: '0'
 
 jobs:
+  # The host work check compares exact counts that hold only on Windows with Node 25, so the other jobs skip it.
+  # `scripts/test-lanes.test.js` keeps this job on the environment that `scripts/test-budget.json` records.
+  host-work:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            extension/package-lock.json
+      - name: Install root dependencies
+        run: npm ci
+      - name: Install extension dependencies
+        run: npm --prefix extension ci
+      - name: Host work check
+        working-directory: extension
+        run: npx --no-install vitest run src/startup.host-work.budget.test.ts
+
   checks:
     runs-on: ubuntu-latest
     steps:

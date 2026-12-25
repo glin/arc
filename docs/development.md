@@ -28,7 +28,7 @@ With upstream access and authorization, use the [GitHub tests workflow](../.gith
 
 A new push to a branch cancels the older tests run of that branch, except on `main`. When you need a result, let its run finish before you push again.
 
-The GitHub tests workflow skips the host work check, which runs only on Windows with Node 25. On such a machine, run it before a landing on `main`, from `extension/`:
+The host work check runs only on Windows with Node 25. The `host-work` job of the GitHub tests workflow runs it there, and the other jobs skip it. A landing on such a machine comes before any GitHub run, so run the check first, from `extension/`:
 
 ```bash
 npx --no-install vitest run src/startup.host-work.budget.test.ts

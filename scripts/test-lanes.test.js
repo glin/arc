@@ -508,6 +508,18 @@ test('GitHub workflows retain complete categories and pin each action', () => {
   assert.deepEqual(unpinned, [], 'A tag can move to other code. Name the full commit SHA, then `# vX.Y.Z`.');
 });
 
+test('the GitHub host work job runs on the platform and Node version that the counts record', () => {
+  const workflow = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/tests.yml'), 'utf8');
+  const job = workflow.split(/^ {2}(?=[\w-]+:$)/m).find((block) => block.startsWith('host-work:'));
+  const budget = fs.readFileSync(path.join(repositoryRoot, 'scripts/test-budget.json'), 'utf8');
+  const { platform, nodeMajor } = JSON.parse(budget).hostWorkEnvironment;
+  // The check skips itself in any other environment, and a skipped check passes the job.
+  assert.equal(platform, 'win32');
+  assert.match(job, /^ {4}runs-on: windows-latest$/m);
+  assert.match(job, new RegExp(`^ {10}node-version: ${nodeMajor}$`, 'm'));
+  assert.match(job, /vitest run src\/startup\.host-work\.budget\.test\.ts$/m);
+});
+
 test('the default runs direct units and the complete command adds every integration category', () => {
   const scripts = readScripts();
   assert.equal(scripts.test, 'node scripts/test-default.mjs');
