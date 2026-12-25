@@ -4691,13 +4691,51 @@ test('a sent card names the effort that the prompt goes out with', () => {
         ran: { model, effort: null },
         defaults: { base: { status: 'loading', model: null, effort: null, reason: '' } },
       },
-      compaction: { model, effort: 'max', live: [press({ agent, kind: 'compact', text: '' })] },
       clear: { model, effort: 'max', live: [press({ agent, kind: 'clear', text: '' })] },
     })) {
       const bare = card(none);
       assert.equal(bare.effort, undefined, name);
       assert.doesNotMatch(bare.label, /\b(?:low|high|max|other)\b/, name);
     }
+  }
+});
+
+test('a compaction card names the effort that the compaction runs at', () => {
+  const efforts = ['low', 'high', 'max'].map((value) => ({ value, label: value.toUpperCase(), description: '' }));
+  for (const [agent, model] of [
+    ['claude', 'claude-opus-5-6'],
+    ['codex', 'gpt-6.1-sol'],
+  ] as const) {
+    const claude = agent === 'claude';
+    const row = { value: model, resolvedModel: model, label: model, description: '', efforts };
+    const other = { ...row, value: 'other', resolvedModel: 'other', label: 'Other' };
+    const defaults = { base: { status: 'ready' as const, model, effort: 'low', reason: '' } };
+    const recorded = composerState({ model: '', effort: '', ran: { model, effort: 'high' } }).settings;
+    const childModel = claude ? { model, attachment: null } : null;
+    const card = (over: Partial<ComposerState['settings']>, automatic = false) =>
+      liveOf({
+        agent,
+        models: [row, other],
+        defaults,
+        settings: { ...recorded, childModel, ...over },
+        live: automatic ? [] : [press({ agent, kind: 'compact', text: '' })],
+        automaticCompaction: automatic ? { at: 1 } : null,
+      })!;
+    const kept = card({});
+    assert.equal(kept.effort, 'high');
+    assert.ok(kept.label.includes(`${kept.model} high`), kept.label);
+    assert.equal(card({}, true).effort, 'high', 'an automatic compaction');
+    // Claude takes the pick before the compaction. Codex takes it with the next prompt.
+    assert.equal(card({ selectedEffort: 'max' }).effort, claude ? 'max' : 'high', 'a picked effort');
+    // Neither agent applies a pick to the turn that is running.
+    assert.equal(card({ selectedEffort: 'max' }, true).effort, 'high', 'a pick during the turn');
+    // A compaction that takes no pick keeps the recorded model beside its effort.
+    const moved = { childModel: null, selectedModel: 'other', selectedEffort: 'max' };
+    const named = (automatic: boolean) => [card(moved, automatic).model, card(moved, automatic).effort];
+    assert.deepEqual(named(true), [kept.model, 'high'], 'another model during the turn');
+    assert.deepEqual(named(false), claude ? ['Other', 'max'] : [kept.model, 'high'], 'another model');
+    const bare = card({ childModel: null, confirmedModel: null, confirmedEffort: null, answeredTurnStartedAt: 1 });
+    assert.equal(bare.effort, undefined, 'no recorded effort');
   }
 });
 

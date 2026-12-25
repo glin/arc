@@ -1136,7 +1136,8 @@ export interface ComposerState {
   live: readonly LivePress[];
   // A compaction the agent runs on its own inside a running turn, with its start time. It is not a press, so it
   // changes no input, queue, or reply rule. Null or absent when none runs or a compaction press already shows.
-  automaticCompaction?: { at: number } | null;
+  // `sent` holds the settings from its start.
+  automaticCompaction?: { at: number; sent?: SentSettings } | null;
   // Open requests for this session. The wire normalizes them. The host removes
   // them after an accepted answer or the turn ends.
   asks?: readonly Ask[];
@@ -1232,7 +1233,7 @@ export interface ComposerLive {
   agent: string;
   // Empty until a model pick or recorded turn identifies the model.
   model: string;
-  // The effort that a prompt goes out with, left out when it is unknown or the model has no effort setting.
+  // The effort that a prompt or a compaction runs at, left out when it is unknown or the model has no effort setting.
   effort?: string;
   speed?: string | null;
   // The head row's spoken name, which carries what the eye reads off the row.
@@ -4182,7 +4183,7 @@ export interface LivePress extends PendingAskPosition {
   byAgent?: true;
   compaction?: 'running' | 'ending' | 'canceling' | 'canceled' | 'unknown';
   compactionEndedAt?: number;
-  // What a prompt went out with. Absent on a session control.
+  // What a prompt or a compaction went out with. Absent on a clear.
   sent?: SentSettings;
 }
 
@@ -4431,7 +4432,7 @@ function liveStatus(kind: LiveKind, state: LiveState, name: string, waiting: boo
   return `Sending this to ${name}`;
 }
 
-// The settings that a prompt goes out with, read when it leaves for the agent. A later pick never changes them.
+// The settings that a prompt or a compaction goes out with, read when it leaves for the agent. A later pick never changes them.
 export interface SentSettings {
   // The compact model name. Empty when no pick, recorded turn or applied default identifies the model.
   model: string;
@@ -4467,16 +4468,22 @@ function sentEffort(state: ComposerState, identity: string, row: ModelChoice | n
   return !row || row.efforts.some((one) => one.value === effort) ? effort : '';
 }
 
+// `automatic` names a compaction that the agent runs on its own inside a turn.
 export function sentSettings(
   state: ComposerState,
-  kind: LiveKind,
+  kind: LiveKind | 'automatic',
   labels: ModelLabels = state.modelLabels ?? modelLabels([state.models]),
 ): SentSettings {
+  // Codex applies a pick with the next prompt, and Claude holds a pick made during a turn until the turn ends. So a Codex
+  // compaction, and one that the agent runs on its own, keep the model and effort of the newest recorded turn.
+  const { confirmedModel, confirmedEffort } = state.settings;
+  const keeps = kind === 'automatic' || (kind === 'compact' && state.agent === 'codex');
+  const kept = keeps && confirmedModel ? confirmedModel : null;
   // Prefer the running child's model when the selected row names another one, then the selected model, then the
   // confirmed model.
   // A picker alias names the current selection here, so the model list name applies to it.
   const child = childModelBesideRow(state);
-  const identity = child?.model || state.settings.selectedModel || state.settings.confirmedModel || '';
+  const identity = kept || child?.model || state.settings.selectedModel || confirmedModel || '';
   // A prompt with no selected or confirmed model takes the applied default. It is named as the recorded card names a
   // reply, which carries no window suffix. A listed alias names its row's model.
   const applied = state.defaults?.base;
@@ -4487,11 +4494,13 @@ export function sentSettings(
   const model =
     (identity && labels.get(normalizeModelIdentity(identity))) ||
     (compactModel(identity || fallback?.replace(WINDOW_SUFFIX, ''), labels) ?? '');
-  const row = child
-    ? recordedModel(stateOnChildModel(state, child))
-    : identity
-      ? settledModel(state)
-      : resolvedChoice(state.models, '', state.defaults);
+  const row = kept
+    ? recordedModel(state)
+    : child
+      ? recordedModel(stateOnChildModel(state, child))
+      : identity
+        ? settledModel(state)
+        : resolvedChoice(state.models, '', state.defaults);
   const confirmed = Boolean(
     identity && state.settings.confirmedModel && sameModelIdentity(identity, state.settings.confirmedModel),
   );
@@ -4505,9 +4514,13 @@ export function sentSettings(
       );
   const speed =
     confirmed && tierMatches ? speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier) : null;
+  let effort = '';
+  if (kept) effort = !row || row.efforts.some((one) => one.value === confirmedEffort) ? (confirmedEffort ?? '') : '';
+  else if (model && (kind === 'prompt' || (kind !== 'clear' && state.agent === 'claude')))
+    effort = sentEffort(state, identity, row);
   return {
     model,
-    effort: kind === 'prompt' && model ? sentEffort(state, identity, row) : '',
+    effort,
     speed: speedBesideModel(speed),
   };
 }
@@ -4535,7 +4548,7 @@ function liveCard(
             : liveStatus(press.kind, which, name, waiting);
   const failed = press.failed;
   const tone = which === 'sent' ? 'running' : which;
-  // Session controls and automatic compactions carry no captured settings, so their cards read the current ones.
+  // A card without captured settings, such as one for a clear, reads the current ones.
   const { model, effort, speed: compactSpeed } = press.sent ?? sentSettings(state, press.kind, labels);
   const relative = formatRelative(press.at, now);
   // Session controls have no prompt headline.
@@ -4618,6 +4631,7 @@ function liveCards(state: ComposerState, name: string, now: number, labels: Mode
       started: true,
       failed: false,
       reason: '',
+      sent: automatic.sent ?? sentSettings(state, 'automatic', labels),
     };
     cards.push(liveCard({ ...state, running: true }, press, name, now, labels));
   }

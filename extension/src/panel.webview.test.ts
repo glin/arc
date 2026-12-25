@@ -36146,6 +36146,52 @@ test('automatic compaction shows the running compaction card below the live prom
   }
 });
 
+test('a compaction card keeps the model and effort from its start', async () => {
+  const efforts = ['low', 'high', 'max'].map((value) => ({ value, label: value, description: '' }));
+  const row = (value: string, label: string) => ({ value, resolvedModel: value, label, description: '', efforts });
+  const setup = (live: LivePress[] = []) => {
+    const fixture = liveProviderFixture(livePress());
+    const provider = fixture.provider as any;
+    const pick = (selectedModel: string, selectedEffort: string) => {
+      provider.picks = { sess: { ...sessionSettings({}, ''), selectedModel, selectedEffort } };
+    };
+    Object.assign(provider, {
+      live: { sess: live },
+      models: { claude: [row('first', 'First'), row('second', 'Second')] },
+      cwdForSession: () => 'C:/ws',
+      onCompact: () => new Promise(() => {}),
+    });
+    pick('first', 'high');
+    const shown = () =>
+      (fixture.call.usagePayload() as { composer: { live: any[] } }).composer.live
+        .filter((card) => card.kind === 'compact')
+        .map((card) => [card.model, card.effort]);
+    return { provider, pick, shown };
+  };
+  const starts: Record<string, (provider: any) => void> = {
+    reader: (provider) => provider.startCompaction(provider.stateFor('sess')),
+    session: (provider) => void provider.noteAgentCompaction('claude', 'sess'),
+    automatic: (provider) => {
+      provider.running.add('claude:sess');
+      provider.noteAutomaticCompaction('claude', 'sess', 'start', null);
+    },
+  };
+  for (const [name, start] of Object.entries(starts)) {
+    const { provider, pick, shown } = setup();
+    start(provider);
+    assert.deepEqual(shown(), [['First', 'high']], name);
+    pick('second', 'low');
+    assert.deepEqual(shown(), [['First', 'high']], `${name}: a pick during the compaction`);
+  }
+  // The effort picked while a turn runs waits for its end, so the compaction takes the settings of the turn's prompt.
+  const sent = { model: 'First', effort: 'max', speed: null };
+  for (const started of [true, false]) {
+    const { provider, shown } = setup([livePress({ sent, started })]);
+    starts.automatic(provider);
+    assert.deepEqual(shown(), [['First', started ? 'max' : 'high']], 'a prompt that has not started is not the turn');
+  }
+});
+
 // Catches an automatic compaction card that outlives the compaction it shows.
 test('the automatic compaction card ends on every provider end, the record, and the end of the running state', async () => {
   const kinds = async (fixture: ReturnType<typeof liveProviderFixture>) =>

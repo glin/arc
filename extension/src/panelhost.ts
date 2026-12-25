@@ -517,6 +517,7 @@ import {
   succeedSession,
   pressesAfterSessionHandoff,
   sentSettings,
+  type SentSettings,
   pressesAfterHandoff,
   pressForReply,
   pressOfKind,
@@ -2959,7 +2960,7 @@ export class PanelProvider implements vscode.Disposable {
   private lastReaderCompactionAt = 0;
   // Compactions a live child runs on its own, by session, with their start time and active items. A Claude
   // compaction holds one empty item. This display state stays outside `live`, so no press rule reads it.
-  private automaticCompactions?: Map<string, { agent: AgentKind; at: number; items: Set<string> }>;
+  private automaticCompactions?: Map<string, { agent: AgentKind; at: number; items: Set<string>; sent?: SentSettings }>;
   // A clear is complete only after the agent accepts it and names its successor. Claude
   // reports those in separate events. Codex names the successor before its request resolves.
   // Keeping this outside `live` prevents a command-only operation from drawing a turn card.
@@ -9877,10 +9878,10 @@ export class PanelProvider implements vscode.Disposable {
     void picked.then(settled, settled);
   }
 
-  // Record what a prompt goes out with. A pick that the agent has not answered leaves its effort unknown, and so does a
-  // second capture that names another model or effort, because the prompt can have left with either.
-  private noteSent(state: ComposerState, at: number): void {
-    const sent = sentSettings(state, 'prompt');
+  // Record what a prompt or a compaction goes out with. A pick that the agent has not answered leaves its effort
+  // unknown, and so does a second capture that names another model or effort, because the prompt can have left with either.
+  private noteSent(state: ComposerState, at: number, kind: 'prompt' | 'compact' = 'prompt'): void {
+    const sent = sentSettings(state, kind);
     const before = this.live[state.sessionId]?.find((one) => one.at === at)?.sent;
     const changed = before && (before.model !== sent.model || (before.effort && before.effort !== sent.effort));
     if (changed || this.settlingPicks?.has(state.sessionId)) sent.effort = '';
@@ -12743,6 +12744,8 @@ export class PanelProvider implements vscode.Disposable {
   ): (outcome: { turnId: unknown } | { error: unknown }) => void {
     const running = sessionRunning([...this.running], agent, session);
     const pressed = this.noteLive({ sessionId: session, agent, running }, 'compact', '', [], true);
+    const state = this.stateFor(session);
+    if (state) this.noteSent(state, pressed, 'compact');
     void this.post({ type: 'usage', usage: this.usagePayload() });
     return (outcome) =>
       this.livePressAnswered(
@@ -12769,7 +12772,16 @@ export class PanelProvider implements vscode.Disposable {
     if (edge === 'start') {
       if (held?.items.has(item)) return;
       if (held) held.items.add(item);
-      else (this.automaticCompactions ??= new Map()).set(session, { agent, at: Date.now(), items: new Set([item]) });
+      else {
+        const at = Date.now();
+        // The prompt whose turn this compaction interrupts, until the recorded card replaces it.
+        const turn = this.live[session]?.find(
+          (one) => one.kind === 'prompt' && one.started && !one.midTurn && !one.failed && !one.completed,
+        );
+        const state = turn?.sent ? null : this.stateFor(session);
+        const sent = turn?.sent ?? (state ? sentSettings(state, 'automatic') : undefined);
+        (this.automaticCompactions ??= new Map()).set(session, { agent, at, items: new Set([item]), sent });
+      }
     } else {
       if (!held?.items.delete(item)) return;
       if (!held.items.size) this.automaticCompactions!.delete(session);
@@ -12823,6 +12835,8 @@ export class PanelProvider implements vscode.Disposable {
     if (this.contextSource) this.invalidateContext(session);
     // Create an empty live compaction card before agent delivery.
     const pressed = this.noteLive(state, 'compact', '');
+    // A queued compaction can wait for a save after its state was read.
+    this.noteSent(this.stateFor(session) ?? state, pressed, 'compact');
     const controller = new AbortController();
     const active = { at: pressed, controller, cancelable: state.agent === 'claude', ending: false };
     (this.readerCompactions ??= new Map()).set(session, active);
