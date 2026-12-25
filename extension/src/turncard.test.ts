@@ -9996,6 +9996,7 @@ test('cardPrint holds still under the clock and moves with the content', () => {
     finished: false,
     endedAt: new Date(2026, 7, 23, 23, 40).getTime(),
     summary: 'Working on it.',
+    answers: [{ text: 'The first part is done.', at: new Date(2026, 7, 23, 11, 0).getTime(), stepsBefore: 0 }],
   });
   // Crossing midnight changes clock wording without changing card content.
 
@@ -10006,6 +10007,7 @@ test('cardPrint holds still under the clock and moves with the content', () => {
   assert.notEqual(early.relative, late.relative, 'the fixture no longer moves the clock wording');
   assert.notEqual(early.absolute, late.absolute, 'the fixture no longer crosses midnight');
   assert.notEqual(early.label, late.label);
+  assert.notEqual(early.replies![0].relative, late.replies![0].relative, 'the age of a reply no longer moves');
   assert.equal(
     cardPrint(early),
     cardPrint(late),
@@ -10720,7 +10722,7 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
     const listed = replies.some((reply) => !reply.response) ? replies : [];
     assert.deepEqual(
       card.replies,
-      listed.length ? listed.map(({ text: _text, at: _at, response: _response, ...reply }) => reply) : undefined,
+      listed.length ? listed.map(({ text: _text, response: _response, ...reply }) => reply) : undefined,
       name,
     );
     // Activity holds one line for every listed entry with a recorded place, in the order of the list.
@@ -10774,7 +10776,9 @@ test('the Activity line of a listed reply is its first line as plain text', () =
     const [row] = card.activity.filter((entry) => entry.brief);
     assert.equal(row.line, line);
     assert.equal(row.summaryHtml, undefined);
-    assert.deepEqual([row.when, row.absolute], ['7:59 PM', '7:59 PM']);
+    // The hover of the row gives its time. The line in the response gives its age.
+    assert.deepEqual([row.when, row.absolute], [undefined, '7:59 PM']);
+    assert.deepEqual([card.replies![0].relative, card.replies![0].absolute], ['1 min ago', '7:59 PM']);
   }
 });
 

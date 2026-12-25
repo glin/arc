@@ -1632,7 +1632,6 @@ button.actrow.hasmore:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.briefwhen,
 .replyline {
   font-variant-numeric: tabular-nums;
 }

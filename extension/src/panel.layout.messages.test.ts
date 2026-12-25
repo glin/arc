@@ -1492,8 +1492,21 @@ test('a turn with thirty replies opens with three and never folds a shown one', 
     assert.equal(await rows.count(), 30);
     assert.equal(await page.locator('.turn .actrow.brief :is(button, a, [tabindex], .summary)').count(), 0);
     assert.equal(await page.locator('.turn .actrow.brief:is(.answer, [data-message], [data-answer])').count(), 0);
-    const time = rows.first().locator('.briefwhen');
-    assert.equal(await time.getAttribute('title'), renderedCard(replied(numbered(1, 30))).replies![0].absolute);
+    // A row shows no time of its own. Hovering over it gives the time.
+    const { replies: listed } = renderedCard(replied(numbered(1, 30)));
+    assert.equal(await rows.first().getAttribute('title'), `Replied ${listed![0].absolute}`);
+    assert.deepEqual(
+      await rows
+        .first()
+        .locator('.acttext > *')
+        .evaluateAll((nodes) => nodes.map((node) => node.className)),
+      ['saidonly'],
+    );
+    // The line in the response gives an age that the shared clock keeps current.
+    const line = page.locator('.turn .replyline').last();
+    const age = line.locator('.replywhen');
+    assert.match((await age.textContent())!, / ago$/);
+    assert.equal(await age.getAttribute('data-at'), String(listed!.at(-1)!.at));
 
     // The full local time gains its date the next day, without a redraw of the card.
     // The first update after a press redraws the card, so an unchanged one comes first.
@@ -1507,13 +1520,11 @@ test('a turn with thirty replies opens with three and never folds a shown one', 
     await post(later);
     await replies.click();
     assert.equal(await rows.count(), 30);
-    assert.equal(await rows.last().locator('.briefwhen').getAttribute('title'), 'Yesterday, 1:00 PM');
+    assert.equal(await rows.last().getAttribute('title'), 'Replied Yesterday, 1:00 PM');
     assert.equal(await rows.last().locator('.saidonly').textContent(), 'Replied, Yesterday, 1:00 PM');
-    assert.equal(await time.getAttribute('title'), 'Yesterday, 1:00 PM');
-    assert.equal(await rows.first().locator('.actglyph').getAttribute('title'), 'Replied Yesterday, 1:00 PM');
+    assert.equal(await rows.first().getAttribute('title'), 'Replied Yesterday, 1:00 PM');
     assert.equal(await rows.first().locator('.saidonly').textContent(), 'Replied, Yesterday, 1:00 PM');
-    const line = page.locator('.turn .replyline').last();
-    assert.equal(await line.locator('.replywhen').getAttribute('title'), 'Yesterday, 1:00 PM');
+    assert.equal(await age.getAttribute('title'), 'Yesterday, 1:00 PM');
     assert.equal(await line.locator('.saidonly').textContent(), 'Replied, Yesterday, 1:00 PM');
 
     // The reader is in the middle of reply 28 when three more arrive.

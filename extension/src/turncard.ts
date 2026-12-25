@@ -451,7 +451,7 @@ export interface SaidCard {
 
 // One entry of the reply list that a card draws as its response. The text stays where `part` names it on the card, and the
 // host renders it into `summaryHtml`. The response itself, with the part `summary`, uses the card's `summaryHtml`.
-export interface ReplyCard extends Omit<TurnReply, 'text' | 'at' | 'response'> {
+export interface ReplyCard extends Omit<TurnReply, 'text' | 'response'> {
   summaryHtml?: string;
 }
 
@@ -5079,7 +5079,7 @@ export interface TurnReply {
   part: CommentPart; // `summary`, `answer:N` or `said:<id>`
   text: string;
   at: number; // zero when no record holds the time
-  when: string; // the clock time
+  relative: string; // how long ago, kept current by the browser clock
   absolute: string; // the same moment in full
   toolsSince: number; // tool calls since the entry before, zero on the first entry
   response: boolean;
@@ -5100,7 +5100,7 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
         : answerPart(entry.answerIndex),
     text: entry.text,
     at: entry.at,
-    when: entry.when,
+    relative: entry.at ? formatRelative(entry.at, now) : '',
     absolute: entry.absolute,
     toolsSince: index ? entry.stepsBefore - listed[index - 1].stepsBefore : 0,
     response: entry.response,
@@ -5111,7 +5111,7 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
       part: 'summary',
       text: turn.summary,
       at: 0,
-      when: '',
+      relative: '',
       absolute: '',
       toolsSince: 0,
       response: true,
@@ -5544,7 +5544,6 @@ export function logOf(
     messageKind: response ? 'commentary' : message.kind,
     brief: true,
     line: replyLine(source, message.text),
-    when: message.when,
     absolute: message.absolute,
   });
   const wholeRow = (message: SaidCard): ActivityRow => ({
@@ -5935,7 +5934,7 @@ export function toCard(
     saidMix: saidMix(said),
     ...(log.replies.length
       ? {
-          replies: log.replies.map(({ text: _text, at: _at, response: _response, ...reply }): ReplyCard => reply),
+          replies: log.replies.map(({ text: _text, response: _response, ...reply }): ReplyCard => reply),
         }
       : {}),
     laterPrompts: asked.map((ask) => ({

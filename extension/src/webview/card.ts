@@ -895,24 +895,26 @@ function SaidBlock({
 
 // The time of a reply in words, for its brief row and for the line above it in the response.
 const replySpoken = (absolute = '') => [cardWords().saidReplied, absolute].filter(Boolean).join(', ');
+const replyTitle = (absolute = '') => [cardWords().saidReplied, absolute].filter(Boolean).join(' ');
 
-// A reply that the response draws whole. Its row marks the place with the time and the first line, and opens nothing.
+// A reply that the response draws whole. Its row marks the place with the first line, and opens nothing.
 // Without `.answer` and `data-message` the row takes no comment.
 function BriefRow({ row }: { row: ActivityRow }) {
-  const title = [cardWords().saidReplied, row.absolute].filter(Boolean).join(' ');
   return h(
     'div',
-    { class: 'actrow message commentary done brief', 'data-row': row.id, 'data-brief': row.id, 'data-unquoted': '' },
+    {
+      class: 'actrow message commentary done brief',
+      title: replyTitle(row.absolute),
+      'data-row': row.id,
+      'data-brief': row.id,
+      'data-unquoted': '',
+    },
     [
-      h('span', { class: 'actglyph', 'aria-hidden': 'true', title }),
+      h('span', { class: 'actglyph', 'aria-hidden': 'true' }),
       h(
         'div',
         { class: 'acttext' },
-        inlineText<ComponentChild>([
-          h('span', { class: 'saidonly' }, replySpoken(row.absolute)),
-          row.when ? h('span', { class: 'briefwhen', 'aria-hidden': 'true', title: row.absolute }, row.when) : null,
-          row.line,
-        ]),
+        inlineText<ComponentChild>([h('span', { class: 'saidonly' }, replySpoken(row.absolute)), row.line]),
       ),
     ],
   );
@@ -1828,15 +1830,22 @@ function Response({ card, options, fold }: { card: CardView; options: CardRender
   ]);
 }
 
-// The line above a reply: its time, and the tool calls since the reply before it.
+// The line above a reply: how long ago it came, and the tool calls since the reply before it. The shared clock keeps the
+// age current, and the hover gives the time.
 function ReplyLine({ reply, hidden }: { reply: ReplyView; hidden: boolean }) {
   const { toolsSince } = reply;
   return h(
     'div',
     { class: 'replyline', 'data-reply': reply.id, 'data-unquoted': '', hidden },
     inlineText<ComponentChild>([
-      reply.when ? h('span', { class: 'saidonly' }, replySpoken(reply.absolute)) : null,
-      reply.when ? h('span', { class: 'replywhen', 'aria-hidden': 'true', title: reply.absolute }, reply.when) : null,
+      reply.at ? h('span', { class: 'saidonly' }, replySpoken(reply.absolute)) : null,
+      reply.at
+        ? h(
+            'span',
+            { class: 'replywhen', 'aria-hidden': 'true', title: reply.absolute, 'data-at': String(reply.at) },
+            reply.relative,
+          )
+        : null,
       toolsSince ? h('span', {}, `after ${toolsSince} tool ${toolsSince === 1 ? 'call' : 'calls'}`) : null,
     ]),
   );
@@ -2338,8 +2347,7 @@ function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefi
   for (const brief of host.querySelectorAll<HTMLElement>('[data-brief]')) {
     const row = rows.find((candidate) => candidate.id === brief.dataset.brief);
     if (!row) continue;
-    setTitle(brief.querySelector('.actglyph'), [cardWords().saidReplied, row.absolute].filter(Boolean).join(' '));
-    setTitle(brief.querySelector('.briefwhen'), row.absolute ?? '');
+    setTitle(brief, replyTitle(row.absolute));
     setSpoken(brief, row.absolute);
   }
   for (const line of host.querySelectorAll<HTMLElement>('[data-reply]')) {

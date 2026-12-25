@@ -120,7 +120,9 @@ export function cardPrint(card: object): string {
         }));
       }
       if (field === 'replies' && Array.isArray(value)) {
-        return (value as Record<string, unknown>[]).map(({ absolute: _absolute, ...reply }) => reply);
+        return (value as Record<string, unknown>[]).map(
+          ({ absolute: _absolute, relative: _relative, ...reply }) => reply,
+        );
       }
       if (field === 'commits' && Array.isArray(value)) {
         return (value as Record<string, unknown>[]).map(({ absolute: _absolute, ...commit }) => commit);

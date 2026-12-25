@@ -44,7 +44,7 @@ A [scheduled turn](glossary.md) replaces the `You asked` heading with `Scheduled
 
 `logOf` in [`turncard.ts`](../extension/src/turncard.ts) projects chronology and bounded tool runs. Trimming calls must preserve message positions, original totals, tool mix, and failures.
 
-A reply that the response lists has a brief row at its recorded place, with its time and its first line as plain text. The response has such a row too when the card draws the list, unless it matches no closed answer. A brief row holds no HTML and no control, and takes no comment. Each one counts as a message. The reply count and the Replies filter hold the earlier answers, so the rows of the response and of Codex messages stay out of both.
+A reply that the response lists has a brief row at its recorded place, with its first line as plain text. Hovering over the row gives its time. The response has such a row too when the card draws the list, unless it matches no closed answer. A brief row holds no HTML and no control, and takes no comment. Each one counts as a message. The reply count and the Replies filter hold the earlier answers, so the rows of the response and of Codex messages stay out of both.
 
 Never put a native title on an Activity Markdown row, because that title replaces link-address hovers.
 
@@ -110,7 +110,7 @@ The extension host colors the exact command that an Activity step row opens to, 
 
 `repliesOf` in [`turncard.ts`](../extension/src/turncard.ts) lists the [replies](glossary.md) of a turn, oldest first. It shares one order with `logOf`, so the list and Activity agree. A card carries `replies` only when the list holds an entry other than the response. A card without them draws the response alone, with no line above it and no row in Activity. An entry names its comment part and holds its HTML. The entry of the response holds none, because `summaryHtml` on the card holds it.
 
-`Response` in [`webview/card.ts`](../extension/src/webview/card.ts) draws every entry whole. The line above each entry after the first gives its time and the tool calls since the entry before it. A response that matches no closed answer comes last, below a line without text. In the panel, the headline, the waiting marks and Copy do not read the list, so a listed Codex message changes none of them.
+`Response` in [`webview/card.ts`](../extension/src/webview/card.ts) draws every entry whole. The line above each entry after the first says how long ago it came and the tool calls since the entry before it. Hovering over the age gives the time, and the shared clock keeps the age current. A saved page keeps the age at capture. A response that matches no closed answer comes last, below a line without text. In the panel, the headline, the waiting marks and Copy do not read the list, so a listed Codex message changes none of them.
 
 When the reader first opens a card, it holds back every entry before the newest three behind `Show N earlier replies`. `createCardRenderer` keeps the ids of those entries for each turn, with no text. An entry that arrives later never folds one that shows, and neither does a withdrawn one. Pressing the control shows the entries and removes it. The state survives a repaint, a closed card and a session switch. A panel reload starts again.
 
