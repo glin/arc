@@ -1,4 +1,11 @@
-import { webLinkUrl, linkBrowserKind, linkPathText, parseLinkDestination } from './domain/link-path';
+import {
+  webAddressParts,
+  webLinkUrl,
+  linkBrowserKind,
+  linkFilePath,
+  linkPathText,
+  parseLinkDestination,
+} from './domain/link-path';
 import { claudeLoopWake, claudeWakeupCall, claudeWakeupSequence } from './turnfixtures.ts';
 import { beforeAll, describe, test, vi } from 'vitest';
 import { agentRunAnswer } from './turnrail';
@@ -14141,6 +14148,58 @@ test('a file link shows the path and the location that opening it names', () => 
   );
   assert.equal(linkPathText({ kind: 'fileCitation', path: 'C:\\Downloads\\a.csv' }), 'C:/Downloads/a.csv');
   assert.equal(linkPathText({ kind: 'url', url: 'https://example.com/a.ts' }), '');
+});
+
+test('a file link gives its file without a line or a heading', () => {
+  for (const [path, file] of [
+    ['src/two%20words.ts:42', 'src/two words.ts'],
+    ['a.ts#L42-L51', 'a.ts'],
+    ['guide.md#section%20name', 'guide.md'],
+    ['C:%5CReader%5Cnotes.txt:3', 'C:\\Reader\\notes.txt'],
+    ['docs/', 'docs/'],
+    ['#part', ''],
+    ['mailto:reader@example.com', ''],
+  ] as const) {
+    assert.equal(linkFilePath({ kind: 'path', path }), file, path);
+  }
+  assert.equal(linkFilePath({ kind: 'fileCitation', path: '/a.csv#L10' }), '/a.csv#L10');
+  assert.equal(linkFilePath({ kind: 'url', url: 'https://example.com/a.ts' }), '');
+});
+
+test('a web address marks the host that the URL parser gives and percent-encodes what the rest hides', () => {
+  for (const [url, before, host, after] of [
+    ['https://vitest.dev', 'https://', 'vitest.dev', ''],
+    ['https://example.com/a?b=c@d.example#e', 'https://', 'example.com', '/a?b=c@d.example#e'],
+    ['https://example.com?q=1', 'https://', 'example.com', '?q=1'],
+    ['https://github.com@evil.example/', 'https://github.com@', 'evil.example', '/'],
+    ['https://a@b:c@evil.example:8080/x', 'https://a@b:c@', 'evil.example', ':8080/x'],
+    ['https://example.com:443/', 'https://', 'example.com', ':443/'],
+    ['HTTPS://GitHub.COM/Arc', 'HTTPS://', 'github.com', '/Arc'],
+    ['https://b\u00fccher.example/', 'https://', 'xn--bcher-kva.example', '/'],
+    ['http://[::1]:3000/a', 'http://', '[::1]', ':3000/a'],
+    ['https://evil.example/\u202egpj.exe', 'https://', 'evil.example', '/%E2%80%AEgpj.exe'],
+    ['https://a\u2069\u200fb@evil.example/', 'https://a%E2%81%A9%E2%80%8Fb@', 'evil.example', '/'],
+    ['https://example.com/a  b%20c?d e#f g', 'https://', 'example.com', '/a%20%20b%20c?d%20e#f%20g'],
+    ['https://example.com/\u00a0\u200b\u3164%zz', 'https://', 'example.com', '/%C2%A0%E2%80%8B%E3%85%A4%zz'],
+    ['https://example.com/\u05d0b\u00fc', 'https://', 'example.com', '/\u05d0b\u00fc'],
+  ] as const) {
+    const parts = webAddressParts(url);
+    assert.deepEqual(parts, { before, host, after }, url);
+    // The panel splits the shown address again when it draws the hint.
+    assert.deepEqual(webAddressParts(before + host + after), parts, url);
+  }
+  for (const point of [0x61c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]) {
+    const mark = String.fromCodePoint(point);
+    const parts = webAddressParts(`https://a${mark}@example.com/${mark}?${mark}#${mark}`);
+    const escaped = encodeURIComponent(mark);
+    assert.equal(parts?.before, `https://a${escaped}@`, escaped);
+    assert.equal(parts?.after, `/${escaped}?${escaped}#${escaped}`);
+  }
+  const long = `https://example.com/${'a'.repeat(2000)}`;
+  assert.equal(webAddressParts(long)?.after.length, 2001);
+  for (const url of ['mailto:reader@example.com', 'arc-session:id', 'https:report.html', 'docs/a.md', '']) {
+    assert.equal(webAddressParts(url), null, url);
+  }
 });
 
 test('a linked HTML file is recognized by its resolved suffix', () => {

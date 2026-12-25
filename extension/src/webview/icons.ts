@@ -3,7 +3,7 @@
     https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE */
 import { h } from 'preact';
 
-// The panel's chevrons, its Stop icon and its grip, with each shape as its icon set draws it. `extension/icons/README.md` credits
+// The panel's chevrons, its Stop icon, its grip and its globe, with each shape as its icon set draws it. `extension/icons/README.md` credits
 // both sets.
 
 // The VS Code codicons `chevron-down`, `chevron-up` and `chevron-right`.
@@ -21,6 +21,10 @@ const STOP =
 // The VS Code codicon `gripper`.
 const GRIPPER =
   'M7 4C7 4.552 6.552 5 6 5C5.448 5 5 4.552 5 4C5 3.448 5.448 3 6 3C6.552 3 7 3.448 7 4ZM10 3C9.448 3 9 3.448 9 4C9 4.552 9.448 5 10 5C10.552 5 11 4.552 11 4C11 3.448 10.552 3 10 3ZM6 7C5.448 7 5 7.448 5 8C5 8.552 5.448 9 6 9C6.552 9 7 8.552 7 8C7 7.448 6.552 7 6 7ZM10 7C9.448 7 9 7.448 9 8C9 8.552 9.448 9 10 9C10.552 9 11 8.552 11 8C11 7.448 10.552 7 10 7ZM6 11C5.448 11 5 11.448 5 12C5 12.552 5.448 13 6 13C6.552 13 7 12.552 7 12C7 11.448 6.552 11 6 11ZM10 11C9.448 11 9 11.448 9 12C9 12.552 9.448 13 10 13C10.552 13 11 12.552 11 12C11 11.448 10.552 11 10 11Z';
+
+// The VS Code codicon `globe`.
+const GLOBE =
+  'M8 1C4.141 1 1 4.141 1 8C1 11.859 4.141 15 8 15C11.859 15 15 11.859 15 8C15 4.141 11.859 1 8 1ZM8 14C7.422 14 6.686 12.906 6.288 11H9.713C9.315 12.906 8.579 14 8.001 14H8ZM6.121 10C6.044 9.392 6 8.723 6 8C6 7.277 6.044 6.608 6.121 6H9.878C9.955 6.608 9.999 7.277 9.999 8C9.999 8.723 9.955 9.392 9.878 10H6.121ZM2 8C2 7.299 2.121 6.626 2.343 6H5.121C5.041 6.656 5 7.332 5 8C5 8.668 5.041 9.344 5.121 10H2.343C2.121 9.374 2 8.701 2 8ZM8 2C8.578 2 9.314 3.094 9.712 5H6.287C6.685 3.094 7.422 2 8 2ZM10.879 6H13.657C13.879 6.626 14 7.299 14 8C14 8.701 13.879 9.374 13.657 10H10.879C10.959 9.344 11 8.668 11 8C11 7.332 10.959 6.656 10.879 6ZM13.195 5H10.722C10.516 3.938 10.199 2.98 9.775 2.268C11.228 2.719 12.446 3.707 13.195 5ZM6.226 2.268C5.802 2.98 5.484 3.938 5.279 5H2.806C3.556 3.707 4.774 2.718 6.226 2.268ZM2.805 11H5.278C5.484 12.062 5.801 13.02 6.225 13.732C4.772 13.281 3.554 12.293 2.805 11ZM9.774 13.732C10.198 13.02 10.516 12.062 10.721 11H13.194C12.444 12.293 11.226 13.282 9.774 13.732Z';
 
 const BOX = { viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' };
 
@@ -57,6 +61,13 @@ function pathNode(document: Document, icon: SVGSVGElement, shape: string): SVGPa
 export function gripIcon(document: Document): SVGSVGElement {
   const icon = iconNode(document, 'gripicon');
   pathNode(document, icon, GRIPPER);
+  return icon;
+}
+
+// The mark before a web address in a hint.
+export function globeIcon(document: Document): SVGSVGElement {
+  const icon = iconNode(document, 'globeicon');
+  pathNode(document, icon, GLOBE);
   return icon;
 }
 

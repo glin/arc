@@ -48,7 +48,7 @@ A commit hash becomes a button only with a known repository directory. If Arc ca
 
 Commit rows retain their recorded branch or detached HEAD. Equal subjects and statistics do not identify the same commit. `CommitRow` and `commitRowTitle` in `webview/card-rows.ts` own row content and hovers.
 
-`icontheme.ts` resolves theme icons. `fileicons.ts` supplies fallback text badges. Icons remain decorative, and file-row text supplies accessible names.
+`icontheme.ts` resolves theme icons. `view/fileicons.ts` supplies fallback text badges. Icons remain decorative, and file-row text supplies accessible names.
 
 ## Context menus and copy
 

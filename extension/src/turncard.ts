@@ -11,7 +11,7 @@ import { TOOL_KIND as CLAUDE_TOOL_KIND } from './transcript';
 import { commandShellOf } from './activitydetail';
 import type { CommandShell } from './domain/code-classes';
 import type { SubagentContextFigure } from './subagentcontext';
-import { FileIcon, iconFor } from './fileicons';
+import { FileIcon, iconFor } from './view/fileicons';
 import {
   cacheExpiryExtraCost,
   publicProjectSpendPrice,

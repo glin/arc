@@ -5423,7 +5423,7 @@ test(
       await link.press(chord);
       await page.evaluate(SETTLED);
       assert.deepEqual(
-        await page.evaluate(`window.__posted.map((m) => m.type)`),
+        await page.evaluate(`window.__posted.filter((m) => m.type !== 'linkIcon').map((m) => m.type)`),
         ['openLink'],
         'a refused send ate the link the reader was standing on',
       );

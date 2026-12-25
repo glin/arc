@@ -1,5 +1,6 @@
 import { publicPricingValidUntil } from './pricing';
 import { parseLinkDestination, linkBrowserKind, type LinkDestination, type LinkOpening } from './domain/link-path';
+import { hasFileExtension } from './view/fileicons';
 import { commandScope } from './commandcatalog';
 import { RESUME_WINDOW_MS, type ResumeCandidate } from './apierrorresume';
 import { compatibleDiscovery, discoveryCompatibility } from './progressiveworker';
@@ -1524,13 +1525,13 @@ class IconThemeSource {
     return fontFaceRules(this.theme, (p) => webview.asWebviewUri(vscode.Uri.joinPath(dir, p)).toString());
   }
 
-  // The theme's answer for one file, or nothing when it has none.
-  iconFor(filePath: string, webview: vscode.Webview, light: boolean): ThemedIcon | null {
+  // The theme's answer for one file, or nothing when it has none. `namedOnly` leaves out the theme's default file icon.
+  iconFor(filePath: string, webview: vscode.Webview, light: boolean, namedOnly = false): ThemedIcon | null {
     this.load();
     if (!this.theme) {
       return null;
     }
-    const icon = resolveIcon(this.theme, this.languages, filePath, light);
+    const icon = resolveIcon(this.theme, this.languages, filePath, light, namedOnly);
     if (!icon) {
       return null;
     }
@@ -6171,11 +6172,17 @@ export class PanelProvider implements vscode.Disposable {
         for (const open of this.hosts) {
           this.allowThemeFiles(open.webview);
         }
+        void this.post({ type: 'linkIconsChanged' });
         this.refreshFrom('icon-theme', true);
       }),
     );
     // Refresh icon variants when the editor switches between light and dark themes.
-    this.disposables.push(vscode.window.onDidChangeActiveColorTheme(() => this.refreshFrom('color-theme', true)));
+    this.disposables.push(
+      vscode.window.onDidChangeActiveColorTheme(() => {
+        void this.post({ type: 'linkIconsChanged' });
+        this.refreshFrom('color-theme', true);
+      }),
+    );
     const stopCoverage = onClaudeRepeatedCoverage((file) => this.repeatedCoverage(file, 'host'));
     this.disposables.push({ dispose: stopCoverage });
     // Update permitted webview resource roots when workspace folders change.
@@ -24331,6 +24338,13 @@ export class PanelProvider implements vscode.Disposable {
     });
   }
 
+  // Answer one panel with the theme's icon for a linked file. A name without an extension can be a folder, so it takes
+  // no default icon.
+  private sendLinkIcon(host: PanelHost, filePath: string): void {
+    const icon = this.icons.iconFor(filePath, host.webview, isLightColourTheme(), !hasFileExtension(filePath));
+    void this.sendToHost(host, { type: 'linkIcon', path: filePath, icon });
+  }
+
   // Resolve images in summaries, earlier answers, and mid-turn messages for this host. Other text retains its host-independent rendered HTML.
   private picturedFor(card: RenderCard, resolveImage: ImageResolver): RenderCard {
     if (card.kind !== 'turn') {
@@ -25151,6 +25165,9 @@ export class PanelProvider implements vscode.Disposable {
         },
         armLinkMenu: (msg) => {
           this.linkMenuArm = { host, token: msg.token, destination: msg.destination, at: Date.now() };
+        },
+        linkIcon: (msg) => {
+          this.sendLinkIcon(host, msg.path);
         },
         armSessionMenu: (msg) => {
           this.sessionMenuArm = {

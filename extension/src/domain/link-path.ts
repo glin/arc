@@ -82,17 +82,58 @@ export function linkLocation(href: string): { target: string; from: number; to: 
   };
 }
 
+// The file that opening a link names, with no line and no heading. A web address or a heading of the same page gives an
+// empty string.
+export function linkFilePath(destination: LinkDestination): string {
+  if (destination.kind === 'url') return '';
+  if (destination.kind === 'fileCitation') return destination.path;
+  if (destination.path.startsWith('#')) return '';
+  const { target } = linkLocation(destination.path);
+  // The parsed target is checked, because `README.md:42` as written reads as a URI scheme.
+  return isLocalLinkPath(target) ? target : '';
+}
+
+export interface WebAddressParts {
+  before: string;
+  host: string;
+  after: string;
+}
+
+// Characters that show nothing of their own, collapse, or change the direction of the text around them.
+const HIDDEN_IN_ADDRESS = /[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+
+// Splits a web address around its host, for display. The host is the one the URL parser gives, so a name written before
+// an `@` stays outside it, and mixed case or letters outside ASCII show in the parser's form. In the other parts a
+// hidden character shows percent-encoded, and the rest stays as written.
+export function webAddressParts(url: string): WebAddressParts | null {
+  const parts = webLinkUrl(url) ? /^(https?:\/\/)([^/?#]+)(.*)$/is.exec(url) : null;
+  if (!parts) return null;
+  const [, scheme, authority, rest] = parts;
+  const host = authority.lastIndexOf('@') + 1;
+  const port = /:\d*$/.exec(authority.slice(host))?.[0] ?? '';
+  const shown = (part: string): string => part.replace(HIDDEN_IN_ADDRESS, encodeURIComponent);
+  return { before: scheme + shown(authority.slice(0, host)), host: new URL(url).hostname, after: shown(port + rest) };
+}
+
+// Shortens long user information before the host, so that it cannot push the host out of a box with a line limit. The
+// length counts the escaped form, because one letter outside ASCII can be as wide as many ASCII letters. A lone
+// surrogate has no escaped form and stays.
+export function shortUserInformation(before: string): string {
+  const [, scheme, user] = /^(https?:\/\/)(.*)@$/isu.exec(before) ?? [];
+  if (!user) return before;
+  const escaped = user.replace(/[^\p{ASCII}\p{Surrogate}]/gu, encodeURIComponent);
+  return escaped.length > 32 ? `${scheme}${escaped.slice(0, 24)}\u2026@` : before;
+}
+
 // The file and the location that opening a link names, for display. A web address or a heading of the same
 // page gives an empty string. A relative path stays relative.
 export function linkPathText(destination: LinkDestination): string {
-  if (destination.kind === 'url') return '';
+  const target = linkFilePath(destination);
+  if (!target) return '';
   // A backslash separates folders in a Windows drive path. In any other path it can be part of a name.
   const shown = (path: string): string => (WINDOWS_DRIVE_PATH.test(path) ? path.replace(/\\/g, '/') : path);
-  if (destination.kind === 'fileCitation') return shown(destination.path);
-  if (destination.path.startsWith('#')) return '';
-  const { target, from, to, fragment } = linkLocation(destination.path);
-  // The parsed target is checked, because `README.md:42` as written reads as a URI scheme.
-  if (!target || !isLocalLinkPath(target)) return '';
+  if (destination.kind !== 'path') return shown(target);
+  const { from, to, fragment } = linkLocation(destination.path);
   if (fragment) return `${shown(target)}#${fragment}`;
   if (from < 0) return shown(target);
   return `${shown(target)}:${from + 1}${to === from ? '' : `-${to + 1}`}`;

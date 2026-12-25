@@ -51,6 +51,7 @@ export const DEMO_HOST_POLICY = {
   armSelectedText: 'noop',
   selectedTextHandoff: 'noop',
   armLinkMenu: 'noop',
+  linkIcon: 'noop',
   armSessionMenu: 'noop',
   armComposer: 'noop',
   showReaderParent: 'handled',

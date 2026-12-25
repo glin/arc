@@ -19,7 +19,8 @@ import { createRequestRenderer } from './requests.ts';
 import { createQueueLiveRenderer } from './queue-live.ts';
 import { createAttachmentRenderer } from './attachments.ts';
 import { createStatDetailRenderer, type StatDetailRenderer } from './stat-detail.ts';
-import { renderDetailRows } from './card-rows.ts';
+import { fileIconNode, renderDetailRows } from './card-rows.ts';
+import { createLinkIcons } from './link-icons.ts';
 import { createClock } from './clock.ts';
 import { replaceRows, replaceStats, RowDeltaReceiver } from './row-deltas.ts';
 import { createSearchRenderer } from './search.ts';
@@ -318,6 +319,10 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   // Save browser state and shared host state. Their separate lifetimes require both copies.
   const saveOpen = () => sessionState.save();
 
+  // A read-only page has no host to answer, so its file links show the letter badge.
+  const linkIcons = createLinkIcons((path) => {
+    if (!kernel.readOnly) vscode.postMessage({ type: 'linkIcon', path });
+  });
   const hints = createHints({
     document,
     window,
@@ -330,6 +335,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
     clearDelay(handle) {
       clearTimeout(handle);
+    },
+    fileIcon: {
+      ask: linkIcons.ask,
+      draw(path) {
+        const icon = linkIcons.icon(path);
+        return icon && fileIconNode(document, icon);
+      },
     },
   });
   const pageStyle = createPageStyleOwner(document);
@@ -1378,6 +1390,14 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
       pathCompletion: function (msg) {
         composerRenderer.takePathCompletion(msg.session, msg.request, msg.token, msg.caret, msg.rows);
+      },
+      linkIcon: function (msg) {
+        if (linkIcons.answer(msg.path, msg.icon)) hints.redrawFile(msg.path);
+      },
+      // The open box of a file link can hold an icon of the earlier theme, so it closes.
+      linkIconsChanged: function () {
+        linkIcons.forget();
+        hints.hideFile();
       },
       insertPrompt: function (msg) {
         // A collapsed Prompt box would take the text where the reader cannot see it.

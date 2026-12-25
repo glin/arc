@@ -16438,6 +16438,71 @@ test('a theme icon is addressed for the host that will load it', () => {
   );
 });
 
+test('a link icon request answers its own panel, with no default icon for a name that can be a folder', () => {
+  const lookups: unknown[][] = [];
+  const sent: unknown[][] = [];
+  const provider = Object.create(PanelProvider.prototype) as {
+    sendLinkIcon(host: unknown, path: string): void;
+  };
+  Object.assign(provider, {
+    icons: {
+      iconFor(path: string, webview: unknown, _light: boolean, namedOnly: boolean) {
+        lookups.push([path, webview, namedOnly]);
+        return namedOnly ? null : { image: 'theme.svg' };
+      },
+    },
+    sendToHost: (host: unknown, message: unknown) => sent.push([host, message]),
+  });
+  const host = { webview: {} };
+  provider.sendLinkIcon(host, 'src/a.ts');
+  provider.sendLinkIcon(host, 'src');
+  assert.deepEqual(lookups, [
+    ['src/a.ts', host.webview, false],
+    ['src', host.webview, true],
+  ]);
+  assert.deepEqual(sent, [
+    [host, { type: 'linkIcon', path: 'src/a.ts', icon: { image: 'theme.svg' } }],
+    [host, { type: 'linkIcon', path: 'src', icon: null }],
+  ]);
+  // Each theme event tells the panels before it refreshes them.
+  const events: string[] = [];
+  let configuration!: (change: { affectsConfiguration(key: string): boolean }) => void;
+  let colorTheme!: () => void;
+  const none = { dispose() {} };
+  const workspace = {
+    onDidChangeConfiguration: vscode.workspace.onDidChangeConfiguration,
+    onDidChangeWorkspaceFolders: vscode.workspace.onDidChangeWorkspaceFolders,
+  };
+  const window = { onDidChangeActiveColorTheme: vscode.window.onDidChangeActiveColorTheme };
+  Object.assign(vscode.workspace, {
+    onDidChangeConfiguration: (listener: typeof configuration) => ((configuration = listener), none),
+    onDidChangeWorkspaceFolders: () => none,
+  });
+  Object.assign(vscode.window, {
+    onDidChangeActiveColorTheme: (listener: typeof colorTheme) => ((colorTheme = listener), none),
+  });
+  const wired = Object.assign(Object.create(PanelProvider.prototype), {
+    disposables: [],
+    hosts: new Set(),
+    icons: { forget: () => events.push('forget') },
+    post: async (message: { type: string }) => events.push(message.type),
+    refreshFrom: (reason: string) => events.push(reason),
+  });
+  try {
+    wired.wireEditorListeners();
+    configuration({ affectsConfiguration: (key) => key === 'editor.fontSize' });
+    assert.deepEqual(events, []);
+    configuration({ affectsConfiguration: (key) => key === 'workbench.iconTheme' });
+    assert.deepEqual(events.splice(0), ['forget', 'linkIconsChanged', 'icon-theme']);
+    colorTheme();
+    assert.deepEqual(events, ['linkIconsChanged', 'color-theme']);
+  } finally {
+    Object.assign(vscode.workspace, workspace);
+    Object.assign(vscode.window, window);
+    for (const held of wired.disposables) held.dispose();
+  }
+});
+
 test('the reader icon theme reaches the rows the Files popover draws', () => {
   // Resolve the card's file icons through themedFor before reading its Files detail rows.
   const recorded = FIXTURE_TURNS.find((one) => one.files.length > 1)!;
@@ -28293,8 +28358,8 @@ const FIGURE_SIZES = [
   '.sec-word { font-size: calc(1em * var(--heading-step)) }',
   '.actmix, .actbad, .sec-title .count, .recordcommits .commitheadfact { font-size: var(--t-figure) }',
   '.row { font-size: var(--t-body) }',
-  '.row .ficon { font-size: var(--t-small) }',
-  '.row .ficon.themed { font-size: 1em }',
+  '.row .ficon, .hinticon > .ficon { font-size: var(--t-small) }',
+  '.row .ficon.themed, .hinticon > .ficon.themed { font-size: 1em }',
   '.agentrow .agenthead .namelink { font: inherit }',
   '.agentrow .agentfacts .railstatchip { font-size: 1em }',
   'button.commitmakerlink { font: inherit }',

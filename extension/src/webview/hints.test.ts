@@ -1,6 +1,7 @@
 import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert';
 import { createHints, HINT_BODY_DELAY_MS, HINT_DELAY_MS, type HintBody } from './hints.ts';
+import { createLinkIcons } from './link-icons.ts';
 
 // Implements the element members the hint service uses. Disconnected anchors skip placement, leaving only hint contents under test.
 class FakeElement {
@@ -87,7 +88,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function service() {
+function service(fileIcon: Parameters<typeof createHints>[0]['fileIcon'] = { ask() {}, draw: () => null }) {
   vi.stubGlobal('Element', FakeElement);
   vi.stubGlobal('Node', FakeElement);
   let observed: { callback: MutationCallback; filter: string[] } | null = null;
@@ -96,6 +97,7 @@ function service() {
   const document = {
     body,
     createElement: () => new FakeElement(),
+    createElementNS: () => new FakeElement(),
     createTextNode: (textContent: string) => ({ textContent }),
   } as unknown as Document;
   const hints = createHints({
@@ -112,9 +114,10 @@ function service() {
     },
     setDelay: () => 0 as unknown as ReturnType<typeof setTimeout>,
     clearDelay() {},
+    fileIcon,
   });
   const popover = hints.element as unknown as FakeElement;
-  const [title, detail, hintBody] = popover.children as FakeElement[];
+  const [title, detail, hintBody, , mark] = popover.children as FakeElement[];
   const focus = (anchor: FakeElement): void => listeners.get('focusin')!({ target: anchor });
   // Scroll a scroller that holds the node, and leave the node in its place.
   const scroll = (node: FakeElement): void => {
@@ -129,7 +132,7 @@ function service() {
       observed.callback([record], {} as MutationObserver);
     }
   };
-  return { hints, popover, title, detail, hintBody, focus, scroll, changed };
+  return { hints, popover, title, detail, hintBody, mark, focus, scroll, changed };
 }
 
 // A drawn body whose list is off the page, so the box takes the plain placement.
@@ -265,6 +268,7 @@ function pointerService() {
     document: {
       body: new FakeElement(),
       createElement: () => new FakeElement(),
+      createElementNS: () => new FakeElement(),
       createTextNode: (textContent: string) => ({ textContent }),
     } as unknown as Document,
     window: { innerWidth: 1000, innerHeight: 800 },
@@ -282,6 +286,7 @@ function pointerService() {
     clearDelay(handle) {
       timers[(handle as unknown as number) - 1].cleared = true;
     },
+    fileIcon: { ask() {}, draw: () => null },
   });
   const advance = (ms: number): void => {
     const until = now + ms;
@@ -444,4 +449,99 @@ test('an open hint follows its anchor between the name and control kinds', () =>
     'the prose class stayed after the anchor became a control',
   );
   assert.equal(titleParts(title), 'Open a/b[ (Ctrl+O)]', 'the control title kept the path break or lost its key');
+});
+
+test('a web address hint marks the host between two muted parts and draws the globe', () => {
+  const { popover, title, mark, focus } = service();
+  focus(anchor({ hint: 'https://github.com@evil.example/a/b', hintKind: 'address' }));
+  assert.deepEqual(
+    title.children.map((child) => (child as FakeElement).className),
+    ['hintrest', undefined, 'hintrest'],
+  );
+  assert.equal(title.textContent, 'https://github.com@evil.example/a/b');
+  assert.equal(title.children[1].textContent, 'evil.example');
+  assert.ok(popover.classList.contains('hintprose') && popover.classList.contains('hintlink'), popover.className);
+  assert.equal(mark.children.length, 1);
+  assert.equal(mark.getAttribute('aria-hidden'), 'true');
+
+  // Long user information gives way to the host. A wide letter counts by its escape, so few of them fit.
+  for (const [info, shown] of [
+    ['a'.repeat(32), 'a'.repeat(32)],
+    [`github.com%2F${'a'.repeat(2000)}`, `github.com%2F${'a'.repeat(11)}\u2026`],
+    ['\ufdfd'.repeat(3), '\ufdfd'.repeat(3)],
+    ['\ufdfd'.repeat(40), '%EF%B7%BD%EF%B7%BD%EF%B7\u2026'],
+    [`\ud800${'a'.repeat(40)}`, `\ud800${'a'.repeat(23)}\u2026`],
+  ]) {
+    const node = anchor({
+      hint: `https://${info}@evil.example/a`,
+      hintKind: 'address',
+      hintDescription: `https://${info}@evil.example/a`,
+    });
+    focus(node);
+    assert.equal(title.textContent, `https://${shown}@evil.example/a`);
+    assert.equal(title.children[1].textContent, 'evil.example');
+    assert.equal(popover.children[3].textContent, `https://${info}@evil.example/a`);
+  }
+
+  focus(anchor({ hint: 'Open a/b (Ctrl+O)' }));
+  assert.equal(popover.classList.contains('hintlink'), false, 'a control hint kept the link columns');
+  assert.equal(mark.children.length, 0, 'a control hint kept the globe');
+});
+
+// The page asks for one icon a path. An answer redraws the open box in the column that the badge took.
+test('a file link asks once for its icon, takes a late answer in place, and asks again after a theme change', () => {
+  vi.stubGlobal('getComputedStyle', () => ({ gridTemplateColumns: '18px 200px' }));
+  const asked: string[] = [];
+  const icons = createLinkIcons((path) => asked.push(path));
+  const { hints, popover, mark, focus } = service({
+    ask: icons.ask,
+    draw(path) {
+      const icon = icons.icon(path);
+      return icon && (Object.assign(new FakeElement(), { id: icon.image ?? icon.label }) as unknown as Element);
+    },
+  });
+  const drawn = (): string[] => mark.children.map((child) => (child as FakeElement).id);
+  const columns = (): unknown => (popover.style as Record<string, unknown>).gridTemplateColumns;
+  const link = (file: string): FakeElement => anchor({ hint: file, hintKind: 'name', hintFile: file });
+  const answer = (file: string, image: string): void => {
+    if (icons.answer(file, { image })) hints.redrawFile(file);
+  };
+
+  const source = link('src/a.ts');
+  focus(source);
+  assert.deepEqual(asked, ['src/a.ts']);
+  assert.deepEqual(drawn(), ['TS'], 'the box has no badge while it waits');
+  const fresh = columns();
+  answer('src/a.ts', 'theme.svg');
+  assert.deepEqual(drawn(), ['theme.svg'], 'a late answer never reached the open box');
+  hints.hide();
+  focus(source);
+  assert.deepEqual(asked, ['src/a.ts'], 'the page asked twice for one path');
+  assert.deepEqual(drawn(), ['theme.svg']);
+  assert.equal(columns(), fresh, 'a fresh box kept the column of an earlier one');
+
+  // A box that opened without an icon keeps its text in place until it opens again.
+  const script = link('.githooks/pre-commit');
+  focus(script);
+  assert.deepEqual(drawn(), []);
+  assert.equal(popover.classList.contains('hintlink'), false);
+  answer('.githooks/pre-commit', 'script.svg');
+  assert.deepEqual(drawn(), []);
+  hints.hide();
+  focus(script);
+  assert.deepEqual(drawn(), ['script.svg']);
+
+  hints.hideFile();
+  assert.equal(popover.hidden, true, 'the box kept an icon of the earlier theme');
+  for (const kind of ['control', 'address']) {
+    focus(anchor({ hint: 'https://example.com/a', hintKind: kind }));
+    hints.hideFile();
+    assert.equal(popover.hidden, false, `a theme change closed the hint of kind ${kind}`);
+  }
+  hints.hide();
+  icons.forget();
+  assert.equal(icons.answer('src/a.ts', { image: 'old.svg' }), false, 'an answer outlived its theme');
+  focus(source);
+  assert.deepEqual(asked, ['src/a.ts', '.githooks/pre-commit', 'src/a.ts']);
+  assert.deepEqual(drawn(), ['TS']);
 });

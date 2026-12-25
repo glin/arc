@@ -106,6 +106,13 @@ export function FileIcon({ icon }: { icon: CardIcon }) {
   );
 }
 
+// `FileIcon` as a node, for a box that Preact does not draw.
+export function fileIconNode(document: Document, icon: CardIcon): Element | null {
+  const holder = document.createElement('span');
+  render(h(FileIcon, { icon }), holder);
+  return holder.firstElementChild;
+}
+
 export function FileRow({
   cardKey,
   file,

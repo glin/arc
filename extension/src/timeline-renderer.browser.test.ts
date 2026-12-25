@@ -228,7 +228,7 @@ test('response citations retain literal destinations through mouse, keyboard and
     await page.waitForFunction(
       () => (window as any).__posted.filter((message: any) => message.type === 'openLink').length === 2,
     );
-    assert.deepEqual(await page.evaluate('window.__posted'), [
+    assert.deepEqual(await page.evaluate("window.__posted.filter((m) => m.type !== 'linkIcon')"), [
       { type: 'openLink', destination: { kind: 'fileCitation', path: file }, beside: true },
       { type: 'openLink', destination: { kind: 'fileCitation', path: file }, beside: false },
     ]);
@@ -379,7 +379,7 @@ function interruptedActivityPayload() {
   return { payload, original, changed, peer };
 }
 
-test('a file link names its path in the panel hint on hover and focus', async (t) => {
+test('a file link names its path and a web link its address in the panel hint', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('A browser is required');
@@ -394,15 +394,20 @@ test('a file link names its path in the panel hint on hover and focus', async (t
     const root = process.platform === 'win32' ? 'C:/' : '/';
     const cited = `${root}work/cited.csv`;
     const same = [`${root}one/same.csv`, `${root}two/same.csv`];
+    const padding = `github.com%2F${'a'.repeat(300)}`;
     card.summaryHtml = renderRichMarkdown(
       [
         '[worded](src/two%20words.ts:42)',
-        '[titled](src/titled.ts "Retry rules")',
+        '[titled](src/titled.tsx "Retry rules")',
         `:codex-file-citation{path='${cited}'}`,
         ...same.map((file) => `:codex-file-citation{path='${file}' purpose=source}`),
         '[src/plain.ts](src/plain.ts)',
         `[session](${formatSessionLink('11111111-1111-4111-8111-111111111111')})`,
         '[web](https://example.com/a.ts)',
+        '[docs](https://Example.com/docs "Read this")',
+        '[https://example.com/b](https://example.com/b)',
+        '[turned](https://evil.example/\u202egpj.exe)',
+        `[padded](https://${padding}@evil.example/)`,
         ...Array.from({ length: 40 }, (_, index) => `Filler ${index}.`),
         '[below](src/below.ts)',
       ].join('\n\n'),
@@ -438,13 +443,47 @@ test('a file link names its path in the panel hint on hover and focus', async (t
 
     await hover('worded', ['src/two words.ts:42']);
     assert.equal(await spoken('worded'), 'src/two words.ts:42');
-    await hover('titled', ['src/titled.ts', 'Retry rules']);
-    assert.equal(await spoken('titled'), 'src/titled.ts Retry rules');
+    await hover('titled', ['src/titled.tsx', 'Retry rules']);
+    assert.equal(await spoken('titled'), 'src/titled.tsx Retry rules');
     assert.equal(await link('titled').getAttribute('title'), null);
+    // The host answers while the box is open. The theme icon is narrower than the badge, and the path stays in place.
+    const drawn = () =>
+      page.evaluate(() => {
+        const text = document.querySelector('#hintpop .hinttitle')!.getBoundingClientRect();
+        const icon = document.querySelector('#hintpop .ficon')!;
+        const box = icon.getBoundingClientRect();
+        return { themed: !!icon.querySelector('img'), left: text.left, top: text.top, clear: box.right <= text.left };
+      });
+    const badge = await drawn();
+    assert.equal(badge.themed, false);
+    const image = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"/%3E';
+    await post(page, { type: 'linkIcon', path: 'src/titled.tsx', icon: { image } });
+    const answered = await drawn();
+    // Layout rounds the column's width to a fraction of a pixel.
+    assert.ok(Math.abs(answered.left - badge.left) < 0.1, `the path moved from ${badge.left} to ${answered.left}`);
+    assert.deepEqual(answered, { left: answered.left, top: badge.top, themed: true, clear: true });
+    assert.equal(
+      await page.evaluate(`window.__posted.filter((m) => m.type === 'linkIcon' && m.path === 'src/titled.tsx').length`),
+      1,
+    );
+    await post(page, { type: 'linkIconsChanged' });
+    assert.equal(await hint(), null, 'the box of a file link kept an icon of the earlier theme');
+
     await hover('cited.csv', [cited]);
     assert.equal(await spoken('cited.csv'), null);
     assert.equal(await link('cited.csv').getAttribute('title'), null);
-    for (const words of [...same, 'src/plain.ts', 'session', 'web']) {
+    await hover('web', ['https://example.com/a.ts']);
+    assert.equal(await spoken('web'), 'https://example.com/a.ts');
+    await hover('docs', ['https://example.com/docs', 'Read this']);
+    assert.equal(await spoken('docs'), 'https://example.com/docs Read this');
+    assert.equal(await link('docs').getAttribute('title'), null);
+    await post(page, { type: 'linkIconsChanged' });
+    assert.deepEqual(await hint(), ['https://example.com/docs', 'Read this'], 'a theme change closed a web link hint');
+    await hover('turned', ['https://evil.example/%E2%80%AEgpj.exe']);
+    assert.equal(await spoken('turned'), 'https://evil.example/%E2%80%AEgpj.exe');
+    await hover('padded', [`https://${padding.slice(0, 24)}\u2026@evil.example/`]);
+    assert.equal(await spoken('padded'), `https://${padding}@evil.example/`);
+    for (const words of [...same, 'src/plain.ts', 'session', 'https://example.com/b']) {
       assert.equal(await link(words).getAttribute('data-hint'), null, words);
     }
 
@@ -467,7 +506,7 @@ test('a file link names its path in the panel hint on hover and focus', async (t
 
     await page.evaluate('window.__posted.length=0');
     await link('worded').click();
-    assert.deepEqual(await page.evaluate('window.__posted'), [
+    assert.deepEqual(await page.evaluate("window.__posted.filter((m) => m.type !== 'linkIcon')"), [
       { type: 'openLink', href: 'src/two%20words.ts:42', beside: false },
     ]);
   } finally {
@@ -3445,7 +3484,9 @@ test('updated summary content owns one safe action path and one comment paint', 
       preventDefaultContextMenuItems: true,
     });
     await page.locator(`[data-key=${JSON.stringify(card.key)}] a[data-link]`).click();
-    assert.deepEqual(await page.evaluate(`window.__posted`), [{ type: 'openLink', href: 'second.txt', beside: false }]);
+    assert.deepEqual(await page.evaluate("window.__posted.filter((m) => m.type !== 'linkIcon')"), [
+      { type: 'openLink', href: 'second.txt', beside: false },
+    ]);
     await page.evaluate(`window.__posted.length = 0`);
     await page
       .locator(`[data-key=${JSON.stringify(card.key)}] a[data-link] span`)

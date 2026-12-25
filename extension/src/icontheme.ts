@@ -260,12 +260,14 @@ function keyIn(maps: IconMaps | null, name: string, extensions: string[], langua
   return lookup(maps.languageIds, language) || '';
 }
 
-// Resolve a path icon, including light-theme overrides when `light` is true.
+// Resolve a path icon, including light-theme overrides when `light` is true. With `namedOnly`, a file that the theme
+// does not name has no icon, where it otherwise takes the theme's default.
 export function resolveIcon(
   theme: IconTheme | null,
   languages: LanguageTable | null,
   filePath: string,
   light: boolean,
+  namedOnly = false,
 ): ThemeIcon | null {
   if (!theme || !filePath) {
     return null;
@@ -280,8 +282,7 @@ export function resolveIcon(
   const key =
     (light ? keyIn(theme.light, name, extensions, language) : '') ||
     keyIn(theme.base, name, extensions, language) ||
-    (light && theme.light ? theme.light.file : '') ||
-    theme.base.file;
+    (namedOnly ? '' : (light && theme.light ? theme.light.file : '') || theme.base.file);
   return key ? lookup(theme.definitions, key) : null;
 }
 

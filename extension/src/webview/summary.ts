@@ -5,7 +5,9 @@ import {
   isLocalLinkPath,
   webLinkUrl,
   linkBrowserKind,
+  linkFilePath,
   linkPathText,
+  webAddressParts,
   type LinkDestination,
 } from '../domain/link-path.ts';
 import { parseSessionLink, sessionLinkContext } from '../domain/session-link.ts';
@@ -107,9 +109,11 @@ function closestWithin<T extends Element>(root: HTMLElement, target: EventTarget
   return element && root.contains(element) ? element : null;
 }
 
-// Gives a file link a panel hint that names its file, unless its words already do.
-function showLinkPath(link: HTMLAnchorElement, href: string, destination: LinkDestination): void {
-  const text = linkPathText(destination);
+// Gives a file link a panel hint that names its file, and a web link one that gives its address, unless its words
+// already do.
+function showLinkTarget(link: HTMLAnchorElement, href: string, destination: LinkDestination): void {
+  const address = destination.kind === 'url' ? webAddressParts(destination.url) : null;
+  const text = address ? address.before + address.host + address.after : linkPathText(destination);
   if (!text) return;
   const citation = destination.kind === 'fileCitation';
   const title = link.getAttribute('title');
@@ -121,7 +125,8 @@ function showLinkPath(link: HTMLAnchorElement, href: string, destination: LinkDe
   const repeated = words === text || words === href || (citation && words === link.getAttribute('aria-label'));
   if (repeated && !written) return;
   link.dataset.hint = text;
-  link.dataset.hintKind = 'name';
+  link.dataset.hintKind = address ? 'address' : 'name';
+  if (!address) link.dataset.hintFile = linkFilePath(destination);
   if (written) link.dataset.hintDetail = written;
   link.dataset.hintDescription = citation ? '' : written ? `${text} ${written}` : text;
 }
@@ -174,7 +179,7 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
       ...source,
       preventDefaultContextMenuItems: true,
     });
-    showLinkPath(link, href, destination);
+    showLinkTarget(link, href, destination);
   }
 
   const armMenu = (event: MouseEvent) => {

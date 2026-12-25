@@ -1,5 +1,7 @@
 import { element, placeBeside, placeFloat } from './dom.ts';
 import { appendNameText } from './inline-text.ts';
+import { globeIcon } from './icons.ts';
+import { shortUserInformation, webAddressParts } from '../domain/link-path.ts';
 
 export interface HintEvents {
   document(
@@ -29,6 +31,10 @@ export interface HintService {
   body(kind: string, draw: (anchor: HTMLElement) => HintBody | null): void;
   // Redraws the open body of this kind after its contents change without an anchor attribute change.
   redraw(kind: string): void;
+  // Redraws the open hint of a link to this file after its icon changes.
+  redrawFile(path: string): void;
+  // Closes the open or pending hint of a file link. Every other hint stays.
+  hideFile(): void;
 }
 
 export const HINT_DELAY_MS = 300;
@@ -44,6 +50,8 @@ export function createHints(options: {
   observe(target: Node, callback: MutationCallback, init: MutationObserverInit): void;
   setDelay(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
   clearDelay(handle: ReturnType<typeof setTimeout>): void;
+  // The icon of an anchor whose data-hint-file names a file. `ask` runs when a pointer or focus reaches the anchor.
+  fileIcon: { ask(path: string): void; draw(path: string): Element | null };
 }): HintService {
   const popover = element(options.document, 'div', 'pop');
   popover.id = 'hintpop';
@@ -62,7 +70,10 @@ export function createHints(options: {
   body.hidden = true;
   body.setAttribute('aria-hidden', 'true');
   const bodies = new Map<string, (anchor: HTMLElement) => HintBody | null>();
-  popover.append(title, detail, body, description);
+  // The icon before a file path or a web address. The styles place it on the title's first line.
+  const mark = element(options.document, 'span', 'hinticon');
+  mark.setAttribute('aria-hidden', 'true');
+  popover.append(title, detail, body, description, mark);
   options.document.body.appendChild(popover);
 
   let visibleFor: HTMLElement | null = null;
@@ -105,6 +116,38 @@ export function createHints(options: {
   const writeName = (text: string): void => {
     title.textContent = '';
     appendNameText(options.document, title, text);
+  };
+  // The host of a web address reads in the title's ink and the other parts in a muted one. Each muted part is its own
+  // span, so letters that run right to left in it cannot reorder the host.
+  const writeAddress = (text: string): void => {
+    const parts = webAddressParts(text);
+    if (!parts) {
+      writeName(text);
+      return;
+    }
+    const after = element(options.document, 'span', 'hintrest');
+    appendNameText(options.document, after, parts.after);
+    title.textContent = '';
+    title.append(
+      element(options.document, 'span', 'hintrest', shortUserInformation(parts.before)),
+      options.document.createTextNode(parts.host),
+      after,
+    );
+  };
+  const drawMark = (node: HTMLElement): void => {
+    // The text keeps its place while the box stays open. An icon that arrives then takes the column of the one it
+    // replaces, and a box that opened without an icon stays without one.
+    const stays = visibleFor === node && !popover.hidden;
+    if (stays && !popover.classList.contains('hintlink')) {
+      return;
+    }
+    const file = node.dataset.hintFile;
+    const drawn =
+      node.dataset.hintKind === 'address' ? globeIcon(options.document) : file ? options.fileIcon.draw(file) : null;
+    const column = stays && drawn ? getComputedStyle(popover).gridTemplateColumns.split(' ')[0] : '';
+    popover.style.gridTemplateColumns = column ? `${column} minmax(0, 1fr)` : '';
+    popover.classList.toggle('hintlink', !!drawn);
+    mark.replaceChildren(...(drawn ? [drawn] : []));
   };
   const writeTitle = (text: string): void => {
     title.textContent = '';
@@ -166,9 +209,11 @@ export function createHints(options: {
     if (node.classList.contains('has-detail')) {
       node.classList.add('detail-pinned');
     }
-    const name = node.dataset.hintKind === 'name';
-    popover.classList.toggle('hintprose', name);
-    if (name) writeName(hint);
+    const kind = node.dataset.hintKind;
+    drawMark(node);
+    popover.classList.toggle('hintprose', kind === 'name' || kind === 'address');
+    if (kind === 'name') writeName(hint);
+    else if (kind === 'address') writeAddress(hint);
     else writeTitle(hint);
     detail.textContent = hintDetail;
     // data-hint-lines preserves line breaks. Other detail text wraps normally.
@@ -209,6 +254,9 @@ export function createHints(options: {
   const schedule = (node: HTMLElement, immediate: boolean): void => {
     if (visibleFor === node && !popover.hidden) {
       return;
+    }
+    if (node.dataset.hintFile) {
+      options.fileIcon.ask(node.dataset.hintFile);
     }
     // Close the previous hint during a hover box's delay. Redraws must preserve the pending pointer target.
     if (!immediate && node.dataset.hintBody) {
@@ -361,6 +409,7 @@ export function createHints(options: {
       'data-hint',
       'data-hint-detail',
       'data-hint-kind',
+      'data-hint-file',
       'data-hint-lines',
       'data-hint-description',
       'data-hint-body',
@@ -376,6 +425,17 @@ export function createHints(options: {
     redraw(kind) {
       if (visibleFor && !popover.hidden && visibleFor.dataset.hintBody === kind) {
         show(visibleFor);
+      }
+    },
+    redrawFile(path) {
+      if (visibleFor && !popover.hidden && visibleFor.dataset.hintFile === path) {
+        show(visibleFor);
+      }
+    },
+    hideFile() {
+      const node = visibleFor ?? pendingFor;
+      if (node?.dataset.hintFile) {
+        hide(node);
       }
     },
   };

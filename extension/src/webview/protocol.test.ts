@@ -65,6 +65,25 @@ test('link menus retain their invocation token and typed destination at the host
     assert.equal(parsePanelToHost({ type: 'armLinkMenu', token: 'menu', destination }), null);
 });
 
+test('a link icon request bounds its path, and an answer keeps only a whole icon', () => {
+  for (const path of [undefined, 7, '', 'x'.repeat(MAX_LINK_ICON_PATH + 1)]) {
+    assert.equal(parsePanelToHost({ type: 'linkIcon', path }), null);
+  }
+  const longest = { type: 'linkIcon', path: 'x'.repeat(MAX_LINK_ICON_PATH) };
+  assert.deepEqual(parsePanelToHost(longest), longest);
+  const glyph = { character: 'B', font: 'arc-icon-0', size: '150%', colour: '#519aba' };
+  const whole = { type: 'linkIcon', path: 'a.ts', icon: { glyph } };
+  assert.deepEqual(parseHostToPanel(whole), whole);
+  for (const icon of [undefined, null, 'x', {}, { image: 7 }, { glyph: { ...glyph, font: 7 } }]) {
+    assert.deepEqual(parseHostToPanel({ type: 'linkIcon', path: 'a.ts', icon }), {
+      type: 'linkIcon',
+      path: 'a.ts',
+      icon: null,
+    });
+  }
+  assert.equal(parseHostToPanel({ type: 'linkIcon', icon: null }), null);
+});
+
 test('response session navigation retains its explicit marker and rejects malformed markers', () => {
   const message = { type: 'showSession', session: 'saved-id', responseLink: true };
   assert.deepEqual(parsePanelToHost(message), message);
@@ -108,6 +127,7 @@ import {
   dispatchHostToPanel,
   dispatchPanelToHost,
   parseHostToPanel,
+  MAX_LINK_ICON_PATH,
   parsePanelToHost,
   USAGE_COUNT_LIMIT,
   USAGE_MESSAGE_ENTRIES,
@@ -337,6 +357,11 @@ const HOST: Array<{ raw: unknown; parsed: HostToPanel }> = [
     raw: { type: 'savePinnedSetupResult', attempt: PIN_SAVE_ATTEMPT, saved: false },
     parsed: { type: 'savePinnedSetupResult', attempt: PIN_SAVE_ATTEMPT, saved: false },
   },
+  {
+    raw: { type: 'linkIcon', path: 'src/a.ts', icon: { image: 'theme.svg', extra: 1 } },
+    parsed: { type: 'linkIcon', path: 'src/a.ts', icon: { image: 'theme.svg' } },
+  },
+  { raw: { type: 'linkIconsChanged' }, parsed: { type: 'linkIconsChanged' } },
   {
     raw: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below', response: 'replies' } },
     parsed: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below', response: 'replies' } },
@@ -686,6 +711,7 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
     raw: { type: 'armLinkMenu', token: 'menu', destination: { kind: 'path', path: 'a.html' } },
     parsed: { type: 'armLinkMenu', token: 'menu', destination: { kind: 'path', path: 'a.html' } },
   },
+  { raw: { type: 'linkIcon', path: 'src/a.ts' }, parsed: { type: 'linkIcon', path: 'src/a.ts' } },
   {
     raw: { type: 'armSessionMenu', session: 's1' },
     parsed: { type: 'armSessionMenu', session: 's1' },
@@ -800,6 +826,8 @@ function hostRecorder(seen: string[]): HostToPanelHandlers {
     askRejected: take('askRejected'),
     projectSpend: take('projectSpend'),
     layout: take('layout'),
+    linkIcon: take('linkIcon'),
+    linkIconsChanged: take('linkIconsChanged'),
     live: take('live'),
     activity: take('activity'),
     rail: take('rail'),
@@ -879,6 +907,7 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     armSelectedText: take('armSelectedText'),
     selectedTextHandoff: take('selectedTextHandoff'),
     armLinkMenu: take('armLinkMenu'),
+    linkIcon: take('linkIcon'),
     armSessionMenu: take('armSessionMenu'),
     armComposer: take('armComposer'),
     showReaderParent: take('showReaderParent'),

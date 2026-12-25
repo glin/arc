@@ -1,7 +1,7 @@
-// extension/src/fileicons.test.ts
+// extension/src/view/fileicons.test.ts
 import { test } from 'vitest';
 import assert from 'node:assert';
-import { iconFor } from './fileicons.ts';
+import { hasFileExtension, iconFor, linkFileIcon } from './fileicons.ts';
 
 test('a known type gets its own badge and colour', () => {
   assert.deepEqual(iconFor('c:/repo/src/store.ts'), { label: 'TS', colour: '#4a9fe0' });
@@ -87,5 +87,28 @@ test('every badge fits the width the row gives it', () => {
   for (const p of paths) {
     const { label } = iconFor(p);
     assert.ok(label.length >= 1 && label.length <= 4, `${p} gives a badge of ${label.length} characters: ${label}`);
+  }
+});
+
+test('a linked file takes the theme icon, then its badge, and a possible folder takes neither', () => {
+  const themed = { image: 'theme.svg' };
+  assert.equal(linkFileIcon('src/a.ts', themed)?.image, 'theme.svg');
+  assert.deepEqual(linkFileIcon('src/a.ts', null), iconFor('a.ts'));
+  assert.equal(linkFileIcon('src/a.qqq', null)?.label, 'QQQ');
+  assert.equal(linkFileIcon('C:\\work\\a.ts', null)?.label, 'TS');
+  assert.equal(linkFileIcon('build/Dockerfile', null)?.label, 'DOCK');
+  assert.equal(linkFileIcon('.githooks/pre-commit', themed)?.image, 'theme.svg');
+  for (const path of ['', 'src', '.githooks', '.githooks/pre-commit', 'a.b/src']) {
+    assert.equal(linkFileIcon(path, null), null, path);
+  }
+  for (const path of ['src/', 'v1.2/', 'C:\\work\\']) assert.equal(linkFileIcon(path, themed), null, path);
+});
+
+test('a name without an extension is told apart from one with an extension', () => {
+  for (const path of ['a.ts', 'src/a.b.ts', '.eslintrc.json', 'C:\\work\\a.ts']) {
+    assert.equal(hasFileExtension(path), true, path);
+  }
+  for (const path of ['src', '.github', 'a.b/src', 'a.b\\src', 'v1.2/', '..', 'a.', '']) {
+    assert.equal(hasFileExtension(path), false, path);
   }
 });

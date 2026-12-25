@@ -2260,12 +2260,15 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .row .name.path .base {
   flex: none;
 }
-/* The file-type badge. A fixed width so the filenames line up down the column whatever
-   their type, and the panel's own dim tone for a type with no colour of its own. */
+/* The file-type badge, in the panel's own dim tone for a type with no colour of its own. A
+   row gives it a fixed width so the filenames line up down the column whatever their type. */
 .row .ficon {
   flex: none;
   width: 2.6em;
   text-align: center;
+}
+.row .ficon,
+.hinticon > .ficon {
   font-size: var(--t-small);
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -2287,16 +2290,20 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .row .ficon.themed {
   width: 2.03em;
   height: 1.2em;
+  align-self: center;
+}
+.row .ficon.themed,
+.hinticon > .ficon.themed {
   font-size: 1em;
   font-weight: 400;
   letter-spacing: normal;
   line-height: 1;
-  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.row .ficon.themed img {
+.row .ficon.themed img,
+.hinticon > .ficon.themed img {
   height: 1.15em;
   width: auto;
   max-width: 100%;
@@ -4395,6 +4402,41 @@ summary:hover code:not(a code) {
   overflow: hidden;
   overflow-wrap: break-word;
   font-weight: 400;
+}
+/* The box of a link: the file icon or the globe, then the path or the address with any written
+   title below it. The icon stands on the first line. `hints.ts` holds the first column's width
+   when the reader's theme answers after the box opened, so the text does not move. */
+#hintpop.hintlink:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(1.2em, auto) minmax(0, 1fr);
+  column-gap: 0.55em;
+  align-items: baseline;
+}
+.hintlink > .hinttitle,
+.hintlink > .hintdetail {
+  grid-column: 2;
+}
+.hinticon {
+  display: contents;
+}
+.hinticon > * {
+  grid-area: 1 / 1;
+  justify-self: center;
+}
+.hinticon > .ficon.themed {
+  align-self: start;
+  width: 1.2em;
+  height: 1.4em;
+}
+.hinticon > .globeicon {
+  align-self: start;
+  width: 1.23em;
+  height: 1.4em;
+  color: var(--idle);
+}
+.hintrest {
+  color: var(--idle);
+  unicode-bidi: isolate;
 }
 .hintkey {
   font-weight: 400;

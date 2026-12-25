@@ -38,7 +38,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/composer.ts` | Preact Prompt box owner for the stable shell, live prompt text field, native-menu selection highlight, inline skill and Claude-command detail controls, host-activation focus recovery, drafts, submitted-prompt recall, editing history, completion, the page-level send chord, and later-owner slots | no |
 | `webview/attachments.ts` | Preact owner for Prompt box attachment chips, browser file reads, staging tokens, paste and drop handling including editor URI drags posted to the host, attachment and submission-refusal notices, and both removable Prompt box chips and non-removable transient-card chips | no |
 | `webview/dom.ts` | Authoritative browser DOM lookups, shared editable-target checks, float placement, accessibility wiring, and selected DOM conversion to Markdown | no |
-| `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of session name and file path hints, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
+| `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of session name, file path and web address hints, the icon column of a link hint, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
 | `webview/history-control.ts` | Typed owner for empty and archived timeline presentation, semantic footer reuse, older-history requests, and viewport prefetch | no |
 | `webview/host.ts` | Private VS Code API closure, host posting, and browser state ports | no |
 | `webview/layout-dialog.ts` | Page-lifetime Timeline layout dialog, gear anchoring, keyboard and focus handling, and host setting requests | no |
@@ -47,7 +47,8 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/development-state.ts` | Development reload choice, browser-state preference, and render-driven scroll restoration | no |
 | `webview/development.ts` | Vite browser entry that patches CSS and reloads one panel lifetime for component updates | no |
 | `webview/main.ts` | Packaged browser entry | no |
-| `webview/icons.ts` | The panel's chevrons, the shared fold mark, and the Stop icon | no |
+| `webview/icons.ts` | The panel's chevrons, the shared fold mark, the Stop icon, the grip, and the globe | no |
+| `webview/link-icons.ts` | Page-lifetime file icon requests for link hints, with the host's answers kept by path until the theme changes | no |
 | `webview/native-menu.ts` | Shared three-dot artwork, and native context-menu dispatch for session, turn, and saved-view headings, and Shift+F10 on a Mac for session list cards and turn headings | no |
 | `webview/navigation.ts` | Timeline-scoped roving key and focus listeners, shared supplementary movement decisions, membership of the timeline walk, mouse history navigation, and back-to-top behavior | no |
 | `webview/page-style.ts` | Page-lifetime owner for dynamic icon-font rules | no |
@@ -58,7 +59,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/read-state.ts` | Page-lifetime read keys, session watermarks, subscriptions, bulk read notifications and saves, and host state updates | no |
 | `webview/stat-detail.ts` | Page-lifetime chip popovers, nested instances, pinning, keyboard access, shared notes disclosure state, and selection-deferred updates | no |
 | `webview/stat-chip.ts` | Browser-safe interactive card and session chips, static session list and subagent-row figures with the popover a figure's record opens, the figure line `RailStats` that a session list row and its hover box both draw, and diff-pair rendering | no |
-| `webview/summary.ts` | Shared Markdown actions with effect cleanup, the path hint of a file link, plus mounted response disclosure identity, open state, and focus restoration | no |
+| `webview/summary.ts` | Shared Markdown actions with effect cleanup, the path hint of a file link and the address hint of a web link, plus mounted response disclosure identity, open state, and focus restoration | no |
 | `webview/search.ts` | Preact owner for the pending content-search query, the reply it accepts, and the results list with its scoped wording | no |
 | `webview/session-state.ts` | Saved open, selected, archived, pinned, read, session list, and comment state assembly plus native session-menu context | no |
 | `webview/rail-hover.ts` | Measures the lines a session list row cuts and builds the row's hover box. Uses `railHoverBox` in `view/rail.ts` for its contents, and `webview/rail-lines.ts` and `RailStats` to draw them | no |
@@ -133,7 +134,6 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `panelfixture.ts` | The real page and a full render payload for browser tests and the screenshot script | no |
 | `temproot.ts` | Scratch directories beneath a suite root, plus private socket directories with explicit ownership and local cleanup. Shipped code must not import it | no |
 | `patchview.ts` | Builds both diff sides from recorded edits, and composes several contributors' edits only in a proven order | no |
-| `fileicons.ts` | Chooses a fallback file-type badge | no |
 | `icontheme.ts` | Resolves the active file-icon theme and its font or image resources | no |
 | `pricing.ts` | Shared model and provider resolution, recorded route classes, retained request-band quotes, promotion metadata, fallback windows, required sourced cache policies, and cost estimates | no |
 | `clauderepeated.ts` | Recognizes Claude repeated records, and owns the per-file repeated-record map that the project cost index saves and publishes to windowed readers | no |
@@ -214,7 +214,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/labels.ts` | Browser-safe label identity, name ceiling, typed-name warning, label-count wording rules, and the choice of the row Tab applies | no |
 | `domain/model-identity.ts` | Model id comparison shared by transcript turns and the Prompt box: window suffix, snapshot date, Bedrock prefix, and deployment suffix | no |
 | `domain/version.ts` | Release version parsing and semantic-version ordering for the Claude snapshot setup floor and the Codex applied-defaults floor | no |
-| `domain/link-path.ts` | Browser-safe local-path and URI-scheme classification, local link location parsing and display text, HTML and Markdown matching, and explicit browser destination contracts | no |
+| `domain/link-path.ts` | Browser-safe local-path and URI-scheme classification, local link location parsing and display text, the host split of a web address, HTML and Markdown matching, and explicit browser destination contracts | no |
 | `domain/file-citation.ts` | Bounded assistant-directive grammar, source masking, and native literal file destination admission | no |
 | `domain/prompt-assets.ts` | Browser-safe prompt attachment count and byte limits and the shared drag type list | no |
 | `domain/prompt-text.ts` | Browser-safe individual text limit shared by drafts, queued submissions, and submitted prompt recovery | no |
@@ -243,6 +243,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/model-catalog.ts` | Browser-safe model and effort catalog types | no |
 | `domain/codex-commands.ts` | Browser-safe Codex built-in command definitions shared by discovery, attachment precedence, and prompt completion | no |
 | `view/model-picks.ts` | Model and effort reading labels, open-option default annotations, and saved-value transitions | no |
+| `view/fileicons.ts` | Browser-safe fallback file-type badge, and the icon choice of a linked file | no |
 | `view/launcher.ts` | Browser-safe launcher contracts, compact CLI setup projection from exact supported launch choices, and accessible names for Create draft and the field pin | no |
 | `view/panel-usage-keys.ts` | Browser-safe closed lists of the panel usage category keys, and the usage category of a session list query | no |
 | `view/projectspend.ts` | Browser-safe Project cost display contracts, projections, ordering, and indexing timing | no |

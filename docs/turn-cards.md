@@ -50,7 +50,7 @@ A text that the response draws has a brief row at its recorded place in Activity
 
 Activity opens with every row on a running card. On a finished card it opens with the messages and replies that the response does not draw, and with no list when the response draws them all. `Show all activity` shows the whole record, and `Show messages only` returns to the view that a finished card opens with. Pressing a message or reply count shows every text of that kind. In a saved page, a finished card opens with every message.
 
-Never put a native title on an Activity Markdown row, because that title replaces link-address hovers.
+Never put a native title on a row that draws Markdown, in Activity or in the response, because that title shows beside the panel hint of a link.
 
 `snapCut` measures the last complete line box, table row, or image inside the message's height limit. The limit comes from its font size. Using the resized box as the limit creates a ResizeObserver feedback loop. Clipping updates interactive descendants' tab stops and measures again after expansion. CSS line clamping does not clip blocks containing `pre` correctly.
 

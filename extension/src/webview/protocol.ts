@@ -56,7 +56,7 @@ import {
   type PromptPosition,
   type ResponseTexts,
 } from '../view/timeline-layout.ts';
-import type { CardView, RailCardView } from './payload-contracts.ts';
+import type { CardIcon, CardView, RailCardView } from './payload-contracts.ts';
 import { READ_LIMIT, type ReaderReadEvent } from '../domain/read.ts';
 
 export interface ReadSynchronization {
@@ -292,6 +292,11 @@ export interface PanelSessionAdoption {
   durable: string;
 }
 
+export type LinkIconAnswer = Pick<CardIcon, 'glyph' | 'image'>;
+
+// The longest file path that a panel can ask an icon for.
+export const MAX_LINK_ICON_PATH = 4096;
+
 export type HostToPanel =
   | { type: 'readerDocument'; readerPageId: string; documentId: string; challenge: string }
   | { type: 'readerReadAdmission'; id: string; admitted: boolean }
@@ -334,6 +339,10 @@ export type HostToPanel =
   | { type: 'askRejected'; session: string; id: string }
   | { type: 'projectSpend'; projectSpend: ProjectSpend | null }
   | { type: 'layout'; layout: TimelineLayout }
+  // The file icon theme's answer for one linked file. Null means that the theme has none.
+  | { type: 'linkIcon'; path: string; icon: LinkIconAnswer | null }
+  // The file icon theme or the color theme changed, so earlier answers no longer hold.
+  | { type: 'linkIconsChanged' }
   | { type: 'live'; session: string; live: ComposerLive[] }
   | ({ type: 'activity' } & ({ session: string; card: PanelCard } | { cards: PanelCard[] }))
   | SelectionMessage
@@ -397,6 +406,8 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
   askRejected: true,
   projectSpend: true,
   layout: true,
+  linkIcon: true,
+  linkIconsChanged: true,
   live: true,
   activity: true,
   selection: true,
@@ -491,6 +502,7 @@ export type PanelToHost =
   | { type: 'armSelectedText'; session: string; key: string }
   | { type: 'selectedTextHandoff'; session: string; key: string; text: string; copyLabels: boolean }
   | { type: 'armLinkMenu'; token: string; destination: LinkDestination }
+  | { type: 'linkIcon'; path: string }
   | { type: 'armSessionMenu'; session: string }
   | { type: 'armComposer' }
   | { type: 'showReaderParent'; session: string }
@@ -525,6 +537,17 @@ export type PanelToHost =
 
 function record(raw: unknown): Record<string, unknown> | null {
   return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+}
+
+function linkIconAnswer(value: unknown): LinkIconAnswer | null {
+  if (!value || typeof value !== 'object') return null;
+  const { glyph, image } = value as Record<string, unknown>;
+  if (isString(image)) return { image };
+  if (!glyph || typeof glyph !== 'object') return null;
+  const { character, font, size, colour } = glyph as Record<string, unknown>;
+  return isString(character) && isString(font) && isString(size) && isString(colour)
+    ? { glyph: { character, font, size, colour } }
+    : null;
 }
 
 function isString(value: unknown): value is string {
@@ -945,6 +968,10 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return isString(m.session) && isString(m.id) ? { type: 'askRejected', session: m.session, id: m.id } : null;
     case 'projectSpend':
       return { type: 'projectSpend', projectSpend: m.projectSpend as ProjectSpend | null };
+    case 'linkIcon':
+      return isString(m.path) ? { type: 'linkIcon', path: m.path, icon: linkIconAnswer(m.icon) } : null;
+    case 'linkIconsChanged':
+      return { type: 'linkIconsChanged' };
     case 'layout': {
       const layout = record(m.layout);
       if (!layout) return null;
@@ -1477,6 +1504,10 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         ? { type: 'armLinkMenu', token: m.token, destination }
         : null;
     }
+    case 'linkIcon':
+      return isString(m.path) && m.path.length > 0 && m.path.length <= MAX_LINK_ICON_PATH
+        ? { type: 'linkIcon', path: m.path }
+        : null;
     case 'armSessionMenu':
       return isString(m.session) && m.session.length > 0 ? { type: 'armSessionMenu', session: m.session } : null;
     case 'armComposer':
@@ -1674,6 +1705,10 @@ export function dispatchHostToPanel(message: HostToPanel, handlers: HostToPanelH
       return handlers.projectSpend(message);
     case 'layout':
       return handlers.layout(message);
+    case 'linkIcon':
+      return handlers.linkIcon(message);
+    case 'linkIconsChanged':
+      return handlers.linkIconsChanged(message);
     case 'live':
       return handlers.live(message);
     case 'activity':
@@ -1819,6 +1854,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.selectedTextHandoff(message);
     case 'armLinkMenu':
       return handlers.armLinkMenu(message);
+    case 'linkIcon':
+      return handlers.linkIcon(message);
     case 'armSessionMenu':
       return handlers.armSessionMenu(message);
     case 'armComposer':

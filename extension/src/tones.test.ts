@@ -869,6 +869,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.headline a { color: var(--vscode-textLink-foreground) }',
   '.headline strong { color: var(--vscode-foreground) }',
   '.hintcard .railstats .ctx-nearly-full { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
+  '.hinticon > .ficon { color: var(--idle) }',
   '.interrupted .glyph { color: var(--idle) }',
   '.linemark { color: var(--idle) }',
   '.linemark:focus-visible { color: var(--vscode-textLink-foreground) }',

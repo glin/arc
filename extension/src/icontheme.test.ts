@@ -160,6 +160,14 @@ test('a file the theme has never heard of takes its default', () => {
   assert.equal(codeOf(seti(), 'Makefile'), code(0xe023), 'a name with no extension did not fall to the default');
 });
 
+test('a lookup of named files alone leaves out the default icon', () => {
+  for (const light of [false, true]) {
+    assert.equal(resolveIcon(seti(), null, 'src', light, true), null);
+    assert.ok(resolveIcon(seti(), null, 'src', light), 'the theme has no default, so this measures nothing');
+    assert.ok(resolveIcon(seti(), null, 'docs/README', light, true), 'a named file lost its icon');
+  }
+});
+
 test('a name with no extension can still be known by its name', () => {
   assert.equal(codeOf(seti(), 'README'), code(0xe043), 'README is not taking its own entry');
 });

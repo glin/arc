@@ -109,6 +109,8 @@ const BY_NAME: Record<string, FileIcon> = table({
 // Limit unknown extension labels to four characters so they do not displace filenames.
 const MAX_LABEL = 4;
 
+const NEUTRAL: FileIcon = { label: '•', colour: '' };
+
 // Return a badge for every path. Names without an extension receive a neutral file mark.
 export function iconFor(filePath: string): FileIcon {
   const base = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase();
@@ -120,11 +122,25 @@ export function iconFor(filePath: string): FileIcon {
   const dot = base.lastIndexOf('.');
   const extension = dot > 0 ? base.slice(dot + 1) : '';
   if (!extension) {
-    return { label: '•', colour: '' };
+    return NEUTRAL;
   }
   const known = BY_EXTENSION[extension];
   if (known) {
     return known;
   }
   return { label: extension.slice(0, MAX_LABEL).toUpperCase(), colour: '' };
+}
+
+// Whether the last part of a path has an extension. A path without one can name a folder. A dot that only starts the
+// name, as in `.github`, starts no extension.
+export function hasFileExtension(filePath: string): boolean {
+  return /[^\\/]\.[^.\\/]+$/.test(filePath);
+}
+
+// The icon of a linked file: the theme's answer, then the badge. A folder path, and a name that neither knows, have none.
+export function linkFileIcon<T extends object>(filePath: string, themed: T | null): (FileIcon & Partial<T>) | null {
+  if (!filePath || /[\\/]$/.test(filePath)) return null;
+  const badge = iconFor(filePath);
+  if (themed) return { ...badge, ...themed };
+  return badge === NEUTRAL ? null : (badge as FileIcon & Partial<T>);
 }
