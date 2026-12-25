@@ -1614,15 +1614,27 @@ button.actrow.hasmore:hover {
   height: 1em;
   flex: none;
 }
-.actrow.message.answer .actglyph {
+.actrow.message:is(.answer, .brief) .actglyph {
   top: 0.125em;
 }
-.actrow.message:not(.answer) .actglyph {
+.actrow.message:not(.answer, .brief) .actglyph {
   color: inherit;
 }
 .acttext {
   flex: 1 1 0;
   min-width: 0;
+}
+/* A reply that the response draws whole, as one line at its place in the log. */
+.actrow.brief .acttext {
+  overflow: hidden;
+  color: var(--idle);
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.briefwhen,
+.replyline {
+  font-variant-numeric: tabular-nums;
 }
 .actrow.message .summary {
   line-height: 1.5;
@@ -1636,10 +1648,10 @@ button.actrow.hasmore:hover {
 .actrow.message .more {
   margin-top: 0.15em;
 }
-.actrow.answer .actglyph {
+.actrow:is(.answer, .brief) .actglyph {
   color: var(--vscode-foreground);
 }
-.actrow.answer .actglyph::before {
+.actrow:is(.answer, .brief) .actglyph::before {
   left: 0.17em;
   top: 0.25em;
   width: 0.75em;
@@ -1647,7 +1659,7 @@ button.actrow.hasmore:hover {
   border-radius: 0.25em;
   background: currentColor;
 }
-.actrow.answer .actglyph::after {
+.actrow:is(.answer, .brief) .actglyph::after {
   left: 0.33em;
   top: 0.7em;
   width: 0.3em;
@@ -2791,6 +2803,17 @@ button.sha:focus-visible {
 }
 .more:hover {
   text-decoration: underline;
+}
+/* The line above each reply after the first. */
+.replyline {
+  margin: 1em 0 0.5em;
+  padding-top: 0.7em;
+  border-top: 1px solid var(--edge);
+  color: var(--idle);
+  font-size: var(--t-small);
+}
+.replywhen + span {
+  margin-left: 0.25em;
 }
 /* What one of the reader's own comments looks like wherever it is drawn: in the float a mark
    opens, and above the box one is being written in. */

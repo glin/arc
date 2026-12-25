@@ -81,6 +81,7 @@ import {
   responseAnswerIndex,
   sameCommitSha,
   shortenTo,
+  stripMarkdown,
   type UsageOrigin,
   type UsageTools,
   type UsageWaits,
@@ -448,6 +449,12 @@ export interface SaidCard {
   answerIndex?: number;
 }
 
+// One entry of the reply list that a card draws as its response. The text stays where `part` names it on the card, and the
+// host renders it into `summaryHtml`. The response itself, with the part `summary`, uses the card's `summaryHtml`.
+export interface ReplyCard extends Omit<TurnReply, 'text' | 'at' | 'response'> {
+  summaryHtml?: string;
+}
+
 // A later prompt displayed in full under You asked.
 export interface AskCard {
   text: string;
@@ -466,6 +473,8 @@ export interface ActivityRow {
   id?: string;
   at?: number;
   messageKind?: SaidCard['kind'];
+  // A message that the response draws whole. The row holds its time and its first line, in `line`.
+  brief?: true;
   text?: string;
   summaryHtml?: string;
   when?: string;
@@ -567,6 +576,8 @@ export interface TurnCard {
   earlierAnswers: AnswerCard[];
   // Every message the agent produced while the turn ran, oldest first.
   saidMessages: SaidCard[];
+  // The entries of the response, oldest first. Absent when the turn has no reply but the response.
+  replies?: ReplyCard[];
   saidName: string; // what the section's head is announced by
   saidMix: string; // the counts the shut head shows, without the title
   // What the reader typed while the turn ran, oldest first, drawn under the opening prompt.
@@ -4907,13 +4918,14 @@ export function averageContextPerRequest(usage: Turn['usage']): number | null {
   return requests > 0 ? inputSideTokens(usage) / requests : null;
 }
 
-// Selects a summary headline, error, running prompt, or stock ending text.
+// Selects a summary headline, error, running prompt, or stock ending text. `ending` replaces the last stock text.
 // Callers share the readable rich-text summary and its selected headline source with inline headline rendering.
 export function headlineFor(
   turn: Pick<Turn, 'summary' | 'error' | 'prompt' | 'origin'>,
   status: TurnStatus,
   readableSummary: string = readableRichText(turn.summary),
   source: HeadlineSource | null = headlineSourceOf(readableSummary),
+  ending = '',
 ): string {
   const headline = headlineOf(readableSummary, source);
   if (headline) {
@@ -4929,7 +4941,7 @@ export function headlineFor(
   if (status === 'interrupted') {
     return 'Stopped by you before it answered.';
   }
-  return 'Ended without a closing message.';
+  return ending || 'Ended without a closing message.';
 }
 
 // Renders summary-derived headline Markdown only when its visible text matches the plain headline.
@@ -4999,12 +5011,12 @@ function inActivityOrder<Entry extends { stepsBefore: number; at: number }>(entr
 // Equal timestamps preserve source order, with commentary before answers.
 // `answerIndex` preserves newest-first comment anchors independently of display position. The response has none.
 // IDs use kind, timestamp, and the ordinal among entries sharing both. The response takes no ordinal, so the
-// other entries are numbered as if it were absent.
-// `listed` holds the unmarked answers and the commentary sent to the reader.
+// other entries are numbered as if it were absent. A response that shares both has an ID of its own.
+// `listed` holds the unmarked answers and the commentary sent to the reader. `source` is the record behind the entry.
 function messagesOf(
   turn: Pick<Turn, 'answers' | 'summary' | 'updates'>,
   now: number,
-): { message: SaidCard; response: boolean; listed: boolean }[] {
+): { message: SaidCard; response: boolean; listed: boolean; source: object }[] {
   const said = (turn.updates ?? [])
     .filter((update) => update.kind === 'commentary')
     .map((update) => ({
@@ -5016,6 +5028,7 @@ function messagesOf(
       },
       response: false,
       listed: update.toReader === true,
+      source: update,
     }));
   const places = new Map(earlierAnswers(turn).map((answer, index) => [answer, index]));
   const answers = turn.answers.map((answer) => {
@@ -5030,22 +5043,25 @@ function messagesOf(
       },
       response: answerIndex === undefined,
       listed: !answer.notResponse,
+      source: answer,
     };
   });
   const ordered = [...said, ...answers].sort((one, other) => one.entry.at - other.entry.at);
   const ordinals = new Map<string, number>();
-  return ordered.map(({ entry, response, listed }) => {
-    const stamp = `${entry.kind}:${entry.at}`;
+  const stamps = ordered.map(({ entry }) => `${entry.kind}:${entry.at}`);
+  return ordered.map(({ entry, response, listed, source }, index) => {
+    const stamp = stamps[index];
     const n = ordinals.get(stamp) ?? 0;
+    const shared = response && stamps.indexOf(stamp) !== stamps.lastIndexOf(stamp);
     if (!response) ordinals.set(stamp, n + 1);
     // Zero timestamps produce no clock text.
     const message = {
       ...entry,
-      id: `${stamp}:${n}`,
+      id: `${stamp}:${shared ? 'response' : n}`,
       when: entry.at ? formatClock(entry.at) : '',
       absolute: entry.at ? formatWhen(entry.at, now) : '',
     };
-    return { message, response, listed };
+    return { message, response, listed, source };
   });
 }
 
@@ -5059,6 +5075,7 @@ export function saidMessagesOf(
 
 // One entry of the turn's reply list.
 export interface TurnReply {
+  id: string; // the message id, or `summary` for a response that matches no closed answer
   part: CommentPart; // `summary`, `answer:N` or `said:<id>`
   text: string;
   at: number; // zero when no record holds the time
@@ -5075,6 +5092,7 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
     messagesOf(turn, now).flatMap((entry) => (entry.listed ? [{ ...entry.message, response: entry.response }] : [])),
   );
   const replies: TurnReply[] = listed.map((entry, index) => ({
+    id: entry.id,
     part: entry.response
       ? 'summary'
       : entry.answerIndex === undefined
@@ -5089,6 +5107,7 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
   }));
   if (turn.summary.trim() && !replies.some((reply) => reply.response)) {
     replies.push({
+      id: 'summary',
       part: 'summary',
       text: turn.summary,
       at: 0,
@@ -5099,6 +5118,48 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
     });
   }
   return replies;
+}
+
+// The replies that a card draws as a list. A turn whose only reply is the response has none.
+function listedReplies(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, now: number): TurnReply[] {
+  const replies = repliesOf(turn, now);
+  return replies.some((reply) => !reply.response) ? replies : [];
+}
+
+// Adds the HTML of every listed reply but the response. `held` is the HTML that the entry already has.
+export function renderedReplies(
+  card: Pick<TurnCard, 'replies' | 'earlierAnswers' | 'saidMessages'>,
+  render: (text: string, held: string | undefined) => string | undefined,
+): Pick<TurnCard, 'replies'> {
+  if (!card.replies) return {};
+  const texts = new Map<string, string>([
+    ...card.earlierAnswers.map((answer, index) => [answerPart(index), answer.summary] as const),
+    ...card.saidMessages.map((message) => [saidPart(message.id), message.text] as const),
+  ]);
+  return {
+    replies: card.replies.map((reply) => {
+      const text = texts.get(reply.part);
+      return text === undefined ? reply : { ...reply, summaryHtml: render(text, reply.summaryHtml) };
+    }),
+  };
+}
+
+// Loaded turns keep their records between draws, so each record keeps the line that was made from its text.
+const replyLines = new WeakMap<object, { text: string; line: string }>();
+
+// The first line of a reply as plain text, made as the folded headline is made. A reply that holds only the name of a
+// section has no headline, so its line is that name.
+export function replyHeadline(text: string): string {
+  const readable = readableRichText(text);
+  return withoutLeadingSymbol(headlineOf(readable)) || readable.split('\n').map(stripMarkdown).find(Boolean) || '';
+}
+
+function replyLine(source: object, text: string): string {
+  const held = replyLines.get(source);
+  if (held?.text === text) return held.line;
+  const line = shortenTo(replyHeadline(text), NARRATION_DETAIL_LIMIT, STEP_CUT);
+  replyLines.set(source, { text, line });
+  return line;
 }
 
 // Counts all messages and nonzero replies for section headings and accessible names.
@@ -5412,6 +5473,7 @@ export function askLine(ask: TurnAsk): string {
 }
 
 // Combines tool runs, prompts, messages, and reasoning by recorded step position and timestamp.
+// `replies` holds the entries that the card draws as its response. It is empty when the response stands alone.
 export function logOf(
   turn: Turn,
   pending: TurnAsk | null = null,
@@ -5419,7 +5481,7 @@ export function logOf(
   now: number = Date.now(),
   // Display names from the CLIs' model lists, which the child rows' model names read first.
   labels?: ModelLabels,
-): { rows: ActivityRow[]; messages: SaidCard[]; counts: string[] } {
+): { rows: ActivityRow[]; messages: SaidCard[]; replies: TurnReply[]; counts: string[] } {
   const launches = agentLaunches(turn);
   const stepRow = (step: TurnStep): ActivityRow => {
     const title = step.fullDetail ?? (stepCode(step) ? step.detail : '');
@@ -5468,27 +5530,41 @@ export function logOf(
     title: update.text,
   });
   const rows: ActivityRow[] = [];
-  const messages = saidMessagesOf(turn, now);
+  const replies = listedReplies(turn, now);
+  const recorded = messagesOf(turn, now);
+  const messages = recorded.flatMap(({ message, response }) => (response ? [] : [message]));
+  const plain = { status: 'done' as const, code: '', figure: '', since: null, title: '' };
+  // The response draws a listed reply whole, so its row holds one line of it. The row of the response and the rows of
+  // commentary sent to the reader count as messages, not as replies.
+  const briefRow = (message: SaidCard, response: boolean, source: object): ActivityRow => ({
+    ...plain,
+    kind: 'message',
+    id: message.id,
+    at: message.at,
+    messageKind: response ? 'commentary' : message.kind,
+    brief: true,
+    line: replyLine(source, message.text),
+    when: message.when,
+    absolute: message.absolute,
+  });
+  const wholeRow = (message: SaidCard): ActivityRow => ({
+    ...message,
+    ...plain,
+    kind: 'message',
+    messageKind: message.kind,
+    spoken: [message.kind === 'answer' ? CARD_ACTIONS.saidReplied : '', message.absolute].filter(Boolean).join(', '),
+    line: '',
+  });
   const waiting = pending ? [...turn.laterPrompts, pending] : turn.laterPrompts;
   const prose = inActivityOrder([
     ...waiting.map((ask) => ({ ...ask, row: askRow(ask) })),
-    ...messages.map((message) => ({
-      ...message,
-      row: {
-        ...message,
-        kind: 'message' as const,
-        messageKind: message.kind,
-        spoken: [message.kind === 'answer' ? CARD_ACTIONS.saidReplied : '', message.absolute]
-          .filter(Boolean)
-          .join(', '),
-        status: 'done' as const,
-        line: '',
-        code: '',
-        figure: '',
-        since: null,
-        title: '',
-      },
-    })),
+    ...recorded
+      .filter(({ response }) => !response || replies.length > 0)
+      .map(({ message, response, listed, source }) => ({
+        at: message.at,
+        stepsBefore: message.stepsBefore,
+        row: listed ? briefRow(message, response, source) : wholeRow(message),
+      })),
     ...(turn.updates ?? [])
       .filter((update) => update.kind === 'reasoning')
       .map((update) => ({ ...update, row: updateRow(update) })),
@@ -5572,6 +5648,7 @@ export function logOf(
   return {
     rows,
     messages,
+    replies,
     counts: saidCounts(rows.filter((row) => row.kind === 'message').map((row) => ({ kind: row.messageKind! }))),
   };
 }
@@ -5670,6 +5747,8 @@ export function toCard(
   expiry: CacheExpiryWarning | null = null,
   // Display names from the CLIs' model lists, which the cost popover's model names read first.
   labels?: ModelLabels,
+  // The headline of a turn that ended without a response, an error or a stop. A saved page names the newest reply here.
+  ending?: string,
 ): TurnCard {
   const live: AgentLive = { session: sessionLive, children: liveChildren };
   let added = 0;
@@ -5698,7 +5777,7 @@ export function toCard(
   const speed = modelSpeed(turn.model, ownTurnModelTiers(turn));
   const readableSummary = readableRichText(turn.summary);
   const headlineSource = headlineSourceOf(readableSummary);
-  const headline = withoutLeadingSymbol(headlineFor(turn, status, readableSummary, headlineSource));
+  const headline = withoutLeadingSymbol(headlineFor(turn, status, readableSummary, headlineSource, ending));
   const headlineHtml = headlineHtmlFor(readableSummary, headline, headlineSource);
   const rows = closingRows(turn.summary);
   // Select current activity only while the turn displays running.
@@ -5852,6 +5931,11 @@ export function toCard(
     saidMessages: said,
     saidName: saidName(said),
     saidMix: saidMix(said),
+    ...(log.replies.length
+      ? {
+          replies: log.replies.map(({ text: _text, at: _at, response: _response, ...reply }): ReplyCard => reply),
+        }
+      : {}),
     laterPrompts: asked.map((ask) => ({
       text: ask.text,
       when: formatClock(ask.at),

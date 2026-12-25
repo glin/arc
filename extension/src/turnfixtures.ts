@@ -487,6 +487,29 @@ export async function sessionSiteFixture(writer: ExportTransaction): Promise<Ses
   };
 }
 
+// The Codex session of `sessionSiteFixture` as a turn that is still open: one recorded final answer, no completion that
+// names the response, and an ordinary message. Both texts hold an image and a link. `ending` changes how the turn ended.
+export async function openCodexTurn(
+  writer: ExportTransaction,
+  model: SessionExport,
+  ending: Partial<Pick<ExportTurn, 'error' | 'interrupted'>> = {},
+): Promise<string> {
+  const session = model.sessions.find((value) => value.agent === 'codex')!;
+  const page = await writer.readSpool<ExportPage>(session.pages[0]);
+  const [open] = page.turns;
+  const rich = '![a shot](shot.png) and [a file](src/a.ts)';
+  Object.assign(open, { finished: false }, ending);
+  open.blocks = open.blocks.map(({ response: _response, ...block }) =>
+    block.kind === 'answer'
+      ? { ...block, text: `The final answer.\n\n${rich}` }
+      : block.kind === 'commentary'
+        ? { ...block, text: `An ordinary message.\n\n${rich}` }
+        : block,
+  );
+  session.pages[0] = await writer.spool(page);
+  return open.key;
+}
+
 // Records that carry a subagent's returned text into a Claude parent session, one per shape.
 // The hand-back attachment follows Claude Code 2.1.304, whose tool result then holds only a pointer.
 export const claudeSubagentResult = {

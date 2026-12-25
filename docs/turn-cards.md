@@ -18,7 +18,7 @@ Known differing tiers read `Mixed speeds`. Missing evidence suppresses a positiv
 
 `turncard.ts` prepares the browser-facing card. Its `headingAgent` field carries the visible agent name, and is null when the card has a model. The separate `agent` field retains the complete agent name. Static headings retain an omitted name as visually hidden text. `webview/card.ts` draws it without repeating decisions about wording, status, marks, cost, context, or file meaning. Keep presentation decisions in the host projection when adding a field.
 
-The folded running card shows the newest running tool, or the latest commentary when no tool runs. Commentary previews show inline Markdown link labels, preserve literal code and written entities, flatten whitespace, and stop at 120 characters. Markdown hard breaks separate words. Reference-style links remain literal. Activity retains the full commentary.
+The folded running card shows the newest running tool, or the latest commentary when no tool runs. Commentary previews show inline Markdown link labels, preserve literal code and written entities, flatten whitespace, and stop at 120 characters. Markdown hard breaks separate words. Reference-style links remain literal. Activity keeps ordinary narration whole.
 
 The projection reuses each commentary preview while its recorded update or live activity and source text remain unchanged. In-place text changes replace the saved preview. Preview storage follows the source object's lifetime.
 
@@ -39,6 +39,8 @@ A [scheduled turn](glossary.md) replaces the `You asked` heading with `Scheduled
 `Activity` in [`webview/card.ts`](../extension/src/webview/card.ts) owns filters, disclosure choices, and focus retention across completion and repainting.
 
 `logOf` in [`turncard.ts`](../extension/src/turncard.ts) projects chronology and bounded tool runs. Trimming calls must preserve message positions, original totals, tool mix, and failures.
+
+A reply that the response lists has a brief row at its recorded place, with its time and its first line as plain text. The response has such a row too when the card draws the list, unless it matches no closed answer. A brief row holds no HTML and no control, and takes no comment. Each one counts as a message. The reply count and the Replies filter hold the earlier answers, so the rows of the response and of Codex messages stay out of both.
 
 Never put a native title on an Activity Markdown row, because that title replaces link-address hovers.
 
@@ -101,6 +103,12 @@ The extension host colors the exact command that an Activity step row opens to, 
 - `renderStoredMarkdown` takes no image resolver. `picturedFor` renders a message with an image reference again for each panel, because a resolved image address belongs to one webview. A new input of `renderRichMarkdown` that can change the HTML of these messages must join the key.
 
 ## Card and disclosure contracts
+
+`repliesOf` in [`turncard.ts`](../extension/src/turncard.ts) lists the [replies](glossary.md) of a turn, oldest first. It shares one order with `logOf`, so the list and Activity agree. A card carries `replies` only when the list holds an entry other than the response. A card without them draws the response alone, with no line above it and no row in Activity. An entry names its comment part and holds its HTML. The entry of the response holds none, because `summaryHtml` on the card holds it.
+
+`Response` in [`webview/card.ts`](../extension/src/webview/card.ts) draws every entry whole. The line above each entry after the first gives its time and the tool calls since the entry before it. A response that matches no closed answer comes last, below a line without text. In the panel, the headline, the waiting marks and Copy do not read the list, so a listed Codex message changes none of them.
+
+When the reader first opens a card, it holds back every entry before the newest three behind `Show N earlier replies`. `createCardRenderer` keeps the ids of those entries for each turn, with no text. An entry that arrives later never folds one that shows, and neither does a withdrawn one. Pressing the control shows the entries and removes it. The state survives a repaint, a closed card and a session switch. A panel reload starts again.
 
 `DetailRowList` uses explicit child file and commit collections first. Ordinary native rows without them use parent rows. Dispatched rows without them use empty collections. Explicit empty collections stay authoritative. A child figure's files record offers no whole-turn diff, because it contains only that child's share.
 
@@ -172,7 +180,7 @@ Commit opening rechecks the repository through `commitTarget` and `openCommit` i
 
 Keep clock fields outside card content fingerprints. The shared clock updates mounted text only when its wording changes, preserving selection. `writeCardClock` owns card-specific clock fields. Session list clocks and their separate cache rules belong to [retained rendering](panel-rendering.md#retained-rendering-contracts).
 
-The `activity` message's single-card form updates mounted content. Its list form replaces matching cards and draws the timeline once, retaining focus and selected text. A list draw supersedes held single-card updates. Full timeline draws own structural and layout changes. Repaint deferral must preserve comment editing, comment-list interaction, and active selection through the interaction owner.
+The `activity` message's single-card form updates mounted content. Its list form replaces matching cards and draws the timeline once, retaining focus and selected text. A list draw supersedes held single-card updates. Full timeline draws own structural and layout changes. A full draw and a changed single-card update keep the topmost Activity row, opened row text or response block that the reader sees in place, so a reply that arrives above it does not move it. `uncoveredBounds` in [`webview/dom.ts`](../extension/src/webview/dom.ts) leaves out what a sticky heading or the Prompt box covers. A row that another run holds after the draw is found again by its id, and so is its opened text. When that row no longer shows, the next one holds the place, and then the top of the card. Repaint deferral must preserve comment editing, comment-list interaction, and active selection through the interaction owner.
 
 [`webview/stat-detail.ts`](../extension/src/webview/stat-detail.ts) owns popover pinning, dismissal, and keyboard routes. Popovers mount on `body`, outside the document Tab walk used to leave a record. Escape keeps a figure under the pointer closed until pointer or focus departure, or another press.
 

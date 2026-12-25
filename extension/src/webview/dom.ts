@@ -15,6 +15,30 @@ export function panelTop(view: Window): number {
   return Number.parseFloat(view.getComputedStyle(view.document.body).paddingTop) || 0;
 }
 
+// The part of the window that no sticky heading, control bar or Prompt box covers.
+export function uncoveredBounds(view: Window): { top: number; bottom: number } {
+  const { document } = view;
+  let top = panelTop(view) + 4;
+  const controls = document.querySelector<HTMLElement>('.controls');
+  if (controls && !controls.hidden) {
+    top = Math.max(top, controls.getBoundingClientRect().bottom);
+  }
+  for (const heading of Array.from(document.querySelectorAll<HTMLElement>('.sessionrow'))) {
+    const box = heading.getBoundingClientRect();
+    if (box.bottom > top && box.top <= top + 2) {
+      top = Math.max(top, box.bottom);
+    }
+  }
+  let bottom = view.innerHeight - 4;
+  for (const selector of ['#composer', '#statusbar']) {
+    const fixed = document.querySelector<HTMLElement>(selector);
+    if (fixed && !fixed.hidden) {
+      bottom = Math.min(bottom, fixed.getBoundingClientRect().top);
+    }
+  }
+  return { top, bottom };
+}
+
 // Page-level keys leave editable controls alone, so they do not consume typed characters.
 export function editableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {

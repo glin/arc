@@ -88,7 +88,7 @@ Peer handbacks and coordinator messages wake existing turns. Keep handback ids a
 
 `SubagentHandback.message` supplies the child response. [`reduceClaudeSessionLine`](../extension/src/transcript.ts) owns handback and closing-reply deduplication.
 
-Replies after the handback remain `notResponse: after-handback` until a prompt, peer message, or coordinator message wakes the child. Its own background completion notices and no-text harness nudges do not clear that state. Child reads skip sidechain peer and completion attachments. A reply containing only `No response requested.` never becomes the response. Marked replies stay in Activity. Preserve quote fallback when those marks change saved comment reply numbers.
+Replies after the handback remain `notResponse: after-handback` until a prompt, peer message, or coordinator message wakes the child. Its own background completion notices and no-text harness nudges do not clear that state. Child reads skip sidechain peer and completion attachments. A reply containing only `No response requested.` never becomes the response. Marked replies stay whole in Activity and never join the [reply list](turn-cards.md#card-and-disclosure-contracts). Preserve quote fallback when those marks change saved comment reply numbers.
 
 ### Skills
 

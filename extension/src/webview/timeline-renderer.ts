@@ -19,6 +19,7 @@ import { TIMELINE_LAYOUT_WORDS } from '../view/timeline-layout.ts';
 import { LAYOUT_DIALOG_ID } from './layout-dialog.ts';
 import { ROVING_SELECTOR } from './navigation.ts';
 import { nativeMenuIcon, pressNativeMenu } from './native-menu.ts';
+import { uncoveredBounds } from './dom.ts';
 
 export interface SessionRow {
   id: string;
@@ -887,7 +888,14 @@ function sessionsOf(
 interface ReadingAnchor {
   key: string;
   top: number;
+  // The rows, their opened text and the response blocks that the reader sees, topmost first. None when the top of the
+  // card shows.
+  rows: { node: HTMLElement; id?: string; top: number }[];
 }
+
+// A row keeps its id when a draw rebuilds it, and so does the text that it opens.
+const placeId = (node: HTMLElement): string | undefined =>
+  node.matches('.actfull') ? node.id : node.matches('.actrow') ? node.dataset.row : undefined;
 
 interface SelectionPoint {
   key: string;
@@ -1052,13 +1060,46 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     if (!options.document.scrollingElement?.scrollTop) {
       return null;
     }
+    // A sticky heading and the Prompt box cover parts of the window, and text behind them holds no place.
+    const seen = uncoveredBounds(window);
     for (const node of Array.from(tree.querySelectorAll<HTMLElement>('.turn:not(.clive), .compaction'))) {
       const box = node.getBoundingClientRect();
-      if (box.bottom > 0 && box.top < window.innerHeight && node.dataset.key) {
-        return { key: node.dataset.key, top: box.top };
+      if (box.bottom > seen.top && box.top < seen.bottom && node.dataset.key) {
+        return { key: node.dataset.key, top: box.top, rows: box.top < seen.top ? visibleRows(node, seen) : [] };
       }
     }
     return null;
+  };
+
+  // The rows, opened text and response blocks of a card that the reader sees. A reply that arrives above them makes the
+  // card longer, so the top of the card alone does not hold the place of the reader.
+  const visibleRows = (card: HTMLElement, seen: { top: number; bottom: number }): ReadingAnchor['rows'] => {
+    const rows: ReadingAnchor['rows'] = [];
+    for (const node of card.querySelectorAll<HTMLElement>('.actrow, .actfull, .sec > .summary > *')) {
+      const { top, bottom } = node.getBoundingClientRect();
+      if (top >= seen.bottom) break;
+      if (bottom > seen.top) rows.push({ node, id: placeId(node), top });
+    }
+    return rows;
+  };
+
+  // Puts the topmost held row that still shows back in its place. A draw can rebuild a row under another run, close the
+  // run that holds it, or replace the blocks of a response. The top of the card holds the place when no row is left.
+  const restorePlace = (anchor: ReadingAnchor | null) => {
+    const host = anchor && hosts.get(anchor.key);
+    if (!host || !options.document.scrollingElement) return;
+    const drawn = new Map(
+      Array.from(host.querySelectorAll<HTMLElement>('.actrow, .actfull'), (row) => [placeId(row), row]),
+    );
+    let moved = host.getBoundingClientRect().top - anchor.top;
+    for (const { node, id, top } of anchor.rows) {
+      const row = host.contains(node) ? node : id === undefined ? undefined : drawn.get(id);
+      if (row?.getClientRects().length) {
+        moved = row.getBoundingClientRect().top - top;
+        break;
+      }
+    }
+    options.document.scrollingElement.scrollTop += moved;
   };
 
   const heldSelection = (): HeldSelection | null => {
@@ -1180,12 +1221,7 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     footer.replaceChildren(...footers);
     options.footersDrawn?.(footers);
 
-    if (anchor) {
-      const node = hosts.get(anchor.key);
-      if (node && options.document.scrollingElement) {
-        options.document.scrollingElement.scrollTop += node.getBoundingClientRect().top - anchor.top;
-      }
-    }
+    restorePlace(anchor);
     restoreSelection(selection);
     const nextFooterControl = heldFooterControl
       ? Array.from(footer.querySelectorAll<HTMLElement>('[data-control]')).find(
@@ -1380,7 +1416,10 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
         deferredCards.set(card.key, card);
         return true;
       }
+      // The browser holds text behind a sticky heading in place, and holds nothing when the held row is rebuilt.
+      const anchor = readingAnchor();
       publish(card, print);
+      restorePlace(anchor);
       renderedPrints.set(card.key, print);
     } else {
       options.cardRenderer.refreshClock(host, card);

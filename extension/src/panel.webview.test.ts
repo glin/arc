@@ -12,7 +12,7 @@ import {
   REPOSITORY_SCOPE_CONFIRM_MS,
 } from './repositoryscope';
 import { RepositoryCommits, nodeGitRunner } from './gitcommits';
-import { commitCard, diffTitle, landingCard, turnFileContributors } from './turncard';
+import { commitCard, diffTitle, landingCard, renderedReplies, turnFileContributors } from './turncard';
 import { formatWhen } from './turnformat';
 import { groupCommitRows } from './view/card-presentation';
 import { candidateGitRunner } from './turnfixtures';
@@ -2011,13 +2011,18 @@ test('recorded, restored and live response citations share summary, earlier-answ
       () => ({}),
       () => ({}),
     );
-    const surfaces = [
-      card.summaryHtml,
-      ...card.earlierAnswers.map((answer: any) => answer.summaryHtml),
-      ...card.saidMessages.map((message: any) => message.summaryHtml),
-      ...card.activity.filter((row: any) => row.kind === 'message').map((row: any) => row.summaryHtml),
-    ];
-    assert.ok(surfaces.length >= 4);
+    // The response, each listed reply and the whole messages in Activity are the surfaces that a reader sees.
+    const replies = card.replies.filter((reply: any) => reply.part !== 'summary');
+    const messages = card.activity.filter((row: any) => row.kind === 'message' && !row.brief);
+    assert.deepEqual(
+      replies.map((reply: any) => reply.part),
+      ['answer:0'],
+    );
+    assert.deepEqual(
+      messages.map((row: any) => row.messageKind),
+      ['commentary'],
+    );
+    const surfaces = [card, ...replies, ...messages].map((copy) => copy.summaryHtml);
     for (const html of surfaces) assert.ok(html.includes(`data-link="${file}" data-link-kind="file-citation"`), html);
     assert.equal(recorded.summary, source);
   }
@@ -12727,6 +12732,7 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
     'dispatchedCostPrint',
     'dispatchedRowReferences',
     'colorActivityCommands',
+    'renderedReplies',
     `${compiled}\nreturn renderTurnCard;`,
   )(
     toCard,
@@ -12742,6 +12748,7 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
     dispatchedCostPrint,
     dispatchedRowReferences,
     colorActivityCommands,
+    renderedReplies,
   ) as Function;
   const parent = turn({
     sessionId: 'parent',
@@ -28304,6 +28311,7 @@ const FIGURE_SIZES = [
   '.prompt { font-size: 0.9em }',
   '.more { font: inherit }',
   '.more { font-size: var(--t-body) }',
+  '.replyline { font-size: var(--t-small) }',
   '.notequote { font-size: 0.9em }',
   '.noteact { font: inherit }',
   '.noteact { font-size: var(--t-body) }',
@@ -28822,12 +28830,14 @@ test('a picture in a response reaches the reader, and the file it names opens on
       'resolveImage',
       'hasImageReference',
       'renderRichMarkdown',
+      'renderedReplies',
       esbuild.transformSync(rest.slice(0, end), { loader: 'ts' }).code,
     )(
       card,
       (target: string) => ({ src: `vscode-webview://host/${target}`, path: `C:/work/${target}` }),
       hasImageReference,
       renderRichMarkdown,
+      renderedReplies,
     ) as Record<string, unknown>;
   };
   const drawn = pictured({
@@ -28885,8 +28895,11 @@ test('a picture in a response reaches the reader, and the file it names opens on
     );
   const first = draw();
   for (const card of [first, pictured(first)] as any[]) {
-    const messages = card.activity.filter((row: any) => row.kind === 'message');
-    assert.ok(messages.length && card.earlierAnswers.length && card.saidMessages.length);
+    const messages = [
+      ...card.activity.filter((row: any) => row.kind === 'message' && !row.brief),
+      ...card.replies.filter((reply: any) => reply.part !== 'summary'),
+    ];
+    assert.ok(messages.length === 2 && card.earlierAnswers.length && card.saidMessages.length);
     for (const copy of [card, ...messages]) assert.match(copy.summaryHtml, /tok-string/);
     for (const copy of [...card.earlierAnswers, ...card.saidMessages]) {
       assert.match(copy.summaryHtml, /<code class="language-sh">/);
@@ -28895,7 +28908,9 @@ test('a picture in a response reaches the reader, and the file it names opens on
   }
   // A second draw reuses the stored HTML, and each panel still gets its own image addresses.
   const htmlOf = (card: any): string[] =>
-    [card, ...card.earlierAnswers, ...card.saidMessages, ...card.activity].flatMap((row) => row.summaryHtml ?? []);
+    [card, ...card.earlierAnswers, ...card.saidMessages, ...card.activity, ...card.replies].flatMap(
+      (row) => row.summaryHtml ?? [],
+    );
   const parse = vi.spyOn(marked, 'parse');
   try {
     const second = draw();
@@ -29984,6 +29999,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
         return (block.words + heldSpeed + (block.facts ?? '')).slice(0, end);
       },
       querySelectorAll(selector: string) {
+        if (selector === '[data-unquoted]') return [];
         assert.ok(['.speed', '[data-comment-metadata="speed"]'].includes(selector));
         return heldSpeed
           ? [
@@ -30049,6 +30065,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
     },
     notify: noop,
     listHolds: () => false,
+    showReplies: new WeakMap(),
     notesOn: () => rulesSource.snapshot(),
     cardHostOf: () => host,
     sweepSource: () => '',
@@ -30066,6 +30083,10 @@ test('persisted repeated-paragraph comments retain their block across model spee
     'QUOTE_BLOCKS',
     'PROMPT_LEAD_LABEL',
     'SAID_ROW',
+    'UNQUOTED',
+    'FOLDED',
+    'quotedContents',
+    'quotedText',
     'FENCE',
     'contentRange',
     'quoteOf',

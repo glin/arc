@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { browserOrNone } from '../test/browser.ts';
 import { tempDir } from './temproot';
 import { ExportTransaction } from './exportwriter';
-import { exportedSiteData, sessionSiteFixture, turn, subagent } from './turnfixtures';
+import { exportedSiteData, openCodexTurn, sessionSiteFixture, turn, subagent } from './turnfixtures';
 import { captureSessionExport, projectTurn, type ExportPage } from './exportdata';
 import { themed } from './panelfixture';
 import { projectSessionSite } from './exportsite';
@@ -34,6 +34,7 @@ describe('portable saved-session site', () => {
       counts: { edits: 0, reads: 0, searches: 0, commands: 0, agents: 0, coordination: 0, web: 0, other: 0 },
     };
     model.sessions[0].pages[1] = await writer.spool(messages);
+    await openCodexTurn(writer, model);
     await projectSessionSite(model, writer, exportBrowserAssets());
     directory = (await writer.publish(async () => {})).directory;
     server = createServer((request, response) => {
@@ -213,6 +214,16 @@ describe('portable saved-session site', () => {
       expect(await first.count()).toBe(1);
       await page.locator('#rail button.railcard').filter({ hasText: 'Linked session' }).click();
       await page.locator('article[data-key="child-0"]').waitFor();
+      // An open Codex turn has no response, so its card shows the final answer that it recorded.
+      const open = page.locator('article[data-key="child-0"]');
+      await open.locator('.head').click();
+      await open.locator('.sec > .summary').getByText('The final answer.').waitFor();
+      await open.locator('.actviewstate').waitFor();
+      expect(await open.locator('.headline').textContent()).toBe('The final answer.');
+      expect(await open.locator('.head').getAttribute('aria-label')).toMatch(/\. The final answer\.(\n|$)/);
+      expect(await open.getByText('Recorded details').count()).toBe(0);
+      expect(await open.locator('.actrow.said .summary').textContent()).toContain('An ordinary message.');
+      expect(await open.locator('.summary').locator('a, img, button, [data-link], [data-image]').count()).toBe(0);
       const retained = await page.evaluate(
         () => (window as unknown as { __arcExportMetrics: { retainedBytes: number } }).__arcExportMetrics.retainedBytes,
       );

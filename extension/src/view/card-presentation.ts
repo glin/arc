@@ -46,6 +46,7 @@ export const CARD_CONTENT_FIELDS: readonly string[] = [
   'saidMessages',
   'saidName',
   'saidMix',
+  'replies',
   'files',
   'fileCount',
   'added',
@@ -117,6 +118,9 @@ export function cardPrint(card: object): string {
           when: message.when,
           answerIndex: message.answerIndex,
         }));
+      }
+      if (field === 'replies' && Array.isArray(value)) {
+        return (value as Record<string, unknown>[]).map(({ absolute: _absolute, ...reply }) => reply);
       }
       if (field === 'commits' && Array.isArray(value)) {
         return (value as Record<string, unknown>[]).map(({ absolute: _absolute, ...commit }) => commit);

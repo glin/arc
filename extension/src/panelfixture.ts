@@ -52,7 +52,7 @@ import { browserBundle, browserStylesheet } from './panelbundle.ts';
 import { renderRichMarkdown } from './richtext.ts';
 import { colorActivityCommands } from './codehighlight.ts';
 import type { Compaction, TurnUsage } from './transcript.ts';
-import type { CacheExpiryWarning } from './turncard.ts';
+import { renderedReplies, type CacheExpiryWarning, type TurnCard } from './turncard.ts';
 import type { SubagentContextFigure } from './subagentcontext.ts';
 
 // Fill the browser bundle and stylesheet with the panel's text values.
@@ -1222,6 +1222,27 @@ export function withRemoteControl(
   return payload;
 }
 
+// A card with the HTML that the host renders for the response, the listed replies and the whole messages in Activity.
+export function renderedCard(card: TurnCard): TurnCard & { summaryHtml: string } {
+  const html = (text: string) => renderRichMarkdown(text, undefined, false, 'highlighted');
+  return {
+    ...card,
+    summaryHtml: html(card.summary),
+    ...renderedReplies(card, html),
+    activity: colorActivityCommands(card.activity, process.platform).map((row) =>
+      row.kind === 'message' && !row.brief ? { ...row, summaryHtml: html(row.text ?? '') } : row,
+    ),
+  };
+}
+
+// The panel payload with one session whose newest turn is `card`, and a second session to switch to.
+export function replyViews(card: TurnCard) {
+  const payload = { ...renderPayload(), timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } };
+  const first = renderedCard(card);
+  const other = { ...first, key: `s2:${card.key}`, sessionId: 's2', sessionTitle: 'Codex parity sweep' };
+  return { first: { ...payload, cards: [first] }, other: { ...payload, cards: [other], showing: 's2' } };
+}
+
 export function renderPayload(
   archived: string[] = [],
   live: (typeof LIVE_PRESS)[] = [],
@@ -1319,16 +1340,7 @@ export function renderPayload(
         summaryHtml: `<p>${HEADLINE}</p>`,
       };
     }
-    return {
-      ...card,
-      summaryHtml: renderRichMarkdown(turn.summary, undefined, false, 'highlighted'),
-      // Render Markdown for Activity message rows beside their source text.
-      activity: colorActivityCommands(card.activity, process.platform).map((row) =>
-        row.kind === 'message'
-          ? { ...row, summaryHtml: renderRichMarkdown(row.text ?? '', undefined, false, 'highlighted') }
-          : row,
-      ),
-    };
+    return renderedCard(card);
   });
   // Enough sessions exercise the session list's height limit above the panel foot.
   const rows = [

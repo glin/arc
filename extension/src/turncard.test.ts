@@ -10108,7 +10108,16 @@ test("every field a card carries is either compared or the clock's, and none is 
   // Turn and compaction payload fields belong to exactly one content or time list.
 
   const turnPayload = {
-    ...toCard(turn({ summary: 'Ran `npm test` and it passed.', origin: 'scheduled', finished: false }), true, NOW),
+    ...toCard(
+      turn({
+        summary: 'Ran `npm test` and it passed.',
+        answers: [{ text: 'Running it.', at: 1, stepsBefore: 0 }],
+        origin: 'scheduled',
+        finished: false,
+      }),
+      true,
+      NOW,
+    ),
     summaryHtml: '<p>s</p>',
     at: 1,
     dispatched: [],
@@ -10685,7 +10694,7 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
         ['answer:0', 'First.', 10, 0, false],
         ['summary', 'Done.', 30, 2, true],
       ],
-      activity: ['You asked: And the tests?', 'said:commentary:10:0', 'said:commentary:10:1', 'answer:0'],
+      activity: ['You asked: And the tests?', 'said:commentary:10:0', 'said:commentary:10:1', 'answer:0', 'summary'],
     },
     {
       name: 'a clock that runs backward follows the recorded place',
@@ -10704,24 +10713,113 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
       expected,
       name,
     );
-    // The list and Activity agree on the place of every entry that both hold.
-    const places = logOf(source, null, false, NOW).rows.flatMap((row) =>
-      row.kind === 'ask'
-        ? [row.line]
-        : row.kind === 'message'
-          ? [row.answerIndex === undefined ? `said:${row.id}` : `answer:${row.answerIndex}`]
-          : [],
-    );
-    const parts: string[] = replies.filter((reply) => !reply.response).map((reply) => reply.part);
+    assert.equal(new Set(replies.map((reply) => reply.id)).size, replies.length, `${name}: two entries share an id`);
+    const card = toCard(source, false, NOW);
+    const rows = card.activity.filter((row) => row.kind === 'message');
+    // A response that stands alone gets no list and no row.
+    const listed = replies.some((reply) => !reply.response) ? replies : [];
     assert.deepEqual(
-      places.filter((place) => parts.includes(place)),
-      parts,
+      card.replies,
+      listed.length ? listed.map(({ text: _text, at: _at, response: _response, ...reply }) => reply) : undefined,
       name,
     );
-    if (activity) assert.deepEqual(places, activity, name);
-    // The mark changes no card.
-    const unmarked = { ...source, updates: source.updates.map(({ toReader: _toReader, ...update }) => update) };
-    assert.deepEqual(toCard(source, false, NOW), toCard(unmarked, false, NOW), name);
+    // Activity holds one line for every listed entry with a recorded place, in the order of the list.
+    assert.deepEqual(
+      rows.filter((row) => row.brief).map((row) => [row.id, row.line, row.text]),
+      listed.filter((reply) => reply.id !== 'summary').map((reply) => [reply.id, reply.text, undefined]),
+      name,
+    );
+    if (activity)
+      assert.deepEqual(
+        card.activity.flatMap((row) =>
+          row.kind === 'ask'
+            ? [row.line]
+            : row.kind === 'message'
+              ? [replies.find((reply) => reply.id === row.id)?.part ?? `said:${row.id}`]
+              : [],
+        ),
+        activity,
+        name,
+      );
+    // Each row counts once as a message. The reply count holds the earlier answers alone.
+    const count = (size: number, one: string, many: string) => (size ? [`${size} ${size === 1 ? one : many}`] : []);
+    assert.deepEqual(
+      card.activityCounts,
+      [...count(rows.length, 'message', 'messages'), ...count(card.earlierAnswers.length, 'reply', 'replies')],
+      name,
+    );
+  }
+});
+
+test('the Activity line of a listed reply is its first line as plain text', () => {
+  for (const [text, line] of [
+    ['## The parser is done\n\nIt walks a table.', 'The parser is done'],
+    ['| File | Lines |\n| --- | --- |\n| a.ts | 4 |', '| File | Lines |'],
+    ['```sh\nnpm test\n```\nIt passed.', 'npm test'],
+    ['See [the **plan**](docs/plan.md) first.\nThen build.', 'See the plan first.'],
+    ['## Summary', 'Summary'],
+    ['```\n```\n\n- **Result:**', 'Result:'],
+  ]) {
+    const card = toCard(
+      turn({
+        summary: 'Done.',
+        answers: [
+          { text, at: NOW - 60_000, stepsBefore: 0 },
+          { text: 'Done.', at: NOW, stepsBefore: 2 },
+        ],
+      }),
+      false,
+      NOW,
+    );
+    const [row] = card.activity.filter((entry) => entry.brief);
+    assert.equal(row.line, line);
+    assert.equal(row.summaryHtml, undefined);
+    assert.deepEqual([row.when, row.absolute], ['7:59 PM', '7:59 PM']);
+  }
+});
+
+test('a message sent to the reader joins the response and changes no state', () => {
+  const asks = 'The build is blocked.\n\nOpen questions:\n\n- Which port should it use?';
+  for (const [state, of] of [
+    ['running', { finished: false, endedAt: NOW - 1000 }],
+    ['stopped', { finished: false, interrupted: true }],
+    ['finished', { finished: true, summary: 'Done.', answers: [{ text: 'Done.', at: NOW - 100, stepsBefore: 1 }] }],
+  ] as [string, Partial<Turn>][]) {
+    const card = (toReader: boolean) =>
+      toCard(
+        turn({
+          agent: 'codex',
+          summary: '',
+          answers: [],
+          ...of,
+          updates: [
+            {
+              sourceId: 'told',
+              kind: 'commentary',
+              text: asks,
+              at: NOW - 500,
+              stepsBefore: 0,
+              status: 'done',
+              ...(toReader ? { toReader: true } : {}),
+            },
+          ],
+        }),
+        true,
+        NOW,
+      );
+    const marked = card(true);
+    const plain = card(false);
+    assert.equal(marked.replies?.[0].part, `said:${marked.saidMessages[0].id}`, state);
+    assert.equal(plain.replies, undefined, state);
+    // The list, the row that repeats it and the message count are the whole difference.
+    const { replies: _replies, activity: _activity, ...rest } = marked;
+    const { activity: _plainActivity, ...before } = plain;
+    const counts = ['activityCounts', 'activityName', 'toolMix'] as const;
+    for (const name of counts) {
+      if (state === 'finished') delete (rest as Partial<TurnCard>)[name];
+      if (state === 'finished') delete (before as Partial<TurnCard>)[name];
+    }
+    assert.deepEqual(rest, before, state);
   }
 });
 

@@ -21,6 +21,9 @@ import {
 } from './transcript';
 import {
   toCard,
+  renderedReplies,
+  repliesOf,
+  replyHeadline,
   toCompactionCard,
   orderTimelineEntries,
   isUnsettled,
@@ -116,6 +119,7 @@ export function exportCard(value: ReturnType<typeof toCard> | ReturnType<typeof 
       answerIndex: message.answerIndex,
       summaryHtml: renderRichMarkdown(message.text, undefined, true),
     })),
+    ...(turn ? renderedReplies(turn, (text) => renderRichMarkdown(text, undefined, true)) : {}),
     saidName: turn?.saidName,
     saidMix: turn?.saidMix,
     laterPrompts: turn?.laterPrompts.map((ask) => ({
@@ -138,6 +142,7 @@ export function exportCard(value: ReturnType<typeof toCard> | ReturnType<typeof 
           title: row.title,
           at: row.at,
           messageKind: row.messageKind,
+          brief: row.brief,
           text: row.text,
           when: row.when,
           absolute: row.absolute,
@@ -153,7 +158,7 @@ export function exportCard(value: ReturnType<typeof toCard> | ReturnType<typeof 
           hintDetail: row.hintDetail,
           inFlight: false,
           steps: row.steps?.map(activityRow),
-          ...(row.kind === 'message'
+          ...(row.kind === 'message' && !row.brief
             ? { summaryHtml: renderRichMarkdown(row.text ?? row.title, undefined, true) }
             : {}),
         };
@@ -469,7 +474,12 @@ function turnCard(
   dispatched: readonly DispatchedTurnCost[] = [],
   labels?: ModelLabels,
 ): CardView {
-  const card = exportCard(toCard(restored, false, capturedAt, [], null, false, new Set(), dispatched, null, labels));
+  // The open card keeps its headline when it has no response, so the headline must agree with the replies under it.
+  const newest = restored.summary.trim() ? undefined : repliesOf(restored, capturedAt).at(-1);
+  const ending = newest && replyHeadline(newest.text);
+  const card = exportCard(
+    toCard(restored, false, capturedAt, [], null, false, new Set(), dispatched, null, labels, ending),
+  );
   card.key = value.key;
   if (value.changes === 'partial' && !value.files.length)
     card.chips = card.chips?.filter((chip) => chip.metric !== 'files');
@@ -478,7 +488,7 @@ function turnCard(
     card.statusWord = 'Unfinished at capture';
     card.label = `${card.statusWord}. ${card.label}`;
   }
-  card.summaryHtml ||= '<p>Recorded details</p>';
+  if (!card.replies?.length) card.summaryHtml ||= '<p>Recorded details</p>';
   return card;
 }
 

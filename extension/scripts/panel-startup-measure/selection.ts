@@ -695,8 +695,8 @@ export function instrumentResponse(tree: string): void {
     const live = document.querySelector('.clive[data-live-at="' + identity.at + '"]');
     const card = latest?.cards.find(one => one.sessionId === identity.session && one.summary === identity.text);
     const article = card && Array.from(document.querySelectorAll('article.turn')).find(one => (one as HTMLElement).dataset.key === card.key);
-    const rich = article?.querySelector('.summary strong');
-    const code = article?.querySelector('.summary code');
+    const rich = article?.querySelector('.summary:not([data-answer], [data-message]) strong');
+    const code = article?.querySelector('.summary:not([data-answer], [data-message]) code');
     const key = JSON.stringify([!!live,card?.key,!!rich,!!code,window.getSelection()?.toString()]);
     if (key === responseDomKey) return;
     responseDomKey = key;

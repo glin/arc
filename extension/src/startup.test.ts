@@ -431,6 +431,7 @@ import {
   type ChildSessionReference,
   pendingAskPosition,
   receiptSpans,
+  renderedReplies,
   toCard,
   TURN_QUIET_MS,
 } from './turncard';
@@ -33148,6 +33149,7 @@ test('a process exit refreshes a background subagent row without a transcript wr
     pressOfKind,
     toCard,
     colorActivityCommands,
+    renderedReplies,
     renderStoredMarkdown: (text: string) => text,
   });
   provider.cardCacheExpiryWarning = () => null;

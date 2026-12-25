@@ -1,5 +1,5 @@
 import { keyText } from '../domain/keys.ts';
-import { actionable, editableTarget, panelTop, visibleEndOf } from './dom.ts';
+import { actionable, editableTarget, panelTop, uncoveredBounds, visibleEndOf } from './dom.ts';
 import { reclipMessages } from './card.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
@@ -131,7 +131,8 @@ export interface CommentRenderer {
   adopt(value: unknown, removeMissingEdits?: boolean): void;
   reset(): void;
   headTitle(card: CommentCard): string;
-  connectCard(node: HTMLElement, card: CommentCard): () => void;
+  // `showReplies` shows the replies that the card holds back. A comment or a draft on one of them calls it.
+  connectCard(node: HTMLElement, card: CommentCard, showReplies?: () => void): () => void;
   cardFor(node: Element): CommentCard | null;
   writeContext(node: HTMLElement, card: CommentCard, where: TurnMenuNode): void;
   renderAnnotations(body: HTMLElement, card: CommentCard): void;
@@ -155,12 +156,16 @@ export interface CommentRenderer {
 }
 
 const SAID_ROW = '.actrow.message[data-message]';
+// Text that enters no quote: the lines between replies, their control, a folded reply, and a row that repeats a reply.
+const UNQUOTED = '[data-unquoted]';
+const FOLDED = '.summary[data-unquoted]';
 const PROMPT_LEAD_LABEL = '.promptlead > .sectionheading';
 
 // Only answer blocks and messages with commentable IDs accept Activity log comments.
 export function outsideCommentMarks(node: Element | null): boolean {
   // Exclude the prompt heading before the response so it does not shift stored response offsets.
-  if (node?.closest(PROMPT_LEAD_LABEL)) {
+  // Exclude the unquoted text too. A folded reply still takes marks, because a comment on it opens the fold.
+  if (node?.closest(PROMPT_LEAD_LABEL) || (node?.closest(UNQUOTED) && !node.closest(FOLDED))) {
     return true;
   }
   // Reject messages with IDs that saved comments cannot retain. An empty ID would attach the comment to the final response.
@@ -246,6 +251,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const listeners = new Set<() => void>();
   const releaseListeners = new Set<() => void>();
   const cards = new WeakMap<HTMLElement, CommentCard>();
+  const showReplies = new WeakMap<HTMLElement, () => void>();
 
   const el = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -322,8 +328,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (answer) {
       return answerPart(Number(answer.dataset.answer || 0));
     }
-    // Answer blocks keep their `answer:` part even inside a message. Other messages use their own `said:` part.
-    const said = node.closest<HTMLElement>(SAID_ROW);
+    // Answer blocks keep their `answer:` part even inside a message. Other messages, in Activity and in the response, use their own `said:` part.
+    const said = node.closest<HTMLElement>(`${SAID_ROW}, .summary[data-message]`);
     return said?.dataset.message ? saidPart(said.dataset.message) : 'summary';
   };
 
@@ -340,9 +346,23 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return text.trim();
   };
 
+  const quotedContents = (range: Range): DocumentFragment => {
+    const contents = range.cloneContents();
+    for (const left of Array.from(contents.querySelectorAll(UNQUOTED))) left.remove();
+    return contents;
+  };
+
+  const quotedText = (range: Range): string => quotedContents(range).textContent || '';
+
+  // The text nodes of `root` that a quote can hold.
+  const quotedNodes = (root: Node): TreeWalker =>
+    document.createTreeWalker(root, NodeFilter.SHOW_TEXT, (node) =>
+      node.parentElement?.closest(UNQUOTED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    );
+
   // Generated speed text contributes no comment offset.
   const quoteContents = (block: Element, range: Range): DocumentFragment => {
-    const contents = range.cloneContents();
+    const contents = quotedContents(range);
     for (const speed of Array.from(contents.querySelectorAll('[data-comment-metadata="speed"]'))) {
       speed.remove();
     }
@@ -424,6 +444,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         const box = (node as Element).getBoundingClientRect();
         return !!box.width && !!box.height;
       }
+      if (node.parentElement?.closest(UNQUOTED)) return false;
       const contents = document.createRange();
       contents.setStart(node, from);
       contents.setEnd(node, to);
@@ -444,8 +465,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const start = range.startContainer;
     const at = start instanceof Element ? start : start.parentElement;
     const endOfStart = start instanceof Text ? start.length : start.childNodes.length;
-    if (range.startOffset === endOfStart && !at?.closest('.notesec') && !outsideCommentMarks(at)) {
-      // A selection can start after the last character of the previous part.
+    if (
+      at?.closest('.replyline') ||
+      (range.startOffset === endOfStart && !at?.closest('.notesec') && !outsideCommentMarks(at))
+    ) {
+      // A selection can start after the last character of the previous part, or on the line above a reply.
       const first = textRuns(range.commonAncestorContainer).find(
         ({ node, control }) =>
           !control &&
@@ -453,7 +477,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           (node !== range.endContainer || range.endOffset > 0) &&
           !!node.data.trim() &&
           range.intersectsNode(node) &&
-          !node.parentElement?.closest('.saidonly'),
+          !node.parentElement?.closest(`.saidonly, ${UNQUOTED}`),
       );
       if (first) {
         const trimmed = range.cloneRange();
@@ -477,7 +501,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     );
     const at = ends[0] && host.contains(ends[0]) ? ends[0] : node;
     const part = partOfNode(at);
-    const text = quoteOf(node, () => range.cloneContents(), range.toString());
+    const text = quoteOf(node, () => quotedContents(range), quotedText(range));
     const metadata = node.closest('[data-comment-metadata="speed"]');
     const metadataBlock = metadata?.closest('.agenthead') ?? metadata?.closest(QUOTE_BLOCKS);
     const contents = node.closest('pre') || metadataBlock ? null : quoteContents(node, range);
@@ -619,27 +643,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     placeAcross(host, rect);
   };
 
-  const floatBounds = (): FloatLimits => {
-    let top = panelTop(view) + 4;
-    const controls = document.querySelector<HTMLElement>('.controls');
-    if (controls && !controls.hidden) {
-      top = Math.max(top, controls.getBoundingClientRect().bottom);
-    }
-    for (const heading of Array.from(document.querySelectorAll<HTMLElement>('.sessionrow'))) {
-      const box = heading.getBoundingClientRect();
-      if (box.bottom > top && box.top <= top + 2) {
-        top = Math.max(top, box.bottom);
-      }
-    }
-    let bottom = view.innerHeight - 4;
-    for (const selector of ['#composer', '#statusbar']) {
-      const fixed = document.querySelector<HTMLElement>(selector);
-      if (fixed && !fixed.hidden) {
-        bottom = Math.min(bottom, fixed.getBoundingClientRect().top);
-      }
-    }
-    return { top, bottom };
-  };
+  const floatBounds = (): FloatLimits => uncoveredBounds(view);
 
   // The comment list paints above the headings, so only the parts above the panel limit its top.
   const listBounds = (): FloatLimits => ({ top: panelTop(view) + 4, bottom: floatBounds().bottom });
@@ -948,6 +952,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const parts: CommentPart[] = [];
     for (const { node, control } of textRuns(root)) {
       if (control || !range.intersectsNode(node) || outsideCommentMarks(node.parentElement)) continue;
+      if (node.parentElement?.closest(FOLDED)) continue;
       const from = node === range.startContainer ? range.startOffset : 0;
       const to = node === range.endContainer ? range.endOffset : node.length;
       if (!node.data.slice(from, to).trim()) continue;
@@ -1004,7 +1009,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       take(within as Text);
     } else {
       for (const run of textRuns(within)) {
-        if (!run.control && range.intersectsNode(run.node)) {
+        if (!run.control && range.intersectsNode(run.node) && !run.node.parentElement?.closest(UNQUOTED)) {
           take(run.node);
         }
       }
@@ -1303,12 +1308,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const heading = !!(start instanceof Element ? start : start?.parentElement)?.closest('.cardheading');
     const painted = anchor.range ? cardOfRange(anchor.range) : null;
     const scope = heading ? painted : painted?.querySelector('.body');
-    const selectedText = anchor.range?.toString() ?? '';
+    const selectedText = anchor.range ? quotedText(anchor.range) : '';
     let uncountedStart: number | undefined;
     if (anchor.offset === undefined && anchor.range && scope?.contains(anchor.range.startContainer)) {
       const before = contentRange(scope);
       before.setEnd(anchor.range.startContainer, anchor.range.startOffset);
-      uncountedStart = before.toString().length + selectedText.length - selectedText.trimStart().length;
+      uncountedStart = quotedText(before).length + selectedText.length - selectedText.trimStart().length;
     }
     editor = {
       ...anchor,
@@ -1745,7 +1750,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (!start.parentElement?.checkVisibility({ visibilityProperty: true })) return undefined;
     const range = document.createRange();
     range.setStart(start, from);
-    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    const walker = quotedNodes(scope);
     walker.currentNode = start;
     let remaining = from + text.length;
     for (let end: Node | null = start; end; end = walker.nextNode()) {
@@ -1753,7 +1758,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       if (remaining <= length) {
         range.setEnd(end, remaining);
         return end.parentElement?.checkVisibility({ visibilityProperty: true }) &&
-          range.toString() === text &&
+          quotedText(range) === text &&
           range.getClientRects().length
           ? range
           : undefined;
@@ -1805,8 +1810,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const { selectedText, selectedParts, heading } = draft;
     if (!selectedText) return {};
     const readers = new Map<QuoteBlock, ReturnType<typeof offsetsInBlock>>();
-    const text = scope.textContent || '';
-    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    const reader = quotedNodes(scope);
+    let text = '';
+    while (reader.nextNode()) text += (reader.currentNode as Text).data;
+    const walker = quotedNodes(scope);
     let node = walker.nextNode() as Text | null;
     let start = 0;
     let nearest: Range | undefined;
@@ -1868,6 +1875,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         let part = draft.part;
         if (!range && placement && draft.quote) {
           const block = placement.locate(draft, draft.heading);
+          if (block?.node.closest(FOLDED)) {
+            // The observer below tries again once the reply shows.
+            showReplies.get(host)?.();
+            continue;
+          }
           if (block) {
             range = rangeAt(scope, block, draft);
             if (range) part = block.part;
@@ -1982,6 +1994,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (notes) markBlock(block, notes);
       }
     }
+    if (Array.from(located.keys()).some(({ node }) => node.closest(FOLDED))) showReplies.get(host)?.();
     if (away.length) {
       const row = el('div', 'offline notesec');
       const mark = lineMark(away, '');
@@ -2215,8 +2228,9 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         (card.marks?.length ? ` \u00b7 ${card.marks.map((mark) => mark.word).join(', ')}` : '')
       );
     },
-    connectCard(node, card) {
+    connectCard(node, card, show) {
       cards.set(node, card);
+      if (show) showReplies.set(node, show);
       return () => {
         if (cards.get(node) === card) {
           stopWatchingDraft(node);

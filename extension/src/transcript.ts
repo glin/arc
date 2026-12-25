@@ -6854,7 +6854,7 @@ function stripInlineMarkdown(line: string): string {
     .trim();
 }
 
-function stripMarkdown(line: string): string {
+export function stripMarkdown(line: string): string {
   return stripInlineMarkdown(stripStructuralMarkdown(line));
 }
 

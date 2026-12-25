@@ -13,6 +13,7 @@ import {
   type SessionCostUsage,
   turnCacheExpiryWarning,
   sessionStats,
+  renderedReplies,
 } from '../src/turncard.ts';
 import {
   classifyCacheExpiry,
@@ -2133,8 +2134,9 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
             ...message,
             summaryHtml: renderRichMarkdown(message.text),
           })),
+          ...renderedReplies(card, (text) => renderRichMarkdown(text, undefined, false, 'highlighted')),
           activity: colorActivityCommands(card.activity, process.platform).map((row) =>
-            row.kind === 'message'
+            row.kind === 'message' && !row.brief
               ? { ...row, summaryHtml: renderRichMarkdown(row.text!, undefined, false, 'highlighted') }
               : row,
           ),
@@ -2368,6 +2370,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
         ...card,
         activity: colorActivityCommands(card.activity, process.platform),
         summaryHtml: renderRichMarkdown(selected.summary, undefined, false, 'highlighted'),
+        ...renderedReplies(card, (text) => renderRichMarkdown(text, undefined, false, 'highlighted')),
       },
       ...(scene === 'cache-expiry'
         ? expiryHistory.slice(1).map((item) => {
@@ -2376,6 +2379,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
               ...earlier,
               activity: colorActivityCommands(earlier.activity, process.platform),
               summaryHtml: renderRichMarkdown(item.summary, undefined, false, 'highlighted'),
+              ...renderedReplies(earlier, (text) => renderRichMarkdown(text, undefined, false, 'highlighted')),
             };
           })
         : []),

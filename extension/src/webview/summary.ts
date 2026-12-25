@@ -24,7 +24,7 @@ export interface SummaryOptions {
 
 export interface DisclosureSnapshot {
   open: Map<string, boolean>;
-  focus: { key: string; signature: string; index: number } | null;
+  focus: ({ key: string } & ControlPlace) | null;
 }
 
 function disclosureKeys(root: HTMLElement): Map<HTMLDetailsElement, string> {
@@ -58,6 +58,26 @@ function focusSignature(node: Element): string {
   ]);
 }
 
+// Where a control stands among the controls of `root` that look the same.
+export interface ControlPlace {
+  signature: string;
+  index: number;
+}
+
+const controlPeers = (root: HTMLElement, signature: string): HTMLElement[] =>
+  Array.from(root.querySelectorAll<HTMLElement>('summary, a, button')).filter(
+    (node) => focusSignature(node) === signature,
+  );
+
+export function controlPlace(root: HTMLElement, control: Element): ControlPlace {
+  const signature = focusSignature(control);
+  return { signature, index: controlPeers(root, signature).indexOf(control as HTMLElement) };
+}
+
+export function controlAt(root: HTMLElement, place: ControlPlace): HTMLElement | undefined {
+  return controlPeers(root, place.signature)[place.index];
+}
+
 export function captureDisclosures(root: HTMLElement): DisclosureSnapshot {
   const open = new Map<string, boolean>();
   let focus: DisclosureSnapshot['focus'] = null;
@@ -65,11 +85,7 @@ export function captureDisclosures(root: HTMLElement): DisclosureSnapshot {
     open.set(key, details.open);
     const active = root.ownerDocument.activeElement;
     if (active && details.contains(active) && active.closest('details') === details) {
-      const signature = focusSignature(active);
-      const peers = Array.from(details.querySelectorAll('summary, a, button')).filter(
-        (node) => focusSignature(node) === signature,
-      );
-      focus = { key, signature, index: peers.indexOf(active) };
+      focus = { key, ...controlPlace(details, active) };
     }
   }
   return { open, focus };
@@ -79,10 +95,7 @@ export function restoreDisclosures(root: HTMLElement, snapshot: DisclosureSnapsh
   for (const [details, key] of disclosureKeys(root)) {
     details.open = snapshot.open.get(key) ?? false;
     if (snapshot.focus?.key === key && root.ownerDocument.activeElement === root.ownerDocument.body) {
-      const peers = Array.from(details.querySelectorAll<HTMLElement>('summary, a, button')).filter(
-        (node) => focusSignature(node) === snapshot.focus!.signature,
-      );
-      peers[snapshot.focus.index]?.focus({ preventScroll: true });
+      controlAt(details, snapshot.focus)?.focus({ preventScroll: true });
     }
   }
 }

@@ -23,6 +23,7 @@ import {
   NOW,
   QUESTION_ASK,
   pageHtml,
+  renderedCard,
   renderPayload,
   themed,
 } from './panelfixture.ts';
@@ -1167,6 +1168,16 @@ test(
         at: NOW - 65 + (n + 1) * 10,
         stepsBefore: (n + 1) * 10,
       }));
+      // A message to the reader. The response lists it, and the Replies filter leaves its row out.
+      source.updates.push({
+        sourceId: 'told',
+        text: 'Told you.',
+        kind: 'commentary',
+        toReader: true,
+        status: 'done',
+        at: NOW - 30,
+        stepsBefore: 35,
+      });
       source.updates.push({
         sourceId: 'reasoning',
         text: 'Checking the next call.',
@@ -1180,12 +1191,13 @@ test(
         at: NOW - 65 + n,
         stepsBefore: n,
       }));
+      source.answers.push({ text: 'Closing response', at: NOW, stepsBefore: 65 });
       source.laterPrompts = [{ text: 'Keep the original anchors.', at: NOW - 35, stepsBefore: 30 }];
       const built = toCard(source, false, NOW);
       const payload = renderPayload() as { cards: Array<Record<string, unknown> & { key: string; sessionId: string }> };
       const card = payload.cards[0];
       card.activity = built.activity.map((row) =>
-        row.kind === 'message' ? { ...row, summaryHtml: renderRichMarkdown(row.text!) } : row,
+        row.kind === 'message' && !row.brief ? { ...row, summaryHtml: renderRichMarkdown(row.text!) } : row,
       );
       card.activityCounts = built.activityCounts;
       card.activityTools = built.activityTools;
@@ -1206,22 +1218,30 @@ test(
       const rows = () =>
         page.evaluate(`(() => {
       const log = document.querySelector('#list .turn .actlist');
-      return ['message', 'answer', 'ask', 'run', 'reasoning', 'step'].map(kind =>
+      return ['message', 'message:is(.answer, .brief)', 'ask', 'run', 'reasoning', 'step'].map(kind =>
         [...log.querySelectorAll('.actrow.' + kind)].filter(row => !row.closest('[hidden]')).length);
     })()`);
+      // The texts of the brief rows, without the times.
+      const briefs = () =>
+        page
+          .locator('#list .turn .actrow.brief .acttext')
+          .evaluateAll((nodes) => nodes.map((node) => node.lastChild!.textContent!.split('. ')[0]));
+      const earlier = ['Reply after call 20', 'Reply after call 40'];
+      const listed = [earlier[0], 'Told you.', earlier[1], 'Closing response'];
       const messagesOnly = await rows();
+      assert.deepEqual(await briefs(), listed);
       assert.deepEqual(
         messagesOnly,
-        [8, 2, 0, 0, 0, 0],
+        [10, 4, 0, 0, 0, 0],
         `a done turn initially exposes rows other than agent messages: ${JSON.stringify(messagesOnly)}`,
       );
       assert.equal(await page.locator('#list .turn .actviewstate').textContent(), CARD_ACTIONS.logMessagesView);
       await page.locator('#list .turn .actviewaction').click();
       await page.evaluate(SETTLED);
       const all = await rows();
-      assert.deepEqual(all, [8, 2, 1, 7, 1, 1]);
+      assert.deepEqual(all, [10, 4, 1, 8, 1, 1]);
       assert.deepEqual(await page.locator('#list .turn .actcount:not(.acttool):not(.actskills)').allTextContents(), [
-        '8 messages',
+        '10 messages',
         '2 replies',
       ]);
       assert.equal(await page.locator('#list .turn button button').count(), 0, 'the head contains nested buttons');
@@ -1292,18 +1312,19 @@ test(
       await word.focus();
       await page.keyboard.press('Shift+Enter');
       await page.evaluate(SETTLED);
-      assert.equal(await page.locator('#list .turn .said button.more[aria-expanded="true"]').count(), 8);
+      assert.equal(await page.locator('#list .turn .said button.more[aria-expanded="true"]').count(), 6);
       await replies.focus();
       await page.keyboard.press('Enter');
       await page.evaluate(SETTLED);
       assert.deepEqual(await rows(), [2, 2, 0, 0, 0, 0]);
+      assert.deepEqual(await briefs(), earlier);
       assert.equal(await replies.getAttribute('aria-pressed'), 'true');
       assert.equal(await replies.getAttribute('data-hint'), CARD_ACTIONS.logEverything);
       assert.equal(await replies.getAttribute('data-hint-detail'), CARD_ACTIONS.logFilterDetail);
       assert.match((await word.getAttribute('aria-label'))!, /, showing replies only, Collapse this section$/);
       assert.equal(
         await page
-          .locator('#list .turn .actrow.answer .saidonly')
+          .locator('#list .turn .actrow.brief .saidonly')
           .evaluateAll((nodes) => nodes.every((node) => node.textContent.startsWith('Replied, '))),
         true,
       );
@@ -1326,7 +1347,7 @@ test(
       await messages.focus();
       await page.keyboard.press('Space');
       await page.evaluate(SETTLED);
-      assert.deepEqual(await rows(), [8, 2, 0, 0, 0, 0]);
+      assert.deepEqual(await rows(), [10, 4, 0, 0, 0, 0]);
       assert.equal(await messages.getAttribute('aria-pressed'), 'true');
       assert.equal(await replies.getAttribute('aria-pressed'), 'false');
       assert.match((await word.getAttribute('aria-label'))!, /, showing messages only, Collapse this section$/);
@@ -1334,7 +1355,7 @@ test(
         `window.postMessage(${JSON.stringify({ type: 'activity', session: card.sessionId, card: { ...card, activityName: `${card.activityName}, refreshed` } })}, '*')`,
       );
       await page.evaluate(SETTLED);
-      assert.deepEqual(await rows(), [8, 2, 0, 0, 0, 0], 'a refresh lost the active filter');
+      assert.deepEqual(await rows(), [10, 4, 0, 0, 0, 0], 'a refresh lost the active filter');
       await word.click();
       await page.evaluate(SETTLED);
       assert.match((await word.getAttribute('aria-label'))!, /, showing messages only, Expand this section$/);
@@ -1343,7 +1364,7 @@ test(
       assert.equal(await word.getAttribute('aria-expanded'), 'true', 'a count left the log shut');
       assert.deepEqual(await rows(), [2, 2, 0, 0, 0, 0]);
       assert.deepEqual(await page.locator('#list .turn .actcount:not(.acttool):not(.actskills)').allTextContents(), [
-        '8 messages',
+        '10 messages',
         '2 replies',
       ]);
       const toolOnly = {
@@ -1366,25 +1387,25 @@ test(
       await page.evaluate(SETTLED);
       assert.deepEqual(
         await page.locator('#list .turn .actcount:not(.acttool):not(.actskills)').allTextContents(),
-        ['8 messages', '2 replies'],
+        ['10 messages', '2 replies'],
         'message counts did not return ahead of stable tool-count anchors',
       );
       assert.equal(
         await page.locator('#list .turn .actmix').textContent(),
-        '8 messages, 2 replies · 65 run · 3 skills',
+        '10 messages, 2 replies · 65 run · 3 skills',
         'the returning message counts changed the order or separators of the Activity summary',
       );
       await page.evaluate(
         `window.postMessage(${JSON.stringify({
           type: 'activity',
           session: card.sessionId,
-          card: { ...card, activityCounts: ['8 messages'] },
+          card: { ...card, activityCounts: ['10 messages'] },
         })}, '*')`,
       );
       await page.evaluate(SETTLED);
       assert.equal(
         await page.locator('#list .turn .actmix').textContent(),
-        '8 messages · 65 run · 3 skills',
+        '10 messages · 65 run · 3 skills',
         'removing a reply count changed the order or separators of the Activity summary',
       );
       await messages.click();
@@ -2400,7 +2421,7 @@ test('a capped long log keeps every message and empty run inside the narrow card
     const log = logOf(source, null, false, NOW);
     const payload = renderPayload() as { cards: Record<string, unknown>[] };
     payload.cards[0].activity = log.rows.map((row) =>
-      row.kind === 'message' ? { ...row, summaryHtml: renderRichMarkdown(row.text!) } : row,
+      row.kind === 'message' && !row.brief ? { ...row, summaryHtml: renderRichMarkdown(row.text!) } : row,
     );
     await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
     await page.evaluate(SETTLED);
@@ -2413,7 +2434,7 @@ test('a capped long log keeps every message and empty run inside the narrow card
       const empty = [...log.querySelectorAll('.actrow.earlier')];
       return {
         messages: log.querySelectorAll('.actrow.message').length,
-        replies: log.querySelectorAll('.actrow.answer').length,
+        replies: log.querySelectorAll('.actrow.brief').length,
         prompts: log.querySelectorAll('.actrow.ask').length,
         empty: empty.length,
         interactiveEmpty: empty.some(row => row.tagName === 'BUTTON' || row.hasAttribute('aria-expanded') || row.querySelector('.actglyph').textContent),
@@ -3341,6 +3362,120 @@ test(
 );
 
 // Activity updates retain both card-local disclosure state and focused controls.
+
+for (const path of ['a full render', 'an update of one card'] as const) {
+  test(`a command in Activity stays in place when ${path} brings a reply above it`, { timeout: 60_000 }, async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await page.setViewportSize({ width: 900, height: 500 });
+      const payload = renderPayload() as { cards: { key: string; sessionId: string }[] };
+      // Narration between the commands keeps each command on a row of its own. Without it they share the rows of a run,
+      // and a reply in the middle of them moves the later ones to another run.
+      const long = Array.from({ length: 60 }, (_, n) => `echo line ${n + 1}`).join('\n');
+      const running = (replies: number, narrated: boolean, opened = 0) => {
+        const texts = Array.from(
+          { length: replies },
+          (_, n) => `Reply ${n + 1}.\n\n${'A paragraph that fills several lines of the card. '.repeat(20)}`,
+        );
+        return renderedCard(
+          toCard(
+            turn({
+              finished: false,
+              endedAt: NOW - 1000,
+              summary: texts.at(-1)!,
+              answers: texts.map((text, n) => ({
+                text,
+                at: NOW - 50_000 + n * 40_000,
+                stepsBefore: n * (narrated ? 40 : 20),
+              })),
+              steps: Array.from({ length: 40 }, (_, n) => ({
+                ordinal: n + 1,
+                name: 'Bash',
+                detail: `command ${n + 1}`,
+                ...(n + 1 === opened ? { fullDetail: `command ${n + 1}\n${long}` } : {}),
+                at: NOW - 40_000 + n * 500,
+                status: n === 39 ? ('running' as const) : ('done' as const),
+              })),
+              stepCount: 40,
+              stepKinds: Array.from({ length: 40 }, () => 'commands' as const),
+              updates: Array.from({ length: narrated ? 40 : 0 }, (_, n) => ({
+                sourceId: `said-${n}`,
+                kind: 'commentary' as const,
+                text: `Narration ${n + 1}.`,
+                at: NOW - 40_000 + n * 500,
+                stepsBefore: n,
+                status: 'done' as const,
+              })),
+            }),
+            true,
+            NOW,
+          ),
+        );
+      };
+      const others = payload.cards.slice(1, 3);
+      for (const [place, narrated, n, opened] of [
+        ['with rows above it', true, 20, 0],
+        ['under the covered end of the reply', true, 1, 0],
+        ['in a run that the reply splits', false, 30, 0],
+        ['opened to a text taller than the window', true, 20, 20],
+        ['opened in a run that the reply splits', false, 30, 30],
+      ] as const) {
+        const before = running(1, narrated, opened);
+        payload.cards = [before, ...others];
+        await page.goto('about:blank');
+        await page.setContent(themed(pageHtml()));
+        await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
+        const head = page.locator('#list .turn .head').first();
+        if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+        const command = page.locator('.actrow.step').filter({ hasText: new RegExp(`command ${n}$`) });
+        const text = page.locator('.actfull:visible');
+        const top = () => (opened ? text : command).evaluate((node) => node.getBoundingClientRect().top);
+        if (opened) {
+          await command.click();
+          // The text covers the whole window, so no row shows.
+          const box = await text.evaluate((node) => {
+            const { top, height } = node.getBoundingClientRect();
+            scrollBy(0, top + (height - innerHeight) / 2);
+            return { top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom };
+          });
+          assert.ok(box.top < 0 && box.bottom > 500, `the text spans ${box.top}px to ${box.bottom}px`);
+        } else if (n === 1) {
+          // The last lines of the reply end behind the sticky session heading.
+          const covered = await page.evaluate(() => {
+            const text = document.querySelector('.turn .sec > .summary')!.lastElementChild!;
+            const heading = document.querySelector('.sessionrow')!;
+            scrollBy(0, text.getBoundingClientRect().bottom - 30);
+            scrollBy(0, text.getBoundingClientRect().bottom - heading.getBoundingClientRect().bottom + 8);
+            return heading.getBoundingClientRect().bottom - text.getBoundingClientRect().bottom;
+          });
+          assert.ok(Math.abs(covered - 8) <= 1, `the heading covers the end of the reply by ${covered}px`);
+        } else await command.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+        await page.evaluate(SETTLED);
+        const held = await top();
+        const after = running(2, narrated, opened);
+        assert.equal(after.key, before.key);
+        const message =
+          path === 'a full render'
+            ? { ...payload, cards: [after, ...others] }
+            : { type: 'activity', session: after.sessionId, card: after };
+        await page.evaluate(`window.postMessage(${JSON.stringify(message)}, '*')`);
+        await page.waitForFunction(
+          () => document.querySelector('.turn')!.querySelectorAll('.sec > .summary').length === 2,
+        );
+        await page.evaluate(SETTLED);
+        const now = await top();
+        assert.ok(Math.abs(now - held) <= 1, `the command ${place} moved from ${held}px to ${now}px`);
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+}
 
 test('a live activity update leaves an expanded prompt expanded', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();

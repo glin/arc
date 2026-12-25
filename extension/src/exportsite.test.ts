@@ -7,7 +7,15 @@ import { EXPORT_LIMITS } from './exportlimits';
 import { ExportTransaction, ExportCancelled } from './exportwriter';
 import { exportCard, exportTurn, exportScriptJson, projectSessionSite } from './exportsite';
 import { repliesOf, type SessionStatChip, toCard } from './turncard';
-import { turn, subagent, compaction, recordCommit, sessionSiteFixture, exportedSiteData } from './turnfixtures';
+import {
+  turn,
+  subagent,
+  compaction,
+  recordCommit,
+  sessionSiteFixture,
+  openCodexTurn,
+  exportedSiteData,
+} from './turnfixtures';
 import { tempDir } from './temproot';
 import type { CardView } from './webview/payload-contracts';
 import type { ExportBlock } from './exportdata';
@@ -1556,13 +1564,23 @@ test('export citations preserve source bodies and identify every response surfac
     ],
   });
   const card = exportCard(toCard(original, false, 1));
+  // The response, each listed reply and the whole messages in Activity are the surfaces that a reader sees.
   const surfaces = [
     card.summaryHtml,
-    ...(card.earlierAnswers ?? []).map((answer) => answer.summaryHtml),
-    ...(card.saidMessages ?? []).map((message) => message.summaryHtml),
-    ...(card.activity ?? []).filter((row) => row.kind === 'message').map((row) => row.summaryHtml),
+    ...card.replies!.filter((reply) => reply.part !== 'summary').map((reply) => reply.summaryHtml),
+    ...card.activity!.filter((row) => row.kind === 'message' && !row.brief).map((row) => row.summaryHtml),
   ];
-  assert.ok(surfaces.length >= 4);
+  assert.deepEqual(
+    card.replies!.map((reply) => reply.part),
+    ['answer:0', 'summary'],
+  );
+  assert.deepEqual(
+    card.activity!.filter((row) => row.kind === 'message').map((row) => [row.messageKind, !!row.brief]),
+    [
+      ['answer', true],
+      ['commentary', false],
+    ],
+  );
   for (const html of surfaces) {
     assert.ok(html?.includes(`Output: ${file}`), html);
     assert.doesNotMatch(html ?? '', /<a|data-link|<button|codex-file-citation/);
@@ -1570,6 +1588,45 @@ test('export citations preserve source bodies and identify every response surfac
   assert.equal(card.summary, source);
   assert.equal(original.answers[0].text, 'Earlier ' + source);
   assert.equal(card.saidMessages!.find((message) => message.kind === 'commentary')!.text, source);
+});
+
+test('a saved page of an open Codex turn lists its final answer, with inert images and links', async () => {
+  const endings = [
+    [{}, 'The final answer.'],
+    [{ error: 'The model is at capacity.\nTry again later.' }, 'The model is at capacity.'],
+    [{ interrupted: true }, 'Stopped by you before it answered.'],
+  ] as const;
+  for (const [ending, headline] of endings) {
+    const writer = await ExportTransaction.create(tempDir('arc-site-replies-'));
+    try {
+      const model = await sessionSiteFixture(writer);
+      const key = await openCodexTurn(writer, model, ending);
+      await projectSessionSite(model, writer, { script: '', stylesheet: '' });
+      const result = await writer.publish(async () => {});
+      const { data } = exportedSiteData(result.directory);
+      const card = [...data.values()]
+        .map((value) => (value as { card?: CardView }).card)
+        .find((shown) => shown?.key === key)!;
+      assert.deepEqual(
+        card.replies!.map((reply) => reply.part),
+        ['answer:0'],
+      );
+      assert.equal(card.headline, headline);
+      assert.ok(card.label.split('\n')[0].endsWith(`. ${headline}`), card.label);
+      assert.doesNotMatch(card.label, /Ended without a closing message/);
+      assert.equal(card.summaryHtml, '', 'the page says that the turn has only recorded details');
+      const message = card.activity!.find((row) => row.kind === 'message' && !row.brief)!;
+      for (const [html, words] of [
+        [card.replies![0].summaryHtml!, /The final answer\./],
+        [message.summaryHtml!, /An ordinary message\./],
+      ] as const) {
+        assert.match(html, words);
+        assert.doesNotMatch(html, /<img|<a |data-link|data-image/);
+      }
+    } finally {
+      await writer.dispose();
+    }
+  }
 });
 
 test('export cost details distinguish missing prices from missing usage', async () => {

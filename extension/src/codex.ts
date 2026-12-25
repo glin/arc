@@ -7597,7 +7597,7 @@ function reduceCodexSessionLine(
     case 'turn_aborted': {
       turn.finished = false;
       // Without a completion summary, use the last recorded answer as the response.
-      // `responseAnswerIndex` then excludes that answer from Activity.
+      // `responseAnswerIndex` then excludes that answer from the earlier answers.
       const lastAnswer = turn.answers[turn.answers.length - 1];
       if (!turn.summary && lastAnswer) {
         turn.summary = lastAnswer.text;

@@ -94,6 +94,10 @@ export const CARD_ACTIONS = {
   laterAsksShowOne: 'more prompt while it ran',
   laterAsksShow: 'more prompts while it ran',
   laterAsksHide: 'Hide what was asked while it ran',
+  // The press before the response, which shows the replies that the card holds back. The count stands between the words.
+  earlierShow: 'Show',
+  earlierReply: 'earlier reply',
+  earlierReplies: 'earlier replies',
   picker: 'Session to show',
   // What a plain press on a turn head does, which leads the head's hint.
   expandTurn: 'Expand this turn',

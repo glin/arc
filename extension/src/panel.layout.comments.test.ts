@@ -19,8 +19,11 @@ import {
   NOW,
   pageHtml,
   renderPayload,
+  replyViews,
   themed,
 } from './panelfixture.ts';
+import { toCard } from './turncard.ts';
+import { turn } from './turnfixtures.ts';
 import {
   layoutAt,
   setLogMessages,
@@ -4804,3 +4807,177 @@ test('a comment whose words stream into a line already drawn moves onto that lin
     await browser.close();
   }
 });
+
+test(
+  'comments and drafts on the replies of a turn keep their part and open the fold',
+  { timeout: 90_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      const failures: string[] = [];
+      page.on('pageerror', (e) => failures.push(String(e)));
+      await page.setViewportSize({ width: 900, height: 900 });
+      const post = async (message: unknown) => {
+        await page.evaluate(`window.postMessage(${JSON.stringify(message)}, '*')`);
+        await page.evaluate(SETTLED);
+      };
+      const { sessionId, views, card } = (() => {
+        const texts = ['Alpha reply.', 'Beta reply.', 'Gamma reply.', 'Delta reply.', 'Omega reply.'];
+        const answers = texts.map((text, n) => ({ text, at: NOW - 500_000 + n * 60_000, stepsBefore: n }));
+        const made = toCard(
+          turn({
+            sessionId: 's1',
+            prompt: 'Keep me posted.',
+            summary: 'Omega reply.',
+            // The repeated receipt after Gamma has a number of its own, and stays whole in Activity.
+            answers: [
+              ...answers.slice(0, 3),
+              { text: 'Marked receipt.', at: NOW - 370_000, stepsBefore: 2, notResponse: 'repeat-notice' },
+              ...answers.slice(3),
+            ],
+            updates: [
+              {
+                sourceId: 'told',
+                kind: 'commentary',
+                toReader: true,
+                text: 'Told you.',
+                at: NOW - 310_000,
+                stepsBefore: 3,
+                status: 'done',
+              },
+            ],
+          }),
+          false,
+          NOW,
+        );
+        return { sessionId: made.sessionId, card: made, views: replyViews(made) };
+      })();
+      const saved = (part: string, quote: string) => ({
+        id: `saved-${part}`,
+        sessionId,
+        turnKey: card.key,
+        part,
+        quote,
+        note: `About ${quote}`,
+        headline: card.headline,
+        sessionTitle: '',
+        turnAt: card.startedAt,
+        at: NOW,
+      });
+      const open = async (message: unknown) => {
+        await page.goto('about:blank');
+        await page.setContent(themed(pageHtml()));
+        await post(message);
+        const head = page.locator('.turn .head');
+        if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+        await page.evaluate(SETTLED);
+      };
+      const more = page.locator('.earlierreplies');
+      const select = async (start: string, end: string) => {
+        await page.evaluate(
+          ([from, to]) => {
+            const text = (words: string) => {
+              const walk = document.createTreeWalker(document.querySelector('.turn .body')!, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode())
+                if (walk.currentNode.textContent!.includes(words)) return walk.currentNode as Text;
+              throw new Error(words);
+            };
+            const last = text(to);
+            getSelection()!.setBaseAndExtent(text(from), 0, last, last.length);
+            document.dispatchEvent(new Event('selectionchange'));
+          },
+          [start, end],
+        );
+        await page.locator('.quotebar button').click();
+        const area = page.locator('.quoteslot .notearea');
+        await area.fill('A note.');
+        return area;
+      };
+      // The part and the quote of the last comment.
+      const written = () =>
+        page.evaluate(() => {
+          type Posted = { type: string; note: { note: { part: string; quote: string } } };
+          const posted = (window as unknown as { __posted: Posted[] }).__posted;
+          const { note } = posted.filter((message) => message.type === 'note').at(-1)!.note;
+          return { part: note.part, quote: note.quote.replace(/\s+/g, ' ') };
+        });
+
+      // The list is Alpha, Beta, Gamma, Delta, the reader message and Omega. The first three fold.
+      await open(views.first);
+      assert.equal(await more.textContent(), 'Show 3 earlier replies');
+      // A selection that starts in the prompt, or spans two replies, quotes no folded text and no line between replies.
+      await (await select('Keep me posted.', 'Omega reply.')).press('Enter');
+      const across = await written();
+      assert.equal(across.part, 'prompt');
+      assert.match(across.quote, /^Keep me posted\..*Delta reply\. Told you\. Omega reply\.$/);
+      assert.doesNotMatch(across.quote, /Alpha|Beta|Gamma|Marked|earlier|after|\d:\d\d|Replied/);
+      const area = await select('Delta reply.', 'Omega reply.');
+      // A draft across several replies returns to the same words.
+      await post(views.other);
+      await post(views.first);
+      await area.waitFor({ timeout: 5_000 });
+      assert.deepEqual(await page.locator('.sec > .summary .csel').allTextContents(), [
+        'Delta reply.',
+        'Told you.',
+        'Omega reply.',
+      ]);
+      assert.equal(await page.locator('.replyline .csel, .actrow .csel').count(), 0);
+      await area.press('Enter');
+      assert.deepEqual(await written(), { part: 'answer:0', quote: 'Delta reply. Told you. Omega reply.' });
+      await (await select('Told you.', 'Told you.')).press('Enter');
+      const told = card.saidMessages.find((message) => message.text === 'Told you.')!;
+      assert.deepEqual(await written(), { part: `said:${told.id}`, quote: 'Told you.' });
+      await (await select('Omega reply.', 'Omega reply.')).press('Enter');
+      assert.deepEqual(await written(), { part: 'summary', quote: 'Omega reply.' });
+
+      // A comment that is not on a folded reply leaves the fold shut. One on a folded reply opens it, also when the
+      // saved part names another answer.
+      for (const [part, quote, folds] of [
+        [`said:${told.id}`, 'Told you.', true],
+        ['answer:2', 'Gamma reply.', false],
+        ['answer:0', 'Alpha reply.', false],
+      ] as const) {
+        await open({ ...views.first, comments: [saved(part, quote)] });
+        assert.equal(await more.count(), folds ? 1 : 0, quote);
+        const marked = page.locator('.sec > .summary').filter({ has: page.locator('.linemark') });
+        assert.equal(await marked.locator('.cmark').textContent(), quote);
+        assert.ok(await marked.isVisible(), quote);
+        // No mark stands on a folded reply, and a reply has no cut that hides one.
+        assert.equal(await page.locator('.summary[hidden] .linemark, .linemark[data-clipped]').count(), 0, quote);
+        assert.equal(await page.locator('.actrow .linemark, .offlinemark').count(), 0, quote);
+      }
+
+      // An edit draft returns through the mark of its comment.
+      const noted = { ...views.first, comments: [saved('answer:4', 'Alpha reply.')] };
+      await open(noted);
+      await page.locator('.sec > .summary .linemark').click();
+      await page.locator('.markfloat').getByRole('button', { name: 'Edit this comment' }).click();
+      await page.locator('.markfloat .notearea').fill('An edit.');
+      await post({ ...views.other, comments: noted.comments });
+      await post(noted);
+      await page.locator('.markfloat .notearea').waitFor({ timeout: 5_000 });
+      assert.equal(await more.count(), 0);
+
+      // A new draft whose words now stand only in a folded reply opens the fold and returns there.
+      await open(views.first);
+      const draft = await select('Omega reply.', 'Omega reply.');
+      await post(views.other);
+      const { first } = views;
+      const moved = structuredClone(first);
+      moved.cards[0].summaryHtml = '<p>Another ending.</p>';
+      moved.cards[0].replies![0].summaryHtml = '<p>Omega reply.</p>';
+      await post(moved);
+      await draft.waitFor({ timeout: 5_000 });
+      assert.equal(await more.count(), 0);
+      assert.equal(await page.locator('.sec > .summary .csel').textContent(), 'Omega reply.');
+      assert.deepEqual(failures, [], 'the panel threw while the comments were drawn');
+    } finally {
+      await browser.close();
+    }
+  },
+);

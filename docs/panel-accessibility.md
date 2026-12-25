@@ -42,9 +42,9 @@ Tab enters a pinned name's first Tab stop. Down enters its first action. Without
 
 Local heading changes preserve the keyboard stop. Update the shared keyboard order only when its controls or active Tab stop change. Archiving or unarchiving keeps focus on the button that holds the pin or Unarchive. Removing a focused label chooses that heading's Labels action. Full draws own final normalization.
 
-Open popovers must rebuild only for their own content changes. Replacing a focused native control closes its option list even if focus returns. Activity command disclosures follow step identity when grouping changes. If retention removes the focused log row, the log restores focus locally while the card survives.
+Open popovers must rebuild only for their own content changes. Replacing a focused native control closes its option list even if focus returns. Activity command disclosures follow step identity when grouping changes. If retention removes the focused log row, the log restores focus locally while the card survives. When Codex records a live message, focus on a control in that message moves to the same control of the recorded one, or to the Activity word when that control does not show.
 
-The Activity word controls disclosure. Message counts filter, and tool-category counts open raw-tool details. These controls keep ordinary Tab stops. Run and command controls share a separate roving stop inside the log. Shift+press on the Activity word changes every visible message together. Its hint describes that action through `aria-describedby` while focused. The bulk action returns focus to the word.
+The Activity word controls disclosure. Message counts filter, and tool-category counts open raw-tool details. These controls keep ordinary Tab stops. Run and command controls share a separate roving stop inside the log. Shift+press on the Activity word changes every visible message together. When the response holds back earlier replies, it shows them too. Its hint describes that action through `aria-describedby` while focused. The bulk action returns focus to the word. Brief reply rows have no Tab stop. `Show N earlier replies` has one, and a press moves focus to the first reply it shows.
 
 ### Hints
 

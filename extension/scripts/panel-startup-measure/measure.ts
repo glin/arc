@@ -599,7 +599,7 @@ export function instrumentStartup(tree: string): void {
             const article = list.querySelector<HTMLElement>('.timeline-owner:not([hidden]) article.turn');
             const card = latest?.cards.find((item) => item.key === article?.dataset.key);
             const visible = (element: HTMLElement | null) => element && !element.closest('[hidden]');
-            const response = article?.querySelector<HTMLElement>('.body .sectionheading.saidonly + .summary') ?? null;
+            const response = article?.querySelector<HTMLElement>('.body .sectionheading.saidonly ~ .summary:not([data-answer], [data-message])') ?? null;
             const headline = article?.querySelector<HTMLElement>('.headline') ?? null;
             const responseRegion = visible(response) ? 'response' : visible(headline) ? 'headline' : undefined;
             const region = responseRegion === 'response' ? response : responseRegion === 'headline' ? headline : null;

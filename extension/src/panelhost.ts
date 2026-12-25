@@ -297,6 +297,7 @@ import {
   restoredSentPrompts,
   toCard,
   commitRowsOf,
+  renderedReplies,
   toCompactionCard,
   orderTimelineEntries,
   groupBySession,
@@ -24033,8 +24034,8 @@ export class PanelProvider implements vscode.Disposable {
     this.turnsByKey.set(card.key, turn);
     return {
       ...card,
-      // Render earlier answers as markdown before sending their HTML to the panel. The panel draws each earlier answer and
-      // each mid-turn message from `activity`, so only that copy and the response highlight their fenced code.
+      // Render earlier answers as markdown before sending their HTML to the panel. The panel draws each listed reply from
+      // `replies` and every other message from `activity`, so only those copies and the response highlight fenced code.
       earlierAnswers: card.earlierAnswers.map((answer) => ({
         ...answer,
         summaryHtml: renderStoredMarkdown(answer.summary),
@@ -24045,8 +24046,11 @@ export class PanelProvider implements vscode.Disposable {
         summaryHtml: renderStoredMarkdown(said.text),
       })),
       activity: colorActivityCommands(card.activity, process.platform).map((row) =>
-        row.kind === 'message' ? { ...row, summaryHtml: renderStoredMarkdown(row.text!, 'highlighted') } : row,
+        row.kind === 'message' && !row.brief
+          ? { ...row, summaryHtml: renderStoredMarkdown(row.text!, 'highlighted') }
+          : row,
       ),
+      ...renderedReplies(card, (text) => renderStoredMarkdown(text, 'highlighted')),
       summaryHtml: renderStoredMarkdown(turn.summary, 'highlighted'),
     };
   }
@@ -24085,6 +24089,7 @@ export class PanelProvider implements vscode.Disposable {
         : card;
     }
     const inSummary = hasImageReference(card.summary);
+    // Every listed reply but the response is an earlier answer or a mid-turn message, so these three cover the list.
     const inAnswers = card.earlierAnswers.some((answer) => hasImageReference(answer.summary));
     const inSaid = card.saidMessages.some((said) => hasImageReference(said.text));
     if (!inSummary && !inAnswers && !inSaid) {
@@ -24106,9 +24111,12 @@ export class PanelProvider implements vscode.Disposable {
           )
         : card.saidMessages,
       activity: (card.activity ?? []).map((row) =>
-        row.kind === 'message' && hasImageReference(row.text!)
+        row.kind === 'message' && !row.brief && hasImageReference(row.text!)
           ? { ...row, summaryHtml: renderRichMarkdown(row.text!, resolveImage, false, 'highlighted') }
           : row,
+      ),
+      ...renderedReplies(card, (text, held) =>
+        hasImageReference(text) ? renderRichMarkdown(text, resolveImage, false, 'highlighted') : held,
       ),
     };
   }

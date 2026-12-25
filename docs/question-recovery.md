@@ -16,7 +16,7 @@ Persist recovered attempts before provider input. Confirmed acceptance settles d
 
 ## Codex asynchronous questions
 
-`delivery: async` identifies messages returned without ending the model's turn, including items with `phase: final_answer`. Exclude them from response text and turn outcomes. Only titled `questions` entries create asks. [`codexwire.ts`](../extension/src/codexwire.ts) owns Activity projection.
+`delivery: async` identifies messages returned without ending the model's turn, including items with `phase: final_answer`. Exclude them from `Turn.summary` and turn outcomes. A recorded message without a titled question joins the [reply list](turn-cards.md#card-and-disclosure-contracts) that the card draws as its response. A live one stays an ordinary Activity message until Codex records it. Only titled `questions` entries create asks. [`codexwire.ts`](../extension/src/codexwire.ts) owns Activity projection.
 
 Question IDs are JSON text of `["request_user_input_async", itemId, index]`. Keep original indexes when answering only part of an ask. Async questions survive turn completion because no server request waits for their answer. [`codexreply.ts`](../extension/src/codexreply.ts) owns the reply envelope:
 

@@ -24,6 +24,7 @@ export interface ActivityRow {
   id?: string;
   at?: number;
   messageKind?: string;
+  brief?: true;
   text?: string;
   summaryHtml?: string;
   when?: string;
@@ -39,6 +40,16 @@ export interface ActivityRow {
   hintDetail?: string;
   inFlight?: boolean;
   steps?: ActivityRow[];
+}
+
+// One entry of the response. The entry of the response itself has no HTML, because the card's `summaryHtml` holds it.
+export interface ReplyView {
+  id: string;
+  part: string;
+  when: string;
+  absolute: string;
+  toolsSince: number;
+  summaryHtml?: string;
 }
 
 // Extending shared figure facts rejects incompatible field redeclarations.
@@ -87,6 +98,7 @@ export interface CardView extends Record<string, unknown> {
     absolute: string;
     answerIndex?: number;
   }>;
+  replies?: ReplyView[];
   saidName?: string;
   saidMix?: string;
   laterPrompts?: Array<{ text: string; when: string; absolute: string; label: string }>;
