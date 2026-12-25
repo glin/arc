@@ -2172,7 +2172,7 @@ export const HIGH_CONTRAST_LIGHT_THEME = `${LIGHT_MODERN_THEME}
 --vscode-button-secondaryHoverBackground:initial;--vscode-toolbar-hoverBackground:initial;
 --vscode-input-background:#fff;--vscode-input-foreground:#292929;--vscode-input-border:#0f4a85;--vscode-input-placeholderForeground:#292929b3;
 --vscode-dropdown-background:#fff;--vscode-dropdown-foreground:#292929;--vscode-dropdown-border:#0f4a85;
---vscode-textCodeBlock-background:#fff;--vscode-textBlockQuote-border:#292929;
+--vscode-textCodeBlock-background:#f2f2f2;--vscode-textBlockQuote-border:#292929;
 --vscode-testing-iconPassed:#007100;--vscode-testing-iconFailed:#b5200d;--vscode-errorForeground:#b5200d;--vscode-editorWarning-foreground:#895503;
 --vscode-gitDecoration-addedResourceForeground:#374e06;--vscode-gitDecoration-deletedResourceForeground:#ad0707;
 --vscode-debugTokenExpression-name:#292929;--vscode-debugTokenExpression-string:#a31515;--vscode-debugTokenExpression-boolean:#0000ff;--vscode-debugTokenExpression-number:#098658;

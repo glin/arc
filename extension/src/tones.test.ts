@@ -910,6 +910,8 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.summary strong { color: var(--vscode-foreground) }',
   '.summary summary:hover strong { color: inherit }',
   'body { color: var(--vscode-foreground) }',
+  'body.vscode-high-contrast-light .summary code .csel { color: var(--vscode-textPreformat-foreground) }',
+  'body.vscode-high-contrast-light :is(pre code, code:not(pre code) .cmark:not(.dulled)) { color: var(--vscode-foreground) }',
   'button.commitmakerlink { color: var(--vscode-textLink-foreground) }',
   'button.head:hover .durationfact { color: var(--vscode-textLink-foreground) }',
   'button.head:hover .when { color: var(--vscode-textLink-foreground) }',
@@ -1026,4 +1028,14 @@ test('fenced code colors stay readable on the code ground and under each tint, i
       }
     }
   }
+  // The editor writes the text of all code in the preformatted color, which is white in High Contrast Light.
+  const pale = 'body.vscode-high-contrast-light';
+  assert.match(
+    ruleBody(panel, `${pale} :is(.summary, .headline) code:not(pre code)`),
+    /^\s*background: var\(--vscode-textPreformat-background\);\s*$/,
+  );
+  assert.match(
+    ruleBody(panel, `${pale} :is(pre code, code:not(pre code) .cmark:not(.dulled))`),
+    /^\s*color: var\(--vscode-foreground\);\s*$/,
+  );
 });
