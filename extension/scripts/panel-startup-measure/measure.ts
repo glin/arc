@@ -55,8 +55,11 @@ const LAST_MILESTONE: StartupMilestone = 'completeRender';
 
 const REPOSITORY = path.resolve(__dirname, '../../..');
 const IS_MAIN = !!process.argv[1] && path.resolve(process.argv[1]) === __filename;
+// The temporary folder of macOS is behind a symbolic link, and Arc refuses a store there. Its path also leaves too
+// little of the 103 characters that macOS allows for the socket in the editor profile.
+const SCRATCH_PARENT = process.platform === 'darwin' ? '/private/tmp' : os.tmpdir();
 const SCRATCH = IS_MAIN
-  ? fs.mkdtempSync(path.join(os.tmpdir(), 'arc-startup-measure-'))
+  ? fs.mkdtempSync(path.join(SCRATCH_PARENT, 'arc-startup-measure-'))
   : path.join(os.tmpdir(), 'arc-startup-measure-unused');
 let fixture: {
   workspace: string;
@@ -1084,7 +1087,10 @@ async function stopEditor(profile = USER_DATA): Promise<EditorStop> {
     const pid = Number(line.trim().split(/\s+/)[0]);
     if (Number.isSafeInteger(pid) && pid !== process.pid && signalStop(pid)) pids.push(pid);
   }
-  return { survivors: await awaitExit(pids, { alive: aliveProcesses }), failed: false };
+  // On macOS the editor can stay open after `SIGTERM`, so kill what outlives the wait.
+  const open = await awaitExit(pids, { alive: aliveProcesses });
+  const killed = open.filter((pid) => signalStop(pid, (id) => process.kill(id, 'SIGKILL')));
+  return { survivors: await awaitExit(killed, { alive: aliveProcesses }), failed: false };
 }
 
 export async function pollStartup(
