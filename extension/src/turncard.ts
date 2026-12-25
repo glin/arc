@@ -5012,9 +5012,11 @@ function inActivityOrder<Entry extends { stepsBefore: number; at: number }>(entr
 // IDs use kind, timestamp, and the ordinal among entries sharing both. The response takes no ordinal, so the
 // other entries are numbered as if it were absent. A response that shares both has an ID of its own.
 // `listed` holds the unmarked answers and the commentary sent to the reader. `source` is the record behind the entry.
+// The response has clock text only if the turn has a reply list or `timeResponse` is set.
 function messagesOf(
   turn: Pick<Turn, 'answers' | 'summary' | 'updates'>,
   now: number,
+  timeResponse = false,
 ): { message: SaidCard; response: boolean; listed: boolean; source: object }[] {
   const said = (turn.updates ?? [])
     .filter((update) => update.kind === 'commentary')
@@ -5046,6 +5048,7 @@ function messagesOf(
     };
   });
   const ordered = [...said, ...answers].sort((one, other) => one.entry.at - other.entry.at);
+  const timesResponse = timeResponse || ordered.some(listedBesideResponse);
   const ordinals = new Map<string, number>();
   const stamps = ordered.map(({ entry }) => `${entry.kind}:${entry.at}`);
   return ordered.map(({ entry, response, listed, source }, index) => {
@@ -5054,11 +5057,12 @@ function messagesOf(
     const shared = response && stamps.indexOf(stamp) !== stamps.lastIndexOf(stamp);
     if (!response) ordinals.set(stamp, n + 1);
     // Zero timestamps produce no clock text.
+    const timed = entry.at && (!response || timesResponse);
     const message = {
       ...entry,
       id: `${stamp}:${shared ? 'response' : n}`,
-      when: entry.at ? formatClock(entry.at) : '',
-      absolute: entry.at ? formatWhen(entry.at, now) : '',
+      when: timed ? formatClock(entry.at) : '',
+      absolute: timed ? formatWhen(entry.at, now) : '',
     };
     return { message, response, listed, source };
   });
@@ -5086,8 +5090,12 @@ export interface TurnReply {
 // Unmarked answers and messages sent to the reader, in Activity order. A response that matches no closed
 // answer comes last, without a time.
 export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, now: number = Date.now()): TurnReply[] {
+  return repliesFrom(messagesOf(turn, now, true), turn.summary, now);
+}
+
+function repliesFrom(messages: ReturnType<typeof messagesOf>, summary: string, now: number): TurnReply[] {
   const listed = inActivityOrder(
-    messagesOf(turn, now).flatMap((entry) => (entry.listed ? [{ ...entry.message, response: entry.response }] : [])),
+    messages.flatMap((entry) => (entry.listed ? [{ ...entry.message, response: entry.response }] : [])),
   );
   const replies: TurnReply[] = listed.map((entry) => ({
     id: entry.id,
@@ -5102,11 +5110,11 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
     absolute: entry.absolute,
     response: entry.response,
   }));
-  if (turn.summary.trim() && !replies.some((reply) => reply.response)) {
+  if (summary.trim() && !replies.some((reply) => reply.response)) {
     replies.push({
       id: 'summary',
       part: 'summary',
-      text: turn.summary,
+      text: summary,
       at: 0,
       relative: '',
       absolute: '',
@@ -5116,10 +5124,14 @@ export function repliesOf(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, n
   return replies;
 }
 
+// A turn has a reply list only if it lists an entry other than the response.
+function listedBesideResponse({ listed, response }: { listed: boolean; response: boolean }): boolean {
+  return listed && !response;
+}
+
 // The replies that a card draws as a list. A turn whose only reply is the response has none.
-function listedReplies(turn: Pick<Turn, 'answers' | 'summary' | 'updates'>, now: number): TurnReply[] {
-  const replies = repliesOf(turn, now);
-  return replies.some((reply) => !reply.response) ? replies : [];
+function listedReplies(messages: ReturnType<typeof messagesOf>, summary: string, now: number): TurnReply[] {
+  return messages.some(listedBesideResponse) ? repliesFrom(messages, summary, now) : [];
 }
 
 // Adds the HTML of every listed reply but the response. `held` is the HTML that the entry already has.
@@ -5526,8 +5538,8 @@ export function logOf(
     title: update.text,
   });
   const rows: ActivityRow[] = [];
-  const replies = listedReplies(turn, now);
   const recorded = messagesOf(turn, now);
+  const replies = listedReplies(recorded, turn.summary, now);
   const messages = recorded.flatMap(({ message, response }) => (response ? [] : [message]));
   const plain = { status: 'done' as const, code: '', figure: '', since: null, title: '' };
   // A listed reply has its HTML in `replies`, so its row holds its first line alone. The row of the response and the rows

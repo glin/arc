@@ -1623,9 +1623,11 @@ function startedDefault(state: ComposerState): AppliedDefaults | null {
     : null;
 }
 
-// The model whose effort choices the session's Effort control offers.
-function effortModel(state: ComposerState): ModelChoice | null {
-  return settledModel(state) ?? (startedDefault(state) ? resolvedChoice(state.models, '', state.defaults) : null);
+// The applied default that the session started on, and the model whose effort choices its Effort control offers.
+function effortBasis(state: ComposerState): { started: AppliedDefaults | null; model: ModelChoice | null } {
+  const started = startedDefault(state);
+  const model = settledModel(state) ?? (started ? resolvedChoice(state.models, '', state.defaults) : null);
+  return { started, model };
 }
 
 // The launch value of the settled model. A recorded window survives a row listed in another window, so a 1M session inherits `opus[1m]` from `opus`.
@@ -2772,16 +2774,15 @@ function modelMenu(state: ComposerState, name: string): Menu {
   };
 }
 
-function effortMenu(state: ComposerState, name: string): Menu {
-  const model = effortModel(state);
+function effortMenu(state: ComposerState, name: string, { started, model } = effortBasis(state)): Menu {
   // Select the effort from the reader's choice, recorded level, then applied default. The default that a draft started on
   // is the base reading, so a reading held for that model stays out.
-  const context = startedDefault(state) ? { ...state.defaults, models: undefined } : state.defaults;
+  const context = started ? { ...state.defaults, models: undefined } : state.defaults;
   const efforts = model ? effortPicks(state.models, model.value, context) : [];
   const at =
     state.settings.selectedEffort ||
     state.settings.confirmedEffort ||
-    (startedDefault(state) ?? defaultsForModel(state.models, model?.value ?? '', state.defaults))?.effort ||
+    (started ?? defaultsForModel(state.models, model?.value ?? '', state.defaults))?.effort ||
     '';
   const chosen = efforts.find((effort) => effort.value === at) ?? null;
   return {
@@ -3024,19 +3025,16 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
 }
 
 function effortPick(state: ComposerState, name: string): ComposerPick {
-  const model = effortModel(state);
-  const menu = effortMenu(state, name);
+  const basis = effortBasis(state);
+  const { started, model } = basis;
+  const menu = effortMenu(state, name, basis);
   if (!model || menu.items.length === 0) {
     // An effort stays readable when its model matches no catalog row. The menu stays closed.
     const pending = effortPending(state);
     const read =
       (!state.settings.selectedEffort || (!pending && state.settings.pendingEffort !== null)) &&
       Boolean(state.settings.confirmedEffort);
-    const named = model
-      ? ''
-      : read
-        ? state.settings.confirmedEffort
-        : state.settings.selectedEffort || startedDefault(state)?.effort;
+    const named = model ? '' : read ? state.settings.confirmedEffort : state.settings.selectedEffort || started?.effort;
     const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran at' : '';
     return {
       control: 'effort',
