@@ -29007,8 +29007,52 @@ test('a picture in a response reaches the reader, and the file it names opens on
     model: null,
     summary: text,
   };
-  const compaction = provider.renderCompactionCard(record, 'Source session', NOW);
+  const drawCompaction = (over: Partial<Compaction> = {}) =>
+    provider.renderCompactionCard({ ...record, ...over }, 'Source session', NOW);
+  const directHtml = (summary: string) => renderRichMarkdown(summary, undefined, false, 'highlighted');
+  const compaction = drawCompaction();
   for (const card of [compaction, pictured(compaction)] as any[]) assert.match(card.summaryHtml, /tok-string/);
+  assert.equal(compaction.summaryHtml, directHtml(text));
+  assert.doesNotMatch(compaction.summaryHtml, /vscode-webview/);
+  // Each panel gets its own image addresses for a compaction summary.
+  for (const panel of ['first', 'second']) {
+    const { summaryHtml } = provider.picturedFor(compaction, (target: string) => ({
+      src: `vscode-webview://${panel}/${target}`,
+      path: target,
+    }));
+    assert.deepEqual(
+      [...summaryHtml.matchAll(/vscode-webview:\/\/(\w+)\//g)].map((match) => match[1]),
+      [panel],
+      `the ${panel} panel loads a compaction picture through another panel`,
+    );
+  }
+  // A held summary has the HTML of a direct render, and an edited summary of the same card draws again.
+  const file = process.platform === 'win32' ? 'C:/Downloads/source.csv' : '/Downloads/source.csv';
+  const rich = [
+    `:codex-file-citation{path='${file}' purpose=source}`,
+    '- first\n- second',
+    '```sh\necho "run"\n```',
+    '<details><summary>More</summary>\n\nHidden **text**\n\n</details>',
+  ].join('\n\n');
+  const edited = `${rich}\n\nA later line.`;
+  const drawnSummaries = [
+    { summary: rich, at: 2 },
+    { summary: rich, at: 2 },
+    { summary: rich, at: 2, sessionId: 'two' },
+    { summary: edited, at: 2 },
+  ].map((over) => ({ ...over, card: drawCompaction(over) }));
+  assert.equal(drawnSummaries[3].card.key, drawnSummaries[0].card.key);
+  for (const { summary, card } of drawnSummaries) {
+    assert.equal(card.summaryHtml, directHtml(summary));
+    for (const part of [
+      new RegExp(`data-link="${file}" data-link-kind="file-citation"`),
+      /<li>first<\/li>/,
+      /tok-string/,
+      /<details/,
+      /Hidden <strong>text<\/strong>/,
+    ])
+      assert.match(card.summaryHtml, part);
+  }
   // picturedFor returns cards without image references unchanged.
   const plain = {
     kind: 'turn',
@@ -38142,6 +38186,126 @@ test('a failed pruning save is retried on the next refresh', async () => {
   await vi.waitFor(() => assert.equal(attempts, 2, 'the refresh after a failed save never retries it'));
   await vi.waitFor(() => assert.equal(stored.length, 1));
   assert.deepEqual(stored[0].sentPrompts, { session: ['still waiting'] });
+});
+
+test('a second collection of unchanged compactions parses no compaction Markdown', () => {
+  const { provider } = sentPromptRefreshFixture('recorded prompt', async () => {});
+  const session = 'session';
+  const file = process.platform === 'win32' ? 'C:/Downloads/source.csv' : '/Downloads/source.csv';
+  const citation = `:codex-file-citation{path='${file}' purpose=source}`;
+  const ordinary = `Collected twice: ${citation}\n\n\`\`\`sh\necho "run"\n\`\`\``;
+  const disclosure = `<details><summary>Collected twice</summary>\n\n${citation}\n\n</details>`;
+  const turns = [fixtureTurn({ sessionId: session, startedAt: NOW - 9000 })];
+  const compactions = [ordinary, disclosure].map((summary, index) =>
+    compaction({ sessionId: session, at: NOW - 5000 + index, summary }),
+  );
+  delete provider.drawTurnCards;
+  Object.assign(provider, {
+    sentPrompts: {},
+    live: {},
+    readFor: () => ({
+      read: { turns, compactions, readBytes: 0, turnLimitReached: false, lastReportedModel: null },
+      revision: { mtimeMs: 1, size: 1 },
+      maxTurns: 10,
+    }),
+    liveOpenChildren: () => new Map(),
+    liveBackgroundCommands: () => new Map(),
+    runningSessions: () => new Set(),
+    railStatuses: () => ({ statuses: new Map(), openChildren: new Map() }),
+    cardLifetimeFigures: () => ({ cacheExpiryFacts: {} }),
+    childExpiryCosts: () => new Map(),
+    dispatchedCostsForTurn: () => [],
+    cardCacheExpiryWarning: () => null,
+    withActivity: (turn: unknown) => turn,
+    stoppedTurnOf: (turn: unknown) => turn,
+  });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  const parse = vi.spyOn(marked, 'parse');
+  const blocks = vi.spyOn(marked.Lexer.prototype, 'blockTokens');
+  try {
+    const drawCompaction = provider.renderCompactionCard;
+    let calls: Record<string, { parse: number; blocks: number }> = {};
+    provider.renderCompactionCard = function (record: Compaction, ...rest: unknown[]) {
+      const before = { parse: parse.mock.calls.length, blocks: blocks.mock.calls.length };
+      const card = drawCompaction.call(this, record, ...rest);
+      calls[record.summary] = {
+        parse: parse.mock.calls.length - before.parse,
+        blocks: blocks.mock.calls.length - before.blocks,
+      };
+      return card;
+    };
+    const collect = () => {
+      calls = {};
+      const cards = provider.collect([{ sessionId: session, agent: 'claude', file: 'session.jsonl' }], NOW);
+      return { cards, calls };
+    };
+    const first = collect();
+    assert.deepEqual(first.cards.map((card: any) => card.kind).sort(), ['compaction', 'compaction', 'turn']);
+    assert.ok(first.calls[ordinary].parse > 0, 'the first collection parsed no ordinary Markdown');
+    for (const summary of [ordinary, disclosure])
+      assert.ok(first.calls[summary].blocks > 0, 'the first collection scanned no Markdown blocks');
+    const second = collect();
+    assert.deepEqual(second.cards, first.cards);
+    const none = { parse: 0, blocks: 0 };
+    assert.deepEqual(
+      second.calls,
+      { [ordinary]: none, [disclosure]: none },
+      'an unchanged compaction rendered its Markdown again',
+    );
+  } finally {
+    blocks.mockRestore();
+    parse.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test('turns and compactions keep their Markdown while the other store fills', () => {
+  const provider: any = Object.create(PanelProvider.prototype);
+  const draws = {
+    turn: (text: string) => renderStoredMarkdown(text, 'highlighted'),
+    compaction: (summary: string) =>
+      provider.renderCompactionCard(compaction({ summary }), 'Source session', NOW).summaryHtml,
+  };
+  const parse = vi.spyOn(marked, 'parse');
+  const blocks = vi.spyOn(marked.Lexer.prototype, 'blockTokens');
+  const renders = (kind: keyof typeof draws, text: string) => {
+    parse.mockClear();
+    draws[kind](text);
+    return parse.mock.calls.length > 0;
+  };
+  // Each new text takes 1,000,000 code units, the most that a store keeps for one text.
+  const fill = (kind: keyof typeof draws, name: string, count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const text = `${name} ${kind} ${index}`;
+      parse.mockReturnValueOnce('h'.repeat(1_000_000 - `highlighted\n${text}`.length) as never);
+      assert.equal(renders(kind, text), true);
+      return text;
+    });
+  const allHeld = (kind: keyof typeof draws, texts: string[]) => {
+    for (const text of texts) assert.equal(renders(kind, text), false, `${text} was rendered again`);
+  };
+  try {
+    const turns = fill('turn', 'first', 16);
+    const compactions = fill('compaction', 'second', 4);
+    allHeld('turn', turns);
+    allHeld('compaction', compactions);
+
+    const laterCompactions = fill('compaction', 'third', 4);
+    const laterTurns = fill('turn', 'fourth', 17);
+    allHeld('compaction', laterCompactions);
+    allHeld('turn', laterTurns.slice(1));
+
+    // An empty summary takes no space from the held compactions.
+    parse.mockClear();
+    blocks.mockClear();
+    assert.equal(draws.compaction(''), '');
+    assert.deepEqual([parse.mock.calls.length, blocks.mock.calls.length], [0, 0]);
+    allHeld('compaction', laterCompactions);
+    assert.equal(renders('turn', laterTurns[0]), true, 'the turn store kept more than its limit');
+  } finally {
+    blocks.mockRestore();
+    parse.mockRestore();
+  }
 });
 
 // Gives a sentPromptRefreshFixture provider what forgetState needs, and returns a reset that the reader confirms.
@@ -56616,11 +56780,11 @@ test('a Claude speed that changes while a draft Send is saved reaches the launch
 
 test('a model name change redraws compaction cost names with the held catalog', () => {
   const { provider } = queueRecoveryProvider();
-  const record = compaction({ model: 'gpt-5.6-sol', at: 1, summary: 'kept' });
-  const card = toCompactionCard(record, 2);
+  const record = compaction({ model: 'gpt-5.6-sol', at: 1, summary: 'The **current** summary' });
+  const card = toCompactionCard({ ...record, summary: 'The older summary' }, 2);
   const posted: Array<{ cards: unknown[] }> = [];
   Object.assign(provider, {
-    cards: [{ ...card, summaryHtml: '', sessionTitle: 'Session', at: 1 }],
+    cards: [{ ...card, summaryHtml: '<p>The older summary</p>', sessionTitle: 'Session', at: 1 }],
     compactionsByCard: new Map([[card.key, record]]),
     hosts: [{ webview: {} }],
     models: {},
@@ -56631,12 +56795,29 @@ test('a model name change redraws compaction cost names with the held catalog', 
     themedFor: (cards: unknown[]) => cards,
     sendToHost: (_host: unknown, message: { cards: unknown[] }) => posted.push(message),
   });
-  provider.setModels(
-    { codex: [{ value: 'gpt-5.6-sol', label: 'GPT-5.6-Sol Listed', description: '', efforts: [] }] },
-    [],
-    [],
-  );
-  assert.equal(posted.length, 1, 'the name change did not redraw the compaction card');
+  const { summaryHtml } = provider.renderCompactionCard(record, 'Session', NOW);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  const parse = vi.spyOn(marked, 'parse');
+  const blocks = vi.spyOn(marked.Lexer.prototype, 'blockTokens');
+  try {
+    provider.setModels(
+      { codex: [{ value: 'gpt-5.6-sol', label: 'GPT-5.6-Sol Listed', description: '', efforts: [] }] },
+      [],
+      [],
+    );
+    assert.equal(posted.length, 1, 'the name change did not redraw the compaction card');
+    assert.match(summaryHtml, /<strong>current<\/strong>/);
+    assert.equal((posted[0].cards[0] as { summaryHtml: string }).summaryHtml, summaryHtml);
+    assert.deepEqual(
+      [parse.mock.calls.length, blocks.mock.calls.length],
+      [0, 0],
+      'the name change rendered the summary again',
+    );
+  } finally {
+    blocks.mockRestore();
+    parse.mockRestore();
+    clock.mockRestore();
+  }
   assert.match(JSON.stringify(posted[0].cards[0]), /GPT-5\.6-Sol Listed/);
   assert.match(panelHostSource, /toCompactionCard\(c, now, this\.modelLabels\)/);
   assert.equal(panelHostSource.match(/toCompactionCard\(/g)?.length, 1);

@@ -519,8 +519,8 @@ let messageHighlighter: (() => FenceHighlighter) | undefined;
 export function registerFenceHighlighter(create: () => FenceHighlighter): void {
   messageHighlighter = create;
   // Stored HTML from before the registration has plain fences.
-  storedMarkdown.clear();
-  storedCharacters = 0;
+  turnMarkdown.clear();
+  compactionMarkdown.clear();
 }
 
 interface CitationExtensions {
@@ -827,33 +827,51 @@ export function renderRichMarkdown(
 
 // Sizes count UTF-16 code units of the key and the HTML together.
 export const STORED_MARKDOWN_LIMITS = { characters: 16_000_000, entryCharacters: 1_000_000 } as const;
+export const STORED_COMPACTION_MARKDOWN_LIMITS = { characters: 4_000_000, entryCharacters: 1_000_000 } as const;
 
 // Holds HTML by code mode and exact text, with the most recently used entry last.
-const storedMarkdown = new Map<string, string>();
-let storedCharacters = 0;
+function createStoredMarkdown(limits: { characters: number; entryCharacters: number }, keepEmpty: boolean) {
+  const entries = new Map<string, string>();
+  let characters = 0;
 
-// Returns the HTML of renderRichMarkdown and keeps it for the next call with the same text and mode. It takes no image
-// resolver, because resolved image addresses belong to one webview.
-export function renderStoredMarkdown(text: string, code: 'plain' | 'highlighted' = 'plain'): string {
-  const key = `${code}\n${text}`;
-  const held = storedMarkdown.get(key);
-  if (held !== undefined) {
-    storedMarkdown.delete(key);
-    storedMarkdown.set(key, held);
-    return held;
+  // Returns the HTML of renderRichMarkdown, from the store when it holds the same text and mode. It takes no image
+  // resolver, because resolved image addresses belong to one webview.
+  function render(text: string, code: 'plain' | 'highlighted' = 'plain'): string {
+    // An empty text needs no parse, so its entry would only take space.
+    if (!keepEmpty && text.length === 0) return renderRichMarkdown(text, undefined, false, code);
+    const key = `${code}\n${text}`;
+    const held = entries.get(key);
+    if (held !== undefined) {
+      entries.delete(key);
+      entries.set(key, held);
+      return held;
+    }
+    const html = renderRichMarkdown(text, undefined, false, code);
+    const size = key.length + html.length;
+    if (size > limits.entryCharacters) return html;
+    entries.set(key, html);
+    characters += size;
+    for (const [oldest, value] of entries) {
+      if (characters <= limits.characters) break;
+      entries.delete(oldest);
+      characters -= oldest.length + value.length;
+    }
+    return html;
   }
-  const html = renderRichMarkdown(text, undefined, false, code);
-  const size = key.length + html.length;
-  if (size > STORED_MARKDOWN_LIMITS.entryCharacters) return html;
-  storedMarkdown.set(key, html);
-  storedCharacters += size;
-  for (const [oldest, value] of storedMarkdown) {
-    if (storedCharacters <= STORED_MARKDOWN_LIMITS.characters) break;
-    storedMarkdown.delete(oldest);
-    storedCharacters -= oldest.length + value.length;
+
+  function clear(): void {
+    entries.clear();
+    characters = 0;
   }
-  return html;
+
+  return { render, clear };
 }
+
+// Compactions have their own store, so they never evict the HTML of a turn.
+const turnMarkdown = createStoredMarkdown(STORED_MARKDOWN_LIMITS, true);
+const compactionMarkdown = createStoredMarkdown(STORED_COMPACTION_MARKDOWN_LIMITS, false);
+export const renderStoredMarkdown = turnMarkdown.render;
+export const renderStoredCompactionMarkdown = compactionMarkdown.render;
 
 // Renders inline text without raw HTML, image elements, or buttons.
 // Session and external anchors require explicit opt-in. Literal mode changes only eligible external link tokens.

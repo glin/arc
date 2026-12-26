@@ -103,12 +103,15 @@ The extension host colors the exact command that an Activity step row opens to, 
 
 ## Stored Markdown
 
-`renderStoredMarkdown` in [`richtext.ts`](../extension/src/richtext.ts) keeps the HTML of turn responses, earlier answers, and mid-turn messages in extension host memory. `renderTurnCard` reads it for each loaded turn in every collection, so an unchanged message reuses its HTML while the store holds it. Compaction summaries, agent questions, and saved session pages do not use the store.
+[`richtext.ts`](../extension/src/richtext.ts) keeps rendered HTML in two stores in extension host memory. Every panel of one extension host shares them. An unchanged text reuses its HTML while its store holds it. Agent questions and saved session pages use neither store.
 
-- The key is the code mode and the exact text. Plain and highlighted HTML of one message are separate entries.
-- The store holds at most 16,000,000 UTF-16 code units of keys and HTML together, and drops the least recently used entry first. An entry of more than 1,000,000 code units is not stored.
-- Registering the fence highlighter clears the store, because the HTML drawn before it has plain fences.
-- `renderStoredMarkdown` takes no image resolver. `picturedFor` renders a message with an image reference again for each panel, because a resolved image address belongs to one webview. A new input of `renderRichMarkdown` that can change the HTML of these messages must join the key.
+- `renderStoredMarkdown` holds turn responses, earlier answers, and mid-turn messages. `renderTurnCard` calls it for each loaded turn in every collection.
+- `renderStoredCompactionMarkdown` holds compaction summaries. `renderCompactionCard` calls it for each compaction that a collection draws, and for each drawn compaction card when a model display name changes.
+- The key is the code mode and the exact text. Plain and highlighted HTML of one text are separate entries.
+- The turn store holds at most 16,000,000 UTF-16 code units of keys and HTML together. The compaction store holds at most 4,000,000. Each store counts only its own entries and drops its least recently used entry first. Neither store keeps an entry of more than 1,000,000 code units.
+- The compaction store keeps no entry for an empty summary.
+- Registering the fence highlighter clears both stores, because the HTML drawn before it has plain fences.
+- Neither function takes an image resolver. `picturedFor` renders a text that contains `![` again for each panel, because a resolved image address belongs to one webview. A new input of `renderRichMarkdown` that can change the stored HTML must join the key.
 
 ## Card and disclosure contracts
 

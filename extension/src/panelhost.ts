@@ -645,6 +645,7 @@ import {
   ImageResolver,
   linkTargetIsImage,
   renderRichMarkdown,
+  renderStoredCompactionMarkdown,
   renderStoredMarkdown,
   VISUALIZATION_SCHEME,
   visualizationPath,
@@ -8428,7 +8429,7 @@ export class PanelProvider implements vscode.Disposable {
     card.sessionTitle = title;
     return {
       ...card,
-      summaryHtml: renderRichMarkdown(c.summary, undefined, false, 'highlighted'),
+      summaryHtml: renderStoredCompactionMarkdown(c.summary, 'highlighted'),
       at: c.at,
       preparesTurnId: c.preparesTurnId,
     };

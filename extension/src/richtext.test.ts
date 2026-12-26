@@ -1057,71 +1057,119 @@ test('highlighted code keeps text that a citation marker replaced', async () => 
   }
 });
 
-test('stored Markdown renders again only for a new text, a new mode or a new highlighter', async () => {
+interface MarkdownStore {
+  render: (text: string, code?: 'plain' | 'highlighted') => string;
+  code: 'plain' | 'highlighted';
+  full: number;
+}
+
+// The code units of the largest entry that a store keeps. `full` is the number of these entries that fill a store.
+const largestEntry = 1_000_000;
+
+async function markdownStores() {
   vi.resetModules();
-  const { registerFenceHighlighter, renderRichMarkdown, renderStoredMarkdown } = await import('./richtext.ts');
+  const richtext = await import('./richtext.ts');
+  const turn: MarkdownStore = {
+    render: richtext.renderStoredMarkdown,
+    code: 'plain',
+    full: 16,
+  };
+  const compaction: MarkdownStore = {
+    render: richtext.renderStoredCompactionMarkdown,
+    code: 'highlighted',
+    full: 4,
+  };
   const parse = vi.spyOn(marked, 'parse');
   // Returns the HTML and the number of Markdown parses that the call made.
-  const draw = (text: string, code?: 'plain' | 'highlighted') => {
+  const draw = (store: MarkdownStore, text: string, code = store.code) => {
     parse.mockClear();
-    const html = renderStoredMarkdown(text, code);
+    const html = store.render(text, code);
     return { html, parses: parse.mock.calls.length };
   };
+  const renders = (store: MarkdownStore, text: string) => draw(store, text).parses > 0;
+  // Stores a new text whose key and HTML take exactly `size` code units.
+  const add = (store: MarkdownStore, text: string, size: number) => {
+    parse.mockReturnValueOnce('h'.repeat(size - `${store.code}\n${text}`.length) as never);
+    assert.equal(renders(store, text), true);
+  };
+  return { richtext, turn, compaction, parse, draw, renders, add };
+}
+
+test('stored Markdown renders again only for a new text, a new mode or a new highlighter', async () => {
+  const { richtext, turn, compaction, parse, draw, renders, add } = await markdownStores();
+  const { registerFenceHighlighter, renderRichMarkdown } = richtext;
   const source = '**before**\n\n```ts\nrun\n```';
+  const stores = [turn, compaction];
+  // Fills each store to its exact limit beside one entry of `held` code units, and returns the added texts.
+  const fill = (name: string, held: number) =>
+    stores.map((store) =>
+      Array.from({ length: store.full }, (_, index) => {
+        const text = `${name} ${index}`;
+        add(store, text, largestEntry - (index === 0 ? held : 0));
+        return text;
+      }),
+    );
+  const sizeOf = (html: string) => `highlighted\n${source}`.length + html.length;
   try {
     const plain = renderRichMarkdown(source);
-    assert.deepEqual(draw(source, 'highlighted'), { html: plain, parses: 1 });
-    assert.deepEqual(draw(source, 'highlighted'), { html: plain, parses: 0 });
+    for (const store of stores) {
+      assert.deepEqual(draw(store, source, 'highlighted'), { html: plain, parses: 1 });
+      assert.deepEqual(draw(store, source, 'highlighted'), { html: plain, parses: 0 });
+    }
+    fill('before', sizeOf(plain));
 
     registerFenceHighlighter(() => (code) => `<span class="tok-keyword">${code}</span>`);
     const colored = renderRichMarkdown(source, undefined, false, 'highlighted');
     assert.match(colored, /tok-keyword/);
-    assert.deepEqual(draw(source, 'highlighted'), { html: colored, parses: 1 });
-    assert.deepEqual(draw(source), { html: plain, parses: 1 });
-    assert.deepEqual(draw(source, 'highlighted'), { html: colored, parses: 0 });
-    assert.deepEqual(draw(source), { html: plain, parses: 0 });
+    for (const store of stores) assert.deepEqual(draw(store, source, 'highlighted'), { html: colored, parses: 1 });
+    const added = fill('after', sizeOf(colored));
+    for (const [index, store] of stores.entries()) {
+      for (const text of added[index]) assert.equal(renders(store, text), false, `a cleared store dropped ${text}`);
+      assert.deepEqual(draw(store, source, 'highlighted'), { html: colored, parses: 0 });
+    }
+    assert.deepEqual(draw(turn, source), { html: plain, parses: 1 });
+    assert.deepEqual(draw(turn, source, 'highlighted'), { html: colored, parses: 0 });
+    assert.deepEqual(draw(turn, source), { html: plain, parses: 0 });
 
     const changed = `${source}\n`;
-    assert.deepEqual(draw(changed), { html: renderRichMarkdown(changed), parses: 1 });
+    assert.deepEqual(draw(turn, changed), { html: renderRichMarkdown(changed), parses: 1 });
   } finally {
     parse.mockRestore();
     vi.resetModules();
   }
 });
 
-test('stored Markdown drops its least recently used message at the size limit', async () => {
-  vi.resetModules();
-  const { renderStoredMarkdown, STORED_MARKDOWN_LIMITS } = await import('./richtext.ts');
-  const { characters, entryCharacters } = STORED_MARKDOWN_LIMITS;
-  const parse = vi.spyOn(marked, 'parse');
-  const setHtmlLength = (length: number) => parse.mockReturnValue('h'.repeat(length) as never);
-  const renders = (text: string) => {
-    parse.mockClear();
-    renderStoredMarkdown(text);
-    return parse.mock.calls.length > 0;
-  };
-  // Each entry takes one sixteenth of the limit, half as key and half as HTML.
-  const entry = characters / 16;
-  const key = (text: string) => `plain\n${text}`.length;
-  const message = (index: number) => `${index} `.padEnd(entry / 2 - key(''), 'x');
-  try {
-    assert.ok(entry <= entryCharacters);
-    setHtmlLength(entry / 2);
-    for (let index = 0; index < 16; index++) assert.equal(renders(message(index)), true);
-    assert.equal(renders(message(0)), false, 'a full store dropped a message below its limit');
-    assert.equal(renders(message(16)), true);
-    assert.equal(renders(message(0)), false, 'a used message was dropped');
-    assert.equal(renders(message(2)), false, 'more than one message was dropped');
-    assert.equal(renders(message(1)), true, 'the least recently used message was kept');
+test.each(['turn', 'compaction'] as const)(
+  'the %s Markdown store drops its least recently used text at its own limits',
+  async (kind) => {
+    const first = await markdownStores();
+    try {
+      const { [kind]: store, renders, add } = first;
+      const texts = Array.from({ length: store.full }, (_, index) => `text ${index}`);
+      for (const text of texts) add(store, text, largestEntry);
+      for (const text of texts) assert.equal(renders(store, text), false, 'a full store dropped a text at its limit');
+      assert.equal(renders(store, texts[0]), false);
+      add(store, 'next', largestEntry);
+      for (const text of [texts[0], ...texts.slice(2), 'next'])
+        assert.equal(renders(store, text), false, `${text} left before the least recently used text`);
+      assert.equal(renders(store, texts[1]), true, 'the least recently used text was kept');
+    } finally {
+      first.parse.mockRestore();
+    }
 
-    setHtmlLength(entryCharacters - key('large'));
-    assert.equal(renders('large'), true);
-    assert.equal(renders('large'), false, 'a message at the entry limit was not kept');
-    setHtmlLength(entryCharacters - key('wider') + 1);
-    assert.equal(renders('wider'), true);
-    assert.equal(renders('wider'), true, 'a message over the entry limit was kept');
-  } finally {
-    parse.mockRestore();
-    vi.resetModules();
-  }
-});
+    const second = await markdownStores();
+    try {
+      const { [kind]: store, renders, add } = second;
+      for (let index = 0; index < store.full; index++)
+        add(store, `text ${index}`, largestEntry - (index === 0 ? 99 : 0));
+      add(store, 'over', 100);
+      assert.equal(renders(store, 'over'), false);
+      assert.equal(renders(store, 'text 0'), true, 'a store kept one unit more than its limit');
+      add(store, 'wider', largestEntry + 1);
+      assert.equal(renders(store, 'wider'), true, 'a text over the entry limit was kept');
+    } finally {
+      second.parse.mockRestore();
+      vi.resetModules();
+    }
+  },
+);

@@ -83,7 +83,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `paneltext.ts` | Replaces named panel tokens with values prepared by tested modules | no |
 | `payload.ts` | Shapes the render, selection, and session list messages, retains row projections against per-session inputs, keeps the clock of row wording and cache-mark instants, and weighs messages by field, session list row, and repeated long string | no |
 | `codehighlight.ts` | Fence names, tokenizer setup, token color classes, diff line classes, fence, message, command, and turn limits, the colored pieces of Activity commands, and the highlighted fence and command caches. It is the only importer of `@pierre/highlights` | no |
-| `richtext.ts` | Safe block and noninteractive inline Markdown, named response session anchors, literal file citations, validated disclosure structure, host-only content references, local picture rules, fallback text, and the stored HTML of turn messages | no |
+| `richtext.ts` | Safe block and noninteractive inline Markdown, named response session anchors, literal file citations, validated disclosure structure, host-only content references, local picture rules, fallback text, and the stored HTML of turn messages and compaction summaries | no |
 | `uris.ts` | Read-only URI schemes used by diff editors | yes |
 | `externalopen.ts` | Binary-document eligibility for external opening, executable and text exclusions, and bounded regular-file sampling | no |
 | `config.ts` | Reads and writes extension settings through `vscode` | yes |
