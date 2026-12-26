@@ -829,10 +829,7 @@ const demoHaikuTestUsage: TurnUsage = {
 };
 demoHaikuTestUsage.byContextBand = { short: { ...demoHaikuTestUsage } };
 
-const demoCodexReadStateTurn: Turn = {
-  ...readStateTurn,
-  agents: readStateAgents.filter((agent) => agent.id !== 'background-review'),
-  summary: `Finished sessions stay unread when you switch views. Opening a result clears only its own unread mark.
+const demoReadStateSummary = `Finished sessions stay unread when you switch views. Opening a result clears only its own unread mark.
 
 \`\`\`diff
 --- a/extension/src/webview/read-state.ts
@@ -844,7 +841,19 @@ const demoCodexReadStateTurn: Turn = {
  }
 \`\`\`
 
-Regression tests cover both behaviors.`,
+Regression tests cover both behaviors.`;
+
+const demoReadStateEarlierReply = {
+  text: 'The first regression test passes. Switching views keeps both unread marks until you open a result.',
+  stepsBefore: 19,
+  at: start + 9 * 60_000,
+};
+
+const demoCodexReadStateTurn: Turn = {
+  ...readStateTurn,
+  agents: readStateAgents.filter((agent) => agent.id !== 'background-review'),
+  summary: demoReadStateSummary,
+  answers: [demoReadStateEarlierReply, { text: demoReadStateSummary, stepsBefore: 22, at: readStateTurn.endedAt }],
   steps: [
     { ordinal: 16, name: 'rg', detail: 'read-state view-switching test', at: start + 3 * 60_000, status: 'done' },
     {
@@ -1048,6 +1057,10 @@ const demoReadStateTurn: Turn = {
   skillUses: demoCodexReadStateTurn.skillUses.map((use) =>
     skillUse({ sourceId: use.sourceId, name: use.name, description: use.description, path: use.path, at: use.at }),
   ),
+  answers: [
+    { ...demoReadStateEarlierReply, stepsBefore: 20 },
+    { text: demoReadStateSummary, stepsBefore: 24, at: readStateTurn.endedAt },
+  ],
   updates: demoCodexReadStateTurn.updates.map((update) => ({
     ...update,
     stepsBefore: update.stepsBefore >= 18 ? update.stepsBefore + 1 : update.stepsBefore,

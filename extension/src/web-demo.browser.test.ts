@@ -169,6 +169,15 @@ describe('read-only web demo', () => {
         });
       await offline.keyboard.press('Escape');
       if (session === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') {
+        const card = offline.locator(`article[data-key="${session}-t0"]`);
+        const heading = card.locator('h3.cardheading button.head');
+        if ((await heading.getAttribute('aria-expanded')) === 'false') await heading.click();
+        const replies = card.locator('.sec > .summary');
+        await replies.nth(1).waitFor();
+        const texts = await replies.allTextContents();
+        assert.equal(texts.length, 2);
+        assert.match(texts[0], /The first regression test passes\./);
+        assert.match(texts[1], /Finished sessions stay unread when you switch views\./);
         const history = offline.locator('#list .cardrecord .agentrow').filter({ hasText: 'Find earlier unread fixes' });
         const name = await history.locator('[data-metric="cost"]').getAttribute('aria-label');
         assert.match(name!, /Warning: 17% cached/);
@@ -517,6 +526,36 @@ describe('read-only web demo', () => {
         await page.locator('#chippop .chippopitemhead').getByText('Output', { exact: true }).waitFor();
         await capture('main-speed');
         await page.keyboard.press('Escape');
+        const timelineLayout = page.locator('[data-control^="sessionlayout:"]');
+        const reply = 'The first regression test passes.';
+        const message = 'The view-switching test shows an unread result';
+        const activity = main.locator('.activitysec .saidtext');
+        const earlier = main.locator('.earliertexts .saidtext');
+        await activity.getByText(reply).waitFor();
+        await activity.getByText(message).waitFor();
+        await earlier.getByText(reply).waitFor({ state: 'hidden' });
+        await capture('response-latest');
+
+        await timelineLayout.click();
+        await page.locator('[data-control="layout:response:replies"]').click();
+        await page.keyboard.press('Escape');
+        await earlier.getByText(reply).waitFor();
+        await activity.getByText(reply).waitFor({ state: 'hidden' });
+        await activity.getByText(message).waitFor();
+        await capture('response-replies');
+
+        await timelineLayout.click();
+        await page.locator('[data-control="layout:response:replies-and-messages"]').click();
+        await page.keyboard.press('Escape');
+        await earlier.getByText(reply).waitFor();
+        await earlier.getByText(message).waitFor();
+        await activity.getByText(message).waitFor({ state: 'hidden' });
+        await capture('response-replies-and-messages');
+
+        await timelineLayout.click();
+        await page.locator('[data-control="layout:response:latest"]').click();
+        await page.keyboard.press('Escape');
+        await activity.getByText(reply).waitFor();
         await main.locator('h3.cardheading button.head > .glyph').click();
         await main.locator('.chips [data-metric="rate"]').click();
         await page.locator('#chippop.pinned .chippopitemhead').getByText('Output', { exact: true }).waitFor();

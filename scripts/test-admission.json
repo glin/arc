@@ -240,9 +240,9 @@
     "matricesSha256": "1b8cf87882f49649fe5a7bbbb6c05511091f3e5488cb509a0cfcab17c6627529"
   },
   "extension/src/web-demo.browser.test.ts": {
-    "reason": "The packaged static demo must preserve production menu, comment, navigation, and download interactions.",
+    "reason": "The packaged static demo must preserve production menu, Response setting, comment, navigation, and download interactions.",
     "cases": 19,
-    "matricesSha256": "61db5283ca07293a94a1a8f3b53329da9504ef99564520697429259d87dbcef2"
+    "matricesSha256": "7ae7be69bea2d470a2891c61cdb2cd61639170c242c2a38f134055a59667a460"
   },
   "extension/src/webview.integration.browser.test.ts": {
     "reason": "Host publications must update the mounted production panel while preserving browser interaction and bounded rendering. A returning zoomed panel must become visible despite device-pixel rounding.",
