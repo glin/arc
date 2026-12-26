@@ -640,7 +640,8 @@ test(
     try {
       const page = await browser.newPage();
       await page.setContent(themed(pageHtml()));
-      await post(page, renderPayload());
+      const payload = renderPayload();
+      await post(page, payload);
       const anchor = page.locator('.cctx');
       const detail = page.locator('#composer-context-detail');
       const prompt = page.locator('#prompt');
@@ -684,14 +685,21 @@ test(
       assert.deepEqual(await contextState(), closed, 'pointer cancellation did not cancel the hover');
       await prompt.hover();
 
+      await page.clock.resume();
+      await writeComment(page, (payload.cards as { key: string }[])[0].key, 'Keep this comment.', 'End');
+      const comment = page.locator('.quoteslot .notearea');
+      await pauseClock(page);
       await anchor.hover();
+      await comment.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+      await comment.dispatchEvent('keydown', { key: 'Escape', keyCode: 229 });
       await page.clock.runFor(200);
       assert.deepEqual(
         await contextState(),
         { visible: true, requests: 1 },
-        'a held hover did not open context detail',
+        'composing Escape canceled the pending Context hover',
       );
       await page.clock.resume();
+      await comment.press('Escape');
       await page.clock.fastForward(500);
       assert.equal(await page.locator('#hintpop').isHidden(), true, 'context hover opened a second popover');
       assert.equal(await anchor.getAttribute('title'), null, 'context hover retained a native tooltip');
@@ -1228,8 +1236,9 @@ test('collapsed prompt box suppresses completion and settings across redraws', {
     await page.keyboard.up('Enter');
     await page.keyboard.up('Shift');
     assert.equal(await editField.inputValue(), 'Two new lines\n\n', 'holding Shift+Enter did not add two lines');
-    await editField.fill('/ words');
+    await editField.fill('/ changed words');
     await slash.waitFor({ state: 'hidden' });
+    await assertComposingEscapeKeepsText(editField, '/ changed words');
     await pressBeforeRedraw(editField, 'Escape', 1, 1);
     assert.equal(await editField.count(), 0, 'the hidden menu took Escape from the edit form');
 
@@ -1825,7 +1834,8 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
       await page.waitForFunction(`window.__posted.some((message) => message.type === 'stopTurn')`);
       assert.deepEqual(await posted(), [{ type: 'stopTurn', session: runningSession }]);
       await page.evaluate(`window.__posted = []`);
-      await page.locator('.quoteslot .notearea').press('Escape');
+      if (agent === 'claude') await assertComposingEscapeKeepsText(commentField, 'Half of a comment.');
+      await commentField.press('Escape');
       await page.locator('.noteedit').waitFor({ state: 'detached' });
       assert.deepEqual(await posted(), [], `${agent} Escape inside the comment editor stopped the turn`);
       await page.evaluate(`window.__posted = []`);
@@ -5102,6 +5112,29 @@ async function writeComment(page: Page, key: string, words: string, saveKey: str
   await area.fill(words);
   await area.press(saveKey);
   await page.evaluate(SETTLED);
+}
+
+async function assertComposingEscapeKeepsText(field: Locator, value: string): Promise<void> {
+  await field.focus();
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const result = await field.evaluate((area: HTMLTextAreaElement, composition) => {
+      let bubbled = false;
+      const observeEscape = () => {
+        bubbled = true;
+      };
+      document.addEventListener('keydown', observeEscape);
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      });
+      area.dispatchEvent(event);
+      document.removeEventListener('keydown', observeEscape);
+      return { open: area.isConnected, value: area.value, bubbled, prevented: event.defaultPrevented };
+    }, composition);
+    assert.deepEqual(result, { open: true, value, bubbled: false, prevented: false });
+  }
 }
 
 function sentPrompts(page: Page): Promise<{ text: string; session: string }[]> {

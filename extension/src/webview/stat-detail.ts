@@ -1504,7 +1504,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     hide(null, true);
   });
 
-  // Every instance follows the pointer, and drops its own pending hover at a press or Escape.
+  // Every instance follows the pointer, and drops its own pending hover at a press or Escape outside composition.
   const trackPointer = (event: PointerEvent) => {
     if (hoverOpenDelayMs && event.pointerType === 'touch') return;
     pointerPoint = event.pointerType === 'touch' ? null : { x: event.clientX, y: event.clientY };
@@ -1516,7 +1516,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     options.events.document(
       'keydown',
       (raw) => {
-        if ((raw as KeyboardEvent).key === 'Escape') cancelHoverOpen();
+        const event = raw as KeyboardEvent;
+        if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) cancelHoverOpen();
       },
       { capture: true },
     );

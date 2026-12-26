@@ -983,9 +983,14 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   // The comment list paints above the headings, so only the parts above the panel limit its top.
   const listBounds = (): FloatLimits => ({ top: surfaceTop(), bottom: surfaceBounds().bottom });
 
-  // Escape closes the Stop hint inside a comment surface before the field or its menu takes the key.
-  const dismissStopHintOnEscape = (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && options.dismissStopHint()) {
+  // Give composing Escape to the input method before the field, its menu, or the Stop hint can take it.
+  const captureCommentEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    if (event.isComposing || event.keyCode === 229) {
+      event.stopPropagation();
+      return;
+    }
+    if (options.dismissStopHint()) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -1219,7 +1224,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     markFloat.hidden = true;
     markFloat.setAttribute('role', 'region');
     markFloat.setAttribute('aria-label', 'Comments');
-    markFloat.addEventListener('keydown', dismissStopHintOnEscape, true);
+    markFloat.addEventListener('keydown', captureCommentEscape, true);
     markFloat.addEventListener('mouseenter', holdMarkOpen);
     markFloat.addEventListener('focusin', (event) => {
       sizedField = null;
@@ -1406,7 +1411,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     quoteBar = el('div', 'quotebar');
     quoteSlot = el('div', 'quoteslot');
     quoteSlot.hidden = true;
-    quoteSlot.addEventListener('keydown', dismissStopHintOnEscape, true);
+    quoteSlot.addEventListener('keydown', captureCommentEscape, true);
     quoteBar.appendChild(
       quoteWord(() => {
         const found = selectionHere();
@@ -1689,7 +1694,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (options.readOnly || editor) {
       return;
     }
-    shutMarkFloat(false, true);
+    closeMarkFloat();
     const host = quoteHost();
     const start = anchor.range?.startContainer;
     const heading = !!(start instanceof Element ? start : start?.parentElement)?.closest('.cardheading');

@@ -5791,7 +5791,8 @@ test(
       return;
     }
     try {
-      const { page, failures } = await longCommentedPage(browser, [OUTER, INNER, WIDE], 460);
+      // Measure the edit forms before a short panel can make them give up a line.
+      const { page, failures } = await longCommentedPage(browser, [OUTER, INNER, WIDE], 900);
       await page.locator(LINE_MARKS).first().click();
       for (const id of ['n1', 'n2']) await page.locator(`.markfloat [data-control="noteedit:${id}"]`).click();
       const read = () =>
@@ -5810,11 +5811,16 @@ test(
           };
           return { n1: edit('n1'), n2: edit('n2'), scrolls: rows.scrollHeight > rows.clientHeight + 1 };
         });
-      // Make the panel a little shorter than the list needs, so that the focused second edit can leave the view.
-      const tight = await page.evaluate(() => {
-        const free = document.getElementById('composer')!.getBoundingClientRect().top;
-        const needed = document.querySelector('.markfloat')!.getBoundingClientRect().height;
-        return Math.round(innerHeight - free + needed - 40);
+      // Leave room to grow the second edit by 56px while the list can still hide part of it when scrolled to the top.
+      const tight = await page.locator('.markfloat').evaluate((list) => {
+        const rows = list.querySelector('.marknotes')!;
+        const shown = rows.getBoundingClientRect();
+        const first = rows.querySelector('[data-note="n1"] .noteedit')!.getBoundingClientRect();
+        const second = rows.querySelector('[data-note="n2"] .noteedit')!.getBoundingClientRect();
+        const outsideList = innerHeight - Number.parseFloat(getComputedStyle(list).maxHeight);
+        const listChrome = list.getBoundingClientRect().height - shown.height;
+        const firstEnd = first.bottom - shown.top + rows.scrollTop;
+        return Math.ceil(outsideList + listChrome + Math.max(firstEnd, second.height + 56));
       });
       await page.setViewportSize({ width: 700, height: tight });
       await vi.waitFor(async () => {

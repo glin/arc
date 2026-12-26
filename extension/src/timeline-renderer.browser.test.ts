@@ -6557,6 +6557,18 @@ test('closing a saved edit with its mark retries another draft and keeps the clo
     await mark.press('Enter', { timeout: 5_000 });
     await editFirst.click({ timeout: 5_000 });
     assert.equal(await first.inputValue(), 'The edit to leave parked.');
+
+    await first.fill('The edit to keep while adding a comment.');
+    await selectCommentText(page, '.turn .summary p:last-child');
+    const newComment = page.locator('.quoteslot .notearea');
+    assert.equal(await first.count(), 0);
+    assert.equal(await newComment.inputValue(), '');
+    assert.equal(await newComment.evaluate((area) => document.activeElement === area), true);
+    await newComment.press('Escape');
+    await mark.press('Enter', { timeout: 5_000 });
+    assert.equal(await page.locator('[data-note="first"] .notetext').textContent(), 'Saved first.');
+    await editFirst.click({ timeout: 5_000 });
+    assert.equal(await first.inputValue(), 'The edit to keep while adding a comment.');
   } finally {
     await browser.close();
   }
