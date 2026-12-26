@@ -1121,6 +1121,7 @@ import {
   reduceClaudeUsageLine,
   createClaudeUsageLineReducer,
   createClaudeSessionReducer,
+  applyClaudeCompletionsToPages,
   applyClaudeSessionTaskEvidence,
   discoverBackwardBoundary,
   discoverClaudeNewestTurn,
@@ -14742,6 +14743,108 @@ test('overlapping Claude launch identities preserve child closure across full, a
     assert.equal(read[0].agents[0].status, 'completed');
     assert.equal(read[0].agents[0].closedAt, ms(3));
   }
+});
+
+// One finished turn whose background child still ran when the turn left the window, as the parser reads it.
+function pageWithOpenChild() {
+  const turns = readSession(
+    writeTranscript([
+      userPrompt('Delegate', 0),
+      assistantTool('Agent', 1, 'agent1', { description: 'Review', run_in_background: true }),
+      backgroundLaunch('agent1', 'child1', 2),
+      assistantAnswer('It runs in the background.', 3),
+    ]),
+    'sess',
+  ).turns;
+  assert.equal(turns[0].agents[0].status, 'running');
+  return { turns, compactions: [], bytes: 1 };
+}
+
+// What a window that starts after the launch holds once the child's notice arrives.
+function windowWithNotice(status = 'completed', toolId = 'agent1', taskId = 'child1') {
+  return readSession(
+    writeTranscript([
+      userPrompt('Is it done?', 10),
+      commandNotice(toolId, taskId, status, 11),
+      assistantAnswer('Yes.', 12),
+    ]),
+    'sess',
+  );
+}
+
+test('a completion in the window closes the kept row of the child it names', () => {
+  for (const [status, held] of [
+    ['completed', 'running'],
+    ['failed', 'async_launched'],
+    ['killed', 'launched'],
+  ]) {
+    for (const kind of ['unknown', 'child'] as const) {
+      const kept = pageWithOpenChild();
+      kept.turns[0].agents[0].status = held;
+      const other = { turns: [], compactions: [], bytes: 1 };
+      const pages = [other, kept];
+      const before = structuredClone(pages);
+      const window = windowWithNotice(status);
+      assert.equal(window.taskCompletions![0].kind, 'unknown', 'the window knows the launch it starts after');
+      const completions = window.taskCompletions!.map((completion) => ({ ...completion, kind }));
+      const next = applyClaudeCompletionsToPages(pages, completions);
+      const row = next[1].turns[0].agents[0];
+      assert.equal(row.status, status);
+      assert.equal(row.closedAt, ms(11));
+      assert.deepEqual(
+        { ...row, status: held, closedAt: undefined },
+        {
+          ...kept.turns[0].agents[0],
+          closedAt: undefined,
+        },
+      );
+      assert.deepEqual(
+        Object.getOwnPropertyDescriptor(row, 'toolUseId'),
+        Object.getOwnPropertyDescriptor(kept.turns[0].agents[0], 'toolUseId'),
+      );
+      assert.equal(row.toolUseId, 'agent1');
+      assert.equal(next[0], other, 'a page without a match was copied');
+      assert.deepEqual(pages, before, 'the pages that the previous window shares were changed in place');
+      assert.equal(applyClaudeCompletionsToPages(next, completions), next, 'a closed row changed again');
+    }
+  }
+});
+
+test('a completion that does not prove the ending of a kept child leaves the pages alone', () => {
+  const kept = pageWithOpenChild();
+  const window = windowWithNotice();
+  const [completion] = window.taskCompletions!;
+  const pages = [kept];
+  for (const [name, completions] of Object.entries({
+    none: [],
+    'another call': windowWithNotice('completed', 'agent2').taskCompletions!,
+    'another task': windowWithNotice('completed', 'agent1', 'child2').taskCompletions!,
+    'no task': [{ ...completion, taskId: null }],
+    'no call': [{ ...completion, toolId: null }],
+    command: [{ ...completion, kind: 'command' as const }],
+    ambiguous: [{ ...completion, ambiguous: true as const }],
+    running: windowWithNotice('running').taskCompletions!,
+    'another status': windowWithNotice('stopped').taskCompletions!,
+  })) {
+    assert.equal(applyClaudeCompletionsToPages(pages, completions), pages, name);
+  }
+  assert.equal(applyClaudeCompletionsToPages(pages, undefined), pages, 'a window without completions');
+  const nameless = [structuredClone(kept)];
+  Object.defineProperty(nameless[0].turns[0].agents[0], 'toolUseId', { value: 'agent1' });
+  nameless[0].turns[0].agents[0].id = null;
+  assert.equal(applyClaudeCompletionsToPages(nameless, [completion]), nameless, 'a row without an id');
+});
+
+test('the first final notice closes a kept row and a later one does not move its ending', () => {
+  const pages = [pageWithOpenChild()];
+  const [completion] = windowWithNotice().taskCompletions!;
+  const next = applyClaudeCompletionsToPages(pages, [
+    { ...completion, status: 'running', closedAt: ms(9) },
+    { ...completion, status: 'failed', closedAt: ms(11) },
+    { ...completion, status: 'completed', closedAt: ms(14) },
+  ]);
+  assert.equal(next[0].turns[0].agents[0].status, 'failed');
+  assert.equal(next[0].turns[0].agents[0].closedAt, ms(11));
 });
 
 test('task kind collisions and missing or malformed notice identities retain uncertainty', () => {

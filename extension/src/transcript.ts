@@ -2741,11 +2741,11 @@ function observeClaudeTask(state: ClaudeTaskEvidence, record: Record<string, unk
 }
 
 function terminalChild(completion: ClaudeTaskCompletion): boolean {
-  return (
-    completion.kind === 'child' &&
-    completion.taskId !== null &&
-    ['completed', 'failed', 'killed'].includes(completion.status ?? '')
-  );
+  return completion.kind === 'child' && completion.taskId !== null && finalTaskStatus(completion.status);
+}
+
+function finalTaskStatus(status: string | null): status is string {
+  return status === 'completed' || status === 'failed' || status === 'killed';
 }
 
 function nextOpenChildren(
@@ -11652,6 +11652,45 @@ export function applyClaudeSessionTaskEvidence(state: ClaudeSessionParserState, 
       }
     }
   }
+}
+
+// Applies the completions of the current window to turns that left it, whose rows the parser no longer holds. Returns
+// `pages` itself when no row changes. A changed row is a copy, because the previous window can share its turn.
+export function applyClaudeCompletionsToPages<Page extends { turns: Turn[] }>(
+  pages: Page[],
+  completions: readonly ClaudeTaskCompletion[] | undefined,
+): Page[] {
+  if (!completions?.length) return pages;
+  const closed = (agent: TurnAgent): TurnAgent => {
+    if (!agent.toolUseId || !agent.id || !agentSpendIsOpen(agent.status)) return agent;
+    // The first final notice of a launch gives its ending. A window without launch evidence can read its kind as unknown.
+    const ending = completions.find(
+      (completion) =>
+        completion.toolId === agent.toolUseId &&
+        completion.taskId === agent.id &&
+        completion.kind !== 'command' &&
+        !completion.ambiguous &&
+        finalTaskStatus(completion.status),
+    );
+    if (!ending) return agent;
+    // A spread drops the non-enumerable `toolUseId`, which finds the child's transcript.
+    const copy: TurnAgent = Object.create(Object.getPrototypeOf(agent), Object.getOwnPropertyDescriptors(agent));
+    return Object.assign(copy, { status: ending.status, closedAt: ending.closedAt });
+  };
+  let changed = false;
+  const next = pages.map((page) => {
+    let pageChanged = false;
+    const turns = page.turns.map((turn) => {
+      const agents = turn.agents.map(closed);
+      if (agents.every((agent, index) => agent === turn.agents[index])) return turn;
+      pageChanged = true;
+      return { ...turn, agents };
+    });
+    if (!pageChanged) return page;
+    changed = true;
+    return { ...page, turns };
+  });
+  return changed ? next : pages;
 }
 
 function discardClaudeToolAssociation(state: ClaudeSessionParserState, id: string): void {

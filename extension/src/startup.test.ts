@@ -369,6 +369,7 @@ import { isTurnRead, readMovedOnlyFor, turnKey } from './domain/read.ts';
 import { commitRowsOf } from './turncard';
 import {
   agentSpendDependencyKey,
+  applyClaudeCompletionsToPages,
   childSpendVersion,
   claudeChildFileFor,
   claudeSubagentMetaReader,
@@ -386,7 +387,9 @@ import {
   type SessionStatFacts,
   enumerateSessionFiles,
   readTurns,
+  type Turn,
 } from './transcript';
+import { readClaudeSessionIncremental } from './claudehistory';
 import { currentRecordsBySession, newCounts, transcriptReadCacheKey, type NewCount } from './turnread';
 import {
   afterHistoryPage,
@@ -7326,6 +7329,7 @@ function completeDiscoveryHarness(
     'preservesLoadedHistory',
     'historyStateAfterRevision',
     'retainDisplacedWindow',
+    'applyClaudeCompletionsToPages',
     'historyRecordsOutside',
     'receiptSpans',
     'followingStart',
@@ -7401,6 +7405,7 @@ function completeDiscoveryHarness(
     preservesLoadedHistory,
     historyStateAfterRevision,
     retainDisplacedWindow,
+    applyClaudeCompletionsToPages,
     historyRecordsOutside,
     receiptSpans,
     followingStart,
@@ -7853,12 +7858,19 @@ function selectedWindowHarness(
     'preservesLoadedHistory',
     'historyStateAfterRevision',
     'retainDisplacedWindow',
+    'applyClaudeCompletionsToPages',
     'historyRecordsOutside',
     'receiptSpans',
     'followingStart',
     'dispatchedRowReferences',
     'startSessionHistory',
     'historyOfOtherPath',
+    'historyPageReads',
+    'historyAtWindow',
+    'afterHistoryPage',
+    'historyRequestContinues',
+    'afterHistoryRequest',
+    'staleCursorIsStuck',
     'onlyGrew',
     'isDeepStrictEqual',
     'historyBytes',
@@ -7908,12 +7920,19 @@ function selectedWindowHarness(
     preservesLoadedHistory,
     historyStateAfterRevision,
     retainDisplacedWindow,
+    applyClaudeCompletionsToPages,
     historyRecordsOutside,
     receiptSpans,
     followingStart,
     dispatchedRowReferences,
     startSessionHistory,
     historyOfOtherPath,
+    historyPageReads,
+    historyAtWindow,
+    afterHistoryPage,
+    historyRequestContinues,
+    afterHistoryRequest,
+    staleCursorIsStuck,
     onlyGrew,
     isDeepStrictEqual,
     historyBytes,
@@ -9319,6 +9338,183 @@ test('a completed Codex response stays on the selected timeline after later turn
     );
     assert.equal(older.compactions.length, 1, 'the compaction boundary disappeared with the preceding response');
   }
+});
+
+// A transcript whose first turn launches a child that ends in a later turn. `grow` appends records, and `read` reads the
+// last `tailBytes` through the parser, as the worker does.
+function growingAgentTranscript() {
+  const file = path.join(tempDir('kept-agent-'), 'selected.jsonl');
+  const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const user = (second: number, content: unknown, extra: object = {}) => ({
+    type: 'user',
+    timestamp: at(second),
+    message: { role: 'user', content },
+    ...extra,
+  });
+  const assistant = (second: number, block: object, stop: string) => ({
+    type: 'assistant',
+    timestamp: at(second),
+    message: { role: 'assistant', model: 'claude-opus-5-5', stop_reason: stop, content: [block] },
+  });
+  const answer = (second: number, text: string) => assistant(second, { type: 'text', text }, 'end_turn');
+  const prompt = (second: number, text: string) => user(second, [{ type: 'text', text }], { promptId: `p${second}` });
+  const grow = (...records: object[]) =>
+    fs.appendFileSync(file, records.map((record) => JSON.stringify(record) + '\n').join(''));
+  let checkpoint: Parameters<typeof readClaudeSessionIncremental>[2];
+  return {
+    file,
+    grow,
+    answer,
+    prompt,
+    launch: [
+      prompt(0, 'Delegate the review'),
+      assistant(
+        1,
+        {
+          type: 'tool_use',
+          id: 'launch-child',
+          name: 'Agent',
+          input: { description: 'Review', run_in_background: true },
+        },
+        'tool_use',
+      ),
+      user(2, [{ type: 'tool_result', tool_use_id: 'launch-child', content: 'launched' }], {
+        toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'child', description: 'Review' },
+      }),
+      answer(3, 'The review runs.'),
+    ],
+    notice: (second: number) =>
+      user(
+        second,
+        '<task-notification><task-id>child</task-id><tool-use-id>launch-child</tool-use-id><status>completed</status></task-notification>',
+        { origin: { kind: 'task-notification' } },
+      ),
+    read(maxTurns: number) {
+      const read = readClaudeSessionIncremental(file, 'selected', checkpoint, { maxTurns, tailBytes: 1 << 20 });
+      checkpoint = read.checkpoint ?? undefined;
+      assert.ok(read.read);
+      return read.read;
+    },
+  };
+}
+
+// A provider that reads `transcript` through the parser with at most two turns in the window. `requests` lists the kinds
+// that the worker received, and `refreshedStatuses` the status of the launched child in each retained request.
+function keptAgentHarness(transcript: ReturnType<typeof growingAgentTranscript>, extra: string[] = []) {
+  const requests: string[] = [];
+  const refreshedStatuses: string[] = [];
+  const launchedIn = (pages: readonly { turns: readonly Turn[] }[]) =>
+    pages
+      .flatMap((page) => page.turns.flatMap((held) => held.agents))
+      .find((agent) => agent.toolUseId === 'launch-child');
+  const revision = () => {
+    const { size, mtimeMs } = fs.statSync(transcript.file);
+    return { size, mtimeMs, dev: 1, ino: 2 };
+  };
+  let previous = revision();
+  const provider = selectedWindowHarness(async (request, generation) => {
+    requests.push(request.kind);
+    if (request.kind === 'retained') {
+      const child = launchedIn(request.pages);
+      if (child) refreshedStatuses.push(child.status);
+      return { generation, revision: revision(), value: { kind: 'retained', pages: request.pages } };
+    }
+    const result = windowResult(generation, revision());
+    assert.ok(result.value.kind === 'window');
+    result.value.appendFrom = previous;
+    result.value.read = transcript.read(2);
+    previous = revision();
+    return result;
+  }, extra);
+  provider.revisionOf = revision;
+  provider.session = { ...provider.session, file: transcript.file, ...revision() };
+  const accept = async () => {
+    const from = { requests: requests.length, refreshes: provider.refreshes };
+    provider.session = { ...provider.session, ...revision() };
+    await provider.completeSelectedWindow('selected', 1);
+    await vi.waitFor(() => assert.equal(provider.selectionWork, null));
+    return { requests: requests.slice(from.requests), refreshes: provider.refreshes - from.refreshes };
+  };
+  const keptRow = () => launchedIn(provider.history.get('selected').pages)!;
+  return { provider, accept, keptRow, refreshedStatuses };
+}
+
+test('a window that holds the notice of a child closes its row on the turn that left the window', async () => {
+  const transcript = growingAgentTranscript();
+  const { prompt, answer, notice, grow } = transcript;
+  grow(...transcript.launch);
+  const { accept, keptRow, refreshedStatuses } = keptAgentHarness(transcript);
+  await accept();
+  grow(prompt(10, 'Second'), answer(11, 'Second answer'));
+  await accept();
+  grow(prompt(20, 'Third'), answer(21, 'Third answer'));
+  await accept();
+  assert.equal(keptRow().status, 'running', 'the fixture did not keep the turn with its child still running');
+  grow({ type: 'ignored' });
+  const quiet = await accept();
+  assert.deepEqual(quiet.requests, ['window', 'retained']);
+  grow(notice(30), answer(31, 'The review ended.'));
+  assert.deepEqual(await accept(), quiet, 'the append that closed the row sent another request or refresh');
+  assert.equal(keptRow().status, 'completed', 'the kept row holds no ending');
+  assert.equal(keptRow().closedAt, Date.UTC(2026, 0, 1, 0, 0, 30));
+  assert.deepEqual(refreshedStatuses.slice(-2), ['running', 'completed'], 'the retained refresh got the open row');
+  assert.deepEqual(
+    await accept(),
+    { requests: [], refreshes: 0 },
+    'an unchanged transcript sent a request or a refresh',
+  );
+  grow({ type: 'ignored' });
+  assert.deepEqual(await accept(), quiet, 'an append that changes no row sent another request or refresh');
+});
+
+test('an older page that loads after the notice closes the row of its child', async () => {
+  const transcript = growingAgentTranscript();
+  const { prompt, answer, notice, grow } = transcript;
+  grow(prompt(-20, 'Earliest'), answer(-19, 'Earliest answer'), ...transcript.launch);
+  const launching = transcript.read(40).turns.at(-1)!;
+  assert.equal(launching.agents[0].status, 'running');
+  grow(prompt(10, 'Middle'), answer(11, 'Middle answer'), prompt(20, 'Second'), answer(21, 'Second answer'));
+  grow(prompt(24, 'Third'), answer(25, 'Third answer'));
+  const { provider, accept, keptRow } = keptAgentHarness(transcript, ['loadOlderHistory']);
+  await accept();
+  provider.hostSessions = new Map();
+  provider.historyGeneration = 0;
+  provider.readWindows = new Map([['selected', { loadedTurns: 1 }]]);
+  provider.allSessions = () => [provider.session];
+  const middle = turn({ sessionId: 'selected', startedAt: Date.UTC(2026, 0, 1, 0, 0, 10) });
+  const cursors: (string | null)[] = [];
+  provider.readOlderHistoryPage = async (_session: unknown, cursor: { below: string } | null) => {
+    cursors.push(cursor?.below ?? null);
+    return {
+      kind: 'page',
+      turns: [cursor === null ? middle : launching],
+      compactions: [],
+      cursor: { below: cursor === null ? 'middle' : 'launch' },
+      ownedRange: { start: 0, end: 1 },
+      openRange: null,
+    };
+  };
+  const load = async () => {
+    await provider.loadOlderHistory('selected');
+    await vi.waitFor(() => assert.equal(provider.selectionWork, null));
+  };
+  await load();
+  assert.equal(provider.history.get('selected').pages.length, 1);
+  grow(notice(30), answer(31, 'The review ended.'));
+  await accept();
+  await load();
+  assert.deepEqual(cursors, [null, 'middle'], 'the second page was not read from the held cursor');
+  assert.equal(provider.history.get('selected').failed, false);
+  assert.equal(keptRow().status, 'completed', 'the loaded row holds no ending');
+  assert.equal(keptRow().closedAt, Date.UTC(2026, 0, 1, 0, 0, 30));
+  assert.equal(launching.agents[0].status, 'running', 'the page that the reader returned was changed in place');
+  assert.deepEqual(
+    await accept(),
+    { requests: [], refreshes: 0 },
+    'an unchanged transcript sent a request or a refresh',
+  );
+  grow({ type: 'ignored' });
+  assert.deepEqual((await accept()).requests, ['window', 'retained'], 'the append sent another request');
 });
 
 // Stopping polling clears rollout stats because hidden panels receive no watcher updates.

@@ -49,7 +49,7 @@ import { createDiagnosticsLog } from './diagnosticslog';
 import { declarationSource, sourceMatch } from '../test/source-contract.ts';
 import { PanelPerformanceCounters } from './performancediagnostics';
 import { CODEX_META_VERSION, CODEX_OPENINGS_RETRY_MS, CodexOpeningsWriter, loadCodexOpenings } from './codexopenings';
-import type { HistoryPage } from './historypages';
+import { retainDisplacedWindow, startSessionHistory, type HistoryPage } from './historypages';
 import {
   ProgressiveWorker,
   CommitRepositoryReservations,
@@ -68,6 +68,7 @@ import {
   type WorkerTiming,
 } from './progressiveworker';
 import {
+  applyClaudeCompletionsToPages,
   readSession,
   normalizeFsPath,
   sessionOutcomeOf,
@@ -13457,6 +13458,153 @@ test('a Claude child meta file that names another launch attaches no spend', asy
     ['13m', '116k tokens'],
   );
   assert.equal(row.effort, null);
+});
+
+test('a kept child row that a window completion closes takes its ending and cost to the later card of the child', async () => {
+  const directory = tempDir('panel-progressive-kept-child-');
+  const parent = path.join(directory, 'parent.jsonl');
+  const childDirectory = path.join(directory, 'parent', 'subagents');
+  fs.mkdirSync(childDirectory, { recursive: true });
+  const user = (at: number, content: unknown, extra: object = {}) => ({
+    type: 'user',
+    timestamp: timestamp(at),
+    cwd: 'C:/repo',
+    message: { role: 'user', content },
+    ...extra,
+  });
+  const assistant = (at: number, id: string, content: object, extra: object = {}) => ({
+    type: 'assistant',
+    timestamp: timestamp(at),
+    cwd: 'C:/repo',
+    message: { role: 'assistant', id, model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [content], ...extra },
+  });
+  const prompt = (at: number, text: string) => user(at, [{ type: 'text', text }], { promptId: `prompt-${at}` });
+  const answer = (at: number, text: string) => assistant(at, `answer-${at}`, { type: 'text', text });
+  const childAnswer = (at: number) => ({
+    ...assistant(
+      at,
+      `child-${at}`,
+      { type: 'text', text: 'Reviewed.' },
+      { usage: { input_tokens: 100_000, output_tokens: 16_000 } },
+    ),
+    isSidechain: true,
+  });
+  fs.writeFileSync(
+    parent,
+    jsonLines([
+      prompt(0, 'Review in the background'),
+      assistant(
+        1,
+        'launch',
+        {
+          type: 'tool_use',
+          id: 'launch-child',
+          name: 'Agent',
+          input: { description: 'Review child', model: 'opus', run_in_background: true },
+        },
+        { stop_reason: 'tool_use' },
+      ),
+      user(2, [{ type: 'tool_result', tool_use_id: 'launch-child', content: 'launched' }], {
+        toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'child', description: 'Review child' },
+      }),
+      answer(20, 'The review runs in the background.'),
+      prompt(30, 'Meanwhile, list the files'),
+      answer(50, 'Listed.'),
+    ]),
+  );
+  fs.writeFileSync(
+    path.join(childDirectory, 'agent-child.jsonl'),
+    jsonLines([
+      { ...user(2, [{ type: 'text', text: 'Review the change' }]), isSidechain: true },
+      childAnswer(10),
+      childAnswer(40),
+    ]),
+  );
+  fs.writeFileSync(
+    path.join(childDirectory, 'agent-child.meta.json'),
+    JSON.stringify({ agentType: 'Explore', toolUseId: 'launch-child' }),
+  );
+  const worker = new ProgressiveWorker(source);
+  let generation = 0;
+  const input = (): ProgressiveInput => {
+    const { size, mtimeMs } = revisionOf(fs.statSync(parent, { bigint: true }));
+    return {
+      session: { agent: 'claude', file: parent, sessionId: 'parent', size, mtimeMs },
+      folders: ['C:/repo'],
+      children: [],
+      claudeChildren: [],
+      claudeChildReferences: [],
+      maxTurns: 2,
+      tailBytes: 1 << 20,
+    };
+  };
+  const readWindow = async (checkpoint?: ProgressiveCheckpoint) => {
+    const result = await worker.run(
+      { kind: 'window', input: input(), checkpoint },
+      ++generation,
+      new AbortController().signal,
+    );
+    assert.ok(result?.value.kind === 'window');
+    return result.value;
+  };
+  // The rows of the launching card and of the later card, after the refresh that the host asks for.
+  const refreshedRows = async (pages: HistoryPage[], read: SessionRead) => {
+    const result = await worker.run(
+      {
+        kind: 'retained',
+        input: input(),
+        pages: [...pages, { turns: read.turns, compactions: [], bytes: 0 }],
+        endsAtNewest: true,
+      },
+      ++generation,
+      new AbortController().signal,
+    );
+    assert.ok(result?.value.kind === 'retained');
+    const turns = result.value.pages.flatMap((page) => page.turns);
+    return [0, 30].map((start) => {
+      const held = turns.find((turn) => turn.startedAt === Date.parse(timestamp(start)))!;
+      const [row] = toCard(held, false, Date.parse(timestamp(180)), ['C:/repo']).agents;
+      return {
+        state: row.state,
+        word: row.stateWord,
+        partial: row.figures.find((figure) => figure.metric === 'cost')!.compactLabel.endsWith('+'),
+      };
+    });
+  };
+  try {
+    const first = await readWindow();
+    fs.appendFileSync(parent, jsonLines([prompt(60, 'Is it done?'), answer(61, 'Not yet.')]));
+    const second = await readWindow(first.checkpoint);
+    const { pages } = retainDisplacedWindow(
+      startSessionHistory({ sessionId: 'parent', size: 0, mtimeMs: 0 }, 0),
+      first.read,
+      second.read,
+      40,
+      Number.MAX_SAFE_INTEGER,
+      0,
+    );
+    assert.deepEqual(
+      pages.flatMap((page) => page.turns).map((turn) => turn.agents.map((agent) => agent.status)),
+      [['running']],
+    );
+    const open = { state: 'open', word: 'no ending recorded', partial: true };
+    assert.deepEqual(await refreshedRows(pages, second.read), [open, open]);
+
+    const notice =
+      '<task-notification><task-id>child</task-id><tool-use-id>launch-child</tool-use-id>' +
+      '<status>completed</status></task-notification>';
+    fs.appendFileSync(
+      parent,
+      jsonLines([user(70, notice, { origin: { kind: 'task-notification' } }), answer(71, 'The review ended.')]),
+    );
+    const third = await readWindow(second.checkpoint);
+    const closed = applyClaudeCompletionsToPages(pages, third.read.taskCompletions);
+    const done = { state: 'done', word: '', partial: false };
+    assert.deepEqual(await refreshedRows(closed, third.read), [done, done]);
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('Claude child commits cross the worker boundary and refresh on retained pages and workspace changes', async () => {

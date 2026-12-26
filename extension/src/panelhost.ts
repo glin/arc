@@ -225,6 +225,7 @@ import {
   linkTargetIsVideo,
   linkCandidates,
   agentSpendDependencyKey,
+  applyClaudeCompletionsToPages,
   childSpendVersion,
   claudeChildFile,
   claudeChildFileFor,
@@ -23446,7 +23447,9 @@ export class PanelProvider implements vscode.Disposable {
           tail,
           Date.now(),
         );
-        this.history.set(sessionId, { ...applied.history, file: applied.history.file ?? session.file });
+        // A page can hold a launch whose completion only the drawn window read.
+        const pages = applyClaudeCompletionsToPages(applied.history.pages, drawn?.read.taskCompletions);
+        this.history.set(sessionId, { ...applied.history, pages, file: applied.history.file ?? session.file });
         // A child listing can move while the page reader is yielding. Reproject every
         // page after admission so a page parsed against the earlier listing cannot stay stale.
         if (outcome.kind === 'page') {
@@ -23850,6 +23853,8 @@ export class PanelProvider implements vscode.Disposable {
         now,
       );
     }
+    const pages = applyClaudeCompletionsToPages(updated.pages, result.value.read.taskCompletions);
+    if (pages !== updated.pages) updated = { ...updated, pages };
     if (held || updated.pages.length) {
       this.history.set(sessionId, { ...updated, file });
       // A new Claude window changes the turns the subagent split reads with the retained pages.
