@@ -17346,7 +17346,7 @@ test.each([
 // One preparation read per actual construction protects idle paths without provider subprocesses.
 test('every live and idle construction prepares its own plan before its single spawn', async () => {
   let preparations = 0;
-  let spawns = 0;
+  const spawns: [number, string | undefined][] = [];
   const base = claudeIdlePlan(CLAUDE, WS);
   const plan: AgentPlan = {
     ...base,
@@ -17354,22 +17354,21 @@ test('every live and idle construction prepares its own plan before its single s
       preparations++;
       return {
         ...base,
-        args: [...base.args, '--prepared-fixture'],
+        args: [...base.args, `--prepared-fixture-${preparations}`],
         driver: (send, emit) => ({
           ...base.driver(send, emit),
           open: async () => [],
           rateLimits: undefined,
           models: undefined,
           appliedDefaults: undefined,
-          mcpStatus: async () => [],
+          mcpStatus: async () => SOME_SERVERS,
         }),
       };
     },
   };
   const spawner: import('./agenthost').Spawner = (_command, args) => {
-    spawns++;
-    assert.equal(preparations, spawns);
-    assert.ok(args.includes('--prepared-fixture'));
+    // Idle reads can catch a spawn failure, so check the recorded arguments after they return.
+    spawns.push([preparations, args.find((arg) => arg.startsWith('--prepared-fixture-'))]);
     const child = new FakeChild();
     child.stdin.end = () => {
       child.exit(0);
@@ -17378,16 +17377,22 @@ test('every live and idle construction prepares its own plan before its single s
     return child;
   };
   await askIdle(plan, spawner);
-  await askIdleMcp(plan, spawner);
-  await askIdleMcpChange(plan, spawner, []);
+  assert.deepEqual(await askIdleMcp(plan, spawner), SOME_SERVERS);
+  assert.deepEqual((await askIdleMcpChange(plan, spawner, [])).servers, SOME_SERVERS);
   await askIdleDefaults(plan, spawner);
   const host = new AgentHost({ spawner, idleDurationMs: 60_000, onEvent: () => {}, onStateChange: () => {} });
   const live = await host.session('live', plan);
-  assert.equal(live.state().ready, true);
+  try {
+    assert.equal(live.state().ready, true);
+  } finally {
+    await live.dispose();
+    host.dispose();
+  }
   assert.equal(preparations, 5);
-  assert.equal(spawns, 5);
-  await live.dispose();
-  host.dispose();
+  assert.deepEqual(
+    spawns,
+    [1, 2, 3, 4, 5].map((n) => [n, `--prepared-fixture-${n}`]),
+  );
   assert.equal(
     claudeRenamePlan(
       {

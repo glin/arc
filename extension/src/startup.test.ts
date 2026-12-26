@@ -29558,7 +29558,11 @@ test('selected work refreshes retained older history after the subagent list cha
   provider.history.set('selected', loadedHistory(revision, [{ turns: [], compactions: [], bytes: 1 }]));
   provider.historyStructuralKeys.set('selected', 'old-subagent-list');
 
-  await provider.completeSelectedWindow('selected', 1);
+  provider.refreshGeneration = 2;
+  provider.refreshController = new AbortController();
+  const reading = provider.completeSelectedWindow('selected', 1);
+  const signal = provider.selectionWork.controller.signal;
+  await reading;
 
   assert.deepEqual(
     requests.map((request) => [request.kind, request.generation]),
@@ -29567,11 +29571,8 @@ test('selected work refreshes retained older history after the subagent list cha
       ['window', 1],
     ],
   );
-  assert.equal(
-    requests.every((request) => request.signal === requests[0].signal),
-    true,
-    'selected older-history enrichment used catalog cancellation',
-  );
+  assert.notEqual(signal, provider.refreshController.signal);
+  for (const request of requests) assert.equal(request.signal, signal, `${request.kind} lost selection cancellation`);
   assert.deepEqual(provider.history.get('selected').pages, [{ turns: [], compactions: [], bytes: 2 }]);
   assert.equal(provider.historyStructuralKeys.get('selected'), 'new-subagent-list');
 });
@@ -31070,9 +31071,7 @@ test('rejected expanded metadata keeps accepted rail progress for one bounded re
   assert.equal(requests.length, 3, 'settled metadata scheduled another enrichment pass');
 });
 
-// A long turn starts before the bounded metadata tail, so the row bolt runs on held stats until enrichment reads the whole file.
-// A session listed first that grows between the worker's stat and the host's catalog must not stop the reads of later sessions.
-test("a growing first session cannot strand a later session's row facts", async () => {
+function waitingSessionFixture() {
   const heldRequestAt = Date.parse('2026-10-25T19:25:34Z');
   const newestRequestAt = Date.parse('2026-10-25T20:15:58Z');
   const now = Date.parse('2026-10-25T20:16:30Z');
@@ -31110,13 +31109,6 @@ test("a growing first session cannot strand a later session's row facts", async 
       ],
       compactions: [],
     }) as SessionStatFacts;
-  const growing = {
-    file: 'Growing.jsonl',
-    sessionId: 'growing',
-    agent: 'claude' as const,
-    size: 3_400_000,
-    mtimeMs: 100,
-  };
   const waiting = {
     file: 'Waiting.jsonl',
     sessionId: 'waiting',
@@ -31125,7 +31117,7 @@ test("a growing first session cannot strand a later session's row facts", async 
     mtimeMs: 200,
   };
   // The bounded tail found no turn in either session, and the waiting session holds stats from an older read.
-  const unread = (session: typeof growing) => ({
+  const unread = (session: typeof waiting) => ({
     size: session.size,
     mtimeMs: session.mtimeMs,
     label: session.sessionId,
@@ -31136,12 +31128,26 @@ test("a growing first session cannot strand a later session's row facts", async 
     outcome: null,
     stats: null,
   });
-  const growingEntry = unread(growing);
   const waitingEntry = {
     ...unread(waiting),
     heldStats: factsAt(heldRequestAt),
     heldRevision: { mtimeMs: 150, size: 1_000_000 },
   };
+  return { newestRequestAt, now, turnStartedAt, factsAt, waiting, unread, waitingEntry };
+}
+
+// A long turn starts before the bounded metadata tail, so the row bolt runs on held stats until enrichment reads the whole file.
+// A session listed first that grows between the worker's stat and the host's catalog must not stop the reads of later sessions.
+test("a growing first session cannot strand a later session's row facts", async () => {
+  const { newestRequestAt, now, turnStartedAt, factsAt, waiting, unread, waitingEntry } = waitingSessionFixture();
+  const growing = {
+    file: 'Growing.jsonl',
+    sessionId: 'growing',
+    agent: 'claude' as const,
+    size: 3_400_000,
+    mtimeMs: 100,
+  };
+  const growingEntry = unread(growing);
   const outcome = {
     finished: false,
     error: false,
@@ -31225,43 +31231,7 @@ test("a growing first session cannot strand a later session's row facts", async 
 // A large session without a scan cursor charges more than the whole pass budget.
 // The worker refuses its read before opening the grown file, so the charge must not stop the sessions after it.
 test("a refused read of a session larger than the pass budget cannot strand a later session's row facts", async () => {
-  const heldRequestAt = Date.parse('2026-10-25T19:25:34Z');
-  const newestRequestAt = Date.parse('2026-10-25T20:15:58Z');
-  const now = Date.parse('2026-10-25T20:16:30Z');
-  const turnStartedAt = Date.parse('2026-10-25T18:29:00Z');
-  const factsAt = (requestAt: number) =>
-    ({
-      turns: [
-        {
-          startedAt: turnStartedAt,
-          endedAt: requestAt,
-          finished: false,
-          error: false,
-          model: 'claude-opus-5',
-          provider: null,
-          usage: {
-            input: 1,
-            cacheWrite1h: 2_000,
-            cacheWrite5m: 0,
-            cacheRead: 140_000,
-            output: 40,
-            thinking: 0,
-          },
-          contextTokens: 150_000,
-          contextWindow: 1_000_000,
-          contextRequest: {
-            at: requestAt,
-            lifetime: '1h' as const,
-            inferenceClass: null,
-            serviceTier: null,
-            readBack: false,
-            outputTokens: 40,
-          },
-          childSpendPartial: false,
-        },
-      ],
-      compactions: [],
-    }) as SessionStatFacts;
+  const { newestRequestAt, now, turnStartedAt, factsAt, waiting, unread, waitingEntry } = waitingSessionFixture();
   const large = {
     file: 'Large.jsonl',
     sessionId: 'large',
@@ -31269,34 +31239,11 @@ test("a refused read of a session larger than the pass budget cannot strand a la
     size: 50 * 1024 * 1024,
     mtimeMs: 100,
   };
-  const waiting = {
-    file: 'Waiting.jsonl',
-    sessionId: 'waiting',
-    agent: 'claude' as const,
-    size: 1_280_000,
-    mtimeMs: 200,
-  };
   assert.ok(
     Math.min(large.size, RAIL_ENRICHMENT_READ_BYTES) + agentRunScanUnread(large, undefined) > INITIAL_RAIL_READ_BYTES,
     'the large session no longer charges more than the pass budget',
   );
-  const unread = (session: typeof large) => ({
-    size: session.size,
-    mtimeMs: session.mtimeMs,
-    label: session.sessionId,
-    fullLabel: session.sessionId,
-    foldedLabel: session.sessionId,
-    activityMs: null,
-    agentRun: false,
-    outcome: null,
-    stats: null,
-  });
   const largeEntry = unread(large);
-  const waitingEntry = {
-    ...unread(waiting),
-    heldStats: factsAt(heldRequestAt),
-    heldRevision: { mtimeMs: 150, size: 1_000_000 },
-  };
   const requests: string[] = [];
   const provider = railEnrichmentHarness(async (request, generation) => {
     const session = (request as { session: typeof large }).session;

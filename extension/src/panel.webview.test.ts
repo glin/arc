@@ -24215,6 +24215,37 @@ test('label requests keep the browser identity while reading durable label stora
   );
 });
 
+function queuedEditMethods(showInformationMessage: (message: string) => void = () => {}) {
+  const requestQueuedEdit = new Function(
+    'commentsForActiveSubmission',
+    'queueSubmissionAfter',
+    'vscode',
+    `return function (id, session, revision, host, browserSession = session) {\n${methodBody('private requestQueuedEdit(')}\n};`,
+  )(() => [], queueSubmissionAfter, {
+    window: { showInformationMessage },
+  });
+  const releaseQueuedEditOffer = new Function(
+    `return function (host, resumeQueue = true) {\n${methodBody('private releaseQueuedEditOffer(')}\n};`,
+  )();
+  const acceptQueuedEdit = new Function(
+    'queueEdit',
+    'queueCanDrain',
+    'queueAfterClearRecovery',
+    'queueSubmissionAfter',
+    'commentsForActiveSubmission',
+    'queuedSubmissionBookFits',
+    `return function (id, session, revision, currentRevision, accepted, host) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
+  )(
+    queueEdit,
+    queueCanDrain,
+    queueAfterClearRecovery,
+    queueSubmissionAfter,
+    commentsForActiveSubmission,
+    queuedSubmissionBookFits,
+  );
+  return { requestQueuedEdit, releaseQueuedEditOffer, acceptQueuedEdit };
+}
+
 test('rejected sends and queued edits reply to the retained browser identity', async () => {
   sourceMatch(
     hostHandler('sendPrompt'),
@@ -24330,40 +24361,12 @@ test('rejected sends and queued edits reply to the retained browser identity', a
     },
   } as any;
   const host = {};
-  const requestQueuedEdit = new Function(
-    'commentsForActiveSubmission',
-    'queueSubmissionAfter',
-    'vscode',
-    `return function (id, session, revision, host, browserSession = session) {\n${methodBody('private requestQueuedEdit(')}\n};`,
-  )(() => [], queueSubmissionAfter, {
-    window: {
-      showInformationMessage(message: string) {
-        events.push(['notice', message]);
-      },
-    },
-  });
-  const releaseQueuedEditOffer = new Function(
-    `return function (host, resumeQueue = true) {\n${methodBody('private releaseQueuedEditOffer(')}\n};`,
-  )();
+  const { requestQueuedEdit, releaseQueuedEditOffer, acceptQueuedEdit } = queuedEditMethods((message) =>
+    events.push(['notice', message]),
+  );
   edited.releaseQueuedEditOffer = function (offerHost: object, resumeQueue = true) {
     releaseQueuedEditOffer.call(this, offerHost, resumeQueue);
   };
-  const acceptQueuedEdit = new Function(
-    'queueEdit',
-    'queueCanDrain',
-    'queueAfterClearRecovery',
-    'queueSubmissionAfter',
-    'commentsForActiveSubmission',
-    'queuedSubmissionBookFits',
-    `return function (id, session, revision, currentRevision, accepted, host) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
-  )(
-    queueEdit,
-    queueCanDrain,
-    queueAfterClearRecovery,
-    queueSubmissionAfter,
-    commentsForActiveSubmission,
-    queuedSubmissionBookFits,
-  );
   const dequeue = new Function(
     'queuedSubmission',
     'queueCanDrain',
@@ -24487,35 +24490,7 @@ test('rejected sends and queued edits reply to the retained browser identity', a
 });
 
 test('a queued edit keeps a newer draft written from another panel', () => {
-  const requestQueuedEdit = new Function(
-    'commentsForActiveSubmission',
-    'queueSubmissionAfter',
-    'vscode',
-    `return function (id, session, revision, host, browserSession = session) {\n${methodBody('private requestQueuedEdit(')}\n};`,
-  )(() => [], queueSubmissionAfter, {
-    window: {
-      showInformationMessage() {},
-    },
-  });
-  const releaseQueuedEditOffer = new Function(
-    `return function (host, resumeQueue = true) {\n${methodBody('private releaseQueuedEditOffer(')}\n};`,
-  )();
-  const acceptQueuedEdit = new Function(
-    'queueEdit',
-    'queueCanDrain',
-    'queueAfterClearRecovery',
-    'queueSubmissionAfter',
-    'commentsForActiveSubmission',
-    'queuedSubmissionBookFits',
-    `return function (id, session, revision, currentRevision, accepted, host) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
-  )(
-    queueEdit,
-    queueCanDrain,
-    queueAfterClearRecovery,
-    queueSubmissionAfter,
-    commentsForActiveSubmission,
-    queuedSubmissionBookFits,
-  );
+  const { requestQueuedEdit, releaseQueuedEditOffer, acceptQueuedEdit } = queuedEditMethods();
   const setDraft = new Function(
     'hasUnsentPrompt',
     `return function (text, keep, session) {\n${methodBody('private setDraft(')}\n};`,
@@ -24617,35 +24592,7 @@ test('a queued edit keeps a newer draft written from another panel', () => {
 });
 
 test('a queued edit retains an attachment that finishes after the offer', () => {
-  const requestQueuedEdit = new Function(
-    'commentsForActiveSubmission',
-    'queueSubmissionAfter',
-    'vscode',
-    `return function (id, session, revision, host, browserSession = session) {\n${methodBody('private requestQueuedEdit(')}\n};`,
-  )(() => [], queueSubmissionAfter, {
-    window: {
-      showInformationMessage() {},
-    },
-  });
-  const releaseQueuedEditOffer = new Function(
-    `return function (host, resumeQueue = true) {\n${methodBody('private releaseQueuedEditOffer(')}\n};`,
-  )();
-  const acceptQueuedEdit = new Function(
-    'queueEdit',
-    'queueCanDrain',
-    'queueAfterClearRecovery',
-    'queueSubmissionAfter',
-    'commentsForActiveSubmission',
-    'queuedSubmissionBookFits',
-    `return function (id, session, revision, currentRevision, accepted, host) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
-  )(
-    queueEdit,
-    queueCanDrain,
-    queueAfterClearRecovery,
-    queueSubmissionAfter,
-    commentsForActiveSubmission,
-    queuedSubmissionBookFits,
-  );
+  const { requestQueuedEdit, releaseQueuedEditOffer, acceptQueuedEdit } = queuedEditMethods();
   const lateAsset = {
     id: '00000000-0000-4000-8000-000000000001',
     name: 'late.txt',
@@ -24714,35 +24661,7 @@ test('a queued edit retains an attachment that finishes after the offer', () => 
 });
 
 test('releasing a rejected or abandoned queued edit resumes eligible delivery', async () => {
-  const requestQueuedEdit = new Function(
-    'commentsForActiveSubmission',
-    'queueSubmissionAfter',
-    'vscode',
-    `return function (id, session, revision, host, browserSession = session) {\n${methodBody('private requestQueuedEdit(')}\n};`,
-  )(() => [], queueSubmissionAfter, {
-    window: {
-      showInformationMessage() {},
-    },
-  });
-  const releaseQueuedEditOffer = new Function(
-    `return function (host, resumeQueue = true) {\n${methodBody('private releaseQueuedEditOffer(')}\n};`,
-  )();
-  const acceptQueuedEdit = new Function(
-    'queueEdit',
-    'queueCanDrain',
-    'queueAfterClearRecovery',
-    'queueSubmissionAfter',
-    'commentsForActiveSubmission',
-    'queuedSubmissionBookFits',
-    `return function (id, session, revision, currentRevision, accepted, host) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
-  )(
-    queueEdit,
-    queueCanDrain,
-    queueAfterClearRecovery,
-    queueSubmissionAfter,
-    commentsForActiveSubmission,
-    queuedSubmissionBookFits,
-  );
+  const { requestQueuedEdit, releaseQueuedEditOffer, acceptQueuedEdit } = queuedEditMethods();
   const flushQueue = extractedFlushQueue();
   const delivered: string[] = [];
   const provider = {
@@ -24800,6 +24719,7 @@ test('releasing a rejected or abandoned queued edit resumes eligible delivery', 
   delete provider.queues.provisional;
   provider.running = false;
   provider.flushQueue('durable');
+  assert.equal(provider.queueHandoffs.has('q1'), false, 'delivery started while the edit was reserved');
   assert.deepEqual(delivered, [], 'the reserved waiting prompt crossed the agent boundary');
 
   acceptQueuedEdit.call(provider, 'q1', 'durable', 5, 6, false, host);
@@ -24820,6 +24740,7 @@ test('releasing a rejected or abandoned queued edit resumes eligible delivery', 
   delete provider.queues.provisional2;
   provider.running = false;
   provider.flushQueue('durable2');
+  assert.equal(provider.queueHandoffs.has('q2'), false, 'delivery started while the edit was reserved');
   provider.releaseQueuedEditOffer(host);
   await Promise.resolve();
   assert.deepEqual(

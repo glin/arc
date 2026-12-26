@@ -2256,6 +2256,16 @@ test(
     })()`);
       const initialScroll = (await page.evaluate(`window.__ui7g.scroll`)) as number;
       assert.ok(initialScroll > 0, 'the textarea did not scroll, so the preservation check measures nothing');
+      assert.deepEqual(await page.evaluate(`window.__ui7g.slots.map((node) => node.dataset.composerSlot).sort()`), [
+        'annotations',
+        'asks',
+        'draft-tag',
+        'files',
+        'next-turn',
+        'notice',
+        'origin',
+        'picks',
+      ]);
       const composer = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
       const messages = [
         { type: 'usage', usage: usageWith(payload, composer) },
@@ -2288,11 +2298,11 @@ test(
       const prompt = document.getElementById('prompt');
       const slots = [...document.querySelectorAll('[data-composer-slot]')];
       return {
-        composer: kept.composer === document.getElementById('composer'),
+        composer: kept.composer !== null && kept.composer === document.getElementById('composer'),
         prompt: kept.prompt === prompt,
         slots: kept.slots.length === slots.length && kept.slots.every((slot, at) => slot === slots[at]),
-        compact: kept.compact === document.querySelector('.controls select'),
-        project: kept.project === document.querySelector('.projectspendcompacthost'),
+        compact: kept.compact !== null && kept.compact === document.querySelector('.controls select'),
+        project: kept.project !== null && kept.project === document.querySelector('.projectspendcompacthost'),
         value: prompt.value,
         start: prompt.selectionStart,
         end: prompt.selectionEnd,

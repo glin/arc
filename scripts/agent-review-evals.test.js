@@ -2775,22 +2775,18 @@ describe('review repository fixture', { tags: ['subprocess'] }, () => {
         }
       });
 
-      test('malformed catalogs and false controls fail before matrix and summary: valid catalog', () => {
-        assert.equal(matrixFile().result.status, 0);
-      });
-
       test('malformed catalogs and false controls fail before matrix and summary: duplicate case', () => {
         const duplicate = path.join(catalog, 'duplicate.json');
         fs.copyFileSync(path.join(catalog, 'fixture-case.json'), duplicate);
         try {
-          assert.match(matrixFile().result.error, /duplicate case id/);
+          const { result } = matrixFile();
+          assert.notEqual(result.status, 0);
+          assert.match(result.error, /duplicate case id/);
         } finally {
           fs.unlinkSync(duplicate);
         }
-      });
-
-      test('malformed catalogs and false controls fail before matrix and summary: restored catalog', () => {
-        assert.equal(matrixFile().result.status, 0);
+        const restored = matrixFile().result;
+        assert.equal(restored.status, 0, restored.error);
       });
 
       test('malformed catalogs and false controls fail before matrix and summary: dangling fixture', () => {

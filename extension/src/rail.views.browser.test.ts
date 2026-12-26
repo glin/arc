@@ -808,11 +808,18 @@ test(
       const nativeInput = await box.elementHandle();
       await box.evaluate((input) => (input as HTMLInputElement).setSelectionRange(2, 8));
       await page.evaluate(SETTLED);
-      assert.equal(
-        await page.evaluate(`[...document.querySelectorAll('.railcount')].every((node) => node.disabled)`),
-        true,
-        'a count answered presses while the reader named a view',
-      );
+      const counts = () =>
+        page
+          .locator('.railcount')
+          .evaluateAll((nodes) =>
+            nodes.map((node) => [
+              node.getAttribute('data-control'),
+              node.querySelector('.railcountfig')?.textContent,
+              (node as HTMLButtonElement).disabled,
+            ]),
+          );
+      const heldCounts = [['railcount:active', '1', true]];
+      assert.deepEqual(await counts(), heldCounts, 'naming must keep the active count disabled');
       const withoutSelected = {
         ...railMessage(base, base.rail),
         railFilters: base.railFilters.filter((filter) => (filter as SavedRailFilter).id !== 'f2'),
@@ -820,6 +827,7 @@ test(
       await page.evaluate(`window.postMessage(${JSON.stringify(withoutSelected)}, '*')`);
       await page.clock.runFor(1_000);
       await page.evaluate(SETTLED);
+      assert.deepEqual(await counts(), heldCounts, 'the payload changed the count while naming');
       assert.equal(
         await nativeInput?.evaluate((input) => input === document.querySelector('.railfilter')),
         true,

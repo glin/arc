@@ -11377,28 +11377,19 @@ test('a card names its file rows from the folders it was handed', () => {
 });
 
 test('every file row leaves here with an icon on it, whatever the file is', () => {
-  // Every file row carries a fallback icon label when the editor supplies no themed icon.
-
+  const paths = ['c:/repo/src/store.ts', 'c:/repo/package.json', 'c:/repo/odd.qqzz', 'c:/repo/Makefile'];
   const card = toCard(
     turn({
-      files: [
-        { path: 'c:/repo/src/store.ts', added: 1, removed: 0, isNew: false, edits: [] },
-        { path: 'c:/repo/package.json', added: 1, removed: 0, isNew: false, edits: [] },
-        { path: 'c:/repo/odd.qqzz', added: 1, removed: 0, isNew: true, edits: [] },
-        { path: 'c:/repo/Makefile', added: 1, removed: 0, isNew: false, edits: [] },
-      ],
+      files: paths.map((path) => ({ path, added: 1, removed: 0, isNew: path === 'c:/repo/odd.qqzz', edits: [] })),
     }),
     false,
     NOW,
   );
+  assert.deepEqual(card.files.map((file) => file.path).sort(), [...paths].sort());
   for (const file of card.files) {
-    assert.ok(file.icon && file.icon.label, `${file.path} has nothing to draw in its icon column`);
+    assert.ok(file.icon?.label, `${file.path} has nothing to draw in its icon column`);
+    assert.ok(!file.icon.glyph && !file.icon.image, `${file.path} has a themed icon before the editor supplies one`);
   }
-  // The card leaves themed glyph and image fields unset.
-  assert.ok(
-    card.files.every((f) => !f.icon.glyph && !f.icon.image),
-    'a card is resolving the reader icon theme, which needs the editor and cannot be tested here',
-  );
 });
 
 test('a head row is announced by everything it shows, since its glyph says nothing', () => {

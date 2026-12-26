@@ -42,8 +42,8 @@ test.each(['install', 'sequence'])(
       preflight: async () => {},
       wrapper: () => {},
       stageSource: () => {},
-      install: async (_run, source, options, extra) => {
-        calls.push({ source, options, extra });
+      install: async (_run, source, _options, extra) => {
+        calls.push([source, ...extra]);
       },
       console: { log: () => {} },
       repository: '/source',
@@ -63,15 +63,18 @@ test.each(['install', 'sequence'])(
       '--ref',
       'revision',
     ];
+    const sources = operation === 'install' ? ['local'] : ['local', 'remote', 'local'];
     await main(args);
     assert.deepEqual(
-      calls.map((call) => call.source),
-      operation === 'install' ? ['local'] : ['local', 'remote', 'local'],
+      calls,
+      sources.map((source) => [source, '--hooks']),
     );
-    assert.ok(calls.every((call) => JSON.stringify(call.extra) === JSON.stringify(['--hooks'])));
     calls.length = 0;
     await main([...args, '--no-hooks', '--marketplace-url', 'https://example.invalid/catalog.json']);
-    assert.ok(calls.every((call) => JSON.stringify(call.extra) === JSON.stringify(['--no-hooks'])));
+    assert.deepEqual(
+      calls,
+      sources.map((source) => [source, '--no-hooks']),
+    );
   },
 );
 

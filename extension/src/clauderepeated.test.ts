@@ -871,11 +871,10 @@ describe('windowed readers skip Claude repeated records', () => {
       ).length;
     const repeating = repeatedTranscript(true);
     const clean = repeatedTranscript(false);
-    assert.equal(
-      needles(repeating.file, repeating.freshBytes + repeating.runBytes - 100),
-      needles(clean.file, clean.freshBytes + 1),
-    );
-    assert.equal(needles(repeating.file, 1 << 30), needles(clean.file, 1 << 30));
+    assert.equal(needles(repeating.file, repeating.freshBytes + repeating.runBytes - 100), 0);
+    assert.equal(needles(clean.file, clean.freshBytes + 1), 0);
+    assert.equal(needles(repeating.file, 1 << 30), 1);
+    assert.equal(needles(clean.file, 1 << 30), 1);
   });
 });
 

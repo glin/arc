@@ -1846,6 +1846,13 @@ test('demo downloads retain production cost categories and compaction overhead',
     assert.equal(session.numbers.combined.dollars, live.dollars);
     assert.equal(cost.detailList!.heading!.value, live.label);
     assert.ok(cost.detail.startsWith(`Estimated total: ${live.label}`), cost.detail);
+    // A saved session carries no cache-expiry facts, so its cost detail has no expiry lead.
+    const categories = live.detailList!.entries.filter((entry) => !/^\d+ cache expir/.test(entry.label));
+    assert.deepEqual(
+      cost.detailList!.entries.map(({ label, value }) => [label, value]),
+      categories.map(({ label, value }) => [label, value]),
+      root,
+    );
     for (const role of ['main', 'delegated'] as const) {
       const captured = session.numbers[role];
       const entry = cost.detailList!.entries.find((entry) =>
@@ -1853,11 +1860,19 @@ test('demo downloads retain production cost categories and compaction overhead',
       );
       if (entry) assert.equal(entry.value, `${formatCost(captured.dollars)}${captured.partial ? '+' : ''}`, root);
     }
-    for (const child of manifest.sessions.filter((child) => child.key !== root)) {
+    const children = manifest.sessions.filter((child) => child.key !== root);
+    if (root === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91') {
+      assert.deepEqual(children.map((child) => child.key).sort(), [
+        'arc-demo-sketch',
+        'arc-luna-read-state-tests',
+        'arc-sol-read-state',
+      ]);
+    }
+    for (const child of children) {
       const expected = sessionCostProjection(demoSessionCostParts(child.key)).total;
       assert.equal(child.numbers.combined.dollars, expected.dollars, child.key);
       const retained = session.numbers.parts.filter((part) => part.scope === child.key);
-      if (!retained.length) continue;
+      assert.ok(retained.length, `${root} lost the cost parts for ${child.key}`);
       const priced = sessionCostProjection(
         retained.map((part) => ({
           ...part,
@@ -1884,11 +1899,7 @@ test('demo downloads retain production cost categories and compaction overhead',
     if (root === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12') {
       assert.deepEqual(session.numbers.coverage, { usage: 'complete', cost: 'complete' });
       assert.doesNotMatch(cost.detail, /usage is incomplete|cost unavailable/);
-      // A saved session carries no cache-expiry facts, so its cost detail has no expiry lead.
-      assert.deepEqual(
-        cost.detailList!.entries,
-        live.detailList!.entries.filter((entry) => !/^\d+ cache expir/.test(entry.label)),
-      );
+      assert.deepEqual(cost.detailList!.entries, categories);
     }
     if (root === 'arc-sol-read-state') assert.ok(cost.partial);
     if (root !== 'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43') continue;

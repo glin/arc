@@ -233,7 +233,19 @@ test('R4 catches session-list and card output disagreement in either direction',
 
 test('R5 checks both figures against their records and permits carried children', () => {
   const state = fixture({ carried: true }, CLOSE + 4000);
-  assert.ok(result(state, 'R5').every((finding) => finding.result === 'pass'));
+  const assertFigures = () => {
+    const findings = result(state, 'R5');
+    assert.equal(findings.length, state.cards.length * 2);
+    for (const card of state.cards) {
+      for (const metric of ['agents', 'files']) {
+        const finding = findings.find((item) => item.turn === card.key && item.reason.startsWith(metric));
+        assert.equal(finding?.result, 'pass', `${card.key} ${metric}: ${finding?.reason ?? 'no check'}`);
+      }
+    }
+  };
+  assert.equal(state.cards.length, 2);
+  assert.equal(state.carried, 1);
+  assertFigures();
   const card = toCard(
     turn({ files: [{ path: '/repo/file.ts', added: 1, removed: 0, isNew: true, edits: [] }] }),
     true,
@@ -241,7 +253,7 @@ test('R5 checks both figures against their records and permits carried children'
   );
   state.cards = [card];
   state.carried = 0;
-  assert.ok(result(state, 'R5').every((finding) => finding.result === 'pass'));
+  assertFigures();
   const files = card.chips.find((chip) => chip.metric === 'files')!;
   files.label = '2 files';
   assert.equal(result(state, 'R5').find((finding) => finding.reason.startsWith('files'))!.result, 'violation');
