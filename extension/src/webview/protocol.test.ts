@@ -247,6 +247,18 @@ const RAIL_FILTER_ROW: Extract<PanelToHost, { type: 'setRailFilters' }>['railFil
   lens: 'active',
 };
 
+const RAIL: Extract<HostToPanel, { type: 'rail' }> = {
+  type: 'rail',
+  rail: [],
+  stats: {},
+  labels: [],
+  views: [],
+  railFilters: [],
+  hidden: [],
+  pinnedTop: [],
+  sessionAdoptions: [],
+};
+
 const RENDER: Extract<HostToPanel, { type: 'render' }> = {
   type: 'render',
   cards: [],
@@ -1216,65 +1228,51 @@ test('context wire preserves bounded active reasons and rejects invented explana
   }
 });
 
+// Change one field at a time so a second invalid field cannot hide a missed check.
 const MALFORMED_HOST_CONTAINERS: unknown[] = [
-  {
-    type: 'rail',
-    rail: [],
-    stats: {},
-    labels: [],
-    views: [],
-    railFilters: [],
-    hidden: [],
-    pinnedTop: [],
-    rows: { revision: 1, base: 'x' },
-  },
-  {
-    type: 'rail',
-    rail: [],
-    stats: {},
-    labels: [],
-    views: [],
-    railFilters: [],
-    hidden: [],
-    pinnedTop: [],
-    rows: { revision: 2, base: 1, railOrder: { head: -1, tail: 0, ids: [] } },
-  },
-  {
-    type: 'rail',
-    rail: [],
-    stats: {},
-    labels: [],
-    views: [],
-    railFilters: [],
-    hidden: [],
-    pinnedTop: [],
-    rows: { revision: 2, base: 1, sessionsBase: 'x' },
-  },
-  { type: 'rail', rail: {}, stats: {}, labels: [], views: [] },
-  { type: 'rail', rail: [], stats: [], labels: [], views: [] },
-  { type: 'rail', rail: [], stats: {}, labels: [{ name: 'perf' }], views: [] },
-  // Saved views reach the panel in rail and render messages. The parser rejects malformed lists and rows with missing fields.
-  { type: 'rail', rail: [], stats: {}, labels: [] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: {} },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [null] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [{ ...VIEW_ROW }] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: {} },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [null] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [{ ...RAIL_FILTER_ROW, sort: 'sideways' }] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [], sessionAdoptions: [{}] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [], pinnedTop: [] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [], hidden: [] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [], hidden: [7], pinnedTop: [] },
-  { type: 'rail', rail: [], stats: {}, labels: [], views: [], railFilters: [], hidden: [], pinnedTop: {} },
+  { ...RAIL, rows: { revision: 1, base: 'x' } },
+  { ...RAIL, rows: { revision: 2, base: 1, railOrder: { head: -1, tail: 0, ids: [] } } },
+  { ...RAIL, rows: { revision: 2, base: 1, sessionsBase: 'x' } },
+  { ...RAIL, rail: {} },
+  { ...RAIL, stats: [] },
+  { ...RAIL, labels: {} },
+  { ...RAIL, labels: [{ name: 'perf' }] },
+  { ...RAIL, views: undefined },
+  { ...RAIL, views: {} },
+  { ...RAIL, views: [null] },
+  { ...RAIL, views: [{ id: 'v1', name: 'Perf work', query: 'label:perf' }] },
+  { ...RAIL, views: [VIEW_ROW], railFilters: undefined },
+  { ...RAIL, railFilters: {} },
+  { ...RAIL, railFilters: [null] },
+  { ...RAIL, railFilters: [{ ...RAIL_FILTER_ROW, sort: 'sideways' }] },
+  { ...RAIL, sessionAdoptions: {} },
+  { ...RAIL, sessionAdoptions: [{}] },
+  { ...RAIL, hidden: undefined },
+  { ...RAIL, pinnedTop: undefined },
+  { ...RAIL, hidden: [7] },
+  { ...RAIL, pinnedTop: {} },
+  { ...SELECTION, cards: [null] },
+  { ...SELECTION, sessions: [null] },
+  { ...SELECTION, rail: [null] },
+  { ...SELECTION, stats: [] },
+  { ...SELECTION, replaces: [7] },
+  { ...RENDER, cards: [null] },
+  { ...RENDER, sessions: [null] },
   { ...RENDER, rail: {} },
   { ...RENDER, stats: [] },
   { ...RENDER, hidden: {} },
   { ...RENDER, pinnedTop: [7] },
   { ...RENDER, comments: {} },
   { ...RENDER, comments: [null] },
+  { ...RENDER, labels: {} },
+  { ...RENDER, labels: [{ name: 'perf' }] },
   { ...RENDER, views: 'v1' },
+  { ...RENDER, railFilters: [null] },
+  { ...RENDER, iconFonts: 'not-a-list' },
+  { ...RENDER, iconFonts: [7] },
   { ...RENDER, sessionAdoptions: {} },
   { ...RENDER, sessionAdoptions: [{ provisional: 7, durable: 's1' }] },
+  { ...RENDER, rows: { revision: 1, base: 'x' } },
 ];
 
 test('a staging notice keeps a positive whole file count and drops any other', () => {
@@ -1338,7 +1336,8 @@ test('a malformed message from the extension is refused', () => {
     { type: 'focusComposer', session: { id: 's1' } },
     { type: 'focusComposer', session: ['s1'] },
     { type: 'focusComposer', session: { toString: () => 's1' } },
-    { type: 'labelEditor', session: 7, rows: [] },
+    { type: 'labelEditor', session: 7, heading: 'Labels', rows: [] },
+    { type: 'labelEditor', session: 's1', rows: [] },
     { type: 'labelEditor', session: 's1', heading: 'Labels', rows: [null] },
     { type: 'labelEditor', session: 's1', heading: 'Labels', rows: [{ name: 'perf' }] },
     { type: 'fileStaging', session: null, token: 't1', pending: true },
@@ -1355,9 +1354,6 @@ test('a malformed message from the extension is refused', () => {
     { type: 'live', session: 's1', live: [{ ...LIVE, files: [{ ...LIVE_FILE, id: 7 }] }] },
     { type: 'live', session: 's1', live: [{ ...LIVE, files: [{ ...LIVE_FILE, preview: 7 }] }] },
     { type: 'live', session: 's1', live: [{ ...LIVE, files: [{ ...LIVE_FILE, removeControl: 7 }] }] },
-    { type: 'render', cards: [], sessions: [], labels: [], iconFonts: 'not-a-list' },
-    { type: 'render', cards: [null], sessions: [], labels: [], iconFonts: [] },
-    { type: 'render', cards: [], sessions: [], labels: [{ name: 'perf' }], iconFonts: [] },
     ...MALFORMED_HOST_CONTAINERS,
     { type: 'restoreDraft', session: 's1', text: 'hi', revision: '3' },
     { type: 'takeDraft', session: 's1' },
@@ -1377,6 +1373,7 @@ test('a malformed message from the extension is refused', () => {
 });
 
 test('malformed state containers never reach a panel handler', () => {
+  for (const message of [RAIL, SELECTION, RENDER]) assert.deepEqual(parseHostToPanel(message), message);
   const seen: string[] = [];
   const handlers = hostRecorder(seen);
   for (const raw of MALFORMED_HOST_CONTAINERS) {
