@@ -11512,6 +11512,7 @@ test('Claude dispatch discovery resolves a unique catalog prefix without adding 
 });
 
 const dispatchWrittenAt = timestamp(3);
+const dispatchRecentAt = Date.parse(dispatchWrittenAt) + 1000;
 const dispatchQuietAt = Date.parse(dispatchWrittenAt) + TURN_QUIET_MS;
 
 function dispatchedClaudeFiles(directory: string) {
@@ -11538,12 +11539,12 @@ function dispatchedClaudeFiles(directory: string) {
   return { childFile, request };
 }
 
-// The worker reads the most recent write one second later and crosses the quiet limit on the requested generation.
-function dispatchClock(quietGeneration = Infinity): string {
-  const writtenAt = Date.parse(dispatchWrittenAt);
-  return `let simulatedNow = ${writtenAt + 1000}; Date.now = () => simulatedNow;
+// Every pass of a discovery generation sees the same time.
+function dispatchClock(first: number, ...later: number[]): string {
+  return `const timesByGeneration = ${JSON.stringify([first, ...later])};
+    let simulatedNow = timesByGeneration[0]; Date.now = () => simulatedNow;
     require('node:worker_threads').parentPort.on('message', (message) => {
-      if (message.generation >= ${quietGeneration}) simulatedNow = ${dispatchQuietAt + 1};
+      simulatedNow = timesByGeneration[message.generation - 1] ?? simulatedNow;
     });`;
 }
 
@@ -11632,7 +11633,7 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
   const metadataBudget = 400 * 1024;
   assert.ok(childBytes > metadataBudget, 'the active transcript fits inside the metadata read budget');
   const observedSource =
-    dispatchClock(2) +
+    dispatchClock(dispatchQuietAt - 1, dispatchQuietAt, dispatchQuietAt + 1) +
     `const observedFs = require('node:fs'); const observedRead = observedFs.readSync;
     let activeBytes = 0; let completionBytes = 0; Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 64);
     observedFs.readSync = function (fd, buffer, ...args) { const read = observedRead.call(this, fd, buffer, ...args);
@@ -11708,7 +11709,9 @@ test('a running dispatched child reads as a person only from its whole file', as
     timestamp: dispatchWrittenAt,
     content: 'Starting',
   });
-  const worker = new ProgressiveWorker(dispatchClock(3) + source);
+  const worker = new ProgressiveWorker(
+    dispatchClock(dispatchRecentAt, dispatchQuietAt - 1, dispatchQuietAt, dispatchQuietAt + 1) + source,
+  );
   const facts = async (generation: number) => {
     const result = await completeDiscovery(worker, request(), generation, new AbortController().signal);
     assert.ok(result?.value.kind === 'claude-children');
@@ -11729,7 +11732,7 @@ test('a running dispatched child reads as a person only from its whole file', as
     assert.equal(launch.person, false, 'the launch prompt written after discovery read as a person');
     assert.equal(launch.refreshAt, dispatchQuietAt);
     const quiet = await facts(3);
-    assert.equal(quiet.refreshAt, null, 'the unchanged launch stayed active past the quiet limit');
+    assert.equal(quiet.refreshAt, null, 'the unchanged launch stayed active at the quiet limit');
     assert.equal(quiet.person, false, 'the whole-file read counted the launch as a follow-up');
     append({
       type: 'user',
@@ -11805,7 +11808,7 @@ test('a completed dispatched transcript beyond its metadata tail keeps its spend
   );
   const input = request();
   assert.ok(input.catalog[1].size > 256 * 1024, 'fixture did not exceed the metadata tail');
-  const worker = new ProgressiveWorker(dispatchClock() + source);
+  const worker = new ProgressiveWorker(dispatchClock(dispatchRecentAt) + source);
   try {
     const result = await completeDiscovery(worker, input, 1, new AbortController().signal);
     assert.ok(result?.value.kind === 'claude-children');
