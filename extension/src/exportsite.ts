@@ -24,6 +24,7 @@ import {
   renderedReplies,
   repliesOf,
   replyHeadline,
+  savedActivityCounts,
   toCompactionCard,
   orderTimelineEntries,
   isUnsettled,
@@ -163,8 +164,7 @@ export function exportCard(value: ReturnType<typeof toCard> | ReturnType<typeof 
         };
       }),
     activityWord: turn?.activityWord,
-    activityName: turn?.activityName,
-    activityCounts: turn?.activityCounts,
+    ...(turn ? savedActivityCounts(turn) : {}),
     activityTools: turn?.activityTools,
     toolTally: turn?.toolTally,
     activityToolCategories: turn?.activityToolCategories.map((category) => ({

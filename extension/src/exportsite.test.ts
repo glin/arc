@@ -2047,6 +2047,9 @@ test('recorded opening prompts remain complete and later non-response answers ca
     const card = exportCard(toCard(projected, false, model.capturedAt));
     assert.equal(card.prompt, projected.prompt);
     assert.equal(card.summary, projected.summary);
+    // A saved page counts every message.
+    assert.deepEqual(card.activityCounts, ['1 message', '1 reply']);
+    assert.match(card.activityName!, /^Activity, 1 message, 1 reply(,|$)/);
   } finally {
     await writer.dispose();
   }

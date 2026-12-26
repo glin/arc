@@ -25,6 +25,7 @@ export interface ActivityRow {
   at?: number;
   messageKind?: string;
   brief?: true;
+  emptyReply?: true;
   text?: string;
   summaryHtml?: string;
   when?: string;

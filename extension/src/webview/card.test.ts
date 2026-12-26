@@ -1998,7 +1998,9 @@ function drawHeads(
 
 // Two earlier replies, two messages and a Codex message to the reader around four tool calls. `after` puts the message to
 // the reader after the final answer. `marked` adds an answer that is not a reply.
-function spokenTurn(overrides: { status?: 'done' | 'running'; after?: boolean; marked?: boolean } = {}): CardView {
+function spokenTurn(
+  overrides: { status?: 'done' | 'running'; after?: boolean; marked?: 'repeat-notice' | 'no-response-requested' } = {},
+): CardView {
   const said = (text: string, stepsBefore: number, at: number, toReader = false) => ({
     sourceId: text,
     kind: 'commentary' as const,
@@ -2016,9 +2018,7 @@ function spokenTurn(overrides: { status?: 'done' | 'running'; after?: boolean; m
       summary: 'Final answer',
       answers: [
         answer('First answer', 1, 1_000),
-        ...(overrides.marked
-          ? [{ ...answer('No response requested.', 1, 1_500), notResponse: 'no-response-requested' }]
-          : []),
+        ...(overrides.marked ? [{ ...answer('No response requested.', 1, 1_500), notResponse: overrides.marked }] : []),
         answer('Second answer', 2, 3_000),
         answer('Final answer', 4, 5_000),
       ],
@@ -2123,7 +2123,7 @@ test('the response and Activity draw each text whole once under every Response v
     }
 
     // An answer that is not a reply stays in Activity, and the response draws what it draws without that answer.
-    const marked = spokenTurn({ marked: true });
+    const marked = spokenTurn({ marked: 'repeat-notice' });
     for (value of RESPONSE_TEXTS) {
       const { under, activity } = drawnTexts(await draw(marked), marked);
       const left = 'reply: No response requested.';
@@ -2217,6 +2217,68 @@ test('the Activity views hold the whole record beside the response', async () =>
       drawnTexts(await draw(running), running).activity,
       all.map((row, index) => (index === all.length - 1 ? row : row.replace(' line', ''))),
     );
+  });
+});
+
+test('an empty reply shows only in the whole record, and each count opens the rows it counts', async () => {
+  await withFakeDocument(async (doc) => {
+    let value: ResponseTexts = 'latest';
+    const { draw } = drawHeads(doc, { value: false }, 'compact', false, 'Win32', undefined, () => value);
+    const [plain, marked] = [spokenTurn(), spokenTurn({ marked: 'no-response-requested' })];
+    const line = 'reply: No response requested.';
+    const counts = (host: FakeElement) => host.querySelectorAll('.actcount[aria-pressed]').map(fakeText);
+    const press = (node: FakeElement | null) => act(() => node!.press());
+    for (value of RESPONSE_TEXTS) {
+      const [host, without] = [await draw(marked), await draw(plain)];
+      assert.deepEqual(drawnTexts(host, marked), drawnTexts(without, plain), value);
+      assert.deepEqual(counts(host), counts(without), value);
+      for (const [kind, count] of [
+        ['messages', '6 messages'],
+        ['replies', '2 replies'],
+      ]) {
+        const button = host.find(`activity-${kind}:${marked.key}`)!;
+        if (button.getAttribute('aria-pressed') === 'false') await press(button);
+        const { activity } = drawnTexts(host, marked);
+        assert.deepEqual([fakeText(button), activity.length], [count, parseInt(count)], `${value} ${kind}`);
+        assert.ok(!activity.includes(line), `${value} ${kind}`);
+      }
+      // The whole record draws the reply whole, between the reply and the call that it was recorded between.
+      const whole = await draw(marked);
+      await press(whole.querySelector('.actviewaction'));
+      const { activity } = drawnTexts(whole, marked);
+      assert.equal(activity.indexOf(line), 3, value);
+      assert.match(activity[2], /First answer$/);
+      assert.match(activity[4], /^step: /);
+    }
+    const running = spokenTurn({ status: 'running', marked: 'no-response-requested' });
+    const host = await draw(running);
+    assert.ok(drawnTexts(host, running).activity.includes(line));
+    assert.deepEqual(counts(host), ['6 messages', '2 replies']);
+  });
+});
+
+test('a card whose only message is an empty reply opens without a list and leads to the whole record', async () => {
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false }, 'compact', false, 'Win32');
+    for (const stepCount of [0, 1]) {
+      const answers = [
+        { text: 'No response requested.', at: 900, stepsBefore: 0, notResponse: 'no-response-requested' },
+      ];
+      const stepKinds = Array<string>(stepCount).fill('reads');
+      const card = renderedCard(
+        toCard(turn({ prompt: '', summary: '', answers, stepCount, stepKinds } as never), false, 10_000),
+      ) as unknown as CardView;
+      const host = await draw(card);
+      const opened = drawnTexts(host, card);
+      assert.deepEqual([opened.activity, opened.view, opened.pressed], [[], 'bare', []]);
+      assert.equal(host.querySelector('.actempty'), null, 'the card says that no messages were recorded');
+      const all = ['reply: No response requested.', ...(stepCount ? ['step: 1 earlier tool call'] : [])];
+      await act(() => host.find(`activity:${card.key}`)!.press());
+      assert.deepEqual(drawnTexts(host, card).activity, all);
+      // The way back is the view that the card opened with.
+      await act(() => host.querySelector('.actviewaction')!.press());
+      assert.deepEqual(drawnTexts(host, card), opened);
+    }
   });
 });
 

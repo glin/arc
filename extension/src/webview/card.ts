@@ -806,7 +806,8 @@ function idsInResponse(card: CardView, options: CardRenderOptions): Set<string> 
 
 export type ActivityFilter = 'everything' | 'messages' | 'replies' | 'unshown';
 
-// The rows of one Activity view. `unshown` holds the messages and replies that the response does not draw.
+// The rows of one Activity view. `unshown` holds the messages and replies that the response does not draw. Only
+// `everything` holds an empty reply.
 export function activityRows(
   rows: readonly ActivityRow[],
   filter: ActivityFilter,
@@ -816,6 +817,7 @@ export function activityRows(
   return rows.filter(
     (row) =>
       row.kind === 'message' &&
+      !row.emptyReply &&
       (filter !== 'replies' || row.messageKind === 'answer') &&
       (filter !== 'unshown' || !inResponse.has(row.id ?? '')),
   );
@@ -1248,9 +1250,16 @@ function ActivitySection({
   const allMessages = activityRows(all, 'messages', inResponse);
   const unshown = activityRows(all, 'unshown', inResponse);
   const chosen = filterChoice ?? automaticFilter;
-  // The two views are one when the response draws no message of this card.
-  const filter = chosen === 'unshown' && unshown.length === allMessages.length ? 'messages' : chosen;
-  // The response draws every message, so this view has no list.
+  const onlyEmptyReplies = !allMessages.length && all.some((row) => row.emptyReply);
+  // The two views are one when the response draws no message of this card. A card whose only messages are empty replies
+  // takes the view without a list, because the other view would say that no messages were recorded.
+  const filter =
+    onlyEmptyReplies && chosen !== 'everything'
+      ? 'unshown'
+      : chosen === 'unshown' && unshown.length === allMessages.length
+        ? 'messages'
+        : chosen;
+  // This view has no list when the response draws every message, or when every message is an empty reply.
   const bare = filter === 'unshown' && !unshown.length;
   const shown = (shownChoice ?? true) && !bare;
   // A choice made in this section draws rows after a clock update that drew nothing, so a message takes its time from

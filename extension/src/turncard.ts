@@ -475,6 +475,8 @@ export interface ActivityRow {
   messageKind?: SaidCard['kind'];
   // A reply that `replies` lists. Its row holds no text, because `replies` holds the HTML.
   brief?: true;
+  // An answer marked `no-response-requested`. The counts leave it out, and the panel draws it only in the whole record.
+  emptyReply?: true;
   text?: string;
   summaryHtml?: string;
   when?: string;
@@ -5013,13 +5015,14 @@ function inActivityOrder<Entry extends { stepsBefore: number; at: number }>(entr
 // `answerIndex` preserves newest-first comment anchors independently of display position. The response has none.
 // IDs use kind, timestamp, and the ordinal among entries sharing both. The response takes no ordinal, so the
 // other entries are numbered as if it were absent. A response that shares both has an ID of its own.
-// `listed` holds the unmarked answers and the commentary sent to the reader. `source` is the record behind the entry.
+// `listed` holds the unmarked answers and the commentary sent to the reader. `emptyReply` holds the answers marked
+// `no-response-requested`. `source` is the record behind the entry.
 // The response has clock text only if the turn has a reply list or `timeResponse` is set.
 function messagesOf(
   turn: Pick<Turn, 'answers' | 'summary' | 'updates'>,
   now: number,
   timeResponse = false,
-): { message: SaidCard; response: boolean; listed: boolean; source: object }[] {
+): { message: SaidCard; response: boolean; listed: boolean; emptyReply: boolean; source: object }[] {
   const said = (turn.updates ?? [])
     .filter((update) => update.kind === 'commentary')
     .map((update) => ({
@@ -5031,6 +5034,7 @@ function messagesOf(
       },
       response: false,
       listed: update.toReader === true,
+      emptyReply: false,
       source: update,
     }));
   const places = new Map(earlierAnswers(turn).map((answer, index) => [answer, index]));
@@ -5046,6 +5050,7 @@ function messagesOf(
       },
       response: answerIndex === undefined,
       listed: !answer.notResponse,
+      emptyReply: answer.notResponse === 'no-response-requested',
       source: answer,
     };
   });
@@ -5053,7 +5058,7 @@ function messagesOf(
   const timesResponse = timeResponse || ordered.some(listedBesideResponse);
   const ordinals = new Map<string, number>();
   const stamps = ordered.map(({ entry }) => `${entry.kind}:${entry.at}`);
-  return ordered.map(({ entry, response, listed, source }, index) => {
+  return ordered.map(({ entry, response, listed, emptyReply, source }, index) => {
     const stamp = stamps[index];
     const n = ordinals.get(stamp) ?? 0;
     const shared = response && stamps.indexOf(stamp) !== stamps.lastIndexOf(stamp);
@@ -5066,7 +5071,7 @@ function messagesOf(
       when: timed ? formatClock(entry.at) : '',
       absolute: timed ? formatWhen(entry.at, now) : '',
     };
-    return { message, response, listed, source };
+    return { message, response, listed, emptyReply, source };
   });
 }
 
@@ -5556,11 +5561,12 @@ export function logOf(
     line: replyLine(source, message.text),
     absolute: message.absolute,
   });
-  const wholeRow = (message: SaidCard): ActivityRow => ({
+  const wholeRow = (message: SaidCard, emptyReply: boolean): ActivityRow => ({
     ...message,
     ...plain,
     kind: 'message',
     messageKind: message.kind,
+    ...(emptyReply ? { emptyReply: true as const } : {}),
     line: '',
   });
   const waiting = pending ? [...turn.laterPrompts, pending] : turn.laterPrompts;
@@ -5568,10 +5574,10 @@ export function logOf(
     ...waiting.map((ask) => ({ ...ask, row: askRow(ask) })),
     ...recorded
       .filter(({ response }) => !response || replies.length > 0)
-      .map(({ message, response, listed, source }) => ({
+      .map(({ message, response, listed, emptyReply, source }) => ({
         at: message.at,
         stepsBefore: message.stepsBefore,
-        row: listed ? briefRow(message, response, source) : wholeRow(message),
+        row: listed ? briefRow(message, response, source) : wholeRow(message, emptyReply),
       })),
     ...(turn.updates ?? [])
       .filter((update) => update.kind === 'reasoning')
@@ -5657,8 +5663,21 @@ export function logOf(
     rows,
     messages,
     replies,
-    counts: saidCounts(rows.filter((row) => row.kind === 'message').map((row) => ({ kind: row.messageKind! }))),
+    counts: messageCounts(rows.filter((row) => !row.emptyReply)),
   };
+}
+
+function messageCounts(rows: readonly ActivityRow[]): string[] {
+  return saidCounts(rows.filter((row) => row.kind === 'message').map((row) => ({ kind: row.messageKind! })));
+}
+
+// The Activity counts and accessible name of a saved page. They count every message, because its list shows every message.
+export function savedActivityCounts(
+  card: Pick<TurnCard, 'activity' | 'activityCount' | 'activityTools'>,
+): Pick<TurnCard, 'activityCounts' | 'activityName'> {
+  const activityCounts = messageCounts(card.activity);
+  const asks = card.activity.filter((row) => row.kind === 'ask').length;
+  return { activityCounts, activityName: activityName(card.activityCount, asks, activityCounts, card.activityTools) };
 }
 
 // Accessible Activity heading with message, step, tool, and prompt counts.

@@ -10775,6 +10775,39 @@ test('the reply list holds unmarked answers and reader messages in Activity orde
   }
 });
 
+test('an empty reply keeps its row, place and comment anchor and stays out of the counts', () => {
+  const marks = ['no-response-requested', 'repeat-notice', 'after-handback'] as const;
+  const cards = marks.map((notResponse) => {
+    const source = turn({
+      summary: 'Third.',
+      answers: [
+        { text: 'First.', stepsBefore: 0, at: 10 },
+        { text: 'No response requested.', stepsBefore: 1, at: 20, notResponse },
+        { text: 'Third.', stepsBefore: 4, at: 30 },
+      ],
+      laterPrompts: [{ text: 'And the tests?', stepsBefore: 2, at: 25 }],
+      stepCount: 4,
+    });
+    return toCard(source, false, NOW);
+  });
+  const [empty, ...others] = cards;
+  for (const other of others) {
+    // The mark is the only difference between the rows.
+    assert.deepEqual(
+      empty.activity.map(({ emptyReply: _mark, ...row }) => row),
+      other.activity,
+    );
+    assert.deepEqual(other.activityCounts, ['3 messages', '2 replies']);
+    assert.match(other.activityName, /^Activity, 3 messages, 2 replies, 4 steps/);
+  }
+  assert.deepEqual(
+    empty.activity.filter((row) => row.emptyReply).map((row) => [row.text, row.answerIndex]),
+    [['No response requested.', 0]],
+  );
+  assert.deepEqual(empty.activityCounts, ['2 messages', '1 reply']);
+  assert.match(empty.activityName, /^Activity, 2 messages, 1 reply, 4 steps/);
+});
+
 test('the Activity line of a listed reply is its first line as plain text', () => {
   for (const [text, line] of [
     ['## The parser is done\n\nIt walks a table.', 'The parser is done'],
