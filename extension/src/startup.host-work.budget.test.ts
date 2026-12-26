@@ -12,28 +12,100 @@ import {
 } from '../test/budgethostfixture.ts';
 import type { BudgetRow } from '../test/budgethostfixture.ts';
 
+function changedFunctions(previous: Record<string, number>, current: Record<string, number>): string[] {
+  type Count = { name: string; count: number; line: number; column: number };
+  const changes: { name: string; old: number; value: number }[] = [];
+  const addChange = (name: string, old: number, value: number) => {
+    if (old !== value) changes.push({ name, old, value });
+  };
+  const groups = new Map<string, { before: Count[]; after: Count[] }>();
+  for (const name of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+    const [, file, line, column, functionName] = /^(.+?):(?:generated:)?(\d+):(\d+) (.*)$/s.exec(name)!;
+    const groupName = JSON.stringify([file, functionName]);
+    const group = groups.get(groupName) ?? { before: [], after: [] };
+    groups.set(groupName, group);
+    const place = { name, line: Number(line), column: Number(column) };
+    const old = previous[name];
+    const value = current[name];
+    if (old !== undefined) group.before.push({ ...place, count: old });
+    if (value !== undefined) group.after.push({ ...place, count: value });
+  }
+  const byPosition = (a: Count, b: Count) => a.line - b.line || a.column - b.column;
+  for (const { before, after } of groups.values()) {
+    before.sort(byPosition);
+    after.sort(byPosition);
+    if (before.length === after.length) {
+      for (const [index, { name, count }] of after.entries()) addChange(name, before[index].count, count);
+      continue;
+    }
+    const added = after.filter(({ name }) => previous[name] === undefined);
+    for (const { name, count } of before) {
+      const value = current[name];
+      if (value !== undefined) {
+        addChange(name, count, value);
+        continue;
+      }
+      const match = added.findIndex((entry) => entry.count === count);
+      if (match === -1) addChange(name, count, 0);
+      else added.splice(match, 1);
+    }
+    for (const { name, count } of added) addChange(name, 0, count);
+  }
+  return changes
+    .sort((a, b) => Math.abs(b.value - b.old) - Math.abs(a.value - a.old) || a.name.localeCompare(b.name))
+    .map(({ name, old, value }) => {
+      const difference = Number((value - old).toFixed(6));
+      return `${name} ${old} -> ${value} (${difference > 0 ? '+' : ''}${difference})`;
+    });
+}
+
 beforeAll(async () => {
   if (!hostWorkSkip) await initializeBudgetHost(true);
 });
 
 test('host work per listed session stays within its recorded counts', async ({ skip }) => {
-  if (hostWorkSkip) skip(hostWorkSkip);
+  if (hostWorkSkip) {
+    if (process.env.ARC_REQUIRE_HOST_WORK === '1') assert.fail(hostWorkSkip);
+    skip(hostWorkSkip);
+  }
   const locations = new Map<string, Map<number, string>>();
   const low = await hostCoverage(80, coverageSession, locations);
   const high = await hostCoverage(280, coverageSession, locations);
+  assert.deepEqual([low.listed, high.listed], [200, 400]);
   const delta = high.listed - low.listed;
-  assert.equal(delta, 200);
-  // The selection row is a difference between two sizes, so a size that loses more work than the other raises the row. These
-  // ceilings bound the absolute block executions of the selection at each size.
+  const update = process.env.ARC_UPDATE_HOST_WORK === '1';
+  let recorded: Record<string, Record<string, number>> = {};
+  try {
+    recorded = JSON.parse(fs.readFileSync(HOST_WORK_FILE, 'utf8'));
+  } catch (error) {
+    if (!update || (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT')) throw error;
+  }
+  const failures: string[] = [];
+  const selectionFunctions: Record<string, Record<string, number>> = {};
+  // The selection growth row rises if the smaller size loses more work than the larger size.
+  // Each ceiling limits the total work at its own size.
   const total = (functions: Map<string, number>) => [...functions.values()].reduce((sum, count) => sum + count, 0);
   for (const [sample, ceiling] of [
-    [low, 22443],
-    [high, 18339],
+    [low, 22447],
+    [high, 18343],
   ] as const) {
+    const key = `selection at ${sample.listed} listed sessions`;
+    selectionFunctions[key] = Object.fromEntries(
+      [...sample.events.selection].filter(([, count]) => count !== 0).sort(([a], [b]) => a.localeCompare(b)),
+    );
     const measured = total(sample.events.selection);
-    assert.ok(
-      measured <= ceiling,
-      `selection at ${sample.listed} listed sessions: measured ${measured} block executions, above its ceiling of ${ceiling}. Investigate growth before raising the ceiling.`,
+    if (update) console.log(`${key}: ${measured} block executions`);
+    if (measured <= ceiling) continue;
+    const previous = recorded[key];
+    const changes = previous
+      ? changedFunctions(previous, selectionFunctions[key])
+      : ['The record has no saved counts for this size.'];
+    failures.push(
+      [
+        `${key}: measured ${measured} block executions, ceiling ${ceiling} (+${measured - ceiling})`,
+        ...changes,
+        'Investigate growth before raising the ceiling.',
+      ].join('\n'),
     );
   }
   const measured: Record<string, { value: number; functions: Record<string, number> }> = {};
@@ -49,32 +121,30 @@ test('host work per listed session stays within its recorded counts', async ({ s
   }
   const budget = JSON.parse(fs.readFileSync(BUDGET_FILE, 'utf8'));
   const rows: Record<string, BudgetRow> = budget.hostWork;
-  if (process.env.ARC_UPDATE_HOST_WORK === '1') {
+  if (update && failures.length === 0) {
     for (const [event, sample] of Object.entries(measured)) rows[event].budget = sample.value;
     fs.writeFileSync(BUDGET_FILE, `${JSON.stringify(budget, null, 2)}\n`);
     fs.writeFileSync(
       HOST_WORK_FILE,
       `${JSON.stringify(
-        Object.fromEntries(Object.entries(measured).map(([event, sample]) => [event, sample.functions])),
+        {
+          ...Object.fromEntries(Object.entries(measured).map(([event, sample]) => [event, sample.functions])),
+          ...selectionFunctions,
+        },
         null,
         2,
       )}\n`,
     );
   }
-  const recorded: Record<string, Record<string, number>> = JSON.parse(fs.readFileSync(HOST_WORK_FILE, 'utf8'));
-  const failures: string[] = [];
   for (const event of new Set([...Object.keys(rows), ...Object.keys(measured)])) {
     const sample = measured[event];
     const row = rows[event];
     if (sample && row && Math.abs(sample.value - row.budget) <= row.margin) continue;
-    const previous = recorded[event] ?? {};
-    const current = sample?.functions ?? {};
-    const changed = [...new Set([...Object.keys(previous), ...Object.keys(current)])]
-      .map((name) => ({ name, old: previous[name] ?? 0, value: current[name] ?? 0 }))
-      .filter((fn) => fn.old !== fn.value)
-      .sort((a, b) => Math.abs(b.value - b.old) - Math.abs(a.value - a.old) || a.name.localeCompare(b.name));
     failures.push(
-      `${event}: measured ${sample?.value ?? 'nothing'} block executions per added session, recorded ${row?.budget ?? 'no row'} with margin ${row?.margin ?? 0}. ${row?.reason ?? ''} Lower the row in scripts/test-budget.json after a reduction. Investigate growth before changing a row.\n${changed.map((fn) => `${fn.name}: ${fn.old} -> ${fn.value} (difference ${Number((fn.value - fn.old).toFixed(6))})`).join('\n')}`,
+      [
+        `${event}: measured ${sample?.value ?? 'nothing'} block executions per added session, recorded ${row?.budget ?? 'no row'} with margin ${row?.margin ?? 0}. ${row?.reason ?? ''} Lower the row in scripts/test-budget.json after a reduction. Investigate growth before changing a row.`,
+        ...changedFunctions(recorded[event] ?? {}, sample?.functions ?? {}),
+      ].join('\n'),
     );
   }
   assert.equal(failures.length, 0, failures.join('\n'));

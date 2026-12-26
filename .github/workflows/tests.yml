@@ -28,6 +28,8 @@ jobs:
   # `scripts/test-lanes.test.js` keeps this job on the environment that `scripts/test-budget.json` records.
   host-work:
     runs-on: windows-latest
+    env:
+      ARC_REQUIRE_HOST_WORK: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

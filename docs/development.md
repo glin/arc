@@ -38,6 +38,8 @@ npx --no-install vitest run src/startup.host-work.budget.test.ts
 
 Only the repository owner authorizes publishing candidates upstream. Check that `origin` points to the upstream repository before pushing an authorized candidate there on a temporary branch. External contributors use local checks. Use the [local commands](testing.md#checks-and-lanes) when you lack access or authorization. Use them for checks outside workflow coverage. Follow [Handoff checks](testing.md#handoff-checks) and run any local checks that a landing gate requires.
 
+Before pushing `main`, confirm that the `host-work` job of the GitHub tests workflow passed for the exact commit on a temporary branch.
+
 Record the full tested commit SHA and results. List unrun checks as pending in the handoff. Preserve the tested commit elsewhere. Delete only the temporary local and remote branches you created for these checks.
 
 ### Machine load
