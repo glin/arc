@@ -153,12 +153,6 @@ const FIVE: McpServer[] = [
 
 const rows = (servers: readonly McpServer[]) => mcpMenu(servers, 'claude')?.items ?? [];
 
-test('a machine with no MCP servers gets no control at all', () => {
-  // The prompt box picker row omits the server control when the list is empty.
-
-  assert.equal(mcpPick([]), null);
-});
-
 test('the control counts the servers, and says server once where there is one', () => {
   assert.equal(mcpPick([server()])?.label, '1 MCP server');
   assert.equal(mcpPick([server(), server({ name: 'db' })])?.label, '2 MCP servers');

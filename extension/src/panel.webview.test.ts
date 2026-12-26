@@ -2935,8 +2935,12 @@ test(
       let selected!: Promise<void>;
       const complete = fixture.provider.completeSelectedWindow.bind(fixture.provider);
       fixture.provider.completeSelectedWindow = (...args: any[]) => (selected = complete(...args));
+      const enrich = vi.spyOn(fixture.provider, 'prepareRailEnrichment');
+      const failed = vi.spyOn(fixture.provider, 'failSessionLoading');
       await PanelProvider.prototype.refresh.call(fixture.provider, false, true);
       await selected;
+      assert.equal(failed.mock.calls.length, 0, 'the restored selection failed to refresh');
+      assert.equal(enrich.mock.calls.length, 1, 'the refresh never checked the restored metadata');
       assert.ok(fixture.requests.some((request) => request.kind === 'window'));
       assert.equal(fixture.provider.titles.get(file).metadataWindow.exhausted, true);
       await fixture.pass();
@@ -3522,7 +3526,8 @@ function metadataEnrichmentFixture(sessions: any[], source = getProgressiveWorke
     outcomesFor: () => new Map(),
     newestBySession: new Map(),
     agentListingStamp: () => '',
-    sessionParentEdges: () => ({ key: '' }),
+    sessionParentEdges: () => ({ key: '', edges: new Map() }),
+    startedHere: new Set(),
     dropSpentPresses: () => false,
     liveOpenChildren: () => new Map(),
     liveBackgroundCommands: () => new Map(),
@@ -18048,7 +18053,16 @@ test('unselected unlabeled session menus offer an empty draft on every source su
   assert.equal(commands.includes('arc.sendSelectedText'), true);
 });
 
+function nativeMenuClock() {
+  vi.useFakeTimers({ toFake: ['Date'], now: 1_790_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return Date.now();
+}
+
 test('an unselected native menu follows only its invoking panel through clear and identity adoption', () => {
+  const now = nativeMenuClock();
   const resolve = new Function(
     'resolveSessionAlias',
     `return function (session, host) {\n${methodBody('private panelSession(')}\n};`,
@@ -18065,7 +18079,7 @@ test('an unselected native menu follows only its invoking panel through clear an
     hosts: [invoking, other],
     sessionAliases: new Map<string, { actual: string; expiresAt: number }>(),
     clearRoutes: new Map([['source', { successor: 'successor', hosts: new Map([[invoking, 7]]) }]]),
-    sessionMenuArm: { host: invoking, session: 'successor', at: Date.now() } as {
+    sessionMenuArm: { host: invoking, session: 'successor', at: now } as {
       host: object;
       session: string;
       at: number;
@@ -18085,7 +18099,7 @@ test('an unselected native menu follows only its invoking panel through clear an
     [['successor', null, '', true, invoking, true]],
     'the predecessor native argument did not create one empty draft from the invoking successor',
   );
-  provider.sessionMenuArm = { host: other, session: 'source', at: Date.now() };
+  provider.sessionMenuArm = { host: other, session: 'source', at: now };
   invoke.call(provider, 'source');
   assert.deepEqual(
     created[1],
@@ -18093,15 +18107,18 @@ test('an unselected native menu follows only its invoking panel through clear an
     'clear in another panel changed this menu source',
   );
   rememberSessionAlias(provider.sessionAliases, 'provisional', 'adopted');
-  provider.sessionMenuArm = { host: invoking, session: 'adopted', at: Date.now() };
+  provider.sessionMenuArm = { host: invoking, session: 'adopted', at: now };
   invoke.call(provider, 'provisional');
   assert.deepEqual(created[2], ['adopted', null, '', true, invoking, true]);
-  provider.sessionMenuArm = { host: invoking, session: 'successor', at: Date.now() - 30_001 };
+  provider.sessionMenuArm = { host: invoking, session: 'successor', at: now - 30_000 };
+  invoke.call(provider, 'source');
+  assert.deepEqual(created[3], ['successor', null, '', true, invoking, true]);
+  provider.sessionMenuArm = { host: invoking, session: 'successor', at: now - 30_001 };
   invoke.call(provider, 'source');
   provider.hosts = [other];
-  provider.sessionMenuArm = { host: invoking, session: 'successor', at: Date.now() };
+  provider.sessionMenuArm = { host: invoking, session: 'successor', at: now };
   invoke.call(provider, 'source');
-  assert.equal(created.length, 3, 'an expired or closed-panel menu created a draft');
+  assert.equal(created.length, 4, 'an expired or closed-panel menu created a draft');
   assert.equal(provider.sessionMenuArm, null);
 });
 
@@ -29557,6 +29574,7 @@ test('the Composer context menu offers the visibility action for its current sta
 });
 
 test('the Composer context command returns only to its menu host', () => {
+  const now = nativeMenuClock();
   const from = panelHostSource.indexOf('public setComposerHidden(hidden: boolean): void {');
   assert.notEqual(from, -1, 'the provider no longer exposes the Composer visibility command');
   const rest = memberFrom(panelHostSource, from);
@@ -29575,7 +29593,7 @@ test('the Composer context command returns only to its menu host', () => {
   const secondPanel = {};
   const sent: Array<{ host: object; message: unknown }> = [];
   const provider = {
-    composerMenuArm: { host: firstPanel, at: Date.now() },
+    composerMenuArm: { host: firstPanel, at: now },
     hosts: [firstPanel, secondPanel],
     sendToHost(host: object, message: unknown) {
       sent.push({ host, message });
@@ -29589,12 +29607,16 @@ test('the Composer context command returns only to its menu host', () => {
     'the Composer command broadcasts to every panel instead of returning to its menu host',
   );
 
-  provider.composerMenuArm = { host: firstPanel, at: Date.now() - 30_001 };
+  provider.composerMenuArm = { host: firstPanel, at: now - 30_000 };
   setComposerHidden.call(provider, false);
-  assert.equal(sent.length, 1, 'an expired Composer menu arm changes a panel after its native menu has closed');
+  assert.deepEqual(sent[1], { host: firstPanel, message: { type: 'setComposerHidden', hidden: false } });
+  provider.composerMenuArm = { host: firstPanel, at: now - 30_001 };
+  setComposerHidden.call(provider, false);
+  assert.equal(sent.length, 2, 'an expired Composer menu arm changes a panel after its native menu has closed');
 });
 
 test('expanding or collapsing every shown turn reaches only the panel that opened its native menu', () => {
+  const now = nativeMenuClock();
   const from = panelHostSource.indexOf('public setSessionTurnsOpen(session: string, open: boolean): void {');
   assert.notEqual(from, -1, 'the provider no longer exposes the native bulk turn command');
   const rest = memberFrom(panelHostSource, from);
@@ -29615,7 +29637,7 @@ test('expanding or collapsing every shown turn reaches only the panel that opene
   const secondPanel = {};
   const sent: Array<{ host: object; message: unknown }> = [];
   const provider = {
-    sessionMenuArm: { host: secondPanel, session: 's1', browserSession: 'draft-1', at: Date.now() } as {
+    sessionMenuArm: { host: secondPanel, session: 's1', browserSession: 'draft-1', at: now } as {
       host: object;
       session: string;
       browserSession: string;
@@ -29644,13 +29666,16 @@ test('expanding or collapsing every shown turn reaches only the panel that opene
   setSessionTurnsOpen.call(provider, 's1', false);
   assert.equal(sent.length, 1, 'one native menu opening changes a panel twice');
 
-  provider.sessionMenuArm = { host: firstPanel, session: 's2', browserSession: 's2', at: Date.now() };
+  provider.sessionMenuArm = { host: firstPanel, session: 's2', browserSession: 's2', at: now };
   setSessionTurnsOpen.call(provider, 's1', false);
   assert.equal(sent.length, 1, 'a menu armed on another session changes the turns of this one');
 
-  provider.sessionMenuArm = { host: firstPanel, session: 's1', browserSession: 's1', at: Date.now() - 30_001 };
+  provider.sessionMenuArm = { host: firstPanel, session: 's1', browserSession: 's1', at: now - 30_000 };
   setSessionTurnsOpen.call(provider, 's1', false);
-  assert.equal(sent.length, 1, 'an expired native-menu arm changes a panel after its menu has closed');
+  assert.deepEqual(sent[1], { host: firstPanel, message: { type: 'setSessionTurnsOpen', session: 's1', open: false } });
+  provider.sessionMenuArm = { host: firstPanel, session: 's1', browserSession: 's1', at: now - 30_001 };
+  setSessionTurnsOpen.call(provider, 's1', false);
+  assert.equal(sent.length, 2, 'an expired native-menu arm changes a panel after its menu has closed');
 });
 
 test('the rail card and the session heading both offer pinning, and none of it in the palette', () => {

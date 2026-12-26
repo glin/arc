@@ -25376,15 +25376,24 @@ test('a selected draft keeps the held catalog through polls and child events', a
     await start();
     // A draft in repository scope stays selected through each refresh.
     provider.newDrafts = {
-      draft: { draftId: 'draft', cwd: provider.repositoryScopeRoots[0] },
+      draft: {
+        draftId: 'draft',
+        cwd: provider.repositoryScopeRoots[0],
+        sourceSession: null,
+        createdAt: Date.now(),
+        profile: { agent: 'claude' },
+      },
     };
     provider.showing = 'draft';
+    const failed = vi.spyOn(provider, 'failSessionLoading');
     for (let interval = 0; interval < 11; interval++) {
       await poll();
       receive(provider, { get: () => ({ state: () => ({ sessionId: null }) }) }, 'child', { kind: 'ready' });
       await settle();
+      assert.equal(provider.showing, 'draft');
+      assert.equal(provider.sessionRows.find((row: { id: string }) => row.id === 'draft')?.agentKey, 'claude');
     }
-    assert.equal(provider.showing, 'draft');
+    assert.equal(failed.mock.calls.length, 0, 'a poll or child event failed to refresh the selected draft');
     assert.deepEqual(walks(), { 'walk:requested:startup': 1 });
   } finally {
     vi.useRealTimers();

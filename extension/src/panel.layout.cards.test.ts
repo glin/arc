@@ -1318,12 +1318,13 @@ test(
       assert.equal(await replies.getAttribute('data-hint'), CARD_ACTIONS.logEverything);
       assert.equal(await replies.getAttribute('data-hint-detail'), CARD_ACTIONS.logFilterDetail);
       assert.match((await word.getAttribute('aria-label'))!, /, showing replies only, Collapse this section$/);
-      assert.equal(
-        await page
-          .locator('#list .turn .actrow.answer .saidonly')
-          .evaluateAll((nodes) => nodes.every((node) => node.textContent.startsWith('Replied, '))),
-        true,
-      );
+      const answers = await page.locator('#list .turn .actrow.answer').all();
+      assert.equal(answers.length, 2);
+      for (const answer of answers) {
+        const labels = await answer.locator('.saidonly').allTextContents();
+        assert.equal(labels.length, 1);
+        assert.match(labels[0], /^Replied, /);
+      }
       await word.focus();
       await page.keyboard.press('Shift+Enter');
       await page.evaluate(SETTLED);
