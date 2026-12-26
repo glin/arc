@@ -158,6 +158,7 @@ body {
   bottom: calc(var(--demo-frame-space) + var(--statusbar-height, 0px));
 }
 #statusbar {
+  z-index: 6;
   left: var(--demo-panel-left);
   right: var(--demo-frame-space);
   bottom: var(--demo-frame-space);

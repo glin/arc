@@ -886,6 +886,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.notegrip:hover { color: var(--vscode-foreground) }',
   '.quoteslot { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
   '.notearea { color: var(--vscode-input-foreground) }',
+  '.notearea::placeholder { color: color-mix(in srgb, var(--vscode-editorWidget-foreground, var(--vscode-foreground)) 78%, transparent) }',
   '.notequote { color: var(--idle) }',
   '.pop { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
   '.projectspendpricing { color: var(--idle) }',
@@ -981,6 +982,27 @@ test('each subagent row state draws its mark and its word in its own tone', () =
       // `toneValue` throws when panel.css declares no such tone for this ground.
       assert.ok(toneValue(panel, table, tone, kind), `panel.css sets no --${tone} for a ${kind} panel`);
     }
+  }
+});
+
+test('the comment placeholder meets contrast in Modern, High Contrast and One Dark Pro Darker', () => {
+  for (const [theme, table] of Object.entries({
+    DARK_MODERN_THEME,
+    LIGHT_MODERN_THEME,
+    ONE_DARK_PRO_DARKER_THEME,
+    HIGH_CONTRAST_DARK_THEME,
+    HIGH_CONTRAST_LIGHT_THEME,
+  })) {
+    // The high contrast themes repeat names of the Modern themes, and a browser uses the last value.
+    const themeColor = (name: string): string => {
+      const value = [...table.matchAll(new RegExp(`--vscode-${name}:([^;]+);`, 'g'))].at(-1)?.[1];
+      assert.ok(value, `${theme} sets no ${name}`);
+      return value.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i, '#$1$1$2$2$3$3');
+    };
+    const { r, g, b } = parseColor(themeColor('editorWidget-foreground'));
+    const ink = `rgba(${r},${g},${b},0.78)`;
+    const ratio = contrastOn(ink, themeColor('editorWidget-background'));
+    assert.ok(ratio >= 4.5, `${theme} draws the placeholder at ${ratio.toFixed(2)}:1`);
   }
 });
 

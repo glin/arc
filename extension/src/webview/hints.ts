@@ -26,6 +26,10 @@ export interface HintService {
   hide(node?: HTMLElement | null): boolean;
   // Marks a control as pressed, so focus that a pointer press moves to it shows no hint.
   press(target: EventTarget | null): void;
+  // Whether the next Escape closes an open hint other than Stop and keeps the key.
+  takesEscape(): boolean;
+  // Closes the Stop hint. Comment surfaces use this to keep the Escape that closes it.
+  dismissStopHint(): boolean;
   // Registers a body renderer for anchors whose data-hint-body names kind.
   // Its drawing replaces title and detail. A null result closes the hint.
   body(kind: string, draw: (anchor: HTMLElement) => HintBody | null): void;
@@ -367,12 +371,13 @@ export function createHints(options: {
   options.events.document('pointercancel', () => {
     pressedFor = null;
   });
+  // Outside a comment surface, the Escape that closes the Stop hint still reaches the Stop action.
+  const takesEscape = (): boolean => !popover.hidden && !!visibleFor && visibleFor.dataset.control !== 'stop';
   options.events.document('keydown', (event) => {
     if (!(event instanceof KeyboardEvent) || event.key !== 'Escape' || popover.hidden || !visibleFor) {
       return;
     }
-    // The Stop hint names Escape, so this press closes the hint and still reaches the Stop action.
-    if (visibleFor.dataset.control !== 'stop') {
+    if (takesEscape()) {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
@@ -419,6 +424,8 @@ export function createHints(options: {
     element: popover,
     hide,
     press,
+    takesEscape,
+    dismissStopHint: () => visibleFor?.dataset.control === 'stop' && hide(),
     body(kind, draw) {
       bodies.set(kind, draw);
     },

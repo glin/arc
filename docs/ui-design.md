@@ -110,7 +110,11 @@ Tab and Shift+Tab let focus leave at either end. Ignore a null focus destination
 
 Focus the selected available control on opening. Otherwise, focus another usable control or the named dialog with `tabindex="-1"`. Preserve the focused element through updates. If an update removes it, focus a remaining control or the dialog. Move focus only while the popover still owns it.
 
-A popover the reader can move shows a grip at the end of its heading. The heading drags it, and the arrow keys move it from the grip. A popover the reader can widen changes its width from its left and right sides, with the resize cursor and the hover line of the session list separator, and from the grip with Shift and the left and right arrow keys. A field for longer text in a popover grows with its text to a limit and then scrolls. A drag of the corner of the field sets its height past that limit, and so do Shift and the up and down arrow keys on the grip.
+A popover that holds only a text field and its buttons is one frame without a visible heading. The field has no border or ground of its own, its accessible name says what it is for, and the frame shows the focus line while the field has the focus.
+
+A popover the reader can move shows a grip. A popover with a heading has the grip at the end of the heading, and the heading drags it. A popover that is one text field has the grip inset at the top right of the text, and the grip and the empty part of the button row drag it. The arrow keys move the popover from the grip.
+
+A popover the reader can resize has one resize control, at the bottom right corner of its outer frame. It changes the width, and the height of a field for longer text. Shift and the arrow keys on the grip change both from the keyboard. A field for longer text in a popover grows with its text to a limit and then scrolls. The corner and the keys set its height past that limit.
 
 Omit a redundant Close button when these dismissal routes suffice. When an explicit Close action is necessary, use a recognizable X icon with an accessible name.
 

@@ -1122,10 +1122,116 @@ test('collapsed prompt box suppresses completion and settings across redraws', {
       document.querySelector('.quotebar button').click();
       await ${SETTLED};
     })()`);
-    await page.locator('.quoteslot .notearea').fill('/');
+    const commentField = page.locator('.quoteslot .notearea');
+    await commentField.fill('/');
     assert.equal(await page.locator('#slashpop').isVisible(), true, 'collapse suppressed visible comment completion');
     await post(page, payload);
     assert.equal(await page.locator('#slashpop').isVisible(), true, 'a payload suppressed visible comment completion');
+    await commentField.press('Escape');
+    assert.equal(await page.locator('#slashpop').isHidden(), true, 'Escape left comment completion open');
+    assert.equal(await commentField.count(), 1, 'the Escape that closed completion also closed the comment box');
+    assert.equal(await commentField.inputValue(), '/');
+    await commentField.fill('');
+    await commentField.fill('/');
+    const chosenRow = (await page.locator('#slashpop [aria-selected="true"]').textContent())!;
+    await commentField.press('Enter');
+    assert.equal(await commentField.count(), 1, 'the Enter that accepted a completion also saved the comment');
+    const completed = (await commentField.inputValue()).trim();
+    assert.ok(completed.length > 1 && chosenRow.includes(completed), `Enter wrote ${completed}, not ${chosenRow}`);
+
+    const slash = page.locator('#slashpop');
+    await commentField.fill('/commit');
+    await slash.waitFor({ state: 'visible' });
+    const clickInWord = await commentField.evaluate((area: HTMLTextAreaElement) => {
+      const box = area.getBoundingClientRect();
+      const style = getComputedStyle(area);
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.font = style.font;
+      return {
+        x:
+          box.left +
+          parseFloat(style.borderLeftWidth) +
+          parseFloat(style.paddingLeft) +
+          context.measureText('/co').width,
+        y: box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop) + parseFloat(style.fontSize) / 2,
+      };
+    });
+    await page.mouse.click(clickInWord.x, clickInWord.y);
+    const caret = await commentField.evaluate((area: HTMLTextAreaElement) => area.selectionStart);
+    assert.ok(caret > 0 && caret < '/commit'.length, 'the click did not move the caret inside the slash word');
+    assert.equal(await slash.isVisible(), true, 'a press in the slash word closed completion');
+
+    // Press in the same task as the selection change, before its event can redraw the menu.
+    const pressBeforeRedraw = (field: Locator, key: string, start: number, end: number) =>
+      field.evaluate(
+        (area: HTMLTextAreaElement, { key, start, end }) => {
+          area.setSelectionRange(start, end);
+          area.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        },
+        { key, start, end },
+      );
+    const checkSelection = async (field: Locator) => {
+      await field.fill('');
+      await field.fill('/');
+      await slash.waitFor({ state: 'visible' });
+      await field.press('Shift+Home');
+      assert.deepEqual(
+        await field.evaluate((area: HTMLTextAreaElement) => [area.selectionStart, area.selectionEnd]),
+        [0, 1],
+      );
+      await slash.waitFor({ state: 'hidden', timeout: 2_000 });
+      await field.press('ArrowRight');
+      assert.deepEqual(
+        await field.evaluate((area: HTMLTextAreaElement) => [area.selectionStart, area.selectionEnd]),
+        [1, 1],
+      );
+      await slash.waitFor({ state: 'visible', timeout: 2_000 });
+
+      for (const key of ['Escape', 'Enter']) {
+        await field.fill('');
+        await field.fill('/');
+        await slash.waitFor({ state: 'visible' });
+        await pressBeforeRedraw(field, key, 0, 1);
+        assert.equal(await field.count(), 1, `${key} fell through a visible menu to the comment form`);
+        assert.equal(await field.inputValue(), '/', `${key} wrote a completion into the selected text`);
+        await slash.waitFor({ state: 'hidden' });
+      }
+    };
+    await checkSelection(commentField);
+    await commentField.fill('/ words');
+    await slash.waitFor({ state: 'hidden' });
+    await pressBeforeRedraw(commentField, 'Enter', 1, 1);
+    assert.equal(await commentField.count(), 0, 'Enter accepted a completion from a hidden menu');
+    await page.locator('.linemark').first().click();
+    await page.locator('.markfloat .noteact').first().click();
+    const editField = page.locator('.markfloat .notearea');
+    assert.equal(await editField.inputValue(), '/ words', 'the saved text included an unseen completion');
+    await checkSelection(editField);
+    for (const target of ['.notearea', '.notesave']) {
+      await editField.fill('');
+      await editField.fill('/');
+      await slash.waitFor({ state: 'visible' });
+      await page.keyboard.down('Enter');
+      await slash.waitFor({ state: 'hidden' });
+      const completion = await editField.inputValue();
+      await page.locator(`.markfloat ${target}`).focus();
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      assert.equal(await editField.count(), 1, `holding Enter after taking a completion saved from ${target}`);
+      assert.equal(await editField.inputValue(), completion, 'holding Enter changed the completed text');
+    }
+    await editField.fill('Two new lines');
+    await page.keyboard.down('Shift');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await page.keyboard.up('Shift');
+    assert.equal(await editField.inputValue(), 'Two new lines\n\n', 'holding Shift+Enter did not add two lines');
+    await editField.fill('/ words');
+    await slash.waitFor({ state: 'hidden' });
+    await pressBeforeRedraw(editField, 'Escape', 1, 1);
+    assert.equal(await editField.count(), 0, 'the hidden menu took Escape from the edit form');
+
     const restored = await browser.newPage();
     (payload.usage as { composer: { draft: string } }).composer.draft = '/';
     await restored.setContent(
@@ -1599,6 +1705,33 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
       }, 'pointer');
       await pressOverStopHint(() => stop.focus(), 'keyboard');
 
+      const card = (payload.cards as { key: string }[])[0].key;
+      const commentField = page.locator('.quoteslot .notearea');
+      await page.evaluate(`window.__posted = []`);
+      const hint = page.locator('#hintpop');
+      for (const target of ['.notearea', '.notecancel']) {
+        await writeComment(page, card, 'Keep this comment.', 'End');
+        await page.locator(`.quoteslot ${target}`).focus();
+        await stop.hover();
+        await hint.waitFor({ state: 'visible' });
+        assert.match((await hint.textContent())!, /Stop/);
+        await page.keyboard.down('Escape');
+        assert.equal(await commentField.count(), 1, 'Escape on the Stop hint discarded the comment');
+        assert.equal(await commentField.inputValue(), 'Keep this comment.');
+        await hint.waitFor({ state: 'hidden' });
+        await page.keyboard.down('Escape');
+        await page.keyboard.up('Escape');
+        assert.equal(
+          await commentField.count(),
+          1,
+          `holding Escape after closing the Stop hint discarded from ${target}`,
+        );
+        await page.keyboard.press('Escape');
+        await commentField.waitFor({ state: 'detached' });
+        await page.mouse.move(0, 0);
+      }
+      assert.deepEqual(await page.evaluate(`window.__posted.filter((message) => message.type === 'stopTurn')`), []);
+
       await page.evaluate(`window.__posted = []`);
       await page.locator('#prompt').fill('Keep editing this draft.');
       await page.keyboard.press('Escape');
@@ -1683,7 +1816,6 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
       );
 
       // A comment editor open elsewhere keeps Escape only while it has focus.
-      const card = (payload.cards as { key: string }[])[0].key;
       await writeComment(page, card, 'Half of a comment.', 'End');
       const posted = () => page.evaluate(`window.__posted.filter((message) => message.type === 'stopTurn')`);
       await page.evaluate(`window.__posted = []`);
@@ -5249,12 +5381,15 @@ test('the send chord inside a comment editor saves the comment and sends nothing
   }
   try {
     const page = await browser.newPage();
-    await page.setContent(pageHtml());
+    await page.setContent(themed(pageHtml()));
     const payload = renderPayload();
     await post(page, payload);
     const chord = (await page.evaluate(CHORD)) as string;
+    const [sendModifier] = chord.split('+');
     const key = (payload.cards as { key: string }[])[0].key;
-    await writeComment(page, key, 'Keep this comment and send nothing.', chord);
+    await writeComment(page, key, 'Keep this comment and send nothing.', 'End');
+    await page.keyboard.down(sendModifier);
+    await page.keyboard.down('Enter');
 
     const written = (await page.evaluate(`window.__posted.filter((message) => message.type === 'note').at(-1)`)) as {
       note: { op: string; note: { note: string } };
@@ -5263,6 +5398,48 @@ test('the send chord inside a comment editor saves the comment and sends nothing
     assert.equal(written.note.note.note, 'Keep this comment and send nothing.');
     assert.equal((await sentPrompts(page)).length, 0, 'the chord sent the prompt while a comment was open');
     assert.equal(await page.locator('.noteedit').count(), 0, 'the comment editor stayed open');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await page.keyboard.up(sendModifier);
+    assert.equal((await sentPrompts(page)).length, 0, 'holding the chord sent the prompt after saving the comment');
+
+    const field = page.locator('.quoteslot .notearea');
+    const slash = page.locator('#slashpop');
+    for (const modifier of ['Meta', 'Control']) {
+      for (const beforeRedraw of [false, true]) {
+        await writeComment(page, key, '/', 'End');
+        await slash.waitFor({ state: 'visible' });
+        await page.evaluate(`window.__posted = []`);
+        if (beforeRedraw) {
+          // Send the key in the task that changes the selection, while the previous menu is still visible.
+          await field.evaluate((area: HTMLTextAreaElement, modifier) => {
+            area.setSelectionRange(0, 1);
+            area.dispatchEvent(
+              new KeyboardEvent('keydown', {
+                key: 'Enter',
+                metaKey: modifier === 'Meta',
+                ctrlKey: modifier === 'Control',
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          }, modifier);
+        } else {
+          await field.press(`${modifier}+Enter`);
+        }
+        assert.equal(
+          await field.count(),
+          0,
+          `${modifier}+Enter left the editor open ${beforeRedraw ? 'before redraw' : 'with a current menu'}`,
+        );
+        assert.equal(
+          await page.evaluate(`window.__posted.filter(message => message.type === 'note').at(-1)?.note?.note?.note`),
+          '/',
+          `${modifier}+Enter did not save the slash word`,
+        );
+        assert.equal((await sentPrompts(page)).length, 0, 'the chord in an open completion menu sent the prompt');
+      }
+    }
 
     // Save and Close are buttons, so an editable-target check does not block their send chord.
     // The open comment editor must block sending.

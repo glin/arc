@@ -671,16 +671,16 @@ button.railtermmore:hover {
    in the same element, so it lands where the reader is already looking.
 
    The offer passes under sticky chrome as the selection scrolls out of view. The editor moves
-   above that chrome because placement can overlap a heading near the top of the panel, and its
-   controls must stay visible there. The fixed composer, status bar and menus keep higher
-   layers. */
+   above that chrome because placement can overlap a heading near the top of the panel, and above
+   the button back to the top at rest, because its own controls must stay visible at both. The
+   button rises on keyboard focus. The fixed composer, status bar and menus keep higher layers. */
 .quotefloat {
   position: fixed;
   z-index: 0;
   max-width: 92vw;
 }
 .quotefloat.commenting {
-  z-index: 3;
+  z-index: 4;
   display: flex;
   flex-direction: column;
   max-width: none;
@@ -735,7 +735,9 @@ button.railtermmore:hover {
 }
 /* The comment box and the comment list, floating. Each carries the ground, the edge and the lift of
    `.pop`, because nothing behind it is going to move out of its way. Neither uses that class,
-   because its layer and its height bound belong to a menu. The script sets the width of both. */
+   because its layer and its height bound belong to a menu. The script sets the width of both.
+   The box is one frame: its text has no edge of its own, so the frame draws the focus line. An
+   edited comment in the list draws it round that comment. */
 .quoteslot,
 .markfloat {
   box-sizing: border-box;
@@ -745,7 +747,12 @@ button.railtermmore:hover {
   border-radius: 4px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
 }
-/* Scrolls only in a panel too short for one line of text between the heading and the buttons. */
+.quoteslot:has(.notearea:focus-visible),
+.marknote:has(.notearea:focus-visible) {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+/* Scrolls only in a panel too short for one line of text over the buttons. */
 .quoteslot {
   min-height: 0;
   overflow-y: auto;
@@ -753,8 +760,14 @@ button.railtermmore:hover {
 .quoteslot[hidden] {
   display: none;
 }
-/* The heading of a popover the reader can move. The whole row drags, and the grip at its end takes
-   the arrow keys. */
+/* What moves a popover: the heading of the comment list, or the row that holds the buttons of the
+   comment box. The grip moves it too, and takes the arrow keys. */
+.floathead,
+.quoteslot .launchactions {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
 .floathead {
   display: flex;
   flex: none;
@@ -762,12 +775,6 @@ button.railtermmore:hover {
   justify-content: space-between;
   gap: 8px;
   padding: 5px 6px 3px 10px;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-.floathead .notelabel {
-  cursor: inherit;
 }
 .notegrip {
   appearance: none;
@@ -779,40 +786,62 @@ button.railtermmore:hover {
   font: inherit;
   color: var(--idle);
   background: none;
-  cursor: inherit;
+  cursor: grab;
+  touch-action: none;
+}
+.quoteslot .notegrip {
+  --grip-unit: var(--t-body);
+  position: absolute;
+  top: 5px;
+  right: 5px;
 }
 .notegrip:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
 }
 .gripicon {
+  --size: calc(1.333 * var(--grip-unit, 1em));
   display: block;
-  width: 1.333em;
-  height: 1.333em;
+  width: var(--size);
+  height: var(--size);
 }
-.floathead.dragging {
+:is(.floathead, .quoteslot .launchactions, .notegrip).dragging,
+.floathead.dragging > .notegrip {
   cursor: grabbing;
 }
-/* The sides that change the width. They stand over the border, so a scrollbar inside the right
-   edge stays pressable. The hover line is the session list separator's. */
-.noteedge {
+/* The corner that resizes the comment box and the comment list. It stands over the frame and reaches
+   10px into it, which is the space beside the buttons. The script leaves the 6px outside the frame
+   clear of the panel edge and the prompt box. */
+.notecorner {
+  --out: 6px;
   position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 5px;
-  cursor: col-resize;
+  right: calc(-1 * var(--out));
+  bottom: calc(-1 * var(--out));
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
   touch-action: none;
 }
-.noteedge.is-left {
-  left: -3px;
+/* The frame of the list is the element that the corner is placed in, so its border counts. */
+.markfloat > .notecorner {
+  --out: 7px;
 }
-.noteedge.is-right {
-  right: -3px;
+.markfloat:not(:has(.notearea)) > .notecorner {
+  cursor: ew-resize;
 }
-.noteedge.dragging {
-  background: var(--edge);
-}
-.quotefloat:not(.commenting) > .noteedge {
+.quotefloat:not(.commenting) > .notecorner {
   display: none;
+}
+/* The browser draws its own resize mark here, inside the border of the frame. The script follows the
+   drag, so this element takes no press. */
+.notecornermark {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  resize: both;
+  pointer-events: none;
 }
 /* The way back to the top of a long session. Fixed over the foot of the panel rather
    than drawn at the end of the list, because a reader a long way down needs it where they
@@ -822,7 +851,7 @@ button.railtermmore:hover {
   position: fixed;
   right: 12px;
   bottom: calc(var(--foot-height, 0px) + 12px);
-  z-index: 4;
+  z-index: 3;
   padding: 4px 10px;
   font: inherit;
   font-size: var(--t-body);
@@ -837,6 +866,9 @@ button.railtermmore:hover {
    would do nothing must not be a press a reader has to get past. */
 .totop[hidden] {
   display: none;
+}
+.totop:focus-visible {
+  z-index: 5;
 }
 .totop:hover {
   background: var(--vscode-button-hoverBackground, #1177bb);
@@ -2085,10 +2117,10 @@ button.sessionparent:focus-visible .sessionparenttitle {
    reader who hovered a mark to see what is there wants to act on it without pressing first.
    What keeps it from closing under them is the wait the script starts when the pointer leaves
    the mark, which reaching the float cancels. It shares the comment editor's layer so a sticky
-   heading cannot cover its text or controls. */
+   heading or the button back to the top at rest cannot cover its text or controls. */
 .markfloat {
   position: fixed;
-  z-index: 3;
+  z-index: 4;
   display: flex;
   flex-direction: column;
 }
@@ -2115,7 +2147,10 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .marknote .launchactions {
   padding: 6px 10px 8px;
 }
-.marknote + .marknote .launchfield,
+.marknote:last-child .launchactions,
+.quoteslot .launchactions {
+  padding: 6px 10px 10px;
+}
 .marknote + .marknote > .notetext {
   padding-top: 8px;
 }
@@ -2946,6 +2981,9 @@ button.railtermremove:hover {
   inherits: false;
   initial-value: 0px;
 }
+.noteedit {
+  position: relative;
+}
 /* The field starts at three lines and grows with its text to twelve. The script lowers the start
    to two lines when that keeps the commented words in view, and bounds the height by half the
    panel and by the space the box has. One line always shows. A height that the reader chose
@@ -2956,7 +2994,7 @@ button.railtermremove:hover {
   display: block;
   width: 100%;
   box-sizing: border-box;
-  padding: 4px 6px;
+  padding: 0 10px 2px;
   field-sizing: content;
   min-height: min(
     calc(var(--field-lines, 3) * 1lh + var(--field-frame)),
@@ -2966,30 +3004,32 @@ button.railtermremove:hover {
     calc(1lh + var(--field-frame)),
     min(var(--field-most, calc(12lh + var(--field-frame))), var(--field-room, 100vh))
   );
-  resize: both;
+  resize: none;
   overscroll-behavior: contain;
   font: inherit;
   font-size: 0.92em;
   color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--edge));
-  border-radius: 2px;
+  background: none;
+  border: 0 solid transparent;
+  border-top-width: 8px;
+}
+.notearea::placeholder {
+  color: color-mix(in srgb, var(--vscode-editorWidget-foreground, var(--vscode-foreground)) 78%, transparent);
 }
 .notearea:focus-visible {
-  outline-offset: -1px;
+  outline: none;
 }
-.notesize {
-  position: relative;
+/* The space above the text and the space of the grip are borders of the field. A border keeps out
+   scrolled text and a scrollbar, and a press on it still writes. */
+.quoteslot .notearea {
+  padding-right: 0.2em;
+  border-right-width: 2.2em;
 }
-/* Over the handle the browser draws. The script follows the drag, so the box resizes with it. */
-.notecorner {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 16px;
-  height: 16px;
-  cursor: nwse-resize;
-  touch-action: none;
+/* A forced palette draws a transparent border in the text color. */
+@media (forced-colors: active) {
+  .notearea {
+    border-color: Canvas;
+  }
 }
 .corigin {
   appearance: none;
@@ -3065,7 +3105,7 @@ button.railtermremove:hover {
    neither were there, and the page reserves the height. */
 #composer {
   position: fixed;
-  z-index: 5;
+  z-index: 6;
   left: var(--list-left, 0px);
   right: 0;
   bottom: var(--statusbar-height, 0px);
@@ -4223,7 +4263,7 @@ summary:hover code:not(a code) {
    legible without being looked for. */
 #statusbar {
   position: fixed;
-  z-index: 6;
+  z-index: 7;
   left: 0;
   right: 0;
   bottom: 0;

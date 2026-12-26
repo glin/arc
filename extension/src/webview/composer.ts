@@ -894,14 +894,17 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       });
     }).observe(prompt);
   }
+  const slashPrint = (entries: Array<PromptEntryView | PathEntry>) => {
+    const token = promptToken(current?.agent ?? '', slashBox.value, slashBox.selectionStart);
+    const selection = [slashBox.selectionStart, slashBox.selectionEnd];
+    return JSON.stringify([slashBox === prompt ? aim : null, token, selection, slashAt, entries]);
+  };
   const drawSlash = (preserveScroll = false) => {
     const entries = hidden && slashBox === prompt ? [] : rows();
     if (slashAt >= entries.length) {
       slashAt = 0;
     }
-    const token = promptToken(current?.agent ?? '', slashBox.value, slashBox.selectionStart);
-    const selection = [slashBox.selectionStart, slashBox.selectionEnd];
-    const print = JSON.stringify([slashBox === prompt ? aim : null, token, selection, slashAt, entries]);
+    const print = slashPrint(entries);
     const keepScroll = preserveScroll && slashDrawBox === slashBox && slashDrawPrint === print;
     const scroll = slashPopover.scrollTop;
     slashDrawBox = slashBox;
@@ -1044,7 +1047,29 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
     if (document.activeElement !== slashBox) {
       return false;
     }
+    const comment = slashBox !== prompt;
+    if (comment && (slashPopover.hidden || slashDrawBox !== slashBox)) {
+      return false;
+    }
     const entries = rows();
+    const entry = entries[slashAt];
+    const accepts =
+      (event.key === 'Enter' || event.key === 'Tab') &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey;
+    if (comment && (!entry || slashDrawPrint !== slashPrint(entries))) {
+      // A menu that still shows the previous selection takes Escape and plain Enter until it redraws.
+      if (event.key === 'Escape' || (event.key === 'Enter' && accepts)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Escape') slashShut = true;
+        drawSlash();
+        return true;
+      }
+      return false;
+    }
     if (!entries.length) {
       return false;
     }
@@ -1055,14 +1080,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       drawSlash();
       return true;
     }
-    if (
-      (event.key === 'Enter' || event.key === 'Tab') &&
-      !event.shiftKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    ) {
-      const entry = entries[slashAt];
+    if (accepts) {
       if ('directory' in entry && event.key !== 'Tab') {
         return false;
       }
@@ -1071,7 +1089,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       if ('directory' in entry) {
         takePath(entry);
       } else {
-        takeCommand(entries[slashAt]);
+        takeCommand(entry);
       }
       return true;
     }
@@ -1390,6 +1408,8 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       }
       requestPath();
       drawSlash(true);
+    } else if (document.activeElement === slashBox) {
+      drawSlash(true);
     }
   });
   // The page-level send chord also works after comment saving returns focus to a card.
@@ -1397,7 +1417,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
   // Prevent the default only after sending succeeds, so refused sends retain native link activation.
   options.events.document('keydown', (raw) => {
     const event = raw as KeyboardEvent;
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+    if (event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return;
     }
     if (!isSendChord(event, options.platform) || aim === null) {
@@ -1457,7 +1477,12 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
     if (event.target !== prompt) {
       clearHostActivation();
     }
-    if (!slashPopover.hidden && !slashPopover.contains(event.target as Node) && event.target !== prompt) {
+    if (
+      !slashPopover.hidden &&
+      !slashPopover.contains(event.target as Node) &&
+      event.target !== prompt &&
+      event.target !== slashBox
+    ) {
       slashShut = true;
       drawSlash();
     }

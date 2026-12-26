@@ -531,6 +531,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       vscode.postMessage(message as unknown as PanelToHost);
     },
     save: saveOpen,
+    hintTakesEscape: hints.takesEscape,
+    dismissStopHint: hints.dismissStopHint,
     updateLatest(next) {
       if (latest) latest.comments = next.slice();
     },

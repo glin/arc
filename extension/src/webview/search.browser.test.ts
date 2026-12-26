@@ -99,6 +99,7 @@ async function pageFor(t: TestContext): Promise<{ page: Page; close(): Promise<v
     comments = createCommentRenderer({
       document, list, read, open, initial: [], cross: '\u00d7', unreadWord: 'Unread', events,
       post(message) { window.__posted.push(message); }, save() {}, updateLatest() {}, markdownOf, nextId,
+      hintTakesEscape: () => false, dismissStopHint: () => false,
       attachSlash() {}, releaseSlash() {}, attachLineClipboard() {}, labeled: () => false,
     });
     const statDetails = createStatDetailRenderer({
