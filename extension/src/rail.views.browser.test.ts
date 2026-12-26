@@ -801,7 +801,7 @@ test(
       if ((await box.count()) === 0) {
         await page.locator('[data-control="railsearch"]').click();
       }
-      const held = await box.inputValue();
+      assert.equal(await box.inputValue(), lens.query);
       await page.locator('[data-control="railviewsave"]').click();
       await page.evaluate(SETTLED);
       await box.pressSequentially('Held name');
@@ -819,6 +819,8 @@ test(
             ]),
           );
       const heldCounts = [['railcount:active', '1', true]];
+      const view = page.locator('[data-control="railfilters"]');
+      assert.equal(await view.getAttribute('aria-label'), `View, ${MAX_RAIL_FILTER_NAME}, Cost, highest first`);
       assert.deepEqual(await counts(), heldCounts, 'naming must keep the active count disabled');
       const renamed = base.rail.map((row) => (row.id === 's1' ? { ...row, label: 'Renamed session' } : row));
       const withoutSelected = {
@@ -832,6 +834,7 @@ test(
         (await page.locator('.railcard[data-session="s1"] .railname').allTextContents()).includes('Renamed session'),
         'the session list missed the update while naming a view',
       );
+      assert.equal(await view.getAttribute('aria-label'), 'View, All sessions, Latest update');
       assert.deepEqual(await counts(), heldCounts, 'the payload changed the count while naming');
       assert.equal(
         await nativeInput?.evaluate((input) => input === document.querySelector('.railfilter')),
@@ -853,7 +856,7 @@ test(
       const saved = (await viewMessages(page)).at(-1)?.at(-1);
       assert.deepEqual(
         [saved?.name, saved?.query, saved?.sort],
-        ['Held name', held, 'cost-desc'],
+        ['Held name', lens.query, lens.sort],
         'the view saved another name, query or sort',
       );
       await page.evaluate(
