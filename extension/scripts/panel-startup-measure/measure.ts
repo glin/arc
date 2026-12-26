@@ -4,8 +4,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { removeMeasurementTree } from './cleanup';
 import { pathRewriter, rebindDispatch } from './freeze';
+import { planFixture } from './generate';
 import { instrumentSelection, measureSelection, instrumentResponse, measureResponse } from './selection';
 import {
   appendDispatchTurn,
@@ -34,18 +36,27 @@ import {
   COMPRESSED_ENTRY_TITLE_BYTES,
 } from '../../src/compressedstore.ts';
 import { DIAGNOSTICS_LOG_DIRECTORY } from '../../src/diagnosticslog.ts';
+import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION, loadDerivedCache, savedLinksRefusal } from '../../src/derivedcache.ts';
+import { writeFileAtomically } from '../../src/atomicfile.ts';
 import type { StartupMilestone } from '../../src/performancediagnostics.ts';
+import { discoveryCompatibility } from '../../src/progressiveworker.ts';
+import { nodeRepositoryKeyFs } from '../../src/repositorykey.ts';
 import { parseWorktreeRoots } from '../../src/repositoryscope.ts';
+import { discoveryParentsOf } from '../../src/sessionreads.ts';
 import { sessionScopeMatcher } from '../../src/sessionscope.ts';
-import { arcHome } from '../../src/store.ts';
+import { arcHome, normalizedWorkspaceIdentity, WorkspaceCachePartition } from '../../src/store.ts';
 import {
   discoverClaudeChildSessionFiles,
+  enumerateClaudeChildSources,
   normalizeFsPath,
   projectsRoot,
   scanForHumanPrompt,
   sessionFilesFor,
+  type SessionFile,
 } from '../../src/transcript.ts';
-import { RAIL_MIN_WIDTH } from '../../src/view/rail.ts';
+import { railBuckets, RAIL_FOLDS, RAIL_MIN_WIDTH } from '../../src/view/rail.ts';
+
+export { startupListCounts, type ListRow } from './list-observation';
 
 const MILESTONES: StartupMilestone[] = ['shellReady', 'catalogReady', 'railReady', 'firstCard', 'completeRender'];
 
@@ -121,6 +132,7 @@ export interface Options {
   response: boolean;
   soakMinutes: number;
   warmUp: boolean;
+  refuseSavedParent: boolean;
   warmUntil: WarmCondition[];
   buildCache: string | null;
   countCompressed: string | null;
@@ -150,6 +162,11 @@ interface LogLine {
   stage?: string;
   accepted?: boolean;
   usableRows?: boolean;
+  waitMs?: number;
+  passMs?: number;
+  firstRequest?: boolean;
+  listCounts?: Record<string, number>;
+  fixtureRow?: { id: string; group: string; paintedAt: number } | null;
   observation?: {
     viewportWidth?: number;
     // Whether the panel matched the media query that shows the session list.
@@ -194,6 +211,7 @@ export function readOptions(argv: string[]): Options {
     response: false,
     soakMinutes: 0,
     warmUp: false,
+    refuseSavedParent: false,
     warmUntil: [],
     buildCache: null,
     countCompressed: null,
@@ -207,6 +225,10 @@ export function readOptions(argv: string[]): Options {
     const value = argv[i + 1];
     if (flag === '--warm-up') {
       options.warmUp = true;
+      continue;
+    }
+    if (flag === '--refuse-saved-parent') {
+      options.refuseSavedParent = true;
       continue;
     }
     if (flag === '--response') {
@@ -261,6 +283,7 @@ export function readOptions(argv: string[]): Options {
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
     stop('--timeout takes a number of seconds.');
   }
+  if (options.refuseSavedParent && !options.warmUp) stop('--refuse-saved-parent needs --warm-up.');
   if (options.countCompressed) return options;
   if (!options.fixture) stop('--fixture requires a frozen input manifest.');
   if (!Number.isFinite(options.soakMinutes) || options.soakMinutes < 0) stop('--soak takes a number of minutes.');
@@ -538,7 +561,12 @@ export function liveDirectories(root: string, home = arcHome()): string[] {
   return [...(inMeasureHome ? [] : [home]), projectsRoot(), codexSessionsRoot()];
 }
 
-function loadFixture(manifest: string): void {
+interface KnownRow {
+  id: string;
+  group: string;
+}
+
+function loadFixture(manifest: string, observeRefusal: boolean): KnownRow | undefined {
   const root = path.dirname(fs.realpathSync(manifest));
   const live = liveDirectories(root);
   const raw = JSON.parse(fs.readFileSync(manifest, 'utf8'));
@@ -581,10 +609,161 @@ function loadFixture(manifest: string): void {
       2,
     ),
   );
+  if (!observeRefusal || !raw.generated) return;
+  const { clock, shape, seed } = raw.generated;
+  const now = Date.parse(clock);
+  const { files } = planFixture(root, shape, seed, now);
+  // The newest running Codex rollout has its own ID and starts near the head of the first page.
+  const row = files.filter((file) => file.kind === 'codex-running').sort((a, b) => b.at - a.at)[0];
+  if (!row || files.some((file) => file !== row && file.sessionId === row.sessionId)) return;
+  const { buckets } = railBuckets([{ at: row.at * 1000, current: false, pinnedTop: false, archived: false }], now);
+  return { id: row.sessionId, group: RAIL_FOLDS[buckets[0].id] };
+}
+
+interface SavedParentSources {
+  parents: readonly SessionFile[];
+  children: readonly SessionFile[];
+}
+
+function parseSavedScopeRoots(scope: string): string[] | null {
+  try {
+    const roots: unknown = JSON.parse(scope);
+    return Array.isArray(roots) &&
+      roots.every(
+        (root: unknown) =>
+          typeof root === 'string' &&
+          !root.includes('\0') &&
+          (path.posix.isAbsolute(root) || path.win32.isAbsolute(root)),
+      )
+      ? roots
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// The codec supplies the settled set. Patch its original JSON so unrelated cache fields survive the edit.
+export function refuseSavedParent(
+  text: string,
+  cache: ReturnType<typeof loadDerivedCache>,
+  fixtureRoots: string[],
+  walk: (roots: string[]) => SavedParentSources,
+  realpath = nodeRepositoryKeyFs.realpath,
+): { text: string } | { note: string } {
+  if (cache.reuse?.format !== 2)
+    return { note: `The active derived cache is unavailable or invalid (${cache.reuse?.reason ?? 'unreadable'}).` };
+  const scope = cache.links?.scope;
+  const savedRoots = scope === undefined ? null : parseSavedScopeRoots(scope);
+  const sameFolders = (left: string[], right: string[], identity: (root: string) => string) =>
+    isDeepStrictEqual(new Set(left.map(identity)), new Set(right.map(identity)));
+  const sameWrittenRoots = savedRoots !== null && sameFolders(savedRoots, fixtureRoots, normalizeFsPath);
+  const physical = (root: string) => normalizeFsPath(realpath(root) ?? root);
+  if (scope !== undefined && (!savedRoots || (!sameWrittenRoots && !sameFolders(savedRoots, fixtureRoots, physical))))
+    return {
+      note: `The scope check failed. The saved scope is ${scope}. The fixture roots are ${JSON.stringify(fixtureRoots)}.`,
+    };
+  const refusal = savedLinksRefusal(
+    cache.links,
+    cache.linksMalformed === true,
+    scope ?? '',
+    discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+  );
+  if (refusal) return { note: `The settled saved links fail validation (${refusal}).` };
+  const saved = cache.links!;
+  const target = saved.references.findIndex((reference) => reference.kind === 'dispatch');
+  if (target < 0) return { note: 'The settled saved links contain no dispatch reference.' };
+
+  // An alias can change which session directories and working directories the walk admits.
+  const { parents, children } = walk(sameWrittenRoots ? fixtureRoots : savedRoots!);
+  const parentPaths = new Set(parents.map((source) => normalizeFsPath(source.file)));
+  const childSources = new Map(children.map((source) => [normalizeFsPath(source.file), source]));
+  const sessionIds = new Set([...parents, ...childSources.values()].map((source) => source.sessionId));
+  const inScope = sessionScopeMatcher(savedRoots!);
+  for (const child of saved.children) {
+    const source = childSources.get(normalizeFsPath(child.file));
+    if (
+      !source?.cwd ||
+      source.sessionId !== child.sessionId ||
+      String(source.dev) !== String(child.dev) ||
+      String(source.ino) !== String(child.ino) ||
+      source.size < child.size ||
+      source.cwd !== child.cwd ||
+      !inScope(source.cwd)
+    )
+      return { note: 'A saved child is missing from the fixture walk or its revision differs.' };
+    if (!sessionIds.has(child.parentSessionId)) return { note: 'A saved child already has an absent parent.' };
+  }
+  for (const [index, reference] of saved.references.slice(0, target + 1).entries()) {
+    if (!sessionIds.has(reference.parentSessionId)) return { note: 'A saved reference already has an absent parent.' };
+    const file = reference.file === null ? null : normalizeFsPath(reference.file);
+    if (index < target && file !== null && !parentPaths.has(file) && !childSources.has(file))
+      return { note: 'A reference before the dispatch names a file absent from the fixture walk.' };
+  }
+
+  let missingParent = 'measurement-absent-parent';
+  while (sessionIds.has(missingParent)) missingParent += '-other';
+  const original = JSON.parse(text) as { links?: typeof saved };
+  if (!isDeepStrictEqual(original.links, saved)) return { note: 'The active derived cache changed during validation.' };
+  const edited = structuredClone(original);
+  edited.links!.references[target].parentSessionId = missingParent;
+  const output = JSON.stringify(edited);
+  const checked = JSON.parse(output) as typeof edited;
+  const reference = checked.links!.references[target];
+  if (reference.parentSessionId !== missingParent) return { note: 'The dispatch parent edit did not persist.' };
+  reference.parentSessionId = saved.references[target].parentSessionId;
+  if (!isDeepStrictEqual(checked, original)) return { note: 'The dispatch parent edit changes another cache field.' };
+  return { text: output };
+}
+
+function editWarmCache(workspace: string): string | null {
+  const step = { children: null as number | null, references: null as number | null, expected: 'parent' };
+  runRecord.savedParentRefusal = step;
+  try {
+    const partition = new WorkspaceCachePartition(
+      path.join(ARC_STORE, 'cache'),
+      normalizedWorkspaceIdentity([workspace]),
+    );
+    const file = path.join(partition.root, 'derived-session-cache-v2.json');
+    if (!partition.admits(false, file) || !fs.existsSync(file)) return 'The warm-up left no active derived cache.';
+    const text = fs.readFileSync(file, 'utf8');
+    const roots = repositoryRoots(workspace);
+    const projects = soakRequested ? SOAK_PROJECTS : fixture.projects;
+    const codex = responseRequested ? path.join(SCRATCH, 'response-codex') : soakRequested ? SOAK_CODEX : fixture.codex;
+    const claudeRoot = normalizeFsPath(projects) + '/';
+    const codexRoot = normalizeFsPath(codex) + '/';
+    const agentOf = (source: string): SessionFile['agent'] | null => {
+      const file = normalizeFsPath(source);
+      if (file.startsWith(claudeRoot)) return 'claude';
+      return file.startsWith(codexRoot) ? 'codex' : null;
+    };
+    const cache = loadDerivedCache(file, { agentOf });
+    step.children = cache.links?.children.length ?? null;
+    step.references = cache.links?.references.length ?? null;
+    const edit = refuseSavedParent(text, cache, roots, (walkRoots) => {
+      // The frozen workspace has no registered worktrees. Its aliases are also open folder spellings.
+      const openFolders = walkRoots === roots ? [workspace] : walkRoots;
+      const claude = sessionFilesFor(projects, walkRoots, undefined, openFolders);
+      const parents = discoveryParentsOf([...claude, ...codexSessionFiles(codex, walkRoots).sessions]);
+      const { sessions: children } = enumerateClaudeChildSources(claude);
+      return { parents, children };
+    });
+    if ('note' in edit) return edit.note;
+    writeFileAtomically(file, edit.text);
+    const written = loadDerivedCache(file, { agentOf });
+    if (
+      fs.readFileSync(file, 'utf8') !== edit.text ||
+      written.reuse?.format !== 2 ||
+      !isDeepStrictEqual(written.links, (JSON.parse(edit.text) as { links: unknown }).links)
+    )
+      return 'The edited derived cache fails validation.';
+    return null;
+  } catch (error) {
+    return `The saved parent edit failed. ${error instanceof Error ? error.message : String(error)}`;
+  }
 }
 
 // Add selected-card observations, paint acceptance and the first complete discovery reply to startup diagnostics.
-export function instrumentStartup(tree: string): void {
+export function instrumentStartup(tree: string, observeRefusal = false, knownRowId?: string): void {
   const patch = (relative: string, needle: string, replacement: string, optional = false) => {
     const file = path.join(tree, 'extension', 'src', relative);
     const source = fs.readFileSync(file, 'utf8');
@@ -637,6 +816,227 @@ export function instrumentStartup(tree: string): void {
     `if (!this.claudeChildrenDiscovered)
       this.diagnostics.log('measurementDiscovery', { hostMs: performance.now() });
     this.claudeChildrenDiscovered = true;`,
+    true,
+  );
+  if (!observeRefusal) return;
+  const provider = 'export class PanelProvider implements vscode.Disposable {';
+  const host = 'panelhost.ts';
+  const hostSource = fs.readFileSync(path.join(tree, 'extension', 'src', host), 'utf8');
+  if (!hostSource.includes(provider)) return;
+  const countsSource = fs.readFileSync(path.join(__dirname, 'list-observation.ts'), 'utf8');
+  fs.writeFileSync(
+    path.join(tree, 'extension', 'src', 'measurement-startup-list.ts'),
+    countsSource.replace('../../src/view/rail.ts', './view/rail.ts'),
+  );
+  patch(
+    host,
+    provider,
+    `import { startupListCounts, type ListRow } from './measurement-startup-list';
+${provider}
+  private measurementFirstList?: { rows: ListRow[]; hostMs: number };
+  private measurementListComplete = false;
+  private measurementListRequest?: { host: PanelHost; generation: number };
+  private measurementCostPosted = false;
+  private measurementFirstRequest?: object;
+  private measurementFirstWaitWork?: DiscoveryWork;
+  private measurementDiscoveryRequests = 0;
+  private measurementDiscoverySettled = false;`,
+  );
+  const workerRequestSample = "          kind: 'request',";
+  patch(
+    'progressiveworker.ts',
+    workerRequestSample,
+    `${workerRequestSample}
+          ...{ measurementRequest: progress },`,
+    true,
+  );
+  patch(
+    host,
+    '(sample) => this.performanceCounters?.recordDiscoveryTransport?.(sample),',
+    `(sample) => {
+      this.performanceCounters?.recordDiscoveryTransport?.(sample);
+      if (sample.kind !== 'request' || (this.measurementListComplete && this.measurementDiscoverySettled)) return;
+      if (++this.measurementDiscoveryRequests === 1)
+        this.measurementFirstRequest = (sample as { measurementRequest?: object }).measurementRequest;
+      this.diagnostics.log('measurementDiscoveryRequest', { hostMs: performance.now() });
+    },`,
+    true,
+  );
+  const wait =
+    'humanPromptWork.discoveryWaitMs = (humanPromptWork.discoveryWaitMs ?? 0) + performance.now() - waitStarted;';
+  patch(
+    host,
+    wait,
+    `${wait}
+    // Only a refresh awaiting this exact request records the first discovery wait and host time.
+    if (!continuation && this.measurementFirstRequest === acknowledge) this.measurementFirstWaitWork = humanPromptWork;`,
+    true,
+  );
+  const hostStage = "recordStage('discovery-host', discoveryMs - (waitMs ?? 0));";
+  patch(
+    host,
+    hostStage,
+    `${hostStage}
+          if (this.measurementFirstWaitWork === humanPromptWork) {
+            this.measurementFirstWaitWork = undefined;
+            this.diagnostics.log('measurementDiscoveryStage', { firstRequest: true, waitMs, hostMs: discoveryMs - (waitMs ?? 0) });
+          }`,
+    true,
+  );
+  const settled = 'const membersSettled = !this.dispatchDiscoveryPending;';
+  patch(
+    host,
+    settled,
+    `${settled}
+    if (membersSettled && !this.measurementDiscoverySettled) {
+      this.measurementDiscoverySettled = true;
+      this.diagnostics.log('measurementDiscoverySettled');
+    }`,
+    true,
+  );
+  for (const [guard, reply] of [
+    ['this.performanceCounters?.recordDiscovery?.(\n      progress.charges,', 'progress'],
+    ['if (reply.held)\n      this.performanceCounters?.recordDiscovery?.(', 'reply'],
+  ] as const) {
+    const held = reply === 'reply' ? 'reply.held && ' : '';
+    const first = reply === 'progress' ? 'this.measurementFirstRequest === acknowledge' : 'false';
+    patch(
+      host,
+      guard,
+      `if (${held}!this.measurementListComplete && ${reply}.charges)
+      this.diagnostics.log('measurementDiscoveryPass', { passMs: ${reply}.charges.passMs, firstRequest: ${first} });
+    ${guard}`,
+      true,
+    );
+  }
+  const sending = '    let posted: Thenable<boolean>;\n    try {\n      posted = this.sendToHost(host, outgoing,';
+  patch(
+    host,
+    sending,
+    `    const rail = kind !== 'selection' && Array.isArray(message.rail)
+      ? message.rail as (ListRow & { current: boolean })[] : undefined;
+    // The post result can arrive after the first request, so keep the send time.
+    const firstList = kind === 'render' && rail && !this.measurementFirstList
+      ? { rows: rail, hostMs: performance.now() } : undefined;
+    if (firstList) this.measurementFirstList = firstList;
+    const firstListResult = (accepted: boolean) => {
+      if (firstList) this.diagnostics.log('measurementListPosted', { accepted, hostMs: firstList.hostMs });
+    };
+${sending}`,
+    true,
+  );
+  const postFailed =
+    "if (selectionTiming) this.performanceCounters?.abandonSelection?.(host, 'post-failed', selectionTiming.id);";
+  patch(host, postFailed, `firstListResult(false);\n      ${postFailed}`, true);
+  const postResult = 'void Promise.resolve(posted).then(\n      (accepted) => {\n        if (!accepted) {';
+  patch(
+    host,
+    postResult,
+    `if (rail && !this.measurementCostPosted) {
+      const selected = kind === 'rail' ? rail.find((row) => row.current)?.id : message.showing;
+      const stats = message.stats as Record<string, { metric?: string }[]> | undefined;
+      if (typeof selected === 'string' && stats?.[selected]?.some((stat) => stat.metric === 'cost')) {
+        this.measurementCostPosted = true;
+        this.diagnostics.log('measurementCostPosted', { hostMs: performance.now() });
+      }
+    }
+    ${postResult.replace('        if (!accepted) {', '        firstListResult(accepted);\n        if (!accepted) {')}`,
+    true,
+  );
+
+  const browser = 'webview/panel.ts';
+  const paintState = '  let paintedGeneration = -1;';
+  patch(
+    browser,
+    paintState,
+    `  const measurementLists = new Map<number, RenderMessage['rail']>();
+  let measurementListSent = false;
+${paintState}`,
+  );
+  const completePaint = "      if (stamp.complete) send('completeRender');";
+  patch(
+    browser,
+    completePaint,
+    `      if (stamp.complete && !measurementListSent && !paintedStages.has('completeRender'))
+        measurementLists.set(stamp.generation, latest.rail);
+${completePaint}`,
+  );
+  const receive = '  function receiveHostMessage(data: unknown) {';
+  patch(
+    browser,
+    receive,
+    `${receive}
+    if (data && typeof data === 'object' && 'type' in data && data.type === 'measurementListRequest') {
+      const { generation } = data as { generation?: number };
+      const rows = generation === undefined ? undefined : measurementLists.get(generation);
+      measurementLists.clear();
+      measurementListSent = true;
+      if (rows) kernel.sendToHost({
+        type: 'measurementListResult', generation,
+        rows: rows.map((row) => ({
+          id: row.id, name: row.name ?? row.label, at: row.at, newestTurnAt: row.newestTurnAt,
+          status: row.status ?? null, runByAgent: row.runByAgent, agentRun: row.agentRun,
+          archived: row.archived, pinnedTop: row.pinnedTop,
+        })),
+      } as unknown as PanelToHost);
+      return;
+    }`,
+  );
+  const rowSelector = JSON.stringify(knownRowId ? `#rail .railcard[data-session="${knownRowId}"]` : '');
+  patch(
+    browser,
+    '          paintedAt,',
+    `          paintedAt,
+          measurementListPaint: (() => {
+            const selector = ${rowSelector};
+            const button = selector ? document.querySelector<HTMLElement>(selector) : null;
+            const group = button?.closest<HTMLElement>('.railrow')?.dataset.railBucket;
+            return button?.dataset.session && group && !button.closest('[hidden]') && button.getClientRects().length
+              ? { id: button.dataset.session, group, paintedAt } : null;
+          })(),`,
+  );
+  const painted = 'this.browserPainted(host, msg.generation, msg.stage, msg.usableRows);';
+  const coldPaint = hostSource.includes('private coldPassDrawGeneration')
+    ? ' || msg.generation === this.coldPassDrawGeneration'
+    : '';
+  patch(
+    host,
+    painted,
+    `const measurementPaintAccepted = !this.measurementListComplete && this.readyHosts.has(host) &&
+            (msg.generation === this.refreshGeneration${coldPaint});
+          if (measurementPaintAccepted) {
+            const fixtureRow = (raw as { measurementListPaint?: unknown }).measurementListPaint;
+            if (fixtureRow) this.diagnostics.log('measurementListPaint', { fixtureRow, stage: msg.stage });
+            if (msg.stage === 'completeRender') this.measurementListComplete = true;
+          }
+          ${painted}
+          // Request the retained list after the host records complete render, so copying it adds no startup work.
+          if (measurementPaintAccepted && msg.stage === 'completeRender') {
+            this.measurementListRequest = { host, generation: msg.generation };
+            void Promise.resolve(host.webview.postMessage({ type: 'measurementListRequest', generation: msg.generation }))
+              .catch(() => {});
+          }`,
+    true,
+  );
+  const onMessage = '  private async onMessage(raw: unknown, host: PanelHost): Promise<void> {';
+  patch(
+    host,
+    onMessage,
+    `${onMessage}
+    if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'measurementListResult') {
+      const { rows, generation } = raw as { rows?: ListRow[]; generation?: number };
+      const pending = this.measurementListRequest;
+      if (pending && pending.host === host && pending.generation === generation && Array.isArray(rows)) {
+        this.measurementListRequest = undefined;
+        const first = this.measurementFirstList;
+        if (first) {
+          const launchedAt = Number(process.env.ARC_MEASURE_LAUNCHED_AT) || Date.now();
+          this.diagnostics.log('measurementListCounts', { listCounts: startupListCounts(first.rows, rows, launchedAt) });
+          this.measurementFirstList = { ...first, rows: [] };
+        }
+      }
+      return;
+    }`,
     true,
   );
 }
@@ -827,6 +1227,62 @@ export function discoveryCompleteMs(lines: LogLine[]): number | null {
   return line?.hostMs ?? null;
 }
 
+export function refusedParentStartup(
+  lines: LogLine[],
+  launchedAt: number,
+  knownRow: KnownRow | undefined,
+): Record<string, number> {
+  const measures: Record<string, number> = {};
+  const record = (name: string, value: number | undefined) => {
+    if (value !== undefined && Number.isFinite(value)) measures[name] = value;
+  };
+  const firstWait = lines.find((line) => line.event === 'measurementDiscoveryStage' && line.firstRequest === true);
+  record('firstDiscoveryWaitMs', firstWait?.waitMs);
+  record('firstDiscoveryHostMs', firstWait?.hostMs);
+  const firstPost = lines.find((line) => line.event === 'measurementListPosted');
+  const firstRequest = lines.find((line) => line.event === 'measurementDiscoveryRequest');
+  if (typeof firstPost?.accepted === 'boolean') record('firstListPostAccepted', Number(firstPost.accepted));
+  if (Number.isFinite(firstPost?.hostMs) && Number.isFinite(firstRequest?.hostMs))
+    record('firstListPostOrder', Math.sign(firstPost!.hostMs! - firstRequest!.hostMs!));
+  const cutoff = lines.findIndex((line) => line.event === 'startup' && line.milestone === 'completeRender');
+  const throughRender = cutoff < 0 ? [] : lines.slice(0, cutoff + 1);
+  const throughDiscovery = lines.findIndex((line) => line.event === 'measurementDiscoverySettled');
+  const requests = (entries: LogLine[]) =>
+    entries.filter((line) => line.event === 'measurementDiscoveryRequest').length;
+  const requestCount = requests(throughRender);
+  if (requestCount) record('discoveryRequests:completeRender', requestCount);
+  if (throughDiscovery >= 0) {
+    const settledRequests = requests(lines.slice(0, throughDiscovery));
+    if (settledRequests) record('discoveryRequests:completeDiscovery', settledRequests);
+  }
+  const passes = throughRender.filter((line) => line.event === 'measurementDiscoveryPass');
+  if (passes.length && passes.every((line) => Number.isFinite(line.passMs)))
+    record(
+      'discoveryPassMs:completeRender',
+      passes.reduce((total, line) => total + line.passMs!, 0),
+    );
+  record(
+    'firstDiscoveryPassMs',
+    lines.find((line) => line.event === 'measurementDiscoveryPass' && line.firstRequest)?.passMs,
+  );
+  record('firstCostPostedMs', lines.find((line) => line.event === 'measurementCostPosted')?.hostMs);
+
+  if (cutoff >= 0) {
+    const counts = lines.slice(cutoff + 1).find((line) => line.event === 'measurementListCounts')?.listCounts;
+    Object.assign(measures, counts);
+  }
+  if (knownRow) {
+    const paint = throughRender.find(
+      (line) =>
+        line.event === 'measurementListPaint' &&
+        line.fixtureRow?.id === knownRow.id &&
+        line.fixtureRow.group === knownRow.group,
+    );
+    if (paint?.fixtureRow) record('knownRowPaintMs', paint.fixtureRow.paintedAt - launchedAt);
+  }
+  return measures;
+}
+
 function reached(lines: LogLine[], milestone: string): boolean {
   return lines.some((line) => line.event === 'startup' && line.milestone === milestone);
 }
@@ -838,9 +1294,14 @@ export function outcomeOf(
   note: string | null,
   selection: { session: string; key?: string; prompt?: string; summary?: string } | null = null,
   deadline = Infinity,
+  observeRefusal = false,
 ): Outcome {
   const timely = lines.filter((line) => deadline === Infinity || Date.parse(line.at ?? '') <= deadline);
   const missing: string[] = AWAITED.filter((milestone) => !reached(timely, milestone));
+  if (observeRefusal) {
+    if (!timely.some((line) => line.event === 'measurementListCounts')) missing.push('session-list counts');
+    if (!timely.some((line) => line.event === 'measurementDiscoverySettled')) missing.push('settled membership');
+  }
   let widthNote = '';
   if (selection) {
     if (!selection.key || !selection.prompt || !selection.summary) missing.push('frozen newest-turn expectation');
@@ -903,6 +1364,7 @@ function launchEditor(
   workspace: string,
   profile = USER_DATA,
   run: string = MEASUREMENT_RUN,
+  refusalStartedAt?: number,
 ): Launch {
   const launch: Launch = { failure: null, failedAt: null };
   const prefix = profile === USER_DATA ? '' : 'warm-';
@@ -921,7 +1383,10 @@ function launchEditor(
   const stderr = fs.openSync(path.join(SCRATCH, `${prefix}launch.stderr.log`), 'w');
   const child = spawn(shell ? quoted(commandLine) : commandLine, shell ? args.map(quoted) : args, {
     cwd: SCRATCH,
-    env: isolatedEnvironment(run),
+    env: {
+      ...isolatedEnvironment(run),
+      ...(refusalStartedAt === undefined ? {} : { ARC_MEASURE_LAUNCHED_AT: String(refusalStartedAt) }),
+    },
     stdio: ['ignore', stdout, stderr],
     detached: true,
     shell,
@@ -1099,6 +1564,7 @@ export async function pollStartup(
   timeoutMs: number,
   measurementRun: string,
   selection: typeof expectedSelection,
+  observeRefusal = false,
 ): Promise<Outcome> {
   const deadline = Date.now() + timeoutMs;
   const waited = Math.round(timeoutMs / 1000);
@@ -1106,7 +1572,7 @@ export async function pollStartup(
     const lines = read();
     const instance = measuredInstance(lines, measurementRun);
     const run = linesOf(lines, instance, measurementRun);
-    const outcome = outcomeOf(run, instance, null, selection, deadline);
+    const outcome = outcomeOf(run, instance, null, selection, deadline, observeRefusal);
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return {
@@ -1518,6 +1984,7 @@ export interface BuildKey {
   selection: boolean;
   response: boolean;
   snapshots: boolean;
+  refuseSavedParent?: { knownRowId?: string };
 }
 
 export interface Build {
@@ -1543,12 +2010,13 @@ export function cachedBuild(directory: string, key: BuildKey): Build | null {
 }
 
 // The build key of a run: its source commit and the overlays its options add.
-export function buildKeyOf(options: Options, source: string): BuildKey {
+export function buildKeyOf(options: Options, source: string, knownRowId?: string): BuildKey {
   return {
     source,
     selection: options.selection,
     response: options.response,
     snapshots: options.soakMinutes > 0 || options.warmUntil.length > 0,
+    ...(options.refuseSavedParent ? { refuseSavedParent: { knownRowId } } : {}),
   };
 }
 
@@ -1791,7 +2259,12 @@ export async function compressedPendingInput(
 // Wait for every startup milestone by the measurement deadline.
 // Selection runs also measure session switching. A soak keeps the editor open afterwards.
 // Editor failure or timeout ends an incomplete run.
-async function measure(commandLine: string, workspace: string, options: Options): Promise<Outcome> {
+async function measure(
+  commandLine: string,
+  workspace: string,
+  options: Options,
+  knownRow?: KnownRow,
+): Promise<Outcome> {
   const timeoutMs = options.timeoutMs;
   const { acquireHeavyLaneLocks } = await import('../../test/machineload.mjs');
   const { createTestObservation } = await import('../../test/observations.mjs');
@@ -1822,7 +2295,13 @@ async function measure(commandLine: string, workspace: string, options: Options)
       // A key index left in the seeded store does not count. Only a write after the warm-up launch does.
       const keyIndexBefore = modifiedAt(keyIndexFile(ARC_STORE));
       const warmAt = Date.now();
-      const warmLaunch = launchEditor(commandLine, workspace, WARM_USER_DATA, warmRun);
+      const warmLaunch = launchEditor(
+        commandLine,
+        workspace,
+        WARM_USER_DATA,
+        warmRun,
+        options.refuseSavedParent ? warmAt : undefined,
+      );
       let warmInstance: string | null = null;
       try {
         const warm = await pollStartup(() => reader.read(), warmLaunch, timeoutMs, warmRun, expectedSelection);
@@ -1885,24 +2364,44 @@ async function measure(commandLine: string, workspace: string, options: Options)
       // A warm-up process that outlives the wait, or that a failed stop left running, can still write the store that the
       // measured launch reads. The note of the stop comes from `main`.
       if (editorStopNote(editorStop)) return { lines: [], instance: null, complete: false, note: null };
+      if (options.refuseSavedParent) {
+        const note = editWarmCache(workspace);
+        if (note) return { lines: [], instance: null, complete: false, note };
+      }
     }
     await awaitMachine(options.minimumFreeGb, 10 * 60_000);
     const memory = new MemoryWatch();
     const tempBefore = compressedTempNames(listTemp());
     const launchedAt = Date.now();
     runRecord.launchedAt = new Date(launchedAt).toISOString();
-    const launch = launchEditor(commandLine, workspace);
+    const launch = launchEditor(
+      commandLine,
+      workspace,
+      USER_DATA,
+      MEASUREMENT_RUN,
+      options.refuseSavedParent ? launchedAt : undefined,
+    );
     const sampler =
       process.platform === 'darwin'
         ? setInterval(() => {
-            memory.pid ??= measuredHostPid(reader.read());
+            const lines = reader.read();
+            memory.pid ??= measuredHostPid(
+              options.refuseSavedParent ? lines.filter((line) => line.measurementRun === MEASUREMENT_RUN) : lines,
+            );
             memory.sample();
           }, 10_000)
         : null;
     observation.begin('execution', { boundary: 'Startup and selection measurement await' });
     let instance: string | null = null;
     try {
-      const outcome = await pollStartup(() => reader.read(), launch, timeoutMs, MEASUREMENT_RUN, expectedSelection);
+      const outcome = await pollStartup(
+        () => reader.read(),
+        launch,
+        timeoutMs,
+        MEASUREMENT_RUN,
+        expectedSelection,
+        options.refuseSavedParent,
+      );
       instance = outcome.instance;
       memory.pid ??= measuredHostPid(outcome.lines);
       runRecord.firstUsableRowMs = firstUsableRowMs(outcome.lines, launchedAt);
@@ -1933,7 +2432,9 @@ async function measure(commandLine: string, workspace: string, options: Options)
       observation.begin('cleanup');
       // The stores and the Temp listing are read only after the editor processes exit, or after the wait ends.
       recordStop(await stopEditor());
-      runRecord.discoveryCompleteMs = discoveryCompleteMs(linesOf(reader.read(), instance, MEASUREMENT_RUN));
+      const lines = linesOf(reader.read(), instance, MEASUREMENT_RUN);
+      runRecord.discoveryCompleteMs = discoveryCompleteMs(lines);
+      if (options.refuseSavedParent) runRecord.refusedParentStartup = refusedParentStartup(lines, launchedAt, knownRow);
       if (editorStopNote(editorStop)) complete = false;
       runRecord.runner = runnerMeasures({ home: ARC_STORE, tempBefore });
       runRecord.startupRecord = measuredStartupRecord(path.join(ARC_STORE, 'startup'), memory.pid);
@@ -2066,7 +2567,7 @@ async function main(): Promise<void> {
   responseRequested = options.response;
   warmUntilRequested = options.warmUntil.length > 0;
   await loadScrubbedVariables();
-  loadFixture(options.fixture);
+  const knownRow = loadFixture(options.fixture, options.refuseSavedParent);
   options.workspace = fixture.workspace;
   const disk = diskPreCheck(freeDiskBytes(SCRATCH), scratchPeakBytes(fixture.codex, SCRATCH));
   if (disk) stop(disk);
@@ -2079,11 +2580,11 @@ async function main(): Promise<void> {
   try {
     const source = git(['rev-parse', options.commit ?? 'HEAD']);
     const label = git(['rev-parse', '--short', source]);
-    const key = buildKeyOf(options, source);
+    const key = buildKeyOf(options, source, knownRow?.id);
     const build = preparedBuild(options.buildCache, key, () => {
       const tree = prepareTree(source);
       protectBaseline(tree);
-      instrumentStartup(tree);
+      instrumentStartup(tree, options.refuseSavedParent, knownRow?.id);
       if (selectionRequested) instrumentSelection(tree);
       if (responseRequested) instrumentResponse(tree);
       if (key.snapshots) instrumentSoak(tree);
@@ -2137,7 +2638,7 @@ async function main(): Promise<void> {
       }),
     );
     process.stdout.write(`Owned paths and artifacts: ${SCRATCH}\n`);
-    const measured = await measure(commandLine, options.workspace, options);
+    const measured = await measure(commandLine, options.workspace, options, knownRow);
     // A process that outlives the stop can still write the stores, so the runner block is not reliable.
     const stopNote = editorStopNote({
       survivors: (runRecord.editorSurvivors ?? []) as number[],
