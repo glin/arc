@@ -5551,34 +5551,38 @@ export function logOf(
   const plain = { status: 'done' as const, code: '', figure: '', since: null, title: '' };
   // A listed reply has its HTML in `replies`, so its row holds its first line alone. The row of the response and the rows
   // of commentary sent to the reader count as messages, not as replies.
-  const briefRow = (message: SaidCard, response: boolean, source: object): ActivityRow => ({
-    ...plain,
-    kind: 'message',
-    id: message.id,
-    at: message.at,
-    messageKind: response ? 'commentary' : message.kind,
-    brief: true,
-    line: replyLine(source, message.text),
-    absolute: message.absolute,
-  });
-  const wholeRow = (message: SaidCard, emptyReply: boolean): ActivityRow => ({
-    ...message,
-    ...plain,
-    kind: 'message',
-    messageKind: message.kind,
-    ...(emptyReply ? { emptyReply: true as const } : {}),
-    line: '',
-  });
+  const briefRow = (message: SaidCard, response: boolean, source: object) =>
+    ({
+      ...plain,
+      kind: 'message',
+      id: message.id,
+      at: message.at,
+      messageKind: response ? 'commentary' : message.kind,
+      brief: true,
+      line: replyLine(source, message.text),
+      absolute: message.absolute,
+    }) satisfies ActivityRow;
+  const wholeRow = (message: SaidCard, emptyReply: boolean) =>
+    ({
+      ...message,
+      ...plain,
+      kind: 'message',
+      messageKind: message.kind,
+      ...(emptyReply ? { emptyReply: true as const } : {}),
+      line: '',
+    }) satisfies ActivityRow;
+  const messageRows = [];
+  const countedMessages: Pick<SaidCard, 'kind'>[] = [];
+  for (const { message, response, listed, emptyReply, source } of recorded) {
+    if (response && !replies.length) continue;
+    const row = listed ? briefRow(message, response, source) : wholeRow(message, emptyReply);
+    if (!emptyReply) countedMessages.push({ kind: row.messageKind });
+    messageRows.push({ at: message.at, stepsBefore: message.stepsBefore, row });
+  }
   const waiting = pending ? [...turn.laterPrompts, pending] : turn.laterPrompts;
   const prose = inActivityOrder([
     ...waiting.map((ask) => ({ ...ask, row: askRow(ask) })),
-    ...recorded
-      .filter(({ response }) => !response || replies.length > 0)
-      .map(({ message, response, listed, emptyReply, source }) => ({
-        at: message.at,
-        stepsBefore: message.stepsBefore,
-        row: listed ? briefRow(message, response, source) : wholeRow(message, emptyReply),
-      })),
+    ...messageRows,
     ...(turn.updates ?? [])
       .filter((update) => update.kind === 'reasoning')
       .map((update) => ({ ...update, row: updateRow(update) })),
@@ -5663,19 +5667,16 @@ export function logOf(
     rows,
     messages,
     replies,
-    counts: messageCounts(rows.filter((row) => !row.emptyReply)),
+    counts: saidCounts(countedMessages),
   };
-}
-
-function messageCounts(rows: readonly ActivityRow[]): string[] {
-  return saidCounts(rows.filter((row) => row.kind === 'message').map((row) => ({ kind: row.messageKind! })));
 }
 
 // The Activity counts and accessible name of a saved page. They count every message, because its list shows every message.
 export function savedActivityCounts(
   card: Pick<TurnCard, 'activity' | 'activityCount' | 'activityTools'>,
 ): Pick<TurnCard, 'activityCounts' | 'activityName'> {
-  const activityCounts = messageCounts(card.activity);
+  const messages = card.activity.filter((row) => row.kind === 'message').map((row) => ({ kind: row.messageKind! }));
+  const activityCounts = saidCounts(messages);
   const asks = card.activity.filter((row) => row.kind === 'ask').length;
   return { activityCounts, activityName: activityName(card.activityCount, asks, activityCounts, card.activityTools) };
 }
