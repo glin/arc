@@ -14,6 +14,7 @@ import { tempDir } from '../temproot.ts';
 import { ARC_IDENTITY } from '../identity.ts';
 import * as vscode from 'vscode';
 import type { Locator, Page } from 'playwright-core';
+import { payload as railPayload, railMessage } from '../../test/rail.ts';
 import { browserOrNone, pauseClock, SETTLED } from '../../test/browser.ts';
 import {
   COMPOSER,
@@ -2236,7 +2237,7 @@ test(
       page.on('pageerror', (error) => failures.push(String(error)));
       await page.setViewportSize({ width: 340, height: 720 });
       await page.setContent(pageHtml());
-      const payload = renderPayload();
+      const payload = railPayload();
       await post(page, payload);
       await page.evaluate(`(() => {
       const prompt = document.getElementById('prompt');
@@ -2267,22 +2268,22 @@ test(
         'picks',
       ]);
       const composer = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
+      const update = railMessage({
+        ...payload,
+        stats: { ...payload.stats, s1: [{ kind: 'plain', metric: 'turns', label: '37 turns', detail: '' }] },
+      });
+      const turns = page.locator('.sessionrow[data-session="s1"] .sessionstats [data-metric="turns"]');
+      assert.ok(!(await turns.allTextContents()).includes('37 turns'));
       const messages = [
         { type: 'usage', usage: usageWith(payload, composer) },
         { type: 'activity', session: 's1', card: (payload.cards as unknown[])[0] },
-        {
-          type: 'rail',
-          rail: payload.rail,
-          headers: payload.headers,
-          stats: payload.stats,
-          labels: payload.labels,
-          railFilters: payload.railFilters,
-        },
+        update,
         { type: 'projectSpend', projectSpend: payload.projectSpend },
         { ...payload, cards: [...(payload.cards as unknown[])] },
       ];
       for (const message of messages) {
         await post(page, message);
+        if (message === update) assert.deepEqual(await turns.allTextContents(), ['37 turns']);
         assert.equal(
           await page.locator('#prompt').evaluate((node: HTMLTextAreaElement) => node.scrollTop),
           initialScroll,
@@ -6904,7 +6905,7 @@ test('a session heading that grows after End lowers the composer ceiling', { tim
     const page = await browser.newPage();
     await page.setViewportSize({ width: 720, height: 600 });
     await page.setContent(pageHtml());
-    const payload = renderPayload();
+    const payload = railPayload();
     const cards = payload.cards as Array<Record<string, unknown>>;
     const copiedCards = (sessionId: string, prefix: string) =>
       cards.slice(0, 4).map((card, index) => ({
@@ -6927,15 +6928,9 @@ test('a session heading that grows after End lowers the composer ceiling', { tim
       detail: '',
     }));
     await post(page, {
-      type: 'rail',
-      rail: payload.rail,
-      labels: payload.labels,
-      views: payload.views,
-      railFilters: payload.railFilters,
-      hidden: payload.hidden,
-      pinnedTop: payload.pinnedTop,
+      ...railMessage(payload),
       stats: {
-        ...(payload.stats as object),
+        ...payload.stats,
         s1: moreStats,
         s2: [
           ...moreStats,

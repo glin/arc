@@ -13,14 +13,17 @@ export interface RailCard {
   [key: string]: unknown;
 }
 
-export interface PanelPayload extends Record<string, unknown> {
+export interface RailPayload extends Record<string, unknown> {
   rail: RailCard[];
-  sessions: Array<Record<string, unknown>>;
-  showing: string;
   labels: unknown[];
   views: unknown[];
   railFilters: unknown[];
   stats: Record<string, unknown>;
+}
+
+export interface PanelPayload extends RailPayload {
+  sessions: Array<Record<string, unknown>>;
+  showing: string;
 }
 
 // Description targets, roles, text, and validation state linked to a name field.
@@ -49,7 +52,7 @@ export function inSection(section: string, control: string): string {
 }
 
 // Include saved views in each session-list update. The message boundary rejects updates without them.
-export function railMessage(base: PanelPayload, rail: RailCard[]): Record<string, unknown> {
+export function railMessage(base: RailPayload, rail: RailCard[] = base.rail): Record<string, unknown> {
   return {
     type: 'rail',
     rail,

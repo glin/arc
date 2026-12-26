@@ -2,6 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import type { Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
+import { railMessage, type RailPayload } from '../test/rail.ts';
 import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing.ts';
 import {
   sessionCompactionContextDetail,
@@ -273,7 +274,7 @@ import * as path from 'node:path';
 // The words the panel draws depend on the platform of the browser, which is this machine's.
 const HOST = process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64';
 
-type Payload = ReturnType<typeof renderPayload> & {
+type Payload = RailPayload & {
   cards: Array<
     Record<string, unknown> & {
       key: string;
@@ -285,8 +286,6 @@ type Payload = ReturnType<typeof renderPayload> & {
   >;
   sessions: Array<Record<string, unknown> & { id: string }>;
   stats: Record<string, Array<Record<string, unknown> & { metric?: string; detail?: string }>>;
-  rail: unknown[];
-  labels: unknown;
   comments: unknown[];
   usage: {
     composer: null | {
@@ -800,8 +799,7 @@ test('named stat and label surfaces keep semantic text separators', async (t) =>
     ];
     payload.stats.s1 = stats;
     payload.cards[0].chips = stats;
-    const rail = payload.rail as Array<Record<string, unknown>>;
-    const row = rail.find((candidate) => candidate.id === 's1')!;
+    const row = payload.rail.find((candidate) => candidate.id === 's1')!;
     row.labelChips = ['first label', 'second label'];
     row.labelsMore = null;
     await post(page, payload);
@@ -965,18 +963,9 @@ test('session heading labels filter the visible rail and keep the reader on a st
       (window as Window & { __labelChip?: Element }).__labelChip = node;
     });
     const updated = structuredClone(payload);
-    const s1 = (updated.rail as Array<{ id: string; labels?: string[] }>).find((row) => row.id === 's1')!;
+    const s1 = updated.rail.find((row) => row.id === 's1')!;
     s1.labels = ['release 0.4', 'perf'];
-    await post(page, {
-      type: 'rail',
-      rail: updated.rail,
-      labels: updated.labels,
-      views: updated.views,
-      railFilters: updated.railFilters,
-      stats: updated.stats,
-      hidden: updated.hidden,
-      pinnedTop: updated.pinnedTop,
-    });
+    await post(page, railMessage(updated));
     assert.deepEqual(
       await page.evaluate(`(() => ({
       same: document.activeElement === window.__labelChip,
@@ -987,32 +976,14 @@ test('session heading labels filter the visible rail and keep the reader on a st
     );
 
     s1.labels = ['release 0.4'];
-    await post(page, {
-      type: 'rail',
-      rail: updated.rail,
-      labels: updated.labels,
-      views: updated.views,
-      railFilters: updated.railFilters,
-      stats: updated.stats,
-      hidden: updated.hidden,
-      pinnedTop: updated.pinnedTop,
-    });
+    await post(page, railMessage(updated));
     assert.equal(await page.evaluate(`document.activeElement?.dataset.control`), 'sessionlabels:s1');
 
     await line.locator('button.sessionlabel').focus();
     await page.locator('#prompt').focus();
     const beforeRemoval = await page.evaluate('({ draws: window.__timelineDraws, prints: window.__cardPrints })');
     s1.labels = [];
-    await post(page, {
-      type: 'rail',
-      rail: updated.rail,
-      labels: updated.labels,
-      views: updated.views,
-      railFilters: updated.railFilters,
-      stats: updated.stats,
-      hidden: updated.hidden,
-      pinnedTop: updated.pinnedTop,
-    });
+    await post(page, railMessage(updated));
     assert.equal(await page.locator('#prompt').evaluate((node) => document.activeElement === node), true);
     assert.deepEqual(
       await page
@@ -1036,16 +1007,7 @@ test('session heading labels filter the visible rail and keep the reader on a st
       undefined,
     );
     s1.labels = ['release 0.4'];
-    await post(page, {
-      type: 'rail',
-      rail: updated.rail,
-      labels: updated.labels,
-      views: updated.views,
-      railFilters: updated.railFilters,
-      stats: updated.stats,
-      hidden: updated.hidden,
-      pinnedTop: updated.pinnedTop,
-    });
+    await post(page, railMessage(updated));
     assert.equal(
       await page
         .locator('article.turn[data-session="s1"]')
@@ -2581,16 +2543,7 @@ test('a comment editor holds a replacement view that a session change draws at o
       firstTurnAt: null,
       lastTurnAt: null,
     });
-    await post(page, {
-      type: 'rail',
-      rail: payload.rail,
-      labels: payload.labels,
-      views: payload.views,
-      railFilters: payload.railFilters,
-      stats: { s2: replacementTurns },
-      hidden: payload.hidden,
-      pinnedTop: payload.pinnedTop,
-    });
+    await post(page, { ...railMessage(payload), stats: { s2: replacementTurns } });
 
     await page.evaluate(`(() => {
       const selection = getSelection();
@@ -2664,16 +2617,7 @@ test('a comment editor holds a replacement view that a session change draws at o
       lastTurnAt: null,
     })[0];
     const { detailList: _detailList, ...plainTurns } = updatedTurns;
-    await post(page, {
-      type: 'rail',
-      rail: payload.rail,
-      labels: payload.labels,
-      views: payload.views,
-      railFilters: payload.railFilters,
-      stats: { s1: [plainTurns] },
-      hidden: payload.hidden,
-      pinnedTop: payload.pinnedTop,
-    });
+    await post(page, { ...railMessage(payload), stats: { s1: [plainTurns] } });
     const retainedChip = page.locator('section.sessionsection[data-session="s1"] .sessionstats [data-metric="turns"]');
     await retainedChip.evaluate((node: HTMLElement) => node.click());
     assert.ok((await page.locator('#chippop .chippopitem').count()) > 0);
@@ -2770,16 +2714,7 @@ test('session-stat updates preserve the pinned anchor and the single roving stop
     const changed = stats.s1.find((stat) => stat.metric === 'files')!;
     changed.label = '8 files';
     changed.detail = 'After the update.';
-    await post(page, {
-      type: 'rail',
-      rail: payload.rail,
-      labels: payload.labels,
-      views: payload.views,
-      railFilters: payload.railFilters,
-      stats,
-      hidden: payload.hidden,
-      pinnedTop: payload.pinnedTop,
-    });
+    await post(page, { ...railMessage(payload), stats });
 
     assert.deepEqual(
       await page.evaluate(`(() => {
@@ -2809,16 +2744,7 @@ test('session-stat updates preserve the pinned anchor and the single roving stop
     const changedContext = insertedStats.s1.find((stat) => stat.metric === 'context')!;
     changedContext.level = 'gettingFull';
     changedContext.detail = 'Context after the update.';
-    await post(page, {
-      type: 'rail',
-      rail: payload.rail,
-      labels: payload.labels,
-      views: payload.views,
-      railFilters: payload.railFilters,
-      stats: insertedStats,
-      hidden: payload.hidden,
-      pinnedTop: payload.pinnedTop,
-    });
+    await post(page, { ...railMessage(payload), stats: insertedStats });
     assert.deepEqual(
       await page.evaluate(`(() => {
       const controls = [...document.querySelector('#list').querySelectorAll('.session, .sessionlabelact, .head:not(.livehead):not(.statichead), .statdetail, .result, .cliveoff, .cwaitingact')]
@@ -3531,7 +3457,7 @@ test('unselected folded headline inherits its native turn menu and keeps descend
       cards: [card, bare, live],
       timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' },
       labels: [],
-      rail: payload.rail.map((row: any) => ({ ...row, labels: [] })),
+      rail: payload.rail.map((row) => ({ ...row, labels: [] })),
     });
     const entries = manifestMenu(JSON.parse(readFileSync(`${__dirname}/../package.json`, 'utf8')));
     const contextFor = async (selector: string) =>
@@ -5032,10 +4958,13 @@ test('turn menus preserve disclosure, selection scope, current context, and focu
       ],
     });
     assert.equal((await context()).arcComments, true);
-    const rail = payload.rail as Array<Record<string, unknown> & { id: string; labels?: string[] }>;
-    const labeled = rail.find((row) => row.id === first.sessionId)!;
+    const labeled = payload.rail.find((row) => row.id === first.sessionId)!;
+    assert.equal((await context()).sessionLabeled, true);
+    labeled.labels = [];
+    await post(page, railMessage(payload));
+    assert.equal((await context()).sessionLabeled, undefined);
     labeled.labels = ['menu-label'];
-    await post(page, { type: 'rail', rail, labels: payload.labels });
+    await post(page, railMessage(payload));
     assert.equal((await context()).sessionLabeled, true);
     assert.equal(await menu.getAttribute('data-vscode-context'), await head.getAttribute('data-vscode-context'));
     await page.evaluate(() => {
@@ -5266,20 +5195,8 @@ test('one press on the heading pin pins that session alone, and the rail files i
     assert.equal((await headingPin(page, 's1'))?.blue, true, 'the pinned mark went grey under the pointer');
 
     // The host answers the pin with a rail message that files the session under Pinned.
-    const pinnedPayload = renderPayload([], [], [], [], [], ['s1']) as Payload & {
-      views: unknown;
-      railFilters: unknown;
-    };
-    await post(page, {
-      type: 'rail',
-      rail: pinnedPayload.rail,
-      labels: pinnedPayload.labels,
-      views: pinnedPayload.views,
-      railFilters: pinnedPayload.railFilters,
-      stats: payload.stats,
-      hidden: [],
-      pinnedTop: ['s1'],
-    });
+    const pinnedPayload = renderPayload([], [], [], [], [], ['s1']) as Payload;
+    await post(page, { ...railMessage(pinnedPayload), stats: payload.stats });
     assert.ok(
       (await page.locator(`.railrow[data-rail-bucket="${RAIL_FOLDS.top}"] [data-control="rail:s1"]`).count()) > 0,
       'the rail does not show the pinned session under Pinned',
@@ -5494,7 +5411,7 @@ test('heading read and membership context survive reversals while a comment hold
   try {
     await page.setContent(themed(pageHtml()));
     const payload = renderPayload() as Payload;
-    payload.rail = (payload.rail as Array<Record<string, unknown> & { id: string }>).map((row) => ({
+    payload.rail = payload.rail.map((row) => ({
       ...row,
       newestTurnAt: Math.max(
         ...payload.cards.filter((card) => card.sessionId === row.id).map((card) => Number(card.startedAt)),

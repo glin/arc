@@ -820,13 +820,18 @@ test(
           );
       const heldCounts = [['railcount:active', '1', true]];
       assert.deepEqual(await counts(), heldCounts, 'naming must keep the active count disabled');
+      const renamed = base.rail.map((row) => (row.id === 's1' ? { ...row, label: 'Renamed session' } : row));
       const withoutSelected = {
-        ...railMessage(base, base.rail),
+        ...railMessage(base, renamed),
         railFilters: base.railFilters.filter((filter) => (filter as SavedRailFilter).id !== 'f2'),
       };
       await page.evaluate(`window.postMessage(${JSON.stringify(withoutSelected)}, '*')`);
       await page.clock.runFor(1_000);
       await page.evaluate(SETTLED);
+      assert.ok(
+        (await page.locator('.railcard[data-session="s1"] .railname').allTextContents()).includes('Renamed session'),
+        'the session list missed the update while naming a view',
+      );
       assert.deepEqual(await counts(), heldCounts, 'the payload changed the count while naming');
       assert.equal(
         await nativeInput?.evaluate((input) => input === document.querySelector('.railfilter')),

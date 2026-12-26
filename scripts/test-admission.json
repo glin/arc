@@ -172,7 +172,7 @@
   "extension/src/rail.views.browser.test.ts": {
     "reason": "Saved views and filter menus must preserve browser interaction and keyboard focus.",
     "cases": 21,
-    "matricesSha256": "d822e8b444b997619b6aa7610b27bf011dc0be61f3b6a0a57fe7659c426c766a"
+    "matricesSha256": "b8f66ceed0870854e21f68b73dd8a78aee7929eb66300a2df7b1e79343ac8ff6"
   },
   "extension/src/sessiondiscovery.test.ts": {
     "reason": "Real window listeners and registry discovery must preserve ownership, reachability, and partial listing across native IPC.",
@@ -222,7 +222,7 @@
   "extension/src/timeline-renderer.browser.test.ts": {
     "reason": "Production timeline rendering must preserve native disclosure, selection, navigation, and accessible interaction. Markdown preview links must deliver click and keyboard destinations while fenced source remains copyable. Explicit link actions must retain destination identity, native event context, and invoking-panel ownership. A pinned popover's View more expander must keep its Tab stop. New comment drafts and saved-comment edits must survive session switches and reopen when their anchors return. Draft highlights must follow selections across table rows, from table headers, and within words when copies compete. Interrupted presses must preserve typed text. A dismissed saved edit must stay closed while another draft reopens. A file link must show and speak its path in the panel hint on hover, keep that hint through the scroll that focus causes, and still post its written address. A web link must show and speak its address. An icon that arrives while the box is open must not move the path.",
     "cases": 92,
-    "matricesSha256": "35a567665b0ddf2b224ca30506eddabfd6def778557b6955e61c627cba533c7a"
+    "matricesSha256": "f7caa3ba68364f0771b4552132539ecbd3aa25975e448d0c5de32e664a0afa06"
   },
   "extension/src/timelinecheck.test.ts": {
     "reason": "Npm and extension-directory invocations must inspect the caller project through the real command environment.",
