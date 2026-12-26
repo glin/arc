@@ -72,6 +72,7 @@ test('native Copy Path and Copy Relative Path retain citation filename suffixes'
   )(host, fs, menuPathTarget, relativePath, nativePath);
   for (const [link, absolute, relative] of [
     [`${root}/Two%20words.html#L42`, `${root}/Two words.html`, 'Two words.html'],
+    [`${root}/Two%20words%23draft.HtM#part%20one`, `${root}/Two words#draft.HtM`, 'Two words#draft.HtM'],
     [`${root}/Two%2520words.html:42`, `${root}/Two%20words.html`, 'Two%20words.html'],
     [`${root}/guide%2Emd#section`, `${root}/guide.md`, 'guide.md'],
   ]) {
@@ -17321,6 +17322,12 @@ test('the reveal entry stats the Copy Path target and reveals it only in a local
       await revealed({ webviewSection: 'arcLink', link: `Src/Only%20In%20Lib.ts${suffix}` }, inLib);
       assert.deepEqual(probed, [inApp, inLib], `${platform}: folders were not tried in order`);
     }
+    const htmlInApp = paths.join(roots[0], 'Src', 'Two words#draft.HtM');
+    const htmlInLib = paths.join(roots[1], 'Src', 'Two words#draft.HtM');
+    existing.set(htmlInLib, 1);
+    probed.length = 0;
+    await revealed({ webviewSection: 'arcLink', link: 'Src/Two%20words%23draft.HtM#part%20one' }, htmlInLib);
+    assert.deepEqual(probed, [htmlInApp, htmlInLib]);
 
     const cited = `${roots[0]}/Report.csv#L10`;
     existing.set(cited, 1);
@@ -28684,11 +28691,6 @@ test('local HTML and Markdown response links use their readers', () => {
     opener.slice(image, html),
     /executeCommand\('vscode\.open', uri, \{ viewColumn: column \}\)/,
     'a picture is not handed to the editor viewer in the group the link asked for',
-  );
-  sourceMatch(
-    opener,
-    /executeCommand\(\s*'workbench\.action\.browser\.open',\s*uri\.toString\(true\)\s*\)/,
-    'a local HTML file is not sent to the integrated browser',
   );
 
   const markdown = opener.indexOf("if (uri.scheme === 'file' && linkTargetIsMarkdown(uri.fsPath))");
@@ -56203,12 +56205,16 @@ test('local HTML menu eligibility follows workspace folder changes', () => {
 
 test('explicit link actions dispatch only their validated destination and retain automatic clicks', async () => {
   const { linkCandidates, linkLocation } = await import('./transcript.js');
+  const { linkTargetIsImage } = await import('./richtext.js');
   const compiled = ts.transpileModule(declarationSource(panelHostSource, 'openLink'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  for (const platform of ['win32', 'darwin', 'linux'] as const) {
+  for (const [platform, root, browserRoot, plainBrowserRoot] of [
+    ['win32', 'C:/Notes', 'file:///c%3A/Notes', 'file:///c:/Notes'],
+    ['darwin', '/Users/Reader/Notes', 'file:///Users/Reader/Notes', 'file:///Users/Reader/Notes'],
+    ['linux', '/home/reader/notes', 'file:///home/reader/notes', 'file:///home/reader/notes'],
+  ] as const) {
     const paths = platform === 'win32' ? path.win32 : path.posix;
-    const root = platform === 'win32' ? 'C:/Notes' : '/notes';
     const files = new Map<string, number>();
     const failures = new Map<string, unknown>();
     const calls: unknown[][] = [];
@@ -56217,13 +56223,29 @@ test('explicit link actions dispatch only their validated destination and retain
     let available = true;
     let accepted = true;
     let throws = false;
-    const uri = (file: string) => ({
+    let browserRefuses = false;
+    type FileUri = {
+      scheme: string;
+      fsPath: string;
+      fragment: string;
+      with: (parts: { fragment: string }) => FileUri;
+      toString: (skipEncoding?: boolean) => string;
+    };
+    const uri = (file: string, fragment = ''): FileUri => ({
       scheme: 'file',
       fsPath: file,
+      fragment,
+      with: (parts) => uri(file, parts.fragment),
       toString: (skipEncoding = false) => {
-        const normalized = file.replaceAll('\\', '/');
+        const normalized = (platform === 'win32' ? file.replaceAll('\\', '/') : file).replace(/^[A-Z]:/, (drive) =>
+          drive.toLowerCase(),
+        );
         const pathname = normalized.startsWith('/') ? normalized : `/${normalized}`;
-        return `file://${skipEncoding ? pathname : encodeURI(pathname).replaceAll('#', '%23').replaceAll('?', '%3F')}`;
+        const encodedPath = skipEncoding
+          ? pathname.replaceAll('#', '%23').replaceAll('?', '%3F')
+          : pathname.split('/').map(encodeURIComponent).join('/');
+        const hash = fragment && `#${skipEncoding ? fragment : encodeURIComponent(fragment)}`;
+        return `file://${encodedPath}${hash}`;
       },
     });
     const host = {
@@ -56253,6 +56275,7 @@ test('explicit link actions dispatch only their validated destination and retain
         getCommands: async () => (available ? ['workbench.action.browser.open'] : []),
         executeCommand: async (...args: unknown[]) => {
           calls.push(args);
+          if (browserRefuses) throw new Error('VS Code refused the file');
         },
       },
       window: {
@@ -56270,6 +56293,7 @@ test('explicit link actions dispatch only their validated destination and retain
       'linkLocation',
       'linkCandidates',
       'linkTargetIsHtml',
+      'linkTargetIsImage',
       `${compiled}; return openLink;`,
     )(
       { platform },
@@ -56279,6 +56303,7 @@ test('explicit link actions dispatch only their validated destination and retain
       linkLocation,
       (target: string, folders: string[]) => linkCandidates(target, folders, platform),
       (value: string) => /\.html?$/i.test(value),
+      linkTargetIsImage,
     );
     for (const url of ['HTTPS://example.com/a.pdf?q=%25#part', 'http://localhost:3000/a', 'http://[::1]:3000/\u00e9']) {
       await open(url, 2, false, 'integrated');
@@ -56297,7 +56322,42 @@ test('explicit link actions dispatch only their validated destination and retain
     await open('Report.HTML:42:7', 2, false, 'integrated');
     assert.deepEqual(calls.pop(), ['workbench.action.browser.open', uri(html).toString()]);
     await open('Report.HTML', 2, false, 'default');
-    assert.equal((calls.pop()![1] as ReturnType<typeof uri>).fsPath, html);
+    assert.equal((calls.pop()![1] as FileUri).fsPath, html);
+    const report = paths.join(root, 'Two words#draft.HtM');
+    files.set(report, 1);
+    const written = 'Two%20words%23draft.HtM';
+    const anchored = `${written}#why%20i%20work%23arc%2520`;
+    const browserFile = `${browserRoot}/Two%20words%23draft.HtM`;
+    const browserSection = `${browserFile}#why%20i%20work%23arc%2520`;
+    await open(written, 2);
+    assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', `${plainBrowserRoot}/Two words%23draft.HtM`]]);
+    assert.equal(reads.at(-1), report);
+    await open(written, 2, false, 'integrated');
+    assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', browserFile]]);
+    assert.equal(reads.at(-1), report);
+    for (const link of [anchored, `${root}/${anchored}`]) {
+      for (const opening of [undefined, 'integrated', 'default'] as const) {
+        reads.length = 0;
+        await open(link, 2, false, opening);
+        assert.deepEqual(reads, [report], `${platform}: lookup for ${link}`);
+        if (opening === 'default') {
+          const [command, value] = calls.pop()!;
+          assert.equal(command, 'external');
+          assert.equal((value as FileUri).toString(), browserFile);
+        } else {
+          assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', browserSection]]);
+        }
+        assert.deepEqual(notices, []);
+      }
+    }
+    browserRefuses = true;
+    await open(anchored, 2);
+    assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', browserSection]]);
+    assert.equal(notices.pop(), `Arc: VS Code did not open ${report} in the integrated browser.`);
+    await open(anchored, 2, false, 'integrated');
+    assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', browserSection]]);
+    assert.equal(notices.pop(), `Arc: did not open ${report}. VS Code refused the file`);
+    browserRefuses = false;
     const literal = `${root}/report%20.html`;
     files.set(literal, 1);
     const decoded = `${root}/report .html`;
@@ -56342,12 +56402,21 @@ test('explicit link actions dispatch only their validated destination and retain
     host.env.remoteName = 'ssh-remote';
     await open('Report.HTML', 2, false, 'default');
     assert.match(notices.pop()!, /local desktop/);
+    reads.length = 0;
+    await open(anchored, 2);
+    assert.match(notices.pop()!, /local desktop/);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(calls, []);
     await open('http://localhost:3000/a', 2, false, 'external');
     assert.deepEqual(calls.pop(), ['external', 'http://localhost:3000/a']);
     host.env.remoteName = undefined;
     host.workspace.workspaceFolders[0].uri.scheme = 'vscode-remote';
     await open('Report.HTML', 2, false, 'integrated');
     assert.match(notices.pop()!, /local desktop/);
+    await open(anchored, 2);
+    assert.match(notices.pop()!, /local desktop/);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(calls, []);
     host.workspace.workspaceFolders[0].uri.scheme = 'file';
     available = false;
     await open('https://example.com', 2, false, 'integrated');
@@ -56357,7 +56426,7 @@ test('explicit link actions dispatch only their validated destination and retain
     await open('https://example.com', 2, false, 'external');
     assert.match(notices.pop()!, /external browser did not open/);
     calls.length = 0;
-    await open('Report.HTML', 2, false, 'default');
+    await open(anchored, 2, false, 'default');
     assert.match(notices.pop()!, /default application did not open/);
     calls.length = 0;
     throws = true;

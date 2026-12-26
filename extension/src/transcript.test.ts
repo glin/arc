@@ -14117,6 +14117,12 @@ test('a link names its file with the anchor stripped, and a URL names nothing', 
     ['notes%20name.ts:42:7', 'notes name.ts', 41, 41, null],
     ['C:/Reader/Two%20words.html', 'C:/Reader/Two words.html', -1, -1, null],
     ['/Reader/Two%20words.html', '/Reader/Two words.html', -1, -1, null],
+    ['C:/Reader/Two%20words%23one.HtM#section%2520name', 'C:/Reader/Two words#one.HtM', -1, -1, 'section%20name'],
+    ['report.html#part:42', 'report.html', -1, -1, 'part:42'],
+    ['report.html#part#L42', 'report.html', -1, -1, 'part#L42'],
+    ['report.html#%4C42', 'report.html', -1, -1, 'L42'],
+    ['report.html#L42-L51', 'report.html', 41, 50, null],
+    ['report.html:42:7', 'report.html', 41, 41, null],
   ] as const) {
     assert.deepEqual(linkLocation(href), { target, from, to, fragment }, href);
     assert.equal(linkTarget(href), target, href);
@@ -14133,6 +14139,8 @@ test('a file link shows the path and the location that opening it names', () => 
     ['README.md:42', 'README.md:42'],
     ['a.ts:42:7', 'a.ts:42'],
     ['guide.md#section%20name', 'guide.md#section name'],
+    ['C:/Reader/Two%20words%23one.HtM#section%20name', 'C:/Reader/Two words#one.HtM#section name'],
+    ['Build%3A2026.html#summary', 'Build:2026.html#summary'],
     ['%23draft.txt', '#draft.txt'],
     ['C:%5CReader%5Cnotes.txt:3', 'C:/Reader/notes.txt:3'],
     ['/reader/odd%5Cname.txt', '/reader/odd\\name.txt'],
@@ -14156,6 +14164,8 @@ test('a file link gives its file without a line or a heading', () => {
     ['src/two%20words.ts:42', 'src/two words.ts'],
     ['a.ts#L42-L51', 'a.ts'],
     ['guide.md#section%20name', 'guide.md'],
+    ['C:/Reader/Two%20words%23one.HtM#section%20name', 'C:/Reader/Two words#one.HtM'],
+    ['Build%3A2026.html#summary', 'Build:2026.html'],
     ['C:%5CReader%5Cnotes.txt:3', 'C:\\Reader\\notes.txt'],
     ['docs/', 'docs/'],
     ['#part', ''],
@@ -20416,7 +20426,13 @@ test('explicit browser destinations distinguish web authority from local HTML an
     assert.equal(webLinkUrl(url), false, url);
     assert.equal(linkBrowserKind({ kind: 'url', url }), null);
   }
-  for (const path of ['report.html', 'report.HTM', 'C:/Notes/Report.HTML:42:7', '/notes/report.html#L10-L20'])
+  for (const path of [
+    'report.html',
+    'report.HTM',
+    'C:/Notes/Report.HTML:42:7',
+    '/notes/report.html#L10-L20',
+    'C:/Notes/Report%23draft.HtM#why-i-work-on-arc',
+  ])
     assert.equal(linkBrowserKind({ kind: 'path', path }), 'html', path);
   for (const path of [
     'report.md',

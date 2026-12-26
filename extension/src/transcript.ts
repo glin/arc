@@ -4200,7 +4200,7 @@ export function relativePath(target: string, folders: string[]): string {
   return target;
 }
 
-// Local link target after removing a Markdown heading or line location.
+// Local link target after removing a heading or line location.
 // Schemes followed by double slashes return null. Drive-letter paths remain eligible.
 export function linkTarget(href: string): string | null {
   if (!href || /^[a-z][a-z0-9+.-]*:\/\//i.test(href)) {
@@ -4245,7 +4245,8 @@ export function resolveLink(
 }
 
 // The one path that a file row or local response link menu action names. A row supplies its absolute path.
-// A file citation keeps its literal filename. Other links lose a line anchor and resolve through the workspace folders.
+// A file citation keeps its literal filename. Other links drop their heading or line suffix.
+// Relative links resolve through the workspace folders.
 export function menuPathTarget(
   arg: unknown,
   folders: string[],
@@ -4271,7 +4272,7 @@ export function menuPathTarget(
   return named ? resolveLink(named, folders, exists, platform) : null;
 }
 
-// The local target that a menu context's link names as written, without its line anchor. A web link names none.
+// The path a local menu link names, with its heading or line suffix removed. A web link names no path.
 export function menuLinkTarget(arg: unknown): string | null {
   const link = (arg as { link?: unknown } | null | undefined)?.link;
   return typeof link === 'string' ? linkTarget(link) : null;

@@ -1182,19 +1182,23 @@ async function openLink(
     )
   )
     return;
-  if (opening) {
+  const { target, from, to, fragment } = literal
+    ? { target: href, from: -1, to: -1, fragment: null }
+    : linkLocation(href);
+  const htmlFragment = linkTargetIsHtml(target) ? fragment : null;
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (opening || htmlFragment !== null) {
     const destination: LinkDestination =
       literal === true
         ? { kind: 'fileCitation', path: href }
         : /^https?:/i.test(href)
           ? { kind: 'url', url: href }
           : { kind: 'path', path: href };
-    const kind = linkBrowserKind(destination);
+    const kind = opening ? linkBrowserKind(destination) : 'html';
     if (!kind || (kind === 'web' ? opening === 'default' : opening === 'external')) return;
     if (
       kind === 'html' &&
-      (vscode.env.remoteName !== undefined ||
-        (vscode.workspace.workspaceFolders ?? []).some((folder) => folder.uri.scheme !== 'file'))
+      (vscode.env.remoteName !== undefined || folders.some((folder) => folder.uri.scheme !== 'file'))
     ) {
       void vscode.window.showInformationMessage(`Arc: ${href} needs a local desktop window.`);
       return;
@@ -1223,14 +1227,10 @@ async function openLink(
     await vscode.env.openExternal(vscode.Uri.parse(href));
     return;
   }
-  const { target, from, to, fragment } = literal
-    ? { target: href, from: -1, to: -1, fragment: null }
-    : linkLocation(href);
   if (!target) {
     return;
   }
 
-  const folders = vscode.workspace.workspaceFolders ?? [];
   const candidates = (
     literal
       ? [target]
@@ -1253,15 +1253,16 @@ async function openLink(
     }
     try {
       if (
-        opening &&
+        (opening || htmlFragment !== null) &&
         (!(stat.type & vscode.FileType.File) || stat.type & vscode.FileType.Directory || !linkTargetIsHtml(uri.fsPath))
       ) {
         failure ??= `Arc: ${uri.fsPath} is not an HTML file.`;
         continue;
       }
+      const browserUri = htmlFragment === null ? uri : uri.with({ fragment: htmlFragment });
       if (opening) {
         if (opening === 'integrated')
-          await vscode.commands.executeCommand('workbench.action.browser.open', uri.toString());
+          await vscode.commands.executeCommand('workbench.action.browser.open', browserUri.toString());
         else if (!(await vscode.env.openExternal(uri)))
           throw new Error('The default application did not open the file.');
         return;
@@ -1313,7 +1314,10 @@ async function openLink(
       }
       if (uri.scheme === 'file' && linkTargetIsHtml(uri.fsPath)) {
         try {
-          await vscode.commands.executeCommand('workbench.action.browser.open', uri.toString(true));
+          await vscode.commands.executeCommand(
+            'workbench.action.browser.open',
+            browserUri.toString(htmlFragment === null),
+          );
         } catch {
           void vscode.window.showInformationMessage(
             `Arc: VS Code did not open ${uri.fsPath} in the integrated browser.`,

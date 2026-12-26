@@ -35,14 +35,15 @@ export function parseLinkDestination(raw: unknown): LinkDestination | null {
   return null;
 }
 
+// A parsed target keeps line links local. An HTML path can also contain an encoded colon.
+function isLocalLinkTarget(written: string, target: string): boolean {
+  return isLocalLinkPath(target) || (linkTargetIsHtml(target) && isLocalLinkPath(written));
+}
+
 export function linkBrowserKind(destination: LinkDestination): 'web' | 'html' | null {
   if (destination.kind === 'url') return webLinkUrl(destination.url) ? 'web' : null;
-  // Keep line suffixes aligned with linkLocation.
-  const target =
-    destination.kind === 'fileCitation'
-      ? destination.path
-      : destination.path.replace(/#L\d+(?:-L?\d+)?$|:\d+(?::\d+)?$/, '');
-  if (destination.kind === 'path' && !isLocalLinkPath(target)) return null;
+  const target = destination.kind === 'fileCitation' ? destination.path : linkLocation(destination.path).target;
+  if (destination.kind === 'path' && !isLocalLinkTarget(destination.path, target)) return null;
   return linkTargetIsHtml(target) ? 'html' : null;
 }
 
@@ -51,7 +52,7 @@ export function linkTargetIsMarkdown(target: string): boolean {
 }
 
 export function linkLocation(href: string): { target: string; from: number; to: number; fragment: string | null } {
-  const decodePath = (value: string): string => {
+  const decode = (value: string): string => {
     try {
       return decodeURIComponent(value);
     } catch {
@@ -59,23 +60,21 @@ export function linkLocation(href: string): { target: string; from: number; to: 
     }
   };
   const hash = href.indexOf('#');
-  const beforeHash = hash >= 0 ? decodePath(href.slice(0, hash)) : '';
-  if (hash >= 0 && linkTargetIsMarkdown(beforeHash)) {
-    let fragment = href.slice(hash + 1);
-    if (!/^L\d+(?:-L?\d+)?$/.test(fragment)) {
-      try {
-        fragment = decodeURIComponent(fragment);
-      } catch {
-        // A malformed escape remains part of the requested heading.
-      }
-      return { target: beforeHash, from: -1, to: -1, fragment };
+  if (hash >= 0) {
+    const written = href.slice(0, hash);
+    const target = decode(written);
+    const heading = href.slice(hash + 1);
+    if (
+      (linkTargetIsMarkdown(target) || (isLocalLinkPath(written) && linkTargetIsHtml(target))) &&
+      !/^L\d+(?:-L?\d+)?$/.test(heading)
+    ) {
+      return { target, from: -1, to: -1, fragment: decode(heading) };
     }
   }
-  // Keep line suffixes aligned with linkBrowserKind.
   const anchor = /#L(\d+)(?:-L?(\d+))?$/.exec(href) || /:(\d+)(?::\d+)?$/.exec(href);
   const from = anchor ? Number(anchor[1]) - 1 : -1;
   return {
-    target: decodePath(anchor ? href.slice(0, anchor.index) : href),
+    target: decode(anchor ? href.slice(0, anchor.index) : href),
     from,
     to: anchor && anchor[2] ? Number(anchor[2]) - 1 : from,
     fragment: null,
@@ -89,8 +88,7 @@ export function linkFilePath(destination: LinkDestination): string {
   if (destination.kind === 'fileCitation') return destination.path;
   if (destination.path.startsWith('#')) return '';
   const { target } = linkLocation(destination.path);
-  // The parsed target is checked, because `README.md:42` as written reads as a URI scheme.
-  return isLocalLinkPath(target) ? target : '';
+  return isLocalLinkTarget(destination.path, target) ? target : '';
 }
 
 export interface WebAddressParts {
