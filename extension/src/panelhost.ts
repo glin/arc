@@ -22005,7 +22005,7 @@ export class PanelProvider implements vscode.Disposable {
     return parents;
   }
 
-  // True while the session list draws its parent edges from saved links that no complete reply verified.
+  // True before a complete reply when the first catalog holds saved links or the empty set from a refusal.
   private savedLinksDrawn(): boolean {
     return !this.claudeChildrenDiscovered && this.cachedLinks !== undefined;
   }

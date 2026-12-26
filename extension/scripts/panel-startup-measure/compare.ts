@@ -791,6 +791,15 @@ function refusalReasons(result: RunResult, side: Side, requirements: RefusalRequ
     ['firstRenderPosted', values.firstRenderPosted],
   ] as const)
     check(name, value, Number.isFinite(value), 'be present');
+  if (side === 'candidate')
+    check('firstListPostAccepted', values.firstListPostAccepted, values.firstListPostAccepted === 1, 'equal 1');
+  const order = side === 'candidate' ? -1 : 1;
+  check(
+    'firstListPostOrder',
+    values.firstListPostOrder,
+    values.firstListPostOrder === order,
+    `place the first list post ${side === 'candidate' ? 'before' : 'after'} the first discovery request`,
+  );
   const floor = requirements.minimumFirstWaitMs;
   if (side === 'baseline' && floor !== undefined) {
     const wait = values.firstDiscoveryWaitMs;

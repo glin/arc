@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { removeMeasurementTree } from './cleanup';
 import { pathRewriter, rebindDispatch } from './freeze';
+import { planFixture } from './generate';
 import { instrumentSelection, measureSelection, instrumentResponse, measureResponse } from './selection';
 import {
   appendDispatchTurn,
@@ -53,7 +54,9 @@ import {
   sessionFilesFor,
   type SessionFile,
 } from '../../src/transcript.ts';
-import { railBuckets, RAIL_MIN_WIDTH, type RailBucketCard } from '../../src/view/rail.ts';
+import { railBuckets, RAIL_FOLDS, RAIL_MIN_WIDTH } from '../../src/view/rail.ts';
+
+export { startupListCounts, type ListRow } from './list-observation';
 
 const MILESTONES: StartupMilestone[] = ['shellReady', 'catalogReady', 'railReady', 'firstCard', 'completeRender'];
 
@@ -159,10 +162,10 @@ interface LogLine {
   stage?: string;
   accepted?: boolean;
   usableRows?: boolean;
-  ms?: number;
+  waitMs?: number;
   passMs?: number;
   firstRequest?: boolean;
-  listRows?: ListRow[];
+  listCounts?: Record<string, number>;
   fixtureRow?: { id: string; group: string; paintedAt: number } | null;
   observation?: {
     viewportWidth?: number;
@@ -558,7 +561,12 @@ export function liveDirectories(root: string, home = arcHome()): string[] {
   return [...(inMeasureHome ? [] : [home]), projectsRoot(), codexSessionsRoot()];
 }
 
-function loadFixture(manifest: string): void {
+interface KnownRow {
+  id: string;
+  group: string;
+}
+
+function loadFixture(manifest: string, observeRefusal: boolean): KnownRow | undefined {
   const root = path.dirname(fs.realpathSync(manifest));
   const live = liveDirectories(root);
   const raw = JSON.parse(fs.readFileSync(manifest, 'utf8'));
@@ -601,6 +609,15 @@ function loadFixture(manifest: string): void {
       2,
     ),
   );
+  if (!observeRefusal || !raw.generated) return;
+  const { clock, shape, seed } = raw.generated;
+  const now = Date.parse(clock);
+  const { files } = planFixture(root, shape, seed, now);
+  // The newest running Codex rollout has its own ID and starts near the head of the first page.
+  const row = files.filter((file) => file.kind === 'codex-running').sort((a, b) => b.at - a.at)[0];
+  if (!row || files.some((file) => file !== row && file.sessionId === row.sessionId)) return;
+  const { buckets } = railBuckets([{ at: row.at * 1000, current: false, pinnedTop: false, archived: false }], now);
+  return { id: row.sessionId, group: RAIL_FOLDS[buckets[0].id] };
 }
 
 interface SavedParentSources {
@@ -746,7 +763,7 @@ function editWarmCache(workspace: string): string | null {
 }
 
 // Add selected-card observations, paint acceptance and the first complete discovery reply to startup diagnostics.
-export function instrumentStartup(tree: string, observeRefusal = false): void {
+export function instrumentStartup(tree: string, observeRefusal = false, knownRowId?: string): void {
   const patch = (relative: string, needle: string, replacement: string, optional = false) => {
     const file = path.join(tree, 'extension', 'src', relative);
     const source = fs.readFileSync(file, 'utf8');
@@ -806,25 +823,31 @@ export function instrumentStartup(tree: string, observeRefusal = false): void {
   const host = 'panelhost.ts';
   const hostSource = fs.readFileSync(path.join(tree, 'extension', 'src', host), 'utf8');
   if (!hostSource.includes(provider)) return;
+  const countsSource = fs.readFileSync(path.join(__dirname, 'list-observation.ts'), 'utf8');
+  fs.writeFileSync(
+    path.join(tree, 'extension', 'src', 'measurement-startup-list.ts'),
+    countsSource.replace('../../src/view/rail.ts', './view/rail.ts'),
+  );
   patch(
     host,
     provider,
-    `${provider}
-  private measurementListPosted = false;
+    `import { startupListCounts, type ListRow } from './measurement-startup-list';
+${provider}
+  private measurementFirstList?: { rows: ListRow[]; hostMs: number };
   private measurementListComplete = false;
+  private measurementListRequest?: { host: PanelHost; generation: number };
   private measurementCostPosted = false;
-  private measurementDiscoveryStages = new Set<string>();
-  private measurementDiscoveryRequests = 0;`,
+  private measurementFirstRequest?: object;
+  private measurementFirstWaitWork?: DiscoveryWork;
+  private measurementDiscoveryRequests = 0;
+  private measurementDiscoverySettled = false;`,
   );
-  const stage = 'this.performanceCounters.recordRefresh(`refresh-stage:${stage}`, ms);';
+  const workerRequestSample = "          kind: 'request',";
   patch(
-    host,
-    stage,
-    `${stage}
-        if ((stage === 'discovery-wait' || stage === 'discovery-host') && !this.measurementDiscoveryStages.has(stage)) {
-          this.measurementDiscoveryStages.add(stage);
-          this.diagnostics.log('measurementDiscoveryStage', { stage, ms });
-        }`,
+    'progressiveworker.ts',
+    workerRequestSample,
+    `${workerRequestSample}
+          ...{ measurementRequest: progress },`,
     true,
   );
   patch(
@@ -832,11 +855,32 @@ export function instrumentStartup(tree: string, observeRefusal = false): void {
     '(sample) => this.performanceCounters?.recordDiscoveryTransport?.(sample),',
     `(sample) => {
       this.performanceCounters?.recordDiscoveryTransport?.(sample);
-      if (sample.kind === 'request' && !this.measurementListComplete) {
-        this.measurementDiscoveryRequests++;
-        this.diagnostics.log('measurementDiscoveryRequest');
-      }
+      if (sample.kind !== 'request' || (this.measurementListComplete && this.measurementDiscoverySettled)) return;
+      if (++this.measurementDiscoveryRequests === 1)
+        this.measurementFirstRequest = (sample as { measurementRequest?: object }).measurementRequest;
+      this.diagnostics.log('measurementDiscoveryRequest', { hostMs: performance.now() });
     },`,
+    true,
+  );
+  const wait =
+    'humanPromptWork.discoveryWaitMs = (humanPromptWork.discoveryWaitMs ?? 0) + performance.now() - waitStarted;';
+  patch(
+    host,
+    wait,
+    `${wait}
+    // Only a refresh awaiting this exact request records the first discovery wait and host time.
+    if (!continuation && this.measurementFirstRequest === acknowledge) this.measurementFirstWaitWork = humanPromptWork;`,
+    true,
+  );
+  const hostStage = "recordStage('discovery-host', discoveryMs - (waitMs ?? 0));";
+  patch(
+    host,
+    hostStage,
+    `${hostStage}
+          if (this.measurementFirstWaitWork === humanPromptWork) {
+            this.measurementFirstWaitWork = undefined;
+            this.diagnostics.log('measurementDiscoveryStage', { firstRequest: true, waitMs, hostMs: discoveryMs - (waitMs ?? 0) });
+          }`,
     true,
   );
   const settled = 'const membersSettled = !this.dispatchDiscoveryPending;';
@@ -844,7 +888,10 @@ export function instrumentStartup(tree: string, observeRefusal = false): void {
     host,
     settled,
     `${settled}
-    if (membersSettled && !this.measurementListComplete) this.diagnostics.log('measurementDiscoverySettled');`,
+    if (membersSettled && !this.measurementDiscoverySettled) {
+      this.measurementDiscoverySettled = true;
+      this.diagnostics.log('measurementDiscoverySettled');
+    }`,
     true,
   );
   for (const [guard, reply] of [
@@ -852,7 +899,7 @@ export function instrumentStartup(tree: string, observeRefusal = false): void {
     ['if (reply.held)\n      this.performanceCounters?.recordDiscovery?.(', 'reply'],
   ] as const) {
     const held = reply === 'reply' ? 'reply.held && ' : '';
-    const first = reply === 'progress' ? 'this.measurementDiscoveryRequests === 1' : 'false';
+    const first = reply === 'progress' ? 'this.measurementFirstRequest === acknowledge' : 'false';
     patch(
       host,
       guard,
@@ -862,52 +909,91 @@ export function instrumentStartup(tree: string, observeRefusal = false): void {
       true,
     );
   }
-  const rowType = `{ id: string; name?: string; label: string; at: number; newestTurnAt?: number | null;
-      status?: string | null; runByAgent?: boolean | null; agentRun?: boolean | null;
-      archived: boolean; pinnedTop: boolean; current: boolean }`;
-  const rowFacts = `(row: ${rowType}) =>
-      ({ id: row.id, name: row.name ?? row.label, at: row.at, newestTurnAt: row.newestTurnAt,
-        status: row.status ?? null, runByAgent: row.runByAgent, agentRun: row.agentRun,
-        archived: row.archived, pinnedTop: row.pinnedTop })`;
-  const post = 'void Promise.resolve(posted).then(\n      (accepted) => {\n        if (!accepted) {';
+  const sending = '    let posted: Thenable<boolean>;\n    try {\n      posted = this.sendToHost(host, outgoing,';
   patch(
     host,
-    post,
-    `if (kind !== 'selection' && Array.isArray(message.rail)) {
-      const rail = message.rail as ${rowType}[];
-      if (!this.measurementListPosted) {
-        this.measurementListPosted = true;
-        queueMicrotask(() => this.diagnostics.log('measurementListPosted', {
-          listRows: rail.map(${rowFacts}),
-        }));
-      }
-      if (!this.measurementCostPosted) {
-        const selected = rail.find((row) => row.current);
-        const stats = message.stats as Record<string, { metric?: string }[]> | undefined;
-        if (selected && stats?.[selected.id]?.some((stat) => stat.metric === 'cost')) {
-          this.measurementCostPosted = true;
-          this.diagnostics.log('measurementCostPosted', { hostMs: performance.now() });
-        }
-      }
-    }
-    ${post}`,
+    sending,
+    `    const rail = kind !== 'selection' && Array.isArray(message.rail)
+      ? message.rail as (ListRow & { current: boolean })[] : undefined;
+    // The post result can arrive after the first request, so keep the send time.
+    const firstList = rail && !this.measurementFirstList
+      ? { rows: rail, hostMs: performance.now() } : undefined;
+    if (firstList) this.measurementFirstList = firstList;
+    const firstListResult = (accepted: boolean) => {
+      if (firstList) this.diagnostics.log('measurementListPosted', { accepted, hostMs: firstList.hostMs });
+    };
+${sending}`,
     true,
   );
+  const postFailed =
+    "if (selectionTiming) this.performanceCounters?.abandonSelection?.(host, 'post-failed', selectionTiming.id);";
+  patch(host, postFailed, `firstListResult(false);\n      ${postFailed}`, true);
+  const postResult = 'void Promise.resolve(posted).then(\n      (accepted) => {\n        if (!accepted) {';
   patch(
-    'webview/panel.ts',
+    host,
+    postResult,
+    `if (rail && !this.measurementCostPosted) {
+      const selected = rail.find((row) => row.current);
+      const stats = message.stats as Record<string, { metric?: string }[]> | undefined;
+      if (selected && stats?.[selected.id]?.some((stat) => stat.metric === 'cost')) {
+        this.measurementCostPosted = true;
+        this.diagnostics.log('measurementCostPosted', { hostMs: performance.now() });
+      }
+    }
+    ${postResult.replace('        if (!accepted) {', '        firstListResult(accepted);\n        if (!accepted) {')}`,
+    true,
+  );
+
+  const browser = 'webview/panel.ts';
+  const paintState = '  let paintedGeneration = -1;';
+  patch(
+    browser,
+    paintState,
+    `  const measurementLists = new Map<number, RenderMessage['rail']>();
+  let measurementListSent = false;
+${paintState}`,
+  );
+  const completePaint = "      if (stamp.complete) send('completeRender');";
+  patch(
+    browser,
+    completePaint,
+    `      if (stamp.complete && !measurementListSent && !paintedStages.has('completeRender'))
+        measurementLists.set(stamp.generation, latest.rail);
+${completePaint}`,
+  );
+  const receive = '  function receiveHostMessage(data: unknown) {';
+  patch(
+    browser,
+    receive,
+    `${receive}
+    if (data && typeof data === 'object' && 'type' in data && data.type === 'measurementListRequest') {
+      const { generation } = data as { generation?: number };
+      const rows = generation === undefined ? undefined : measurementLists.get(generation);
+      measurementLists.clear();
+      measurementListSent = true;
+      if (rows) kernel.sendToHost({
+        type: 'measurementListResult', generation,
+        rows: rows.map((row) => ({
+          id: row.id, name: row.name ?? row.label, at: row.at, newestTurnAt: row.newestTurnAt,
+          status: row.status ?? null, runByAgent: row.runByAgent, agentRun: row.agentRun,
+          archived: row.archived, pinnedTop: row.pinnedTop,
+        })),
+      } as unknown as PanelToHost);
+      return;
+    }`,
+  );
+  const rowSelector = JSON.stringify(knownRowId ? `#rail .railcard[data-session="${knownRowId}"]` : '');
+  patch(
+    browser,
     '          paintedAt,',
     `          paintedAt,
           measurementListPaint: (() => {
-            // The frozen fixture names the selected session. Its row supplies the paint sample.
-            const button = document.querySelector<HTMLElement>('#rail .railcard[aria-current="true"]');
+            const selector = ${rowSelector};
+            const button = selector ? document.querySelector<HTMLElement>(selector) : null;
             const group = button?.closest<HTMLElement>('.railrow')?.dataset.railBucket;
-            return {
-              fixtureRow: button?.dataset.session && group && !button.closest('[hidden]') && button.getClientRects().length
-                ? { id: button.dataset.session, group, paintedAt } : null,
-              listRows: stage === 'completeRender' ? latest?.rail?.map(${rowFacts}) : undefined,
-            };
+            return button?.dataset.session && group && !button.closest('[hidden]') && button.getClientRects().length
+              ? { id: button.dataset.session, group, paintedAt } : null;
           })(),`,
-    true,
   );
   const painted = 'this.browserPainted(host, msg.generation, msg.stage, msg.usableRows);';
   const coldPaint = hostSource.includes('private coldPassDrawGeneration')
@@ -916,15 +1002,41 @@ export function instrumentStartup(tree: string, observeRefusal = false): void {
   patch(
     host,
     painted,
-    `if (!this.measurementListComplete && this.readyHosts.has(host) &&
-            (msg.generation === this.refreshGeneration${coldPaint})) {
-            const measured = (raw as { measurementListPaint?: Record<string, unknown> }).measurementListPaint;
-            if (measured) {
-              this.diagnostics.log('measurementListPaint', { ...measured, stage: msg.stage });
-              if (msg.stage === 'completeRender') this.measurementListComplete = true;
-            }
+    `const measurementPaintAccepted = !this.measurementListComplete && this.readyHosts.has(host) &&
+            (msg.generation === this.refreshGeneration${coldPaint});
+          if (measurementPaintAccepted) {
+            const fixtureRow = (raw as { measurementListPaint?: unknown }).measurementListPaint;
+            if (fixtureRow) this.diagnostics.log('measurementListPaint', { fixtureRow, stage: msg.stage });
+            if (msg.stage === 'completeRender') this.measurementListComplete = true;
           }
-          ${painted}`,
+          ${painted}
+          // Request the retained list after the host records complete render, so copying it adds no startup work.
+          if (measurementPaintAccepted && msg.stage === 'completeRender') {
+            this.measurementListRequest = { host, generation: msg.generation };
+            void Promise.resolve(host.webview.postMessage({ type: 'measurementListRequest', generation: msg.generation }))
+              .catch(() => {});
+          }`,
+    true,
+  );
+  const onMessage = '  private async onMessage(raw: unknown, host: PanelHost): Promise<void> {';
+  patch(
+    host,
+    onMessage,
+    `${onMessage}
+    if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'measurementListResult') {
+      const { rows, generation } = raw as { rows?: ListRow[]; generation?: number };
+      const pending = this.measurementListRequest;
+      if (pending && pending.host === host && pending.generation === generation && Array.isArray(rows)) {
+        this.measurementListRequest = undefined;
+        const first = this.measurementFirstList;
+        if (first) {
+          const launchedAt = Number(process.env.ARC_MEASURE_LAUNCHED_AT) || Date.now();
+          this.diagnostics.log('measurementListCounts', { listCounts: startupListCounts(first.rows, rows, launchedAt) });
+          this.measurementFirstList = { ...first, rows: [] };
+        }
+      }
+      return;
+    }`,
     true,
   );
 }
@@ -1115,70 +1227,23 @@ export function discoveryCompleteMs(lines: LogLine[]): number | null {
   return line?.hostMs ?? null;
 }
 
-export interface ListRow extends Omit<RailBucketCard, 'current'> {
-  id: string;
-  name: string;
-  newestTurnAt?: number | null;
-  status: string | null;
-  runByAgent?: boolean | null;
-}
-
-export function startupListCounts(
-  first: ListRow[],
-  complete: ListRow[] | undefined,
-  now: number,
-): Record<string, number> {
-  const placeholder = (row: ListRow) => row.name === `Session ${row.id.slice(0, 8)}`;
-  const counts = {
-    firstListPlaceholders: first.filter(placeholder).length,
-    firstListWithoutNewestTurnTime: first.filter((row) => row.newestTurnAt == null).length,
-    firstListUnknownRunClassifications: first.filter((row) => row.runByAgent == null).length,
-  };
-  if (!complete) return counts;
-
-  const groups = (rows: ListRow[]) =>
-    new Map(
-      railBuckets(
-        rows.map((row) => ({ ...row, current: false })),
-        now,
-      ).buckets.flatMap((bucket) => bucket.cards.map((row) => [row.id, bucket.id] as const)),
-    );
-  const firstGroups = groups(first);
-  const completeGroups = groups(complete);
-  const completeById = new Map(complete.map((row) => [row.id, row]));
-  const changes = {
-    staleNames: 0,
-    changedActivityTimes: 0,
-    changedStatuses: 0,
-    movedTimeGroupRows: 0,
-    placeholdersGainingNames: 0,
-  };
-  for (const before of first) {
-    const after = completeById.get(before.id);
-    if (!after) continue;
-    if (placeholder(before) && !placeholder(after)) changes.placeholdersGainingNames++;
-    if (!placeholder(before) && before.name !== after.name) changes.staleNames++;
-    if (before.at !== after.at) changes.changedActivityTimes++;
-    if (before.status !== after.status) changes.changedStatuses++;
-    if (firstGroups.get(before.id) !== completeGroups.get(before.id)) changes.movedTimeGroupRows++;
-  }
-  return { ...counts, ...changes };
-}
-
 export function refusedParentStartup(
   lines: LogLine[],
   launchedAt: number,
-  selected: string | undefined,
+  knownRow: KnownRow | undefined,
 ): Record<string, number> {
   const measures: Record<string, number> = {};
   const record = (name: string, value: number | undefined) => {
     if (value !== undefined && Number.isFinite(value)) measures[name] = value;
   };
-  for (const [stage, measure] of [
-    ['discovery-wait', 'firstDiscoveryWaitMs'],
-    ['discovery-host', 'firstDiscoveryHostMs'],
-  ])
-    record(measure, lines.find((line) => line.event === 'measurementDiscoveryStage' && line.stage === stage)?.ms);
+  const firstWait = lines.find((line) => line.event === 'measurementDiscoveryStage' && line.firstRequest === true);
+  record('firstDiscoveryWaitMs', firstWait?.waitMs);
+  record('firstDiscoveryHostMs', firstWait?.hostMs);
+  const firstPost = lines.find((line) => line.event === 'measurementListPosted');
+  const firstRequest = lines.find((line) => line.event === 'measurementDiscoveryRequest');
+  if (typeof firstPost?.accepted === 'boolean') record('firstListPostAccepted', Number(firstPost.accepted));
+  if (Number.isFinite(firstPost?.hostMs) && Number.isFinite(firstRequest?.hostMs))
+    record('firstListPostOrder', Math.sign(firstPost!.hostMs! - firstRequest!.hostMs!));
   const cutoff = lines.findIndex((line) => line.event === 'startup' && line.milestone === 'completeRender');
   const throughRender = cutoff < 0 ? [] : lines.slice(0, cutoff + 1);
   const throughDiscovery = lines.findIndex((line) => line.event === 'measurementDiscoverySettled');
@@ -1202,13 +1267,17 @@ export function refusedParentStartup(
   );
   record('firstCostPostedMs', lines.find((line) => line.event === 'measurementCostPosted')?.hostMs);
 
-  const first = lines.find((line) => line.event === 'measurementListPosted')?.listRows;
-  const paints = throughRender.filter((line) => line.event === 'measurementListPaint');
-  const complete = paints.find((line) => line.stage === 'completeRender');
-  if (first) Object.assign(measures, startupListCounts(first, complete?.listRows, launchedAt));
-  const settled = complete?.fixtureRow;
-  if (settled?.id === selected && settled) {
-    const paint = paints.find((line) => line.fixtureRow?.id === selected && line.fixtureRow?.group === settled.group);
+  if (cutoff >= 0) {
+    const counts = lines.slice(cutoff + 1).find((line) => line.event === 'measurementListCounts')?.listCounts;
+    Object.assign(measures, counts);
+  }
+  if (knownRow) {
+    const paint = throughRender.find(
+      (line) =>
+        line.event === 'measurementListPaint' &&
+        line.fixtureRow?.id === knownRow.id &&
+        line.fixtureRow.group === knownRow.group,
+    );
     if (paint?.fixtureRow) record('knownRowPaintMs', paint.fixtureRow.paintedAt - launchedAt);
   }
   return measures;
@@ -1225,9 +1294,14 @@ export function outcomeOf(
   note: string | null,
   selection: { session: string; key?: string; prompt?: string; summary?: string } | null = null,
   deadline = Infinity,
+  observeRefusal = false,
 ): Outcome {
   const timely = lines.filter((line) => deadline === Infinity || Date.parse(line.at ?? '') <= deadline);
   const missing: string[] = AWAITED.filter((milestone) => !reached(timely, milestone));
+  if (observeRefusal) {
+    if (!timely.some((line) => line.event === 'measurementListCounts')) missing.push('session-list counts');
+    if (!timely.some((line) => line.event === 'measurementDiscoverySettled')) missing.push('settled membership');
+  }
   let widthNote = '';
   if (selection) {
     if (!selection.key || !selection.prompt || !selection.summary) missing.push('frozen newest-turn expectation');
@@ -1290,6 +1364,7 @@ function launchEditor(
   workspace: string,
   profile = USER_DATA,
   run: string = MEASUREMENT_RUN,
+  refusalStartedAt?: number,
 ): Launch {
   const launch: Launch = { failure: null, failedAt: null };
   const prefix = profile === USER_DATA ? '' : 'warm-';
@@ -1308,7 +1383,10 @@ function launchEditor(
   const stderr = fs.openSync(path.join(SCRATCH, `${prefix}launch.stderr.log`), 'w');
   const child = spawn(shell ? quoted(commandLine) : commandLine, shell ? args.map(quoted) : args, {
     cwd: SCRATCH,
-    env: isolatedEnvironment(run),
+    env: {
+      ...isolatedEnvironment(run),
+      ...(refusalStartedAt === undefined ? {} : { ARC_MEASURE_LAUNCHED_AT: String(refusalStartedAt) }),
+    },
     stdio: ['ignore', stdout, stderr],
     detached: true,
     shell,
@@ -1486,6 +1564,7 @@ export async function pollStartup(
   timeoutMs: number,
   measurementRun: string,
   selection: typeof expectedSelection,
+  observeRefusal = false,
 ): Promise<Outcome> {
   const deadline = Date.now() + timeoutMs;
   const waited = Math.round(timeoutMs / 1000);
@@ -1493,7 +1572,7 @@ export async function pollStartup(
     const lines = read();
     const instance = measuredInstance(lines, measurementRun);
     const run = linesOf(lines, instance, measurementRun);
-    const outcome = outcomeOf(run, instance, null, selection, deadline);
+    const outcome = outcomeOf(run, instance, null, selection, deadline, observeRefusal);
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return {
@@ -1905,7 +1984,7 @@ export interface BuildKey {
   selection: boolean;
   response: boolean;
   snapshots: boolean;
-  refuseSavedParent?: true;
+  refuseSavedParent?: { knownRowId?: string };
 }
 
 export interface Build {
@@ -1931,13 +2010,13 @@ export function cachedBuild(directory: string, key: BuildKey): Build | null {
 }
 
 // The build key of a run: its source commit and the overlays its options add.
-export function buildKeyOf(options: Options, source: string): BuildKey {
+export function buildKeyOf(options: Options, source: string, knownRowId?: string): BuildKey {
   return {
     source,
     selection: options.selection,
     response: options.response,
     snapshots: options.soakMinutes > 0 || options.warmUntil.length > 0,
-    ...(options.refuseSavedParent ? { refuseSavedParent: true } : {}),
+    ...(options.refuseSavedParent ? { refuseSavedParent: { knownRowId } } : {}),
   };
 }
 
@@ -2180,7 +2259,12 @@ export async function compressedPendingInput(
 // Wait for every startup milestone by the measurement deadline.
 // Selection runs also measure session switching. A soak keeps the editor open afterwards.
 // Editor failure or timeout ends an incomplete run.
-async function measure(commandLine: string, workspace: string, options: Options): Promise<Outcome> {
+async function measure(
+  commandLine: string,
+  workspace: string,
+  options: Options,
+  knownRow?: KnownRow,
+): Promise<Outcome> {
   const timeoutMs = options.timeoutMs;
   const { acquireHeavyLaneLocks } = await import('../../test/machineload.mjs');
   const { createTestObservation } = await import('../../test/observations.mjs');
@@ -2211,7 +2295,13 @@ async function measure(commandLine: string, workspace: string, options: Options)
       // A key index left in the seeded store does not count. Only a write after the warm-up launch does.
       const keyIndexBefore = modifiedAt(keyIndexFile(ARC_STORE));
       const warmAt = Date.now();
-      const warmLaunch = launchEditor(commandLine, workspace, WARM_USER_DATA, warmRun);
+      const warmLaunch = launchEditor(
+        commandLine,
+        workspace,
+        WARM_USER_DATA,
+        warmRun,
+        options.refuseSavedParent ? warmAt : undefined,
+      );
       let warmInstance: string | null = null;
       try {
         const warm = await pollStartup(() => reader.read(), warmLaunch, timeoutMs, warmRun, expectedSelection);
@@ -2284,7 +2374,13 @@ async function measure(commandLine: string, workspace: string, options: Options)
     const tempBefore = compressedTempNames(listTemp());
     const launchedAt = Date.now();
     runRecord.launchedAt = new Date(launchedAt).toISOString();
-    const launch = launchEditor(commandLine, workspace);
+    const launch = launchEditor(
+      commandLine,
+      workspace,
+      USER_DATA,
+      MEASUREMENT_RUN,
+      options.refuseSavedParent ? launchedAt : undefined,
+    );
     const sampler =
       process.platform === 'darwin'
         ? setInterval(() => {
@@ -2298,7 +2394,14 @@ async function measure(commandLine: string, workspace: string, options: Options)
     observation.begin('execution', { boundary: 'Startup and selection measurement await' });
     let instance: string | null = null;
     try {
-      const outcome = await pollStartup(() => reader.read(), launch, timeoutMs, MEASUREMENT_RUN, expectedSelection);
+      const outcome = await pollStartup(
+        () => reader.read(),
+        launch,
+        timeoutMs,
+        MEASUREMENT_RUN,
+        expectedSelection,
+        options.refuseSavedParent,
+      );
       instance = outcome.instance;
       memory.pid ??= measuredHostPid(outcome.lines);
       runRecord.firstUsableRowMs = firstUsableRowMs(outcome.lines, launchedAt);
@@ -2331,8 +2434,7 @@ async function measure(commandLine: string, workspace: string, options: Options)
       recordStop(await stopEditor());
       const lines = linesOf(reader.read(), instance, MEASUREMENT_RUN);
       runRecord.discoveryCompleteMs = discoveryCompleteMs(lines);
-      if (options.refuseSavedParent)
-        runRecord.refusedParentStartup = refusedParentStartup(lines, launchedAt, expectedSelection?.session);
+      if (options.refuseSavedParent) runRecord.refusedParentStartup = refusedParentStartup(lines, launchedAt, knownRow);
       if (editorStopNote(editorStop)) complete = false;
       runRecord.runner = runnerMeasures({ home: ARC_STORE, tempBefore });
       runRecord.startupRecord = measuredStartupRecord(path.join(ARC_STORE, 'startup'), memory.pid);
@@ -2465,7 +2567,7 @@ async function main(): Promise<void> {
   responseRequested = options.response;
   warmUntilRequested = options.warmUntil.length > 0;
   await loadScrubbedVariables();
-  loadFixture(options.fixture);
+  const knownRow = loadFixture(options.fixture, options.refuseSavedParent);
   options.workspace = fixture.workspace;
   const disk = diskPreCheck(freeDiskBytes(SCRATCH), scratchPeakBytes(fixture.codex, SCRATCH));
   if (disk) stop(disk);
@@ -2478,11 +2580,11 @@ async function main(): Promise<void> {
   try {
     const source = git(['rev-parse', options.commit ?? 'HEAD']);
     const label = git(['rev-parse', '--short', source]);
-    const key = buildKeyOf(options, source);
+    const key = buildKeyOf(options, source, knownRow?.id);
     const build = preparedBuild(options.buildCache, key, () => {
       const tree = prepareTree(source);
       protectBaseline(tree);
-      instrumentStartup(tree, options.refuseSavedParent);
+      instrumentStartup(tree, options.refuseSavedParent, knownRow?.id);
       if (selectionRequested) instrumentSelection(tree);
       if (responseRequested) instrumentResponse(tree);
       if (key.snapshots) instrumentSoak(tree);
@@ -2536,7 +2638,7 @@ async function main(): Promise<void> {
       }),
     );
     process.stdout.write(`Owned paths and artifacts: ${SCRATCH}\n`);
-    const measured = await measure(commandLine, options.workspace, options);
+    const measured = await measure(commandLine, options.workspace, options, knownRow);
     // A process that outlives the stop can still write the stores, so the runner block is not reliable.
     const stopNote = editorStopNote({
       survivors: (runRecord.editorSurvivors ?? []) as number[],
@@ -2555,13 +2657,6 @@ async function main(): Promise<void> {
           deadlineMs: options.timeoutMs,
           ...runRecord,
           ...outcome,
-          ...(options.refuseSavedParent
-            ? {
-                lines: outcome.lines.filter(
-                  (line) => !['measurementListPosted', 'measurementListPaint'].includes(line.event ?? ''),
-                ),
-              }
-            : {}),
           byteMeasurement: 'JSON content-size proxy',
           nativeCloneBytes: null,
           persistenceDurationMs: null,
