@@ -4361,6 +4361,14 @@ test(
       ] as const) {
         await page.locator('#chippop .row').nth(at).focus();
         for (let step = 0; step < 24; step++) {
+          await page.waitForFunction(() => {
+            const pop = document.querySelector('#chippop')!;
+            const row = document.activeElement!.getBoundingClientRect();
+            return (
+              row.top >= pop.querySelector('.chippophead')!.getBoundingClientRect().bottom &&
+              row.bottom <= pop.querySelector('.actions')!.getBoundingClientRect().top
+            );
+          });
           const shown = await read('#chippop');
           assert.ok(
             shown.focused!.top >= shown.head.bottom && shown.focused!.bottom <= shown.action!.top,
@@ -4369,6 +4377,74 @@ test(
           await page.keyboard.press(key);
         }
       }
+
+      // A late scroll after focus must not leave the row under the pinned total.
+      const row = page.locator('#chippop .row').nth(18);
+      await row.focus();
+      await page.locator('#chippop').evaluate((pop) => {
+        const row = pop.querySelectorAll<HTMLElement>('.row')[18];
+        const head = pop.querySelector<HTMLElement>('.chippophead')!;
+        pop.scrollTop += row.getBoundingClientRect().top - head.getBoundingClientRect().bottom + 10;
+      });
+      await page.waitForFunction(() => {
+        const pop = document.querySelector<HTMLElement>('#chippop')!;
+        return (
+          document.activeElement!.getBoundingClientRect().top >=
+          pop.querySelector('.chippophead')!.getBoundingClientRect().bottom
+        );
+      });
+      // Shift alone keeps the correction armed. The action ground also clears the row.
+      await page.keyboard.down('Shift');
+      await page.locator('#chippop').evaluate((pop) => {
+        const row = document.activeElement!.getBoundingClientRect();
+        const action = pop.querySelector<HTMLElement>('.actions')!;
+        const groundTop = action.getBoundingClientRect().top + parseFloat(getComputedStyle(action, '::before').top);
+        pop.scrollTop += row.bottom - groundTop + 2;
+      });
+      await page.waitForFunction(() => {
+        const pop = document.querySelector('#chippop')!;
+        const action = pop.querySelector<HTMLElement>('.actions')!;
+        const groundTop = action.getBoundingClientRect().top + parseFloat(getComputedStyle(action, '::before').top);
+        return document.activeElement!.getBoundingClientRect().bottom <= groundTop;
+      });
+      await page.keyboard.up('Shift');
+
+      // PageDown from a focused file remains free to scroll it out of view.
+      const beforePageDown = (await read('#chippop')).top;
+      await page.keyboard.press('PageDown');
+      await page.waitForFunction(
+        (before) => document.querySelector('#chippop')!.scrollTop > before + 30,
+        beforePageDown,
+      );
+      await page.locator('#chippop').evaluate(async (pop) => {
+        const scrolled = new Promise<void>((resolve) =>
+          pop.addEventListener('scroll', () => resolve(), { once: true }),
+        );
+        const row = document.activeElement!.getBoundingClientRect();
+        const head = pop.querySelector('.chippophead')!.getBoundingClientRect();
+        pop.scrollTop += row.bottom - head.bottom + 10;
+        await scrolled;
+      });
+      assert.ok((await read('#chippop')).focused!.bottom < (await read('#chippop')).head.bottom);
+      await row.focus();
+      // A wheel scroll remains free to move a focused row out of view.
+      await page.locator('#chippop').evaluate(async (pop) => {
+        const scrolled = new Promise<void>((resolve) =>
+          pop.addEventListener('scroll', () => resolve(), { once: true }),
+        );
+        pop.dispatchEvent(new WheelEvent('wheel', { deltaY: 1 }));
+        const row = pop.querySelectorAll<HTMLElement>('.row')[18];
+        const head = pop.querySelector<HTMLElement>('.chippophead')!;
+        pop.scrollTop += row.getBoundingClientRect().top - head.getBoundingClientRect().bottom + 10;
+        await scrolled;
+      });
+      await page.waitForFunction(() => {
+        const pop = document.querySelector<HTMLElement>('#chippop')!;
+        return (
+          document.activeElement!.getBoundingClientRect().top <
+          pop.querySelector('.chippophead')!.getBoundingClientRect().bottom
+        );
+      });
 
       // A window too short for the pinned parts scrolls them with the rows. Tab reaches the last file and the action.
       const short = 170;

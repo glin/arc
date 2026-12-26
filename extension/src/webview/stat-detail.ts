@@ -1042,7 +1042,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   // popover keeps. A nested popover and the composer's next-turn detail keep their own bounds.
   const costFigure = (node: HTMLElement) =>
     !options.nested && node.dataset.metric === 'cost' && !node.closest('.cnextturn');
-  // The stylesheet pins a file list's total and action, and keeps a focused row clear of both by these heights.
+  // The stylesheet uses these heights to pin a file list's total and action and set scroll padding.
   const measurePinned = () => {
     if (!pop.classList.contains('chippop-files')) return;
     // Read both heights before writing either, so one layout serves both.
@@ -1414,7 +1414,36 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     }
     hideAfterGrace(anchor);
   });
+  // A scroll can arrive after focus moves to another row. Keep the row clear
+  // until the reader starts a separate scroll.
+  let focusedFile: HTMLElement | null = null;
+  pop.addEventListener('focusin', (event) => {
+    const target = event.target as HTMLElement;
+    focusedFile = pop.classList.contains('chippop-files') && target.matches('.chippoprows > .row') ? target : null;
+  });
+  const releaseFileScroll = () => (focusedFile = null);
+  pop.addEventListener('wheel', releaseFileScroll, { passive: true });
+  pop.addEventListener('pointerdown', releaseFileScroll);
+  pop.addEventListener('scroll', () => {
+    if (!focusedFile || document.activeElement !== focusedFile) return;
+    const row = focusedFile.getBoundingClientRect();
+    const bounds = pop.getBoundingClientRect();
+    const head = pop.querySelector<HTMLElement>('.chippophead')?.getBoundingClientRect();
+    const last = focusedFile.parentElement?.lastElementChild;
+    const action = last instanceof HTMLElement && last.matches('.actions') ? last : null;
+    const actionBox = action?.getBoundingClientRect();
+    const inset =
+      action && getComputedStyle(action).position === 'sticky'
+        ? parseFloat(getComputedStyle(action, '::before').top) || 0
+        : 0;
+    const top = Math.max(bounds.top, head?.bottom ?? bounds.top);
+    const bottom = Math.min(bounds.bottom, actionBox ? actionBox.top + inset : bounds.bottom);
+    if (bottom - top < row.height) return;
+    if (row.top < top) pop.scrollTop -= Math.ceil(top - row.top);
+    else if (row.bottom > bottom) pop.scrollTop += Math.ceil(row.bottom - bottom);
+  });
   pop.addEventListener('keydown', (event) => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) releaseFileScroll();
     if (event.key === 'Escape' && options.actionAnchor) {
       event.preventDefault();
       event.stopPropagation();
