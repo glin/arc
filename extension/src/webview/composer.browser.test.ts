@@ -2674,6 +2674,32 @@ test(
   },
 );
 
+async function promptWithLandSkill(page: Page): Promise<Locator> {
+  await page.setContent(pageHtml());
+  const payload = renderPayload();
+  const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
+  await post(page, {
+    type: 'usage',
+    usage: usageWith(payload, {
+      ...base,
+      agent: 'codex',
+      commands: [
+        {
+          kind: 'skill',
+          command: 'land',
+          prefix: '/',
+          label: '/land',
+          hint: '',
+          description: 'Land one reviewed change',
+          name: '/land. Land one reviewed change',
+          completion: '/land ',
+        },
+      ],
+    }),
+  });
+  return page.locator('#prompt');
+}
+
 test('a skill press follows the shared click-away sequence', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
@@ -2684,29 +2710,7 @@ test('a skill press follows the shared click-away sequence', { timeout: 60_000 }
     const page = await browser.newPage();
     // Keep the session list picker above the prompt box so it cannot cover the skill token.
     await page.setViewportSize({ width: 1280, height: 1000 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.fill('/land then /land');
     const skills = page.locator('.cskilltoken');
     assert.equal(await skills.count(), 2);
@@ -2747,29 +2751,7 @@ test(
     }
     try {
       const page = await browser.newPage();
-      await page.setContent(pageHtml());
-      const payload = renderPayload();
-      const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-      await post(page, {
-        type: 'usage',
-        usage: usageWith(payload, {
-          ...base,
-          agent: 'codex',
-          commands: [
-            {
-              kind: 'skill',
-              command: 'land',
-              prefix: '/',
-              label: '/land',
-              hint: '',
-              description: 'Land one reviewed change',
-              name: '/land. Land one reviewed change',
-              completion: '/land ',
-            },
-          ],
-        }),
-      });
-      const prompt = page.locator('#prompt');
+      const prompt = await promptWithLandSkill(page);
       await prompt.fill('Use /land here');
       const skill = page.locator('.cskilltoken');
       const point = await moveTo(page, skill);
@@ -2939,29 +2921,7 @@ test('skill highlights require a complete slash token', { timeout: 60_000 }, asy
   }
   try {
     const page = await browser.newPage();
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     for (const text of ['/land.ts', '/land/more', '/landing', '/land,then']) {
       await prompt.fill(text);
       assert.equal(await page.locator('.cskilltoken').count(), 0, `${text} highlighted part of a larger token`);
@@ -2993,29 +2953,7 @@ test('pointer selection can start inside a skill highlight in either direction',
   }
   try {
     const page = await browser.newPage();
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.fill('before /land after');
     const skill = page.locator('.cskilltoken');
     const box = await skill.boundingBox();
@@ -3123,29 +3061,7 @@ test('Tab skips skill controls outside the textarea viewport', { timeout: 60_000
   try {
     const page = await browser.newPage();
     await page.setViewportSize({ width: 340, height: 720 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.fill(
       ['/land starts here', ...Array.from({ length: 24 }, (_, at) => `line ${at}`), '/land stays visible'].join('\n'),
     );
@@ -3189,29 +3105,7 @@ test('the wheel scrolls the textarea through a visible skill control', { timeout
   try {
     const page = await browser.newPage();
     await page.setViewportSize({ width: 340, height: 720 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.fill(
       ['/land starts here', ...Array.from({ length: 24 }, (_, at) => `line ${at}`), '/land ends here'].join('\n'),
     );
@@ -3357,29 +3251,7 @@ test(
     try {
       const page = await browser.newPage();
       await page.setViewportSize({ width: 340, height: 720 });
-      await page.setContent(pageHtml());
-      const payload = renderPayload();
-      const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-      await post(page, {
-        type: 'usage',
-        usage: usageWith(payload, {
-          ...base,
-          agent: 'codex',
-          commands: [
-            {
-              kind: 'skill',
-              command: 'land',
-              prefix: '/',
-              label: '/land',
-              hint: '',
-              description: 'Land one reviewed change',
-              name: '/land. Land one reviewed change',
-              completion: '/land ',
-            },
-          ],
-        }),
-      });
-      const prompt = page.locator('#prompt');
+      const prompt = await promptWithLandSkill(page);
       await prompt.fill(['/land starts here', ...Array.from({ length: 24 }, (_, at) => `line ${at}`)].join('\n'));
       const skill = page.locator('.cskilltoken');
       await prompt.evaluate((node: HTMLTextAreaElement) => {
@@ -3454,29 +3326,7 @@ test('a hovered skill detail returns when its mark scrolls back into view', { ti
   try {
     const page = await browser.newPage();
     await page.setViewportSize({ width: 340, height: 720 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.fill(['/land starts here', ...Array.from({ length: 24 }, (_, at) => `line ${at}`)].join('\n'));
     const skill = page.locator('.cskilltoken');
     await prompt.evaluate((node: HTMLTextAreaElement) => {
@@ -3608,29 +3458,7 @@ test('the skill layer wraps inside the textarea scrollbar', { timeout: 60_000 },
   try {
     const page = await browser.newPage();
     await page.setViewportSize({ width: 340, height: 720 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.evaluate((node: HTMLTextAreaElement) => {
       node.style.scrollbarGutter = 'stable';
     });
@@ -3759,29 +3587,7 @@ test('a rail resize refreshes clipped skill Tab stops', { timeout: 60_000 }, asy
   try {
     const page = await browser.newPage();
     await page.setViewportSize({ width: 780, height: 720 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     await prompt.fill(`${'words before the skill '.repeat(90)}/land\n${'later line\n'.repeat(12)}`);
     const before = (await page.evaluate(`(() => {
       const prompt = document.getElementById('prompt');
@@ -3865,29 +3671,7 @@ test('composer height changes refresh visible skill Tab stops', { timeout: 60_00
   try {
     const page = await browser.newPage();
     await page.setViewportSize({ width: 720, height: 720 });
-    await page.setContent(pageHtml());
-    const payload = renderPayload();
-    const base = ((payload.usage as Record<string, unknown>).composer ?? {}) as Record<string, unknown>;
-    await post(page, {
-      type: 'usage',
-      usage: usageWith(payload, {
-        ...base,
-        agent: 'codex',
-        commands: [
-          {
-            kind: 'skill',
-            command: 'land',
-            prefix: '/',
-            label: '/land',
-            hint: '',
-            description: 'Land one reviewed change',
-            name: '/land. Land one reviewed change',
-            completion: '/land ',
-          },
-        ],
-      }),
-    });
-    const prompt = page.locator('#prompt');
+    const prompt = await promptWithLandSkill(page);
     const sash = page.locator('#footsash');
     const skillState = async () =>
       (await page.evaluate(`(() => {

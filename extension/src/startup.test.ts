@@ -3537,7 +3537,7 @@ test('paint acknowledgement gauges stay out of build comparison measures', () =>
     soakMeasures({
       counters: { gauges: { 'paintAckDelayMs:usableRow': 4000, 'paintAckDelayMs:card': 4000, compressedRows: 2 } },
     }),
-    soakMeasures({ counters: { gauges: { compressedRows: 2 } } }),
+    { ...soakMeasures({}), compressedRows: 2 },
   );
 });
 
@@ -16933,7 +16933,7 @@ test.each(['after', 'before'])(
     await start();
     assert.equal(paused, 5, 'the Claude reads did not stop at each step');
     assert.ok(startedAt < claudeEndedAt, 'the stats did not start during the Claude reads');
-    assert.deepEqual([order === 'after', endedAt > claudeEndedAt], [order === 'after', order === 'after']);
+    assert.equal(endedAt > claudeEndedAt, order === 'after');
     assert.deepEqual(refreshes.get('catalog-enumeration:compressed-stats:wait'), [endedAt - startedAt]);
     // The slices of the Claude reads report no time here, so only their 5 ms stay in the rest.
     assert.deepEqual(refreshes.get('catalog-enumeration:build'), [5], 'the wait moved the rest of the build');
@@ -26015,24 +26015,33 @@ test('only a complete reply that settles members saves its links', async () => {
 });
 
 test.each([
-  ['missing', (fixture: any) => (fixture.saved = undefined)],
+  ['a missing file', 'missing', (fixture: any) => (fixture.saved = undefined)],
   [
+    'malformed data',
     'malformed',
     (fixture: any) => {
       fixture.saved = undefined;
       fixture.malformed = true;
     },
   ],
-  ['scope', (fixture: any) => (fixture.saved.scope = JSON.stringify(['elsewhere']))],
-  ['incompatible', (fixture: any) => (fixture.saved.compatibility = 'older')],
-  ['store', (fixture: any) => (fixture.store = 'store-2')],
-  ['child', (fixture: any) => (fixture.census = [])],
-  ['child', (fixture: any) => (fixture.census = [{ ...fixture.census[0], ino: 3 }])],
-  ['child', (fixture: any) => (fixture.saved.references[0].file = 'fixture/gone.jsonl')],
-  ['parent', (fixture: any) => (fixture.saved.references[0].parentSessionId = 'gone')],
-  ['child', (fixture: any) => (fixture.census = [{ ...fixture.census[0], size: fixture.saved.children[0].size - 1 }])],
-  ['parent', (fixture: any) => (fixture.saved.children[0].parentSessionId = 'gone')],
-])('a saved link set refused for %s leaves the first catalog to the discovery reply', async (reason, change) => {
+  ['a different scope', 'scope', (fixture: any) => (fixture.saved.scope = JSON.stringify(['elsewhere']))],
+  ['an older format', 'incompatible', (fixture: any) => (fixture.saved.compatibility = 'older')],
+  ['a different store', 'store', (fixture: any) => (fixture.store = 'store-2')],
+  ['a missing child', 'child', (fixture: any) => (fixture.census = [])],
+  ['a new child inode', 'child', (fixture: any) => (fixture.census = [{ ...fixture.census[0], ino: 3 }])],
+  ['a missing reference file', 'child', (fixture: any) => (fixture.saved.references[0].file = 'fixture/gone.jsonl')],
+  [
+    'a reference with no matching parent',
+    'parent',
+    (fixture: any) => (fixture.saved.references[0].parentSessionId = 'gone'),
+  ],
+  [
+    'a shorter child file',
+    'child',
+    (fixture: any) => (fixture.census = [{ ...fixture.census[0], size: fixture.saved.children[0].size - 1 }]),
+  ],
+  ['a child with no matching parent', 'parent', (fixture: any) => (fixture.saved.children[0].parentSessionId = 'gone')],
+])('a saved link set refused for %s leaves the first catalog to the discovery reply', async (_name, reason, change) => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
     const { provider, work, requests, now } = cachedLinksHarness((fixture) => {
@@ -32761,7 +32770,10 @@ test('the session list order of a scope searches 500 sessions at most 500 times'
   provider.selectionRows = Array.from({ length: 500 }, (_, index) => ({ id: `listed-${((index * 97) % 500) * 10}` }));
   const search = vi.spyOn(provider.railOrder as string[], 'indexOf');
   try {
-    assert.equal(provider.railRows(new Map()).length, 500);
+    assert.deepEqual(
+      provider.railRows(new Map()),
+      Array.from({ length: 500 }, (_, index) => ({ id: `listed-${index * 10}` })),
+    );
     assert.ok(search.mock.calls.length <= 500, `${search.mock.calls.length} searches`);
   } finally {
     search.mockRestore();
@@ -44649,12 +44661,14 @@ test('Project cost discards a build when history changes and refreshes within th
     const retryMs = performance.now() - started;
     await vi.advanceTimersByTimeAsync(500);
 
+    const posts = provider.posts.filter((post: any) => post.type === 'projectSpend');
     assert.ok(
-      provider.posts
-        .filter((post: any) => post.type === 'projectSpend')
-        .every((post: any) => [null, 8].includes(post.projectSpend.windows[1].dollars)),
+      posts.every((post: any) => [0, 1].every((index) => [null, 8].includes(post.projectSpend.windows[index].dollars))),
       'the discarded history setting published a figure',
     );
+    const published = posts.at(-1)?.projectSpend;
+    assert.equal(published?.windows[0].dollars, 8);
+    assert.equal(published?.windows[1].dollars, 8);
     assert.equal(provider.projectSpendPayload().windows[0].dollars, 8);
     assert.ok(retryMs > 0);
     assert.equal(retried.work.projectSpendViewWallMs, retryMs);
@@ -46459,8 +46473,9 @@ function spendPickHarness(opening: string) {
 }
 
 test('a spend pick resolves no directory of a ledger record whose file name matches no opening', () => {
-  // No folder of these paths exists, and a missing folder keeps its written name.
-  const at = (...parts: string[]) => path.resolve('/pick-names', ...parts);
+  // A missing folder keeps its written name.
+  const root = tempDir('pick-names-');
+  const at = (...parts: string[]) => path.join(root, ...parts);
   const opening = at('day', 'rollout-b.jsonl');
   const { provider, twinSpend } = spendPickHarness(opening);
   provider.performanceCounters = caseCounters(new PanelPerformanceCounters());

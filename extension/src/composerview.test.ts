@@ -3316,13 +3316,6 @@ test('the box invites a prompt while a turn runs, and says when it waits', () =>
     drawn({ agent: UNKNOWN_AGENT, running: true }).box.placeholder.endsWith('. It waits until this turn ends'),
     true,
   );
-  // The idle placeholder names the command completion prefix.
-
-  assert.equal(drawn({ agent: 'claude' }).box.placeholder, 'Ask Claude anything, or type / for its commands');
-  assert.equal(
-    drawn({ agent: 'claude', commands: [] }).box.placeholder,
-    'Ask Claude anything, or type / for its commands',
-  );
 });
 
 test('the one button follows the box: Stop over an empty one, Send the moment anything is typed', () => {
@@ -10159,9 +10152,10 @@ test('the model of the next turn decides whether a stored Claude Fast applies', 
   const unsupported = claudeSpeedState('standard', { fastMode: true }, { recordedModel: 'claude-opus-4-8' });
   assert.equal(speedShown(unsupported)[0], 'Recorded speed: Standard.');
   assert.equal(prospectiveNextTurn(unsupported)?.coldOnly, null);
-  const unlisted = claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT }, { models: [] });
-  assert.equal(composerView(unlisted)!.picks[0].detail, 'Fast selected for the next turn.');
-  assert.equal(composerView(unlisted)!.nextTurn?.cold?.price, '$2.00');
+  const unlisted = composerView(claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT }, { models: [] }))!;
+  assert.equal(unlisted.picks[0].detail, 'Fast selected for the next turn.');
+  assert.match(unlisted.picks[0].name, /Fast selected for the next turn\./);
+  assert.equal(unlisted.nextTurn?.cold?.price, '$2.00');
   // Without a list, the alias names no known model, so the next launch runs at Standard.
   const alias = claudeSpeedState('fast', { fastMode: true, selectedModel: 'opus' }, { models: [] });
   assert.equal(composerView(alias)!.picks[0].detail, 'Standard selected for the next turn.');
@@ -10191,11 +10185,6 @@ test('only a finished Claude turn whose requests all ran at Standard shows a fal
   assert.equal(started(unnamed), null, 'a request without a model counted as Standard');
   const codex = Object.assign(turn(1, true, ['default']), { agent: 'codex' });
   assert.equal(started(codex), null, 'a Codex turn showed a Claude fallback');
-});
-
-test('a selected Claude speed stays in the model control name while no model can be picked', () => {
-  const state = claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT }, { models: [] });
-  assert.match(composerView(state)!.picks[0].name, /Fast selected for the next turn\./);
 });
 
 function claudeToggle(

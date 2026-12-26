@@ -67,6 +67,8 @@ function fixture(root = tempDir('claude-plugin-')) {
   }
   const unexpectedReads: string[] = [];
   onTestFinished(() => assert.deepEqual(unexpectedReads, []));
+  // Keep the setup reader's size and decoding checks inside the fixture.
+  const readOwned = new ClaudePluginSetup()['read'];
   const read: PluginReadJson = (file) => {
     reads.push(file);
     if (missingAncestors.has(configurationKey(file))) return undefined;
@@ -75,14 +77,7 @@ function fixture(root = tempDir('claude-plugin-')) {
       unexpectedReads.push(file);
       throw new Error(`Unexpected fixture configuration: ${file}`);
     }
-    try {
-      const bytes = fs.readFileSync(file);
-      if (bytes.length > PLUGIN_OUTPUT_BYTES) throw new Error('Fixture settings exceed the read budget.');
-      return JSON.parse(bytes.toString('utf8'));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    }
+    return readOwned(file);
   };
   const entry = { id: 'arc-hooks@arc', scope: 'user', version: '1.0.0', enabled: true, installPath: plugin };
   let entries: unknown = [];
@@ -332,15 +327,20 @@ test('extension setup targets the trusted new-session folder on the current host
   assert.equal(module.exports.target(), null);
 });
 
-test.each(['{', JSON.stringify({ version: 1, plugins: {} }), ' '.repeat(PLUGIN_OUTPUT_BYTES + 1)])(
-  'empty CLI lists preserve malformed or oversized registries',
-  async (text) => {
-    const f = fixture();
-    fs.mkdirSync(path.join(f.target.home, 'plugins'));
-    fs.writeFileSync(path.join(f.target.home, 'plugins', 'installed_plugins.json'), text);
-    assert.equal((await f.setup.detect(f.target, f.signal)).state, 'unknown');
-  },
-);
+const registryAtLimit = JSON.stringify({ version: 2, plugins: {} }).padEnd(PLUGIN_OUTPUT_BYTES);
+test.each([
+  ['unknown', 'malformed JSON', '{'],
+  ['unknown', 'an unsupported version', JSON.stringify({ version: 1, plugins: {} })],
+  ['unknown', 'oversized whitespace', ' '.repeat(PLUGIN_OUTPUT_BYTES + 1)],
+  ['missing', 'an empty registry at the read limit', registryAtLimit],
+  ['unknown', 'an empty registry one byte over the read limit', registryAtLimit + ' '],
+])('empty CLI lists preserve the %s state for %s', async (state, _name, text) => {
+  const f = fixture();
+  fs.mkdirSync(path.join(f.target.home, 'plugins'));
+  fs.writeFileSync(path.join(f.target.home, 'plugins', 'installed_plugins.json'), text);
+  assert.equal((await f.setup.detect(f.target, f.signal)).state, state);
+  assert.equal(f.mutations().length, 0);
+});
 
 test('an unreadable registry preserves unknown state', async () => {
   const f = fixture();
@@ -363,19 +363,22 @@ test.each([false, true])('effective project enablement comes from the CLI result
 });
 
 test.each([
-  (entry: Record<string, unknown>) => [entry, entry],
-  (entry: Record<string, unknown>) => [
-    entry,
-    { ...entry, scope: 'local', projectPath: entry.installPath, enabled: false },
+  ['duplicate entries', (entry: Record<string, unknown>) => [entry, entry]],
+  [
+    'a conflicting local entry',
+    (entry: Record<string, unknown>) => [
+      entry,
+      { ...entry, scope: 'local', projectPath: entry.installPath, enabled: false },
+    ],
   ],
-  (entry: Record<string, unknown>) => [{ ...entry, errors: ['load failure'] }],
-  (entry: Record<string, unknown>) => [{ ...entry, enabled: 'yes' }],
-  (entry: Record<string, unknown>) => [{ ...entry, scope: 'unexpected' }],
-  (entry: Record<string, unknown>) => [{ ...entry, installPath: 'missing-folder' }],
-])('ambiguous, invalid or broken installations never authorize installation', async (entries) => {
+  ['a load error', (entry: Record<string, unknown>) => [{ ...entry, errors: ['load failure'] }]],
+  ['a non-boolean enabled value', (entry: Record<string, unknown>) => [{ ...entry, enabled: 'yes' }]],
+  ['an unknown scope', (entry: Record<string, unknown>) => [{ ...entry, scope: 'unexpected' }]],
+  ['a missing folder', (entry: Record<string, unknown>) => [{ ...entry, installPath: 'missing-folder' }]],
+] as const)('CLI results with %s never authorize installation', async (_name, entries) => {
   const f = fixture();
-  f.entries(entries({ ...f.entry, installPath: f.target.cwd }));
   // Give the local entry a project path that applies to the selected folder.
+  f.entries(entries({ ...f.entry, installPath: f.target.cwd }));
   const result = await f.setup.detect(f.target, f.signal);
   assert.equal(result.state, 'unknown');
   await assert.rejects(f.setup.install(f.target, f.signal));

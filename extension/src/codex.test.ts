@@ -21011,12 +21011,21 @@ function allCodexPages(file: string, options: Parameters<typeof readCodexHistory
 }
 
 // The turns and compactions of a window equal the same ones of a whole read.
-function assertWindowOfWholeRead(file: string, read: ReturnType<typeof readCodexSession> | null, turns: number): void {
+function assertWindowOfWholeRead(
+  file: string,
+  read: ReturnType<typeof readCodexSession> | null,
+  turns: number,
+  compactionTiers: string[] = [],
+): void {
   assert.ok(read);
   const whole = wholeCodexRead(file);
   assert.equal(read.turns.length, turns);
   assert.deepEqual(read.turns, whole.turns.slice(-turns));
-  assert.deepEqual(read.compactions, read.compactions.length ? whole.compactions.slice(-read.compactions.length) : []);
+  assert.deepEqual(
+    read.compactions.map((entry) => entry.serviceTier),
+    compactionTiers,
+  );
+  assert.deepEqual(read.compactions, compactionTiers.length ? whole.compactions.slice(-compactionTiers.length) : []);
 }
 
 test.each([
@@ -21106,7 +21115,9 @@ test('a Codex window after its only service tier record prices like the whole re
   ]);
   const tailBytes =
     Buffer.byteLength(jsonLines([...tierTurn(10), ...tierTurn(11, { compacts: true }), ...tierTurn(12)])) + 5;
-  assertWindowOfWholeRead(file, readCodexSessionIncremental(file, 'sess', undefined, { tailBytes }).read, 3);
+  assertWindowOfWholeRead(file, readCodexSessionIncremental(file, 'sess', undefined, { tailBytes }).read, 3, [
+    'priority',
+  ]);
   const reads: Array<[number, number]> = [];
   const first = await readCodexSessionIncrementalAsync(
     file,
@@ -21117,7 +21128,7 @@ test('a Codex window after its only service tier record prices like the whole re
       readRange: recordingCodexRangeReader(reads),
     },
   );
-  assertWindowOfWholeRead(file, first.read, 3);
+  assertWindowOfWholeRead(file, first.read, 3, ['priority']);
   assert.deepEqual(tiersOf(first.read?.turns.at(-1)), ['priority']);
   const start = fs.statSync(file).size - tailBytes;
   assert.ok(
@@ -21133,11 +21144,12 @@ test('a Codex window after its only service tier record prices like the whole re
   const second = await readCodexSessionIncrementalAsync(file, 'sess', first.checkpoint!, { tailBytes });
   assert.equal(second.kind, 'appended');
   assert.equal(second.tierSearchBytes, 0);
-  assertWindowOfWholeRead(file, second.read, second.read!.turns.length);
+  assertWindowOfWholeRead(file, second.read, 3, ['priority']);
   assert.deepEqual(tiersOf(second.read?.turns.at(-1)), ['priority']);
   fs.appendFileSync(file, jsonLines(tierTurn(14, { tier: 'default' })));
   const third = await readCodexSessionIncrementalAsync(file, 'sess', second.checkpoint!, { tailBytes });
-  assertWindowOfWholeRead(file, third.read, third.read!.turns.length);
+  assert.equal(third.kind, 'appended');
+  assertWindowOfWholeRead(file, third.read, 3);
   assert.deepEqual(tiersOf(third.read?.turns.at(-1)), ['default']);
 });
 
@@ -21342,7 +21354,7 @@ test.each([
     },
   });
   assert.equal(grown.result.kind, 'stale');
-  assert.ok((grown.result.tierSearchBytes ?? older.length) >= older.length);
+  assert.ok((grown.result.tierSearchBytes ?? 0) >= older.length);
 
   const retried = await meteredCodexWindow(file, tailBytes);
   assertWindowOfWholeRead(file, retried.result.read, 2);

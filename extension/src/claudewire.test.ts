@@ -1014,6 +1014,7 @@ test('result windows are kept per model and a result without a usable window lea
     h.wire.receive(resultWindows(modelUsage));
     assert.deepEqual(await contextReply(h, listed), { ...listed, modelWindow: 1_000_000 });
   }
+  assert.deepEqual(await contextReply(h, small), { ...small, modelWindow: 200_000 });
   for (const reply of [
     { model: 'claude-opus-4-6' },
     { model: 'claude-opus-4-6', rawMaxTokens: 0 },
@@ -3524,20 +3525,20 @@ test.each([false, true])(
 
 test.each([
   ['user', 'completed', true, true],
-  ['user', 'completed', true, false],
+  ['user', 'completed', false, true],
   ['user', 'failed', false, false],
-  ['system', 'completed', true, false],
+  ['system', 'completed', false, true],
   ['system', 'failed', false, false],
-  ['user', 'failed', false],
-  ['user', 'killed', false],
-  ['user', 'stopped', null],
-  ['system', 'completed', true],
-  ['system', 'failed', false],
-  ['system', 'stopped', false],
-  ['system', 'killed', null],
+  ['user', 'failed', true, false],
+  ['user', 'killed', true, false],
+  ['user', 'stopped', true, null],
+  ['system', 'completed', true, true],
+  ['system', 'failed', true, false],
+  ['system', 'stopped', true, false],
+  ['system', 'killed', true, null],
 ])(
-  'Claude %s background terminal status %s retains the launching generation',
-  async (form, status, success, flagged = true) => {
+  'Claude %s background terminal status %s retains the launching generation (flagged %s)',
+  async (form, status, flagged, success) => {
     const events: WireEvent[] = [];
     const wire = new ClaudeWire({ send() {}, sessionId: SESSION, emit: (event) => events.push(event) });
     const send = (record: object) => wire.receive(JSON.stringify({ session_id: SESSION, ...record }));

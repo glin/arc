@@ -90,16 +90,16 @@ const savedDispatchLink = {
 } as const satisfies ClaudeChildSessionReference;
 
 test.each([
-  ['gone', null, true],
-  ['unread', { cwd: undefined, sessionId: 'other' }, true],
-  ['identity', { sessionId: 'other', size: 0 }, true],
-  ['identity', { dev: 9 }, true],
-  ['identity', { ino: 9 }, true],
-  ['smaller', { size: 0, cwd: 'C:/Elsewhere' }, true],
-  ['folder', { cwd: 'C:/Elsewhere' }, false],
-  ['scope', {}, false],
-  ['parent', {}, true],
-] as const)('a saved child row counts only the %s cause', (cause, changes, inScope) => {
+  ['gone', 'the scan omits the file', null, true],
+  ['unread', 'the working directory is missing', { cwd: undefined, sessionId: 'other' }, true],
+  ['identity', 'the session ID changes', { sessionId: 'other', size: 0 }, true],
+  ['identity', 'the device changes', { dev: 9 }, true],
+  ['identity', 'the inode changes', { ino: 9 }, true],
+  ['smaller', 'the file shrinks and the working directory changes', { size: 0, cwd: 'C:/Elsewhere' }, true],
+  ['folder', 'the working directory changes', { cwd: 'C:/Elsewhere' }, false],
+  ['scope', 'the file falls outside the scope', {}, false],
+  ['parent', 'the parent is missing', {}, true],
+] as const)('a saved child row counts only the %s cause when %s', (cause, _name, changes, inScope) => {
   const parents = cause === 'parent' ? [] : [walkedParent];
   const census = changes ? [{ ...savedLinkChild, ...changes }] : [];
   assert.deepEqual(

@@ -1199,7 +1199,7 @@ test.each([
   ['win32', '\\\\Server\\Share\\Home', 'Z:\\'],
   ['darwin', '/Users/Me', '/Volumes/Link'],
   ['linux', '/home/me', '/srv/link'],
-] as const)('a link that moves to another repository inside an open folder on %s moves the session scope', (...row) =>
+] as const)('a link that moves to another repository on %s under %s changes the session scope', (...row) =>
   withScopeTimers(async () => {
     const [platform, home, link] = row;
     const paths = platform === 'win32' ? path.win32 : path.posix;

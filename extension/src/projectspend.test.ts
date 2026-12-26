@@ -4365,12 +4365,23 @@ test('a ledger keeps its records when its list of outside folders is malformed',
   const folders = new Map([['c:/projects/other/far.jsonl', 'C:\\ws\\other']]);
   saveSpendLedger(folder, 'one', [spendRecord('a.jsonl')], undefined, undefined, folders);
   const file = path.join(folder, ledgerName(folder));
-  assert.deepEqual(loadSpendLedger(folder, 'one').outsideFolders, folders);
+  const original = loadSpendLedger(folder, 'one');
+  assert.deepEqual(original.outsideFolders, folders);
+  assert.equal(original.files.length, 1);
+  assert.equal(original.completeFiles.length, 1);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const outsideFolders of [{}, [['c:/projects/other/far.jsonl']], [['c:/projects/other/far.jsonl', 5]], [null]]) {
+  for (const outsideFolders of [
+    {},
+    [['c:/projects/other/far.jsonl']],
+    [['c:/projects/other/far.jsonl', 5]],
+    [null],
+    [...folders, null],
+  ]) {
     fs.writeFileSync(file, JSON.stringify({ ...saved, outsideFolders }));
     const loaded = loadSpendLedger(folder, 'one');
-    assert.deepEqual([loaded.files.length, loaded.outsideFolders.size], [1, 0]);
+    assert.deepEqual(loaded.files, original.files);
+    assert.deepEqual(loaded.completeFiles, original.completeFiles);
+    assert.equal(loaded.outsideFolders.size, 0);
   }
 });
 

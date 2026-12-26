@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test, vi } from 'vitest';
+import { test } from 'vitest';
 import { decideOrphanTab, ORPHAN_TAB_GRACE_MS, type ArcTab } from './orphantab';
 
 const first: ArcTab<object> = { tab: {}, input: {}, column: 1, activeGroup: false, visible: true };
@@ -60,16 +60,10 @@ test.each([
   },
   { name: 'a fourth repair is blocked', overrides: { waiting, repairs: 3, now: 5_000 }, action: 'nothing' },
 ])('$name', ({ overrides, action, target }) => {
-  vi.useFakeTimers({ now: 0 });
-  try {
-    vi.setSystemTime(overrides.now ?? 0);
-    const decision = decideOrphanTab({ ...defaults, ...overrides, now: Date.now() });
-    assert.equal(decision.action, action);
-    if (decision.action !== 'nothing') {
-      assert.equal(decision.check.target, target);
-      assert.equal(decision.check.dueAt, ORPHAN_TAB_GRACE_MS);
-    }
-  } finally {
-    vi.useRealTimers();
+  const decision = decideOrphanTab({ ...defaults, ...overrides });
+  assert.equal(decision.action, action);
+  if (decision.action !== 'nothing') {
+    assert.equal(decision.check.target, target);
+    assert.equal(decision.check.dueAt, ORPHAN_TAB_GRACE_MS);
   }
 });

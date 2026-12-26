@@ -91,8 +91,9 @@ const sourceLimit = (name: string) => (name === 'markdown' ? CODE_LIMITS.markdow
 test('each supported fence name is highlighted without case, and every other name is plain', () => {
   for (const [names, source] of Object.entries(SAMPLES)) {
     for (const name of names.split(' ')) {
-      assert.ok(draw(source, name), name);
-      assert.equal(draw(source, name.toUpperCase()), draw(source, name));
+      const highlighted = draw(source, name);
+      assert.ok(highlighted, name);
+      assert.equal(draw(source, name.toUpperCase()), highlighted, name);
     }
   }
   for (const name of ['', 'console', 'text', 'mermaid', 'vue', 'constructor', '__proto__'])
@@ -244,27 +245,58 @@ test('a cached fence equals a fresh one, and never keeps a result that a message
   assert.equal(draw('late k', 'ts', highlighter), 'late <span class="tok-keyword">k</span>');
 });
 
-test('the cache drops its least recently used fence at each limit', () => {
-  const counted = vi.fn<CodeTokenizer>(letters);
-  const highlighter = createCodeHighlighter(counted);
-  for (let index = 0; index < CODE_LIMITS.cacheEntries; index++) draw(`k${index}`, 'ts', highlighter);
-  draw('k0', 'ts', highlighter);
-  draw('new k', 'ts', highlighter);
-  assert.equal(highlighter.cacheSize().entries, CODE_LIMITS.cacheEntries);
-  counted.mockClear();
-  draw('k0', 'ts', highlighter);
-  assert.equal(counted.mock.calls.length, 0, 'a used fence was dropped');
-  draw('k1', 'ts', highlighter);
-  assert.equal(counted.mock.calls.length, 1, 'the oldest fence was kept');
+// Short inputs reach the entry limit first. Long inputs reach the character limit first.
+// A quoted string needs just one token even at the source limit.
+function checkCacheLimits(
+  limits: { entries: number; characters: number; source: number; grammar: string },
+  create: (tokenize: CodeTokenizer) => {
+    read: (source: string) => string | number[];
+    cacheSize: () => { entries: number; characters: number };
+  },
+) {
+  for (const length of [8, limits.source]) {
+    let calls = 0;
+    const cache = create((content) => {
+      calls++;
+      return [[{ offset: 0, content, color: 'var(--hls-string)' }]];
+    });
+    const read = (index: number) => cache.read(`'${index}`.padEnd(length - 1, 'x') + "'");
+    const first = read(0);
+    // Each key holds the grammar, a newline and the source.
+    const charge = limits.grammar.length + 1 + length + first.length;
+    assert.equal(cache.cacheSize().characters, charge, 'the cache must count both the key and its result');
+    const bySize = Math.floor(limits.characters / charge);
+    assert.equal(bySize < limits.entries, length === limits.source, 'the fixture reached the wrong limit');
+    const capacity = Math.min(limits.entries, bySize);
+    assert.ok(capacity >= 2);
+    for (let index = 1; index < capacity; index++) read(index);
 
-  const large = createCodeHighlighter(letters);
-  const { cacheCharacters, fenceSource } = CODE_LIMITS;
-  // Each entry holds a full fence and its HTML, so half of these fences already pass the limit.
-  for (let index = 0; index * fenceSource < cacheCharacters; index++)
-    draw(`k${index}`.padEnd(fenceSource, 'x'), 'ts', large);
-  const { entries, characters } = large.cacheSize();
-  assert.ok(characters <= cacheCharacters && characters > cacheCharacters - 3 * fenceSource);
-  assert.ok(entries < CODE_LIMITS.cacheEntries, 'the entry limit applied first');
+    read(0);
+    read(capacity);
+    assert.deepEqual(cache.cacheSize(), { entries: capacity, characters: capacity * charge });
+    if (length === limits.source) assert.ok(cache.cacheSize().characters > limits.characters - 3 * length);
+    const before = calls;
+    read(0);
+    assert.equal(calls, before, 'a recently used entry was dropped');
+    read(capacity);
+    assert.equal(calls, before, 'the new entry was dropped');
+    read(1);
+    assert.equal(calls, before + 1, 'the oldest entry was kept');
+  }
+}
+
+test('the cache drops its least recently used fence at each limit', () => {
+  const { cacheEntries: entries, cacheCharacters: characters, fenceSource: source } = CODE_LIMITS;
+  const grammar = 'typescript';
+  checkCacheLimits({ entries, characters, source, grammar }, (tokenize) => {
+    const fences = createCodeHighlighter(tokenize);
+    const read = (text: string) => {
+      const html = draw(text, grammar, fences);
+      assert.ok(html);
+      return html;
+    };
+    return { read, cacheSize: fences.cacheSize };
+  });
 });
 
 test('setup runs once, and a failed setup resolves, warns once and leaves code plain', async () => {
@@ -387,29 +419,21 @@ test('Activity commands get color on direct rows and run steps, and a host shell
 });
 
 test('the command cache drops its least recently used command and leaves the fence cache alone', () => {
-  const counted = vi.fn<CodeTokenizer>(letters);
-  const fences = createCodeHighlighter(counted);
+  const fences = createCodeHighlighter(letters);
   draw('k', 'bash', fences);
   const held = fences.cacheSize();
-  const colorer = createCommandColorer(counted);
-  const color = (command: string) => colorer.turn()(command, 'bash');
-  for (let index = 0; index < CODE_LIMITS.commandCacheEntries; index++) color(`k${index}`);
-  color('k0');
-  color('new k');
-  assert.equal(colorer.cacheSize().entries, CODE_LIMITS.commandCacheEntries);
-  counted.mockClear();
-  color('k0');
-  assert.equal(counted.mock.calls.length, 0, 'a used command was dropped');
-  color('k1');
-  assert.equal(counted.mock.calls.length, 1, 'the oldest command was kept');
+  const { commandCacheEntries: entries, commandCacheCharacters: characters, commandSource: source } = CODE_LIMITS;
+  const grammar = 'bash';
+  checkCacheLimits({ entries, characters, source, grammar }, (tokenize) => {
+    const commands = createCommandColorer(tokenize);
+    const read = (text: string) => {
+      const colors = commands.turn()(text, grammar);
+      assert.ok(colors?.length);
+      return colors;
+    };
+    return { read, cacheSize: commands.cacheSize };
+  });
   assert.deepEqual(fences.cacheSize(), held);
-
-  const large = createCommandColorer(letters);
-  const { commandCacheCharacters, commandSource } = CODE_LIMITS;
-  for (let index = 0; index * commandSource <= commandCacheCharacters; index++) {
-    large.turn()(`k${index}`.padEnd(commandSource, 'x'), 'bash');
-  }
-  assert.ok(large.cacheSize().characters <= commandCacheCharacters);
 });
 
 test('a fence with a heredoc keeps the string color on its body', () => {

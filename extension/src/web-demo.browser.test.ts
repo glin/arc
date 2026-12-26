@@ -940,16 +940,24 @@ describe('read-only web demo', () => {
         const row = page.locator('#list .turn .agentrow', { hasText: 'Find earlier unread fixes' }).first();
         // The row starts just above the prompt box, so its open comment list has no room below for the edit box.
         // A scroll event closes an open comment list, so the event of this scroll must arrive before the list opens.
-        await row.evaluate(
-          (node) =>
-            new Promise<void>((resolve) => {
-              const prompt = document.querySelector('#composer')!.getBoundingClientRect();
-              const before = window.scrollY;
-              window.addEventListener('scroll', () => resolve(), { once: true });
-              window.scrollBy(0, node.getBoundingClientRect().top - prompt.top + 30);
-              if (window.scrollY === before) resolve();
-            }),
-        );
+        const scroll = await row.evaluateHandle((node) => {
+          const prompt = document.querySelector('#composer')!.getBoundingClientRect();
+          const before = window.scrollY;
+          let delivered = false;
+          const onScroll = () => {
+            delivered = true;
+          };
+          window.addEventListener('scroll', onScroll);
+          window.scrollBy(0, node.getBoundingClientRect().top - prompt.top + 30);
+          const moved = window.scrollY !== before;
+          return { ready: () => !moved || delivered, dispose: () => window.removeEventListener('scroll', onScroll) };
+        });
+        try {
+          await page.waitForFunction((scroll) => scroll.ready(), scroll);
+        } finally {
+          await scroll.evaluate((scroll) => scroll.dispose());
+          await scroll.dispose();
+        }
         await select(row);
         await page.locator('.quotefloat').waitFor({ state: 'visible' });
         await page.keyboard.press('c');

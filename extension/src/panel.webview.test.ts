@@ -20,7 +20,7 @@ import { compressedPairKey } from './compressedstore';
 import { CommitRepositories } from './commitrepositories';
 import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION, SAVED_SPEND_SOURCES_FILE } from './derivedcache';
 import { CODEX_META_VERSION } from './codexopenings';
-import { discoveryCompatibility } from './progressiveworker';
+import { discoveryCompatibility, INITIAL_RAIL_READ_BYTES, metadataReadBudget } from './progressiveworker';
 import { sessionPageSources } from './sessionreads';
 import { sessionCoverageMember, reconcileSessionCollisions } from './sessioncoverage';
 import { runningKey } from './composerview';
@@ -27004,7 +27004,7 @@ test('a stopped Codex turn keeps the last reported model in the Prompt box witho
   assert.equal(state.nextTurn, null);
 });
 
-test('a failed turn without runtime facts keeps the Composer on the last recorded runtime', () => {
+function recordedCodexTurn() {
   const rows = [{ id: 'codex', label: 'Codex session', agentKey: 'codex' }];
   const recorded = turn({
     agent: 'codex',
@@ -27026,6 +27026,11 @@ test('a failed turn without runtime facts keeps the Composer on the last recorde
       outputTokens: 8_000,
     },
   });
+  return { rows, recorded };
+}
+
+test('a failed turn without runtime facts keeps the Composer on the last recorded runtime', () => {
+  const { rows, recorded } = recordedCodexTurn();
   const failed = turn({
     agent: 'codex',
     sessionId: 'codex',
@@ -27068,27 +27073,7 @@ test('a failed turn without runtime facts keeps the Composer on the last recorde
 });
 
 test('unfinished work replaces older Composer facts without retaining its stale price', () => {
-  const rows = [{ id: 'codex', label: 'Codex session', agentKey: 'codex' }];
-  const recorded = turn({
-    agent: 'codex',
-    sessionId: 'codex',
-    promptId: 'recorded',
-    startedAt: 1_000,
-    endedAt: 2_000,
-    model: 'gpt-5.6-sol',
-    effort: 'high',
-    provider: 'openai',
-    contextTokens: 100_000,
-    contextWindow: 272_000,
-    contextRequest: {
-      at: 1_500,
-      lifetime: '30m',
-      inferenceClass: null,
-      serviceTier: null,
-      readBack: true,
-      outputTokens: 8_000,
-    },
-  });
+  const { rows, recorded } = recordedCodexTurn();
   const unfinished = turn({
     agent: 'codex',
     sessionId: 'codex',
@@ -27125,27 +27110,7 @@ test('unfinished work replaces older Composer facts without retaining its stale 
 });
 
 test('a failed request keeps its measured context and suppresses the older Composer price', () => {
-  const rows = [{ id: 'codex', label: 'Codex session', agentKey: 'codex' }];
-  const recorded = turn({
-    agent: 'codex',
-    sessionId: 'codex',
-    promptId: 'recorded',
-    startedAt: 1_000,
-    endedAt: 2_000,
-    model: 'gpt-5.6-sol',
-    effort: 'high',
-    provider: 'openai',
-    contextTokens: 100_000,
-    contextWindow: 272_000,
-    contextRequest: {
-      at: 1_500,
-      lifetime: '30m',
-      inferenceClass: null,
-      serviceTier: null,
-      readBack: true,
-      outputTokens: 8_000,
-    },
-  });
+  const { rows, recorded } = recordedCodexTurn();
   const failed = turn({
     agent: 'codex',
     sessionId: 'codex',
@@ -27182,27 +27147,7 @@ test('a failed request keeps its measured context and suppresses the older Compo
 });
 
 test('a model-only failure keeps the earlier context and no older pricing basis', () => {
-  const rows = [{ id: 'codex', label: 'Codex session', agentKey: 'codex' }];
-  const recorded = turn({
-    agent: 'codex',
-    sessionId: 'codex',
-    promptId: 'recorded',
-    startedAt: 1_000,
-    endedAt: 2_000,
-    model: 'gpt-5.6-sol',
-    effort: 'high',
-    provider: 'openai',
-    contextTokens: 100_000,
-    contextWindow: 272_000,
-    contextRequest: {
-      at: 1_500,
-      lifetime: '30m',
-      inferenceClass: null,
-      serviceTier: null,
-      readBack: true,
-      outputTokens: 8_000,
-    },
-  });
+  const { rows, recorded } = recordedCodexTurn();
   const failed = turn({
     agent: 'codex',
     sessionId: 'codex',
@@ -29380,22 +29325,9 @@ test('the rail card and the session heading offer Copy resume command after Copy
     section(archive!.group) < section(copies[0].group),
     `copy is in ${copies[0].group}, which the editor draws above ${archive?.group}`,
   );
-  assert.equal(
-    section(copies[0].group),
-    section(resumes[0].group),
-    `copy is in ${copies[0].group}, separated from the resume copy in ${resumes[0].group}`,
-  );
   assert.ok(
     copies.every((entry) => entry.group === 'z_details@1'),
     'the rail card and the session heading do not draw Copy session ID first in the details group',
-  );
-  assert.ok(
-    copies.every((entry) => entry.group === copies[0].group),
-    'the rail card and the session heading draw Copy session ID in different groups',
-  );
-  assert.ok(
-    section(archive!.group) < section(resumes[0].group),
-    `the resume copy is in ${resumes[0].group}, which the editor draws above ${archive?.group}`,
   );
   assert.ok(
     section(resumes[0].group) > '9_cutcopypaste',
@@ -29404,10 +29336,6 @@ test('the rail card and the session heading offer Copy resume command after Copy
   assert.ok(
     resumes.every((entry) => entry.group === 'z_details@2'),
     'the rail card and the session heading do not draw Copy resume command after Copy session ID',
-  );
-  assert.ok(
-    resumes.every((entry) => entry.group === resumes[0].group),
-    'the rail card and the session heading draw Copy resume command in different groups',
   );
   const palette = manifest.contributes.menus.commandPalette as { command: string; when: string }[];
   assert.ok(
@@ -30720,12 +30648,6 @@ test('the panel dates a session by what it recorded, not by its file being touch
 });
 
 test('initial session listing admits metadata reads against a 64 MiB budget before the first rail', () => {
-  // Bound the initial-listing fixture's aggregate metadata allowance to 64 MiB.
-  const eligibleClaudeSessions = 226;
-  const maximumAggregateBytes = 64 * 1024 * 1024;
-  const claudeMetadataBytes = 256 * 1024;
-  const codexMetadataBytes = 256 * 1024 + 1024 * 1024;
-
   const listingAt = panelHostSource.indexOf('private allSessions(');
   assert.notEqual(listingAt, -1, 'panelhost.ts no longer contains the initial session listing');
   const listing =
@@ -30774,17 +30696,17 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
     'a 16 MiB turn-start scan returned to the path before the first rail',
   );
 
-  const progressiveWorkerSource = fs.readFileSync(path.join(__dirname, 'progressiveworker.ts'), 'utf8');
-  sourceMatch(
-    progressiveWorkerSource,
-    /export const INITIAL_RAIL_READ_BYTES = 64 \* 1024 \* 1024;/,
-    'the first rail no longer has a fixed 64 MiB metadata budget',
-  );
-  sourceMatch(
-    progressiveWorkerSource,
-    /tailBytes = 256 \* 1024\): number \{\s*return \(\s*Math\.min\(session\.size, tailBytes\) \+\s*\(session\.agent === 'codex' \? Math\.min\(session\.size, CODEX_TITLE_BYTES\) : 0\) \+\s*\(session\.agent === 'claude' && session\.size > tailBytes \? SESSION_HEAD_BYTES : 0\)\s*\);/,
-    'the metadata budget no longer includes the bounded activity tail, the Codex title head, and the Claude prompt head',
-  );
+  assert.equal(INITIAL_RAIL_READ_BYTES, 64 * 1024 * 1024);
+  const tail = 256 * 1024;
+  // Claude needs a separate prompt head only beyond the tail. Codex also reads up to 1 MiB for the title.
+  assert.equal(metadataReadBudget({ agent: 'claude', size: tail - 1 }), tail - 1);
+  assert.equal(metadataReadBudget({ agent: 'claude', size: tail }), tail);
+  assert.equal(metadataReadBudget({ agent: 'claude', size: tail + 1 }), tail + 128 * 1024);
+  assert.equal(metadataReadBudget({ agent: 'claude', size: tail + 1 }, 2 * tail), tail + 1);
+  assert.equal(metadataReadBudget({ agent: 'claude', size: 3 * tail }, 2 * tail), 2 * tail + 128 * 1024);
+  assert.equal(metadataReadBudget({ agent: 'codex', size: tail - 1 }), 2 * (tail - 1));
+  assert.equal(metadataReadBudget({ agent: 'codex', size: tail + 1 }), 2 * tail + 1);
+  assert.equal(metadataReadBudget({ agent: 'codex', size: 2 * 1024 * 1024 }), tail + 1024 * 1024);
 
   const metadataPreparationAt = panelHostSource.indexOf('private async prepareMetadata(');
   const metadataPreparation = memberFrom(panelHostSource, metadataPreparationAt);
@@ -30938,17 +30860,6 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
     count(bodyOf(hostCode, 'export async function renameAgentSession('), sidecarReader),
     1,
     'agenthost.ts reads the saved Claude title file outside renameAgentSession',
-  );
-
-  const aggregateBytes = eligibleClaudeSessions * claudeMetadataBytes;
-  assert.ok(
-    aggregateBytes <= maximumAggregateBytes,
-    `${eligibleClaudeSessions} Claude metadata tails read ${aggregateBytes} bytes before the initial panel load, ` +
-      `above the ${maximumAggregateBytes}-byte budget`,
-  );
-  assert.ok(
-    codexMetadataBytes > claudeMetadataBytes,
-    'the catalog budget no longer accounts for Codex title reads in addition to metadata tails',
   );
 });
 
