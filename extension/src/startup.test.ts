@@ -5,7 +5,7 @@ import { scopedLaunchCwd } from './repositoryscope';
 import { formatWhen, formatRelative } from './turnformat';
 import { railHeadCounts, railShownCards, RAIL_SHOWN_BUCKETS, type RailStatus } from './view/rail';
 import { startingWorktree } from './repositoryscope';
-import { StartupHistory } from './diagnosticslog';
+import { createDiagnosticsLog, DIAGNOSTICS_LOG_MAXIMUM_BYTES, StartupHistory } from './diagnosticslog';
 import * as spendConsumers from './projectspend';
 import * as cardConsumers from './turncard';
 import { claudePdfOverBudget, normalizePromptAssetBook, unsupportedPromptAsset } from './promptassets';
@@ -531,6 +531,10 @@ import {
   outcomeOf,
   instrumentStartup,
   discoveryCompleteMs,
+  refuseSavedParent,
+  refusedParentStartup,
+  startupListCounts,
+  type ListRow,
   pollStartup,
   liveDirectories,
   compressedPending,
@@ -1011,15 +1015,27 @@ test('isolated startup remains incomplete after selected content until backgroun
   const early = outcomeOf(lines, 'current', null);
   assert.equal(early.complete, false);
   assert.match(early.note!, /completeRender/);
-  assert.equal(outcomeOf([...lines, { ...lines[0], milestone: 'completeRender' }], 'current', null).complete, true);
+  const milestones = [...lines, { ...lines[0], milestone: 'completeRender' }];
+  assert.equal(outcomeOf(milestones, 'current', null).complete, true);
   assert.equal(
     outcomeOf(
-      lines.filter((line) => line.milestone !== 'firstCard').concat({ ...lines[0], milestone: 'completeRender' }),
+      milestones.filter((line) => line.milestone !== 'firstCard'),
       'current',
       null,
     ).complete,
     false,
   );
+  const counts = { event: 'measurementListCounts' };
+  const settled = { event: 'measurementDiscoverySettled' };
+  for (const [observation, missing] of [
+    [counts, 'settled membership'],
+    [settled, 'session-list counts'],
+  ] as const) {
+    const outcome = outcomeOf([...milestones, observation], 'current', null, null, Infinity, true);
+    assert.equal(outcome.complete, false);
+    assert.equal(outcome.note, `The panel reported no ${missing} line.`);
+  }
+  assert.equal(outcomeOf([...milestones, counts, settled], 'current', null, null, Infinity, true).complete, true);
 });
 
 test('isolated startup requires visible rows and the frozen selected newest turn', () => {
@@ -1257,15 +1273,16 @@ test('isolated startup admits lowercase Windows retained paths while preserving 
 
 test('isolated startup observes accepted browser content without replacing startup completion', () => {
   const tree = tempDir('startup-overlay');
-  const sources = ['panelhost.ts', 'webview/panel.ts'];
+  const sources = ['panelhost.ts', 'webview/panel.ts', 'progressiveworker.ts'];
   for (const relative of sources) {
     const target = path.join(tree, 'extension/src', relative);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(__dirname, relative), target);
   }
-  instrumentStartup(tree);
+  instrumentStartup(tree, true);
   const host = fs.readFileSync(path.join(tree, 'extension/src/panelhost.ts'), 'utf8');
   const browser = fs.readFileSync(path.join(tree, 'extension/src/webview/panel.ts'), 'utf8');
+  const worker = fs.readFileSync(path.join(tree, 'extension/src/progressiveworker.ts'), 'utf8');
   assert.match(host, /accepted: this.readyHosts.has\(host\) && msg.generation === this.refreshGeneration/);
   assert.match(
     host,
@@ -1274,12 +1291,222 @@ test('isolated startup observes accepted browser content without replacing start
   assert.match(browser, /measurementObservation:/);
   assert.match(browser, /if \(stamp.complete\) send\('completeRender'\)/);
   assert.match(browser, /item.key === article\?\.dataset.key/);
+  assert.match(host, /measurementDiscoveryStage/);
+  assert.match(host, /!continuation && this.measurementFirstRequest === acknowledge/);
+  assert.match(host, /measurementDiscoveryRequest/);
+  assert.match(worker, /kind: 'request',\s+\.\.\.\{ measurementRequest: progress \},/);
+  assert.match(host, /this.measurementListComplete && this.measurementDiscoverySettled/);
+  assert.match(host, /measurementDiscoveryPass/);
+  assert.match(host, /measurementListPosted/);
+  assert.match(
+    host,
+    /this.browserPainted\(host, msg.generation, msg.stage, msg.usableRows\);[\s\S]*?type: 'measurementListRequest'/,
+  );
+  assert.match(browser, /measurementListPaint:/);
+  assert.match(browser, /data.type === 'measurementListRequest'[\s\S]*?rows: rows.map/);
   const hostFile = path.join(tree, 'extension/src/panelhost.ts');
   const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
   fs.writeFileSync(hostFile, source.replace('this.claudeChildrenDiscovered = true;', ''));
   fs.copyFileSync(path.join(__dirname, 'webview/panel.ts'), path.join(tree, 'extension/src/webview/panel.ts'));
   instrumentStartup(tree);
   assert.doesNotMatch(fs.readFileSync(hostFile, 'utf8'), /measurementDiscovery/);
+});
+
+test('the startup cache edit reaches the dispatch parent check with one field changed', () => {
+  const file = path.join(tempDir('refused-parent'), 'derived-session-cache-v2.json');
+  const cwd = 'C:/Fixture/Project';
+  const fixtureRoots = [path.win32.normalize(cwd), path.win32.join(cwd, '..', 'Side')];
+  const savedRoots = ['c:/Fixture/Side', 'c:/Fixture/Project'];
+  const alias = path.win32.join(cwd, '..', 'Alias');
+  const other = path.win32.join(cwd, '..', 'Other');
+  const physicalRoots = new Map([...fixtureRoots, other].map((root) => [normalizeFsPath(root), root]));
+  physicalRoots.set(normalizeFsPath(alias), cwd);
+  const unmapped: string[] = [];
+  const realpath = (root: string) => {
+    const physical = physicalRoots.get(normalizeFsPath(root));
+    if (physical === undefined) unmapped.push(root);
+    return physical ?? null;
+  };
+  const parent = {
+    agent: 'claude',
+    file: path.win32.join(cwd, 'parent.jsonl'),
+    sessionId: 'measurement-absent-parent',
+    cwd,
+    size: 10,
+    mtimeMs: 1,
+  } as const;
+  const child = {
+    ...parent,
+    file: path.win32.join(cwd, 'agent-child.jsonl'),
+    sessionId: 'measurement-absent-parent-other',
+    parentSessionId: parent.sessionId,
+    childTranscript: true,
+    agentRun: true,
+    toolUseIds: ['tool'],
+    dev: 4,
+    ino: 8,
+  } as const;
+  const saved = {
+    savedAt: 1,
+    scope: JSON.stringify(savedRoots),
+    compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+    receiptStore: '4:6',
+    children: [{ ...child, toolUseIds: [...child.toolUseIds] }],
+    references: [
+      {
+        kind: 'subagent' as const,
+        file: child.file,
+        sessionId: child.sessionId,
+        parentSessionId: parent.sessionId,
+        toolUseIds: ['tool'],
+      },
+      {
+        kind: 'dispatch' as const,
+        file: null,
+        agent: 'claude' as const,
+        owned: true,
+        name: null,
+        sessionId: 'target',
+        parentSessionId: parent.sessionId,
+        toolUseIds: ['tool'],
+      },
+      {
+        kind: 'dispatch' as const,
+        file: null,
+        agent: 'claude' as const,
+        owned: false,
+        name: null,
+        sessionId: 'later',
+        parentSessionId: parent.sessionId,
+        toolUseIds: [],
+      },
+    ],
+  };
+  const sources = { parents: [parent], children: [child] };
+  saveDerivedCache(file, [], [], [], undefined, undefined, [], undefined, saved);
+  const original = fs.readFileSync(file, 'utf8');
+  for (const [roots, expectedWalkRoots] of [
+    [fixtureRoots, fixtureRoots],
+    [[alias, fixtureRoots[1]], savedRoots],
+  ]) {
+    fs.writeFileSync(file, original);
+    const edit = refuseSavedParent(
+      original,
+      loadDerivedCache(file),
+      roots,
+      (walkRoots) => {
+        assert.deepEqual(walkRoots, expectedWalkRoots);
+        return sources;
+      },
+      realpath,
+    );
+    assert.ok('text' in edit, 'the fixture has a settled dispatch link');
+    fs.writeFileSync(file, edit.text);
+    const decoded = loadDerivedCache(file);
+    const edited = JSON.parse(edit.text);
+    assert.ok(decoded.links);
+    const newParent = decoded.links.references[1].parentSessionId;
+    assert.ok(newParent);
+    assert.ok(!sources.parents.some((source) => source.sessionId === newParent));
+    assert.ok(!sources.children.some((source) => source.sessionId === newParent));
+    edited.links.references[1].parentSessionId = parent.sessionId;
+    assert.deepEqual(edited, JSON.parse(original));
+  }
+
+  const scopeFailure = /The scope check failed/;
+  for (const [expected, change] of [
+    [
+      /active derived cache/,
+      (data) => {
+        data.formatVersion = -1;
+      },
+    ],
+    [
+      /\(missing\)/,
+      (data) => {
+        delete data.links;
+      },
+    ],
+    [
+      /\(malformed\)/,
+      (data) => {
+        data.links.references[1].parentSessionId = '';
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = '[]';
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = JSON.stringify([savedRoots[0], other]);
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = 'not JSON';
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = JSON.stringify([cwd, 1]);
+      },
+    ],
+    [
+      /\(incompatible\)/,
+      (data) => {
+        data.links.compatibility = 'other';
+      },
+    ],
+    [
+      /no dispatch reference/,
+      (data) => {
+        data.links.references.length = 1;
+      },
+    ],
+    [
+      /saved child is missing/,
+      (data) => {
+        data.links.children[0].ino++;
+      },
+    ],
+    [
+      /saved child already has an absent parent/,
+      (data) => {
+        data.links.children[0].parentSessionId = 'absent';
+      },
+    ],
+    [
+      /saved reference already has an absent parent/,
+      (data) => {
+        data.links.references[1].parentSessionId = 'absent';
+      },
+    ],
+    [
+      /before the dispatch names a file absent/,
+      (data) => {
+        data.links.references[0].file = path.win32.join(cwd, 'missing');
+      },
+    ],
+  ] satisfies [RegExp, (data: ReturnType<typeof JSON.parse>) => void][]) {
+    const data = JSON.parse(original);
+    change(data);
+    const text = JSON.stringify(data);
+    fs.writeFileSync(file, text);
+    const result = refuseSavedParent(text, loadDerivedCache(file), fixtureRoots, () => sources, realpath);
+    assert.ok('note' in result, String(expected));
+    assert.match(result.note, expected);
+    if (expected === scopeFailure) {
+      assert.ok(result.note.includes(data.links.scope));
+      assert.ok(result.note.includes(JSON.stringify(fixtureRoots)));
+    }
+  }
+  assert.deepEqual(unmapped, []);
 });
 
 test('isolated startup pins source provenance before a moving reference builds', async () => {
@@ -2198,6 +2425,302 @@ function runnerResult(end: Record<string, number> = {}, firstUsableRow = 60_000)
     },
   };
 }
+
+test('the refused-parent comparison requires the path and timings on each side', async () => {
+  const root = tempDir('compare-refused-parent');
+  const result = (side: 'baseline' | 'candidate') => {
+    const base = runnerResult();
+    return {
+      ...base,
+      startupRecord: {
+        stages: {
+          ...base.startupRecord.stages,
+          firstRenderPosted: side === 'baseline' ? 8000 : 3000,
+          catalogReady: 1000,
+          metadataPrepared: 1200,
+          firstCard: 8500,
+        } as Record<string, number>,
+        counters: {
+          work: {
+            'cachedLinks:refused:parent': 1,
+            ...(side === 'candidate' ? { 'walkedFirst:published': 1 } : {}),
+          } as Record<string, number>,
+          gauges: { 'paintAckDelayMs:usableRow': 12 },
+        },
+      },
+      discoveryCompleteMs: 9000 as number | null,
+      refusedParentStartup: {
+        ...(side === 'baseline' ? { firstDiscoveryWaitMs: 2000, firstDiscoveryHostMs: 10 } : {}),
+        firstListPostAccepted: 1,
+        firstListPostOrder: side === 'baseline' ? 1 : -1,
+        'discoveryRequests:completeDiscovery': side === 'baseline' ? 1 : 2,
+        'discoveryRequests:completeRender': 2,
+        'discoveryPassMs:completeRender': 2500,
+        firstDiscoveryPassMs: 1000,
+      } as Record<string, number>,
+    };
+  };
+  const save = (name: string, value: unknown) => {
+    const file = path.join(root, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  const compare = async (name: string, baseline: unknown, candidate: unknown, flags: string[]) => {
+    const output = path.join(root, name);
+    const status = await runComparison(
+      ['--results', save('base', baseline), save('candidate', candidate), '--output', output, ...flags],
+      { installed: () => null },
+    );
+    return {
+      status,
+      markdown: fs.readFileSync(path.join(output, 'compare.md'), 'utf8'),
+      json: fs.readFileSync(path.join(output, 'compare.json'), 'utf8'),
+    };
+  };
+  const refusalFlags = ['--refuse-saved-parent'];
+  const flags = [...refusalFlags, '--minimum-first-wait', '2000'];
+  const passed = await compare('passed', result('baseline'), result('candidate'), flags);
+  assert.equal(passed.status, 0);
+  assert.match(passed.markdown, /Posting gain .*: 5000 ms/);
+  assert.match(passed.markdown, /baseline run 1 discovery: one request/);
+  assert.match(passed.markdown, /candidate run 1 discovery: several requests \(2\)/);
+  assert.match(passed.markdown, /\| discoveryPassMs:completeRender \|/);
+  assert.match(passed.markdown, /\| firstDiscoveryWaitMs \|[^\n]*not reported/);
+  assert.match(passed.markdown, /\| firstDiscoveryHostMs \|[^\n]*not reported/);
+  assert.doesNotMatch(passed.markdown, /\| firstCostPostedMs \|/);
+  assert.match(passed.markdown, /No run reports [^.]*firstCostPostedMs/);
+
+  for (const [side, name, detail, change] of [
+    [
+      'baseline',
+      'cachedLinks:refused:parent',
+      /reads 0.*equal 1/,
+      (run) => {
+        delete run.startupRecord.counters.work['cachedLinks:refused:parent'];
+      },
+    ],
+    [
+      'candidate',
+      'cachedLinks:refused:parent',
+      /reads 2.*equal 1/,
+      (run) => {
+        run.startupRecord.counters.work['cachedLinks:refused:parent'] = 2;
+      },
+    ],
+    [
+      'candidate',
+      'cachedLinks:published',
+      /reads 1.*equal 0/,
+      (run) => {
+        run.startupRecord.counters.work['cachedLinks:published'] = 1;
+      },
+    ],
+    [
+      'baseline',
+      'walkedFirst:published',
+      /reads 1.*equal 0/,
+      (run) => {
+        run.startupRecord.counters.work['walkedFirst:published'] = 1;
+      },
+    ],
+    [
+      'candidate',
+      'walkedFirst:published',
+      /reads 0.*equal 1/,
+      (run) => {
+        delete run.startupRecord.counters.work['walkedFirst:published'];
+      },
+    ],
+    [
+      'candidate',
+      'firstListPostAccepted',
+      /reads 0.*equal 1/,
+      (run) => {
+        run.refusedParentStartup.firstListPostAccepted = 0;
+      },
+    ],
+    [
+      'candidate',
+      'firstListPostAccepted',
+      /reads not reported.*equal 1/,
+      (run) => {
+        delete run.refusedParentStartup.firstListPostAccepted;
+      },
+    ],
+    [
+      'candidate',
+      'firstListPostOrder',
+      /reads 1.*before the first discovery request/,
+      (run) => {
+        run.refusedParentStartup.firstListPostOrder = 1;
+      },
+    ],
+    [
+      'baseline',
+      'firstListPostOrder',
+      /reads -1.*after the first discovery request/,
+      (run) => {
+        run.refusedParentStartup.firstListPostOrder = -1;
+      },
+    ],
+    [
+      'baseline',
+      'firstListPostOrder',
+      /reads not reported.*after the first discovery request/,
+      (run) => {
+        delete run.refusedParentStartup.firstListPostOrder;
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
+      /reads 1999.*reach 2000 ms/,
+      (run) => {
+        run.refusedParentStartup.firstDiscoveryWaitMs = 1999;
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
+      /reads not reported.*reach 2000 ms/,
+      (run) => {
+        delete run.refusedParentStartup.firstDiscoveryWaitMs;
+      },
+    ],
+    [
+      'candidate',
+      'discoveryCompleteMs',
+      /reads not reported.*be present/,
+      (run) => {
+        run.discoveryCompleteMs = null;
+      },
+    ],
+    [
+      'baseline',
+      'firstPassMs',
+      /reads not reported.*be present/,
+      (run) => {
+        delete run.startupRecord.stages.completeRender;
+      },
+    ],
+    [
+      'candidate',
+      'firstRenderPosted',
+      /reads not reported.*be present/,
+      (run) => {
+        delete run.startupRecord.stages.firstRenderPosted;
+      },
+    ],
+    [
+      'candidate',
+      'median firstRenderPosted',
+      /reads 8000 ms.*below.*8000 ms/,
+      (run) => {
+        run.startupRecord.stages.firstRenderPosted = 8000;
+      },
+    ],
+  ] satisfies ['baseline' | 'candidate', string, RegExp, (run: ReturnType<typeof result>) => void][]) {
+    const results = { baseline: result('baseline'), candidate: result('candidate') };
+    change(results[side]);
+    const failure = await compare('missed', results.baseline, results.candidate, flags);
+    assert.equal(failure.status, 2, failure.markdown);
+    const line = failure.markdown
+      .split('\n')
+      .find((line) => line.toLowerCase().includes(side) && line.includes('run 1') && line.includes(name));
+    assert.ok(line, failure.markdown);
+    assert.match(line, detail);
+  }
+
+  const baseline = result('baseline');
+  const candidate = result('candidate');
+  const postedLater = result('candidate');
+  postedLater.startupRecord.stages.firstRenderPosted = 8100;
+  const withoutMinimum = await compare('posting-without-minimum', baseline, postedLater, refusalFlags);
+  assert.equal(withoutMinimum.status, 0);
+  assert.match(withoutMinimum.markdown, /Posting gain .*: -100 ms/);
+  assert.equal((await compare('posting-with-minimum', baseline, postedLater, flags)).status, 2);
+  postedLater.startupRecord.stages.firstRenderPosted = 12_001;
+  const postingRegression = await compare('posting-regression', baseline, postedLater, refusalFlags);
+  assert.equal(postingRegression.status, 1);
+  assert.match(postingRegression.markdown, /Result: regressed: firstRenderPosted\./);
+
+  candidate.discoveryCompleteMs = 13_501;
+  assert.equal((await compare('regression', baseline, candidate, flags)).status, 1);
+  candidate.discoveryCompleteMs = 13_500;
+  assert.equal((await compare('ratio', baseline, candidate, flags)).status, 0);
+  candidate.discoveryCompleteMs = 13_501;
+  assert.equal(
+    (await compare('margin', baseline, candidate, [...flags, '--margin', 'discoveryCompleteMs=2'])).status,
+    0,
+  );
+  assert.equal(
+    (await compare('limit', baseline, candidate, [...flags, '--limit', 'discoveryCompleteMs=14000'])).status,
+    0,
+  );
+  assert.equal(
+    (await compare('floor', baseline, candidate, [...flags, '--floor', 'discoveryCompleteMs=14000'])).status,
+    1,
+  );
+  const underFloor = compareResults(
+    [{ ...baseline, discoveryCompleteMs: 1000 }],
+    [{ ...candidate, discoveryCompleteMs: 1800 }],
+    {},
+    {},
+    true,
+  ).find(({ name }) => name === 'discoveryCompleteMs');
+  assert.equal(underFloor?.reportOnly, false);
+  assert.equal(underFloor?.regressed, false);
+
+  const seen: string[] = [];
+  const repeated = path.join(root, 'repeated');
+  const status = await runComparison(
+    [
+      '--fixture',
+      save('manifest', {}),
+      '--baseline',
+      'baseline',
+      '--candidate',
+      'candidate',
+      '--repeat',
+      '2',
+      '--output',
+      repeated,
+      ...flags,
+    ],
+    {
+      installed: () => null,
+      measure: async (args) => {
+        const options = readOptions(args);
+        assert.equal(options.warmUp, true);
+        assert.equal(options.refuseSavedParent, true);
+        const side = options.commit === 'baseline' ? 'baseline' : 'candidate';
+        const run = result(side);
+        const seenSide = seen.includes(side);
+        run.startupRecord.stages.firstRenderPosted =
+          side === 'baseline' ? (seenSide ? 10_000 : 8000) : seenSide ? 6500 : 8500;
+        seen.push(side);
+        return { result: run, file: null, scratch: null };
+      },
+    },
+  );
+  assert.equal(status, 0);
+  assert.deepEqual(seen, ['baseline', 'candidate', 'candidate', 'baseline']);
+  assert.match(fs.readFileSync(path.join(repeated, 'compare.md'), 'utf8'), /Posting gain .*: 1500 ms/);
+
+  const old = await compare(
+    'old',
+    { ...runnerResult(), discoveryCompleteMs: 9000 },
+    {
+      ...runnerResult(),
+      discoveryCompleteMs: 13_501,
+    },
+    [],
+  );
+  const unflagged = await compare('unflagged', baseline, candidate, []);
+  assert.equal(old.status, 0);
+  assert.deepEqual(unflagged, old);
+  await assert.rejects(compare('no-refusal-flag', baseline, candidate, flags.slice(1)), /needs --refuse-saved-parent/);
+});
 
 test('repeat builds each side once', async () => {
   const output = tempDir('compare-repeat');
@@ -3539,6 +4062,147 @@ test('paint acknowledgement gauges stay out of build comparison measures', () =>
     }),
     soakMeasures({ counters: { gauges: { compressedRows: 2 } } }),
   );
+});
+
+test('refused startup counts changes by session and uses the first complete render cutoff', () => {
+  const launchedAt = new Date(2026, 1, 10, 10).getTime();
+  const row = (id: string, fields: Partial<ListRow> = {}): ListRow => ({
+    id,
+    name: id,
+    at: launchedAt,
+    newestTurnAt: launchedAt - 10,
+    runByAgent: false,
+    agentRun: false,
+    archived: false,
+    pinnedTop: false,
+    status: 'done',
+    ...fields,
+  });
+  const first = [
+    row('abcdefghi', { name: 'Session abcdefgh', newestTurnAt: null, runByAgent: null }),
+    row('selected', { name: 'Old name' }),
+    row('moving'),
+    row('removed'),
+  ];
+  const complete = [
+    row('moving', { agentRun: true, runByAgent: true }),
+    row('selected', { name: 'New name', at: launchedAt - 1, status: 'running' }),
+    row('abcdefghi', { name: 'Resolved' }),
+    row('added'),
+  ];
+  const knownRow = { id: 'selected', group: 'railtoday' };
+  const paint = (group: string, elapsed: number, stage = 'railReady') => ({
+    event: 'measurementListPaint',
+    stage,
+    fixtureRow: { id: knownRow.id, group, paintedAt: launchedAt + elapsed },
+  });
+  const counts = {
+    firstListPlaceholders: 1,
+    firstListWithoutNewestTurnTime: 1,
+    firstListUnknownRunClassifications: 1,
+  };
+  assert.deepEqual(startupListCounts(first, undefined, launchedAt), counts);
+  const listCounts = startupListCounts(first, complete, launchedAt);
+  const listChanges = {
+    ...counts,
+    staleNames: 1,
+    changedActivityTimes: 1,
+    changedStatuses: 1,
+    movedTimeGroupRows: 1,
+    placeholdersGainingNames: 1,
+  };
+  assert.deepEqual(listCounts, listChanges);
+
+  const render = { event: 'startup', milestone: 'completeRender' };
+  const list = { event: 'measurementListCounts', listCounts };
+  const earlyCounts = { event: 'measurementListCounts', listCounts: { staleNames: 9 } };
+  const settled = { event: 'measurementDiscoverySettled' };
+  const request = (hostMs: number) => ({ event: 'measurementDiscoveryRequest', hostMs });
+  const post = (hostMs: number, accepted: boolean) => ({ event: 'measurementListPosted', hostMs, accepted });
+  const wait = { event: 'measurementDiscoveryStage', firstRequest: true, waitMs: 24, hostMs: 5 };
+  const soakWait = { event: 'measurementDiscoveryStage', firstRequest: false, waitMs: 81, hostMs: 7 };
+  const firstPass = { event: 'measurementDiscoveryPass', passMs: 11, firstRequest: true };
+  const laterPass = { event: 'measurementDiscoveryPass', passMs: 18 };
+  for (const [lines, expected] of [
+    [
+      [
+        request(100),
+        firstPass,
+        wait,
+        post(110, true),
+        paint('railruns', 120),
+        paint('railtoday', 125),
+        request(126),
+        laterPass,
+        settled,
+        { event: 'measurementCostPosted', hostMs: 134 },
+        earlyCounts,
+        paint('railtoday', 150, 'completeRender'),
+        render,
+        list,
+        request(160),
+        soakWait,
+      ],
+      {
+        ...listChanges,
+        firstListPostAccepted: 1,
+        firstListPostOrder: 1,
+        firstDiscoveryWaitMs: 24,
+        firstDiscoveryHostMs: 5,
+        'discoveryRequests:completeRender': 2,
+        'discoveryPassMs:completeRender': 29,
+        'discoveryRequests:completeDiscovery': 2,
+        firstDiscoveryPassMs: 11,
+        firstCostPostedMs: 134,
+        knownRowPaintMs: 125,
+      },
+    ],
+    [[request(100), post(90, false)], { firstListPostAccepted: 0, firstListPostOrder: -1 }],
+    [
+      [request(100), post(90, true), firstPass, render, request(160), laterPass, settled, request(170), soakWait],
+      {
+        firstListPostAccepted: 1,
+        firstListPostOrder: -1,
+        'discoveryRequests:completeRender': 1,
+        'discoveryPassMs:completeRender': 11,
+        'discoveryRequests:completeDiscovery': 2,
+        firstDiscoveryPassMs: 11,
+      },
+    ],
+    [[paint('railruns', 120), paint('railruns', 150, 'completeRender'), render, paint('railtoday', 180)], {}],
+  ] as const) {
+    assert.deepEqual(refusedParentStartup([...lines], launchedAt, knownRow), expected);
+  }
+
+  const ownerRows = Array.from({ length: 16_000 }, (_, index) => row(String(index), { name: 'Old name' }));
+  const ownerCounts = startupListCounts(
+    ownerRows,
+    ownerRows.map((entry) => ({ ...entry, name: 'New name' })),
+    launchedAt,
+  );
+  const log = createDiagnosticsLog({
+    directory: tempDir('refused-owner-log'),
+    workspace: 'fixture',
+    pid: process.pid,
+    startedAt: launchedAt,
+    now: () => launchedAt,
+    enabled: true,
+  });
+  log.log('measurementListCounts', { listCounts: ownerCounts });
+  const logFile = log.file();
+  assert.ok(logFile);
+  const data = fs.readFileSync(logFile, 'utf8');
+  assert.ok(Buffer.byteLength(data) < DIAGNOSTICS_LOG_MAXIMUM_BYTES);
+  assert.deepEqual(JSON.parse(data).listCounts, {
+    staleNames: 16_000,
+    firstListPlaceholders: 0,
+    firstListWithoutNewestTurnTime: 0,
+    firstListUnknownRunClassifications: 0,
+    changedActivityTimes: 0,
+    changedStatuses: 0,
+    movedTimeGroupRows: 0,
+    placeholdersGainingNames: 0,
+  });
 });
 
 test('dispatch discovery reports both starts and keeps warm-up counters with their own launch', () => {
@@ -19496,10 +20160,9 @@ test('the runner reads the seeded unreadable marks before it launches the editor
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'panel-startup-measure', 'measure.ts'), 'utf8');
   const read = source.indexOf('await compressedPendingInput(options, workspace, ARC_STORE)');
   assert.notEqual(read, -1, 'the warm-up hold no longer names the seeded store');
-  assert.ok(
-    read < source.indexOf('launchEditor(commandLine, workspace, WARM_USER_DATA'),
-    'the runner read the marks after the launch',
-  );
+  const launch = source.search(/launchEditor\(\s*commandLine\s*,\s*workspace\s*,\s*WARM_USER_DATA\b/);
+  assert.notEqual(launch, -1, 'the runner has no warm-up editor launch');
+  assert.ok(read < launch, 'the runner read the marks after the launch');
 });
 
 test('a failed store read counts every name until the next reading', () => {
@@ -26102,11 +26765,31 @@ test.each([
 ])('a saved link set refused for %s posts the walked rows before discovery answers', async (reason, change) => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
-    const harness = cachedLinksHarness((fixture) => {
-      fixture.saved = structuredClone(fixture.saved);
-      change(fixture);
-    });
+    const harness = cachedLinksHarness(
+      (fixture) => {
+        fixture.saved = structuredClone(fixture.saved);
+        change(fixture);
+      },
+      { methods: ['agentRunFor'], scope: { agentRunAnswer } },
+    );
     const { provider, codex, claude, other, work, requests, now } = harness;
+    provider.startedHere = new Set();
+    provider.dispatchFacts = new Map();
+    provider.useRailPayload(railPayload);
+    const staleParent = provider.savedLinks?.references[0].parentSessionId === 'gone';
+    if (staleParent) {
+      provider.savedLinks.references.push({
+        kind: 'dispatch',
+        agent: 'codex',
+        owned: true,
+        name: null,
+        parentSessionId: claude.sessionId,
+        sessionId: codex.sessionId,
+        file: codex.file,
+        toolUseIds: [],
+      });
+      provider.showing = codex.sessionId;
+    }
     vi.setSystemTime(now);
     const discovery = heldDiscovery(harness);
     const metadata = vi.spyOn(provider, 'prepareMetadata');
@@ -26121,6 +26804,17 @@ test.each([
       'the first list lacks a walked row or shows a refused child row',
     );
     assert.equal(provider.sessionParentsOf().size, 0, 'a refused link drew a parent edge');
+    if (staleParent) {
+      const [first] = provider.messages;
+      const session = first.sessions.find((row: { id: string }) => row.id === codex.sessionId);
+      assert.equal(session?.shown, true);
+      assert.equal(session.parent, undefined);
+      const rail: ReturnType<typeof railPayload>['rail'] = first.rail;
+      const dispatched = rail.find((row) => row.id === codex.sessionId);
+      const unlinked = rail.find((row) => row.id === other.sessionId);
+      assert.ok(dispatched && unlinked, 'the first rail lacks a walked row');
+      assert.equal(dispatched.runByAgent, unlinked.runByAgent, 'a refused dispatch changed the classification');
+    }
     const counts = { [`cachedLinks:refused:${reason}`]: 1, 'walkedFirst:published': 1 };
     assert.deepEqual(firstListWork(work), counts);
     if (reason !== 'child' && reason !== 'parent') assert.deepEqual(savedLinkWork(work), {});
@@ -26421,10 +27115,12 @@ test('the first list after a refusal files a grown run and an unread headless Co
       ino: 40,
     };
     codexWalk.push(headless as never);
-    const kinds: string[] = [];
+    let discoveryBeforeFirstPost = false;
     provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
-      kinds.push(request.kind);
-      if (request.kind !== 'metadata') return new Promise(() => {});
+      if (request.kind !== 'metadata') {
+        if (request.kind === 'claude-children' && f.messages.length === 0) discoveryBeforeFirstPost = true;
+        return new Promise(() => {});
+      }
       const { session } = request;
       return Promise.resolve({
         generation,
@@ -26438,13 +27134,13 @@ test('the first list after a refusal files a grown run and an unread headless Co
     };
     void provider.refresh(true);
     await vi.waitFor(() => assert.equal(f.messages.length, 1, 'the first list waited for the discovery reply'));
+    assert.equal(discoveryBeforeFirstPost, false, 'the host sent a discovery request before the first post');
     const [render] = f.messages;
     for (const run of [grown, headless]) {
       const card = render.rail.find((row: { id: string }) => row.id === run.sessionId);
       assert.equal(card?.runByAgent, true, `${run.sessionId} is no agent run in the first list`);
       assert.ok(!activeIds(render, now).includes(run.sessionId));
     }
-    assert.deepEqual(kinds.slice(0, 2), ['metadata', 'metadata'], 'discovery started before the metadata pass');
   } finally {
     vi.clearAllTimers();
     vi.useRealTimers();
