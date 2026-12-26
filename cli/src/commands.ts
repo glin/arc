@@ -263,7 +263,7 @@ const definitions: readonly Command[] = [
         ],
         [
           '--cache-lifetime 5m|1h',
-          'Set the Claude prompt cache lifetime. Overrides the caller environment. Default: 5m for Run by agents. Otherwise a writable launch takes it from Claude settings or the Claude background service, then the provider default. A read-only launch uses the provider default.',
+          'Set the Claude prompt cache lifetime. Overrides the caller environment. Default: 5m for Run by agents. Otherwise a writable launch takes it from Claude settings or the Claude background service, then the provider default. Outside Run by agents, a read-only launch uses the provider default.',
         ],
         [
           '--completion manual|wait',
