@@ -1834,6 +1834,42 @@ interface CachedLinksCatalog {
   readonly sessions: SessionFile[];
 }
 
+interface FinishedColdPass {
+  controller: AbortController;
+  enumeration: SourceEnumeration;
+  root: string;
+  startedAt: number;
+  reads: (signal: AbortSignal) => Promise<ColdOpeningPass>;
+  // The first paint or its limit releases the walk. A newer complete walk supersedes it.
+  released?: boolean;
+  namedPaths?: Set<string>;
+  walkGeneration: number;
+}
+
+interface DiscoveryHandoff {
+  controller: AbortController;
+  generation: number;
+  scope: string;
+  root: string;
+  passController: AbortController;
+  posts: Map<PanelHost, { accepted: boolean; painted: boolean }>;
+  paintAtBoundary: boolean;
+}
+
+interface DiscoveryHandoffWork {
+  pass: FinishedColdPass;
+  scope: string;
+  carried?: Map<string, TurnStarts>;
+  successor?: AbortSignal;
+  stale: string[];
+  changed: boolean;
+  remaining: number;
+}
+
+type RailEnrichmentResult =
+  | { yielded: true }
+  | { yielded?: false; changed: boolean; stale: string[]; progress: boolean };
+
 // Host state that a computation of every listed session reads, by identity or by value. `basisInputMoved` compares it with the
 // state that the host holds now.
 interface BasisInputs {
@@ -2208,17 +2244,10 @@ export class PanelProvider implements vscode.Disposable {
     walkGeneration: number;
   } | null = null;
   // The walk of a warm start's finished pass, held until the first list has painted.
-  private finishedColdPass: {
-    enumeration: SourceEnumeration;
-    root: string;
-    startedAt: number;
-    reads: (signal: AbortSignal) => Promise<ColdOpeningPass>;
-    // True once the first paint or the paint limit lets a refresh take this walk.
-    released?: boolean;
-    namedPaths?: Set<string>;
-    // The catalog walk count when the pass started. A complete walk that finished after that replaces this walk.
-    walkGeneration: number;
-  } | null = null;
+  private finishedColdPass: FinishedColdPass | null = null;
+  private discoveryHandoff?: DiscoveryHandoff;
+  private discoveryHandoffWork?: DiscoveryHandoffWork;
+  private discoveryEnrichmentDue = false;
   private coldPassPaintWait: ReturnType<typeof setTimeout> | null = null;
   private coldPassPaintLimitReached = false;
   // The generation whose draw answered first while the cold pass was outstanding. The relist moves the generation before the
@@ -6907,6 +6936,11 @@ export class PanelProvider implements vscode.Disposable {
     if (stage === 'railReady') {
       this.performanceCounters.recordStartup('railPaintArrived', performance.now());
       this.railPaintArrived = true;
+      const handoff = this.discoveryHandoff;
+      if (handoff?.generation === generation && generation === this.refreshGeneration) {
+        const post = handoff.posts.get(host);
+        if (post) post.painted = true;
+      }
     }
     if (generation === this.refreshGeneration || generation === this.coldPassDrawGeneration) {
       if ((stage === 'railReady' && usableRows) || stage === 'firstCard')
@@ -14363,6 +14397,9 @@ export class PanelProvider implements vscode.Disposable {
     if (selectedOnly) this.selectedRefreshes = (this.selectedRefreshes ?? 0) + 1;
     let primedEnumeration: SourceEnumeration | undefined;
     let codexRelist: SourceEnumeration | undefined;
+    let firstListFromOpenings = false;
+    let yieldedEnrichment = false;
+    let handoffSuccessor: DiscoveryHandoffWork | undefined;
     let owedServing: OwedWalkServe | null = null;
     let generation = this.refreshGeneration;
     // The first fact that keeps this refresh from recording a quiet basis, or an empty string when it records one. A poll's
@@ -14458,6 +14495,17 @@ export class PanelProvider implements vscode.Disposable {
       }
       if (!selectedOnly && !primedEnumeration) {
         const finished = this.finishedColdPass;
+        const handoff = this.discoveryHandoffWork;
+        if (this.discoveryEnrichmentDue && handoff) {
+          if (
+            !this.repositoryScopeReady ||
+            handoff.scope !== JSON.stringify(this.repositoryScopeRoots) ||
+            handoff.pass.root !== codexSessionsRoot()
+          )
+            this.clearDiscoveryHandoffWork();
+          else if ((finished?.released && finished === handoff.pass) || this.discoveryRequestSequence > 0)
+            handoffSuccessor = handoff;
+        }
         if (finished?.released) {
           // The finished walk replaces the saved openings. A refresh that reuses the held catalog lists only the Codex rollouts.
           this.finishedColdPass = null;
@@ -14498,6 +14546,13 @@ export class PanelProvider implements vscode.Disposable {
       (this.refreshEntryEnds ??= new WeakMap()).set(controller, refreshEnded);
       if (!selectedOnly) {
         this.claimCatalogRefresh(controller);
+        if (handoffSuccessor) {
+          handoffSuccessor.successor = controller.signal;
+          if (handoffSuccessor.carried) {
+            (this.carriedStarts ??= new WeakMap()).set(controller.signal, handoffSuccessor.carried);
+            handoffSuccessor.carried = undefined;
+          }
+        }
       }
       const catalogStarted = performance.now();
       // The counters time the directory reads, file stats, opening reads and prompt checks of the enumeration.
@@ -14951,8 +15006,10 @@ export class PanelProvider implements vscode.Disposable {
         const catalogScope = JSON.stringify(this.repositoryScopeRoots);
         const cachedFirst = this.cachedLinksCandidate;
         this.cachedLinksCandidate = undefined;
-        if (cachedFirst && cachedFirst.generation === this.refreshGeneration)
+        if (cachedFirst && cachedFirst.generation === this.refreshGeneration) {
+          firstListFromOpenings = cachedFirst.catalog.source === 'walked' && this.codexListingSeeded;
           this.installCachedLinks(cachedFirst.catalog, catalogScope);
+        }
         const listedRows = new Set(all.map((session) => session.file));
         const coverageStarted = performance.now();
         all = this.acceptSessionCoverage(all, catalogScope);
@@ -15279,22 +15336,35 @@ export class PanelProvider implements vscode.Disposable {
           const enrichment = await this.prepareRailEnrichment(all, generation, controller.signal);
           this.postSessionLoading(generation, controller.signal);
           serveOwed();
-          if (
-            (enrichment.changed || enrichment.progress) &&
-            !controller.signal.aborted &&
-            generation === this.refreshGeneration
-          ) {
-            this.refreshFrom('enrichment', enrichment.changed, true, enrichment.stale.length ? enrichment.stale : null);
-            if (quiet) noBasis = 'followUp';
-          } else if (quiet)
-            noBasis = this.commitQuietBasis(
-              quiet,
-              readsBefore,
-              generation,
-              controller.signal,
-              walkGeneration,
-              keptUnwatched,
-            );
+          if (enrichment.yielded) {
+            yieldedEnrichment = true;
+          } else {
+            const carriedStale =
+              handoffSuccessor &&
+              generation === this.refreshGeneration &&
+              this.finishDiscoveryHandoffEnrichment(handoffSuccessor, controller.signal, enrichment.stale);
+            if (
+              (enrichment.changed || enrichment.progress || carriedStale) &&
+              !controller.signal.aborted &&
+              generation === this.refreshGeneration
+            ) {
+              this.refreshFrom(
+                'enrichment',
+                enrichment.changed,
+                true,
+                enrichment.stale.length ? enrichment.stale : null,
+              );
+              if (quiet) noBasis = 'followUp';
+            } else if (quiet)
+              noBasis = this.commitQuietBasis(
+                quiet,
+                readsBefore,
+                generation,
+                controller.signal,
+                walkGeneration,
+                keptUnwatched,
+              );
+          }
           recordStage('enrichment', performance.now() - enrichmentStarted);
         }
         return;
@@ -15677,6 +15747,29 @@ export class PanelProvider implements vscode.Disposable {
         // The owed walk waits for this post when the panel is visible and ready.
         const serving = owedServing && this.readyHosts.has(host) && host.visible() ? owedServing : null;
         if (serving) serving.undelivered++;
+        let handoffPost: { accepted: boolean; painted: boolean } | undefined;
+        if (
+          firstListFromOpenings &&
+          hostRows.length &&
+          this.readyHosts.has(host) &&
+          host.visible() &&
+          (this.discoveryRequestSequence ?? 0) === 0
+        ) {
+          const passController = this.codexColdPass?.controller ?? this.finishedColdPass?.controller;
+          if (passController) {
+            const handoff = (this.discoveryHandoff ??= {
+              controller,
+              generation,
+              scope: loadingScope,
+              root: codexSessionsRoot(),
+              passController,
+              posts: new Map(),
+              paintAtBoundary: false,
+            });
+            handoffPost = { accepted: false, painted: false };
+            handoff.posts.set(host, handoffPost);
+          }
+        }
         void this.postRows(
           host,
           message,
@@ -15692,6 +15785,7 @@ export class PanelProvider implements vscode.Disposable {
           (accepted) => {
             if (serving && accepted) serving.undelivered--;
             if (accepted && !controller?.signal.aborted && generation === this.refreshGeneration) {
+              if (handoffPost) handoffPost.accepted = true;
               this.drawnDispatchFiguresRevision = Math.max(
                 this.drawnDispatchFiguresRevision ?? 0,
                 figuresRevision ?? 0,
@@ -15828,19 +15922,31 @@ export class PanelProvider implements vscode.Disposable {
         const enrichment = await this.prepareRailEnrichment(all, generation, controller.signal);
         this.postSessionLoading(generation, controller.signal);
         serveOwed();
-        const changed = enrichment.changed || factsMoved;
-        if ((changed || enrichment.progress) && !controller.signal.aborted && generation === this.refreshGeneration) {
-          this.refreshFrom('enrichment', changed, true, enrichment.stale.length ? enrichment.stale : null);
-          if (quiet) noBasis = 'followUp';
-        } else if (quiet)
-          noBasis = this.commitQuietBasis(
-            quiet,
-            readsBefore,
-            generation,
-            controller.signal,
-            walkGeneration,
-            keptUnwatched,
-          );
+        if (enrichment.yielded) {
+          yieldedEnrichment = true;
+        } else {
+          const carriedStale =
+            handoffSuccessor &&
+            generation === this.refreshGeneration &&
+            this.finishDiscoveryHandoffEnrichment(handoffSuccessor, controller.signal, enrichment.stale);
+          const changed = enrichment.changed || factsMoved;
+          if (
+            (changed || enrichment.progress || carriedStale) &&
+            !controller.signal.aborted &&
+            generation === this.refreshGeneration
+          ) {
+            this.refreshFrom('enrichment', changed, true, enrichment.stale.length ? enrichment.stale : null);
+            if (quiet) noBasis = 'followUp';
+          } else if (quiet)
+            noBasis = this.commitQuietBasis(
+              quiet,
+              readsBefore,
+              generation,
+              controller.signal,
+              walkGeneration,
+              keptUnwatched,
+            );
+        }
       }
       recordStage('enrichment', performance.now() - enrichmentStarted);
     } catch (error) {
@@ -15854,17 +15960,27 @@ export class PanelProvider implements vscode.Disposable {
       refreshEnded();
       if (!selectedOnly && noBasis && (refreshReason === 'poll' || refreshReason?.startsWith('poll:')))
         this.performanceCounters.recordWork(`poll:noBasis:${noBasis}`);
+      if (controller && this.discoveryHandoff?.controller === controller) this.recordDiscoveryHandoffMiss();
+      if (controller && handoffSuccessor && this.discoveryHandoffWork === handoffSuccessor) {
+        if (
+          !controller.signal.aborted &&
+          generation === this.refreshGeneration &&
+          this.repositoryScopeReady &&
+          handoffSuccessor.scope === JSON.stringify(this.repositoryScopeRoots) &&
+          handoffSuccessor.pass.root === codexSessionsRoot()
+        ) {
+          handoffSuccessor.carried = this.carriedStarts?.get(controller.signal);
+          this.carriedStarts?.delete(controller.signal);
+          handoffSuccessor.successor = undefined;
+          if (!this.discoveryRequestSequence) this.finishedColdPass ??= handoffSuccessor.pass;
+        } else this.clearDiscoveryHandoffWork();
+      }
       // A refresh that ends before its enrichment pass leaves no turn starts that it carried. An entry that holds the turn
       // starts of a newer refresh keeps them.
       const carried = controller && this.carriedStarts?.get(controller.signal);
       if (carried) {
         this.carriedStarts.delete(controller!.signal);
-        for (const [file, held] of carried) {
-          const current = this.titles.get(file);
-          if (current?.heldStarts !== held) continue;
-          this.storeTitleEntry(file, withoutHeldStarts(current));
-          this.derivedCacheCheckpointState.markChanged();
-        }
+        this.releaseCarriedStarts(carried);
       }
       this.selectionRows = undefined;
       this.selectionStatusRows = undefined;
@@ -15876,9 +15992,12 @@ export class PanelProvider implements vscode.Disposable {
       this.performanceCounters.recordRefresh(refreshReason, performance.now() - refreshStarted);
       this.health?.observe('refresh', performance.now() - refreshStarted);
       // Run triggers retained during opening reads even when refresh ended before acquiring its controller.
-      if (
+      if (owned && yieldedEnrichment) {
+        this.runPendingRefresh();
+      } else if (
         owned &&
         refreshReason !== 'dispatch-discovery' &&
+        (!this.discoveryEnrichmentDue || this.discoveryRequestSequence > 0) &&
         this.pendingRefresh?.backgroundOnly &&
         this.dispatchDiscoveryPending &&
         this.canStartDiscoveryRun() &&
@@ -16545,6 +16664,7 @@ export class PanelProvider implements vscode.Disposable {
   // continuation holds the catalog refresh slot, so a refresh requested meanwhile waits behind it. A catalog refresh follows only
   // when the reply completed discovery or changed the listed sessions, and it keeps the `dispatch-discovery` reason.
   private async continueDiscovery(): Promise<void> {
+    if (this.discoveryEnrichmentDue && !this.discoveryRequestSequence) return;
     if (
       !(this.dispatchDiscoveryPending || this.dispatchSpendPending) ||
       this.startupFailureGeneration === this.refreshGeneration ||
@@ -16661,6 +16781,7 @@ export class PanelProvider implements vscode.Disposable {
     this.pendingRefresh = settleWalkFold(this.pendingRefresh, priming, listed);
     if (pass?.enumeration && listed) {
       this.finishedColdPass = {
+        controller: cold.controller,
         enumeration: pass.enumeration,
         root,
         startedAt,
@@ -16740,6 +16861,8 @@ export class PanelProvider implements vscode.Disposable {
   // reply changes no catalog. Every later cancellation except another scope change aborts it.
   private abandonCatalogRefresh(keepContinuation = false, reason?: 'deadline'): void {
     if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
+    if (this.discoveryHandoff) this.recordDiscoveryHandoffMiss();
+    if (this.discoveryHandoffWork) this.clearDiscoveryHandoffWork();
     this.refreshGeneration++;
     const holder = this.refreshController;
     if (keepContinuation && holder && holder === this.discoveryContinuation)
@@ -21527,11 +21650,48 @@ export class PanelProvider implements vscode.Disposable {
     return true;
   }
 
+  private recordDiscoveryHandoffMiss(): void {
+    const handoff = this.discoveryHandoff!;
+    this.discoveryHandoff = undefined;
+    this.performanceCounters.recordWork(
+      handoff.paintAtBoundary ? 'discoveryHandoff:noWalk' : 'discoveryHandoff:noPaint',
+    );
+  }
+
+  private releaseCarriedStarts(carried: ReadonlyMap<string, TurnStarts>): void {
+    for (const [file, held] of carried) {
+      const current = this.titles.get(file);
+      if (current?.heldStarts !== held) continue;
+      this.storeTitleEntry(file, withoutHeldStarts(current));
+      this.derivedCacheCheckpointState.markChanged();
+    }
+  }
+
+  private clearDiscoveryHandoffWork(): void {
+    const work = this.discoveryHandoffWork!;
+    this.discoveryHandoffWork = undefined;
+    this.discoveryEnrichmentDue = false;
+    if (work.carried) this.releaseCarriedStarts(work.carried);
+    if (work.successor) {
+      const starts = this.carriedStarts?.get(work.successor);
+      this.carriedStarts?.delete(work.successor);
+      if (starts) this.releaseCarriedStarts(starts);
+    }
+  }
+
+  // The successor names these stale paths in its enrichment follow-up.
+  private finishDiscoveryHandoffEnrichment(work: DiscoveryHandoffWork, signal: AbortSignal, stale: string[]): boolean {
+    if (this.discoveryHandoffWork !== work || signal.aborted) return false;
+    this.clearDiscoveryHandoffWork();
+    for (const file of work.stale) if (!stale.includes(file)) stale.push(file);
+    return work.stale.length > 0;
+  }
+
   private async prepareRailEnrichment(
     sessions: SessionFile[],
     generation: number,
     signal: AbortSignal,
-  ): Promise<{ changed: boolean; stale: string[]; progress: boolean }> {
+  ): Promise<RailEnrichmentResult> {
     let remaining = INITIAL_RAIL_READ_BYTES;
     let changed = false;
     // Whether a stored entry changes a fact that the session list draws, and whether the pass stores any entry.
@@ -21549,6 +21709,55 @@ export class PanelProvider implements vscode.Disposable {
       stored = true;
       if (shownTitleFacts(before, session) !== shownTitleFacts(after, session)) drawn = true;
     };
+    const handoff = this.discoveryHandoff;
+    const yieldBeforeRead =
+      handoff &&
+      (() => {
+        if (
+          this.discoveryHandoff !== handoff ||
+          handoff.controller.signal !== signal ||
+          signal.aborted ||
+          this.refreshController !== handoff.controller ||
+          handoff.generation !== generation ||
+          generation !== this.refreshGeneration ||
+          !this.repositoryScopeReady ||
+          handoff.scope !== JSON.stringify(this.repositoryScopeRoots) ||
+          handoff.root !== codexSessionsRoot()
+        )
+          return false;
+        const painted = [...handoff.posts].some(
+          ([host, post]) => post.accepted && post.painted && this.readyHosts.has(host) && host.visible(),
+        );
+        if (!painted) return false;
+        handoff.paintAtBoundary = true;
+        const pass = this.finishedColdPass;
+        if (
+          !pass?.released ||
+          pass.controller !== handoff.passController ||
+          pass.root !== handoff.root ||
+          !this.pendingRefresh ||
+          ((this.catalogWalk?.generation ?? 0) > pass.walkGeneration &&
+            this.sourceEnumerations?.codex.status === 'complete')
+        )
+          return false;
+        const carried = this.carriedStarts?.get(signal);
+        if (carried) {
+          for (const [file, held] of carried) if (this.titles.get(file)?.heldStarts !== held) carried.delete(file);
+          this.carriedStarts.delete(signal);
+        }
+        this.discoveryHandoffWork = {
+          pass,
+          scope: handoff.scope,
+          carried,
+          stale,
+          changed: drawn || (stored && (stale.length > 0 || deferred)),
+          remaining,
+        };
+        this.discoveryEnrichmentDue = true;
+        this.discoveryHandoff = undefined;
+        this.performanceCounters.recordWork('discoveryHandoff:yielded');
+        return true;
+      });
     for (const session of sessions) {
       if (signal.aborted) {
         break;
@@ -21567,6 +21776,7 @@ export class PanelProvider implements vscode.Disposable {
         deferred = true;
         break;
       }
+      if (needsStarts && yieldBeforeRead?.()) return { yielded: true };
       remaining -= bytes;
       let next = previous;
       if (needsStarts) {
@@ -21611,6 +21821,7 @@ export class PanelProvider implements vscode.Disposable {
           deferred = true;
           continue;
         }
+        if (yieldBeforeRead?.()) return { yielded: true };
         remaining -= metadataBytes;
         const result = await this.progressiveWorker
           .run(
@@ -21650,6 +21861,12 @@ export class PanelProvider implements vscode.Disposable {
       }
       if (JSON.stringify(previous) !== JSON.stringify(next)) store(session, previous, next);
     }
+    // Held turn starts do not affect recovery eligibility.
+    const eligible = sessions.filter((session) => {
+      const entry = this.titles.get(session.file);
+      return entry && railEnrichmentNeeds(entry, session)?.recovery;
+    });
+    if (eligible.length && remaining > 0 && yieldBeforeRead?.()) return { yielded: true };
     // The turn starts that this refresh carried end with its pass, whether the pass read the session, deferred it, failed to
     // read it or stopped. The session list then draws what it draws for an entry without turn starts. An entry that holds the
     // turn starts of a newer refresh keeps them.
@@ -21668,10 +21885,6 @@ export class PanelProvider implements vscode.Disposable {
     // A follow-up refresh draws a changed fact. It also reads the files that this pass refused and the sessions behind its
     // allowance when the pass stored an entry, so a chain of passes reaches every session.
     changed = drawn || (stored && (stale.length > 0 || deferred));
-    const eligible = sessions.filter((session) => {
-      const entry = this.titles.get(session.file);
-      return entry && railEnrichmentNeeds(entry, session)?.recovery;
-    });
     const eligibleIds = new Set(eligible.map((session) => session.sessionId));
     this.progressiveWorker.retainMetadataRecovery?.([...eligibleIds]);
     this.metadataRecoveryQueue = (this.metadataRecoveryQueue ?? []).filter((id) => eligibleIds.has(id));

@@ -7263,6 +7263,9 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   if (out.includes('attach')) out.push('checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
   if (out.includes('dispose')) out.push('cancelOrphanTabCheck');
   if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
+  if (out.includes('refresh') || out.includes('abandonCatalogRefresh'))
+    out.push('recordDiscoveryHandoffMiss', 'clearDiscoveryHandoffWork', 'releaseCarriedStarts');
+  if (out.includes('refresh')) out.push('finishDiscoveryHandoffEnrichment');
   if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
   if (out.includes('refresh') || out.includes('prepareClaudeChildren')) out.push('offerNewSessionSpendSources');
   if (out.includes('queueProjectSpendIndex') || out.includes('prepareClaudeChildren'))
@@ -16249,7 +16252,12 @@ test('a cold handoff accepts the catalog without enumerating the rollout directo
 });
 
 // A real Codex listing over a temporary rollout root, with every asynchronous walk held until the test releases it.
-function heldWalkHarness(scope: Record<string, unknown> = {}, extraMethods: string[] = [], realSelectedWindow = false) {
+function heldWalkHarness(
+  scope: Record<string, unknown> = {},
+  extraMethods: string[] = [],
+  realSelectedWindow = false,
+  createCatalog = bumpedCatalogHarness,
+) {
   const root = tempDir('enumeration-async-');
   const workspace = path.join(root, 'project');
   fs.mkdirSync(workspace);
@@ -16267,7 +16275,7 @@ function heldWalkHarness(scope: Record<string, unknown> = {}, extraMethods: stri
   };
   const walks: { root: string; release: () => void }[] = [];
   let currentRoot = root;
-  const { provider, claudeWalk } = bumpedCatalogHarness(
+  const { provider, claudeWalk } = createCatalog(
     {
       codexSessionsRoot: () => currentRoot,
       codexSessionFiles,
@@ -17995,6 +18003,7 @@ function warmStartHarness(
   scope: Record<string, unknown> = {},
   extraMethods: string[] = [],
   realSelectedWindow = false,
+  createCatalog = bumpedCatalogHarness,
 ) {
   const harness = heldWalkHarness(
     { COLD_PASS_PAINT_LIMIT_MS, ...scope },
@@ -18008,6 +18017,7 @@ function warmStartHarness(
       ...extraMethods,
     ],
     realSelectedWindow,
+    createCatalog,
   );
   const { provider, root } = harness;
   let release!: () => void;
@@ -26415,12 +26425,16 @@ function cachedLinksHarness(
 
 // Holds each worker call until the test answers it. `list` settles when its refresh ends or waits for the worker, and
 // `ended` settles when that refresh ends.
-function heldDiscovery({ provider, requests }: { provider: any; requests: ProgressiveRequest[] }) {
+function heldDiscovery(
+  { provider, requests }: { provider: any; requests: ProgressiveRequest[] },
+  read?: (request: ProgressiveRequest, generation: number, signal: AbortSignal) => Promise<ProgressiveResult | null>,
+) {
   const calls: { generation: number; resolve: (result: unknown) => void }[] = [];
   let called = () => {};
   let refresh: Promise<void>;
-  provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
+  provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number, signal: AbortSignal) => {
     requests.push(request);
+    if (read && request.kind !== 'claude-children') return read(request, generation, signal);
     called();
     return new Promise((resolve) => calls.push({ generation, resolve }));
   };
@@ -26542,6 +26556,140 @@ test.each(['rows', 'no row'])(
     }
   },
 );
+
+test('a warm start sends discovery from the finished walk before its next session list read', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const worker = titleWorker();
+  let releaseRead: (() => void) | undefined;
+  try {
+    let cached!: ReturnType<typeof cachedLinksHarness>;
+    const { provider, seed, writeRollout, release, files } = warmStartHarness(
+      {
+        INITIAL_RAIL_READ_BYTES,
+        RAIL_ENRICHMENT_READ_BYTES,
+        metadataReadBudget,
+        unreadHeadBytes,
+        agentRunScanUnread,
+        carryDerivedTitleFacts,
+        withRailEnrichment,
+        withAgentRunScanProgress,
+        scanForRailEnrichment,
+        shownTitleFacts,
+        withoutHeldStarts,
+        METADATA_EXHAUSTED_RULE,
+      },
+      ['prepareMetadata', 'prepareRailEnrichment', 'observeStoredEntry', 'observeStoredName', 'glanceAt'],
+      false,
+      (scope, _realSelectedWindow, methods) => {
+        cached = cachedLinksHarness(
+          (fixture) => {
+            fixture.saved = undefined;
+            fixture.census = [];
+          },
+          { scope, methods },
+        );
+        return cached;
+      },
+    );
+    const { requests, work, now } = cached;
+    vi.setSystemTime(now);
+    delete provider.prepareMetadata;
+    delete provider.prepareClaudeChildren;
+    provider.carriedNames = new Map();
+    provider.useSessionStats(sessionStatsFromFacts);
+    provider.useRailPayload(railPayload);
+    provider.sendToHost = (host: (typeof provider.hosts)[number], message: unknown) =>
+      host.webview.postMessage(message);
+    const seeded = ['one', 'two', 'three', 'four'].map(seed);
+    const walked = [...seeded, writeRollout('found-by-walk')];
+    const turnTime = new Date(now - 1000);
+    for (const file of walked) {
+      fs.appendFileSync(
+        file,
+        [{ type: 'task_started' }, { type: 'user_message', message: path.basename(file) }]
+          .map((payload) => JSON.stringify({ timestamp: turnTime.toISOString(), type: 'event_msg', payload }) + '\n')
+          .join(''),
+      );
+      fs.utimesSync(file, turnTime, turnTime);
+    }
+    const discovery = heldDiscovery(cached, async (request, generation, signal) => {
+      const result = await worker.run(request, generation, signal);
+      if (request.kind === 'starts' && !releaseRead) await new Promise<void>((resolve) => (releaseRead = resolve));
+      return result;
+    });
+    const discoveries = () => requests.filter((request) => request.kind === 'claude-children');
+    const enrichmentReads = () =>
+      requests.filter(
+        (request) =>
+          request.kind === 'starts' ||
+          request.kind === 'metadata-recovery' ||
+          (request.kind === 'metadata' && request.tailBytes !== undefined),
+      );
+    const first = discovery.list(true);
+    await untilWalkSettles(() => releaseRead !== undefined, 'the first session list read did not reach its wait');
+    assert.deepEqual(files(), [...seeded].sort());
+    assert.equal(discoveries().length, 0, 'discovery started before the first list painted');
+    provider.browserPainted(provider.hosts[0], provider.refreshGeneration, 'railReady');
+    release();
+    await untilWalkSettles(
+      () => provider.finishedColdPass?.released === true && provider.pendingRefresh !== null,
+      'the finished walk did not queue its refresh',
+    );
+    releaseRead!();
+
+    await untilWalkSettles(() => discoveries().length > 0, 'the finished walk sent no discovery request');
+    const [request] = discoveries();
+    assert.equal(discoveries().length, 1);
+    assert.equal(enrichmentReads().length, 1, 'another session list read ran before discovery');
+    assert.deepEqual(
+      request.parents
+        .map(({ file, size, mtimeMs, dev, ino }) => ({ file, size, mtimeMs, dev, ino }))
+        .sort((a, b) => a.file.localeCompare(b.file)),
+      walked
+        .map((file) => ({ file, ...fileRevisionOf(fs.statSync(file, { bigint: true })) }))
+        .sort((a, b) => a.file.localeCompare(b.file)),
+    );
+    assert.deepEqual(request.repositoryRoots, provider.folders());
+    assert.equal(request.sliceReply, true);
+    assert.equal(work.get('discoveryHandoff:yielded'), 1);
+    assert.equal(work.has('discoveryHandoff:noPaint'), false);
+    assert.equal(work.has('discoveryHandoff:noWalk'), false);
+    await first;
+    await discovery.ended();
+
+    const partial = partialLinksReply(request);
+    partial.checkpoint.repositoryRoots = request.repositoryRoots!;
+    discovery.answer(partial);
+    await untilWalkSettles(
+      () => discoveries().length > 1 || provider.refreshController === null,
+      'the first discovery reply did not release the slot',
+    );
+    if (discoveries().length === 1) await vi.advanceTimersToNextTimerAsync();
+    await untilWalkSettles(() => discoveries().length > 1, 'the partial reply did not ask for another scan');
+    const [, followUp] = discoveries();
+    assert.equal(followUp.discovery?.sequence, 1);
+    discovery.answer(settledLinksReply([], [])(followUp));
+    await untilWalkSettles(
+      () => files()?.length === walked.length && provider.refreshController === null && !provider.pendingRefresh,
+      'the complete reply did not settle the session list',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(discoveries().length, 2);
+    assert.deepEqual(
+      enrichmentReads()
+        .filter((read) => read.kind === 'starts')
+        .map((read) => read.session.file)
+        .sort(),
+      [...walked].sort(),
+    );
+    for (const file of walked) assert.deepEqual(provider.titles.get(file)?.starts?.starts, [turnTime.getTime()]);
+  } finally {
+    releaseRead?.();
+    worker.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
 
 test('a passing saved link set counts its sizes only when it installs', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
