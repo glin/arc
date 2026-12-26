@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import defaultFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'node:path';
+import defaultPath from 'node:path';
 import * as zlib from 'node:zlib';
 import { test, vi } from 'vitest';
 import { takeCodexOpeningsLock } from './codexopenings.ts';
@@ -16,6 +17,7 @@ import {
   compressedFactDisplay,
   compressedFactsPost,
   compressedPollItem,
+  compressedSessionIdLookup,
   CompressedStoreFollower,
   CompressedStoreHolder,
   COMPRESSED_FACTS_VERSION,
@@ -32,8 +34,10 @@ import {
 import { CompressedBackfill } from './compressedbackfill.ts';
 import { hashCompressedRollout } from './compressedrollouts.ts';
 import {
+  compressedSpendDisplayFiles,
   createSpendLineScan,
   emptyUsage,
+  invalidateSpendFileNormalization,
   localDate,
   normalizeSpendFile,
   prepareProjectSpendView,
@@ -1359,6 +1363,395 @@ test('recording a compressed list resolves each directory once and yields betwee
   assert.equal(stored.get(names[1])?.nameOnly, true);
   assert.equal(stored.get('known.jsonl.zst')?.nameOnly, undefined, 'a known name got a second record');
   holder.dispose();
+});
+
+type Openings = readonly (readonly [file: string, sessionId: string | null])[];
+
+// Runs with the path rules of `platform` and a resolver that answers from `physical` alone, on every host. A null
+// answer is a path that does not exist. Any other target of the resolver fails the test.
+function withResolver<Result>(
+  platform: 'win32' | 'darwin' | 'linux',
+  physical: ReadonlyMap<string, string | null>,
+  run: (calls: string[]) => Result,
+): Result {
+  const actual = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const rules = platform === 'win32' ? path.win32 : path.posix;
+  const calls: string[] = [];
+  const unmapped: string[] = [];
+  const spies = [
+    vi.spyOn(defaultFs.realpathSync, 'native').mockImplementation(((target: string) => {
+      const named = platform === 'win32' ? target.replace(/\\/g, '/') : target;
+      calls.push(named);
+      const answer = physical.get(named);
+      if (answer === undefined) unmapped.push(named);
+      if (answer === null) throw Object.assign(new Error(`ENOENT: ${named}`), { code: 'ENOENT' });
+      return answer ?? target;
+    }) as never),
+    ...(defaultPath === rules
+      ? []
+      : (['dirname', 'basename', 'join', 'resolve'] as const).map((name) =>
+          vi.spyOn(defaultPath, name).mockImplementation(rules[name] as never),
+        )),
+  ];
+  Object.defineProperty(process, 'platform', { ...actual, value: platform });
+  syncBuiltinESMExports();
+  let result: Result;
+  try {
+    result = run(calls);
+  } finally {
+    Object.defineProperty(process, 'platform', actual);
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(unmapped, [], 'a path outside the fixture reached the resolver');
+  return result;
+}
+
+// The reference lookup resolves the directory of every record.
+function unfilteredSessionIdLookup(openings: Openings): (file: string) => string | null {
+  const directories = new Map<string, string>();
+  const sessionIds = new Map<string, string>();
+  for (const [file, sessionId] of openings)
+    if (sessionId) sessionIds.set(compressedPairKey(file, directories), sessionId);
+  return (file) => sessionIds.get(compressedPairKey(file, directories)) ?? null;
+}
+
+const lookupThread = '01a032c9-1a92-7931-845c-723117d24dbe';
+const laterLookupThread = '01a032c9-1a92-7931-845c-723117d24dbf';
+// `unresolved` names a directory that the lookup must not resolve.
+const lookupRows: {
+  platform?: 'win32' | 'darwin';
+  shape: string;
+  openings: Openings;
+  file: string;
+  physical: readonly (readonly [string, string | null])[];
+  answer: string | null;
+  unresolved?: string;
+}[] = [
+  {
+    shape: 'the same directory',
+    openings: [['/s/day/rollout-a.jsonl', lookupThread]],
+    file: '/s/day/rollout-a.jsonl',
+    physical: [['/s/day', '/s/day']],
+    answer: lookupThread,
+  },
+  {
+    platform: 'win32',
+    shape: 'an opening under a directory alias',
+    openings: [['C:/Users/Me/Aliased/rollout-b.jsonl', lookupThread]],
+    file: 'c:/users/me/real/rollout-b.jsonl',
+    physical: [
+      ['C:/Users/Me/Aliased', 'C:/Users/Me/Real'],
+      ['c:/users/me/real', 'C:/Users/Me/Real'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    platform: 'win32',
+    shape: 'names in another case',
+    openings: [['C:/Day/ROLLOUT-C.JSONL', lookupThread]],
+    file: 'c:/day/rollout-c.jsonl',
+    physical: [
+      ['C:/Day', 'C:/Day'],
+      ['c:/day', 'C:/Day'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    shape: 'names in another case',
+    openings: [['/s/day/ROLLOUT-D.jsonl', lookupThread]],
+    file: '/s/day/rollout-d.jsonl',
+    physical: [['/s/day', '/s/day']],
+    answer: null,
+  },
+  {
+    platform: 'darwin',
+    shape: 'names in another case',
+    openings: [['/Users/me/day/ROLLOUT-D.jsonl', lookupThread]],
+    file: '/Users/me/day/rollout-d.jsonl',
+    physical: [['/Users/me/day', '/Users/me/day']],
+    answer: null,
+  },
+  {
+    shape: 'a .zst opening and a plain record',
+    openings: [['/s/day/rollout-e.jsonl.zst', lookupThread]],
+    file: '/s/day/rollout-e.jsonl',
+    physical: [['/s/day', '/s/day']],
+    answer: lookupThread,
+  },
+  {
+    shape: 'an opening with a trailing separator',
+    openings: [['/s/b.jsonl/', lookupThread]],
+    file: '/s/b.jsonl',
+    physical: [['/s', '/s']],
+    answer: lookupThread,
+  },
+  {
+    shape: 'a record with a trailing separator',
+    openings: [['/s/day/rollout-b.jsonl', lookupThread]],
+    file: '/s/day/rollout-b.jsonl/',
+    physical: [['/s/day', '/s/day']],
+    answer: lookupThread,
+  },
+  {
+    shape: 'an opening that ends in /.',
+    openings: [['/s/b.jsonl/.', lookupThread]],
+    file: '/s/b.jsonl',
+    physical: [
+      ['/s', '/s'],
+      ['/s/b.jsonl', '/s/b.jsonl'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    shape: 'a record that ends in /..',
+    openings: [['/s/b.jsonl', lookupThread]],
+    file: '/s/b.jsonl/part/..',
+    physical: [
+      ['/s', '/s'],
+      ['/s/b.jsonl/part', '/s/b.jsonl/part'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    shape: 'an opening whose last part is .zst',
+    openings: [['/s/b.jsonl/.zst', lookupThread]],
+    file: '/s/b.jsonl',
+    physical: [
+      ['/s', '/s'],
+      ['/s/b.jsonl', '/s/b.jsonl'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    platform: 'win32',
+    shape: 'a drive-relative opening',
+    openings: [['C:b.jsonl', lookupThread]],
+    file: 'C:/Day/b.jsonl',
+    physical: [
+      ['C:', 'C:/Day'],
+      ['C:/Day', 'C:/Day'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    shape: 'an empty opening path',
+    openings: [['', lookupThread]],
+    file: '/s/b.jsonl',
+    physical: [
+      ['.', '/s/b.jsonl'],
+      ['/s', '/s'],
+    ],
+    answer: lookupThread,
+  },
+  {
+    shape: 'two openings with one pair key under a directory alias',
+    openings: [
+      ['/s/real/rollout-b.jsonl', lookupThread],
+      ['/s/walk/rollout-b.jsonl', laterLookupThread],
+    ],
+    file: '/s/real/rollout-b.jsonl',
+    physical: [
+      ['/s/real', '/s/real'],
+      ['/s/walk', '/s/real'],
+    ],
+    answer: laterLookupThread,
+  },
+  {
+    shape: 'an opening with no session id',
+    openings: [['/s/day/rollout-f.jsonl', null]],
+    file: '/s/day/rollout-f.jsonl',
+    physical: [['/s/day', '/s/day']],
+    answer: null,
+    unresolved: '/s/day',
+  },
+  {
+    shape: 'a directory that cannot be resolved',
+    openings: [['/s/gone/rollout-g.jsonl', lookupThread]],
+    file: '/s/gone/rollout-g.jsonl',
+    physical: [['/s/gone', null]],
+    answer: lookupThread,
+  },
+  {
+    shape: 'a record whose name matches no opening',
+    openings: [['/s/day/rollout-h.jsonl', lookupThread]],
+    file: '/s/other/rollout-z.jsonl',
+    physical: [
+      ['/s/day', '/s/day'],
+      ['/s/other', '/s/other'],
+    ],
+    answer: null,
+    unresolved: '/s/other',
+  },
+];
+for (const { platform = 'linux', shape, openings, file, physical, answer, unresolved } of lookupRows) {
+  test(`the session id lookup on ${platform} answers as a lookup with no name filter for ${shape}`, () => {
+    const { got, resolved, reference } = withResolver(platform, new Map(physical), (calls) => ({
+      got: compressedSessionIdLookup(openings)(file),
+      resolved: [...calls],
+      reference: unfilteredSessionIdLookup(openings)(file),
+    }));
+    if (unresolved) assert.ok(!resolved.includes(unresolved), 'the lookup resolved a directory that no answer needs');
+    assert.equal(got, reference, 'the lookup and the unfiltered lookup differ');
+    assert.equal(got, answer);
+  });
+}
+
+test('each session id lookup resolves the directories again', () => {
+  const physical = new Map<string, string | null>([
+    ['/s/walk', '/s/first'],
+    ['/s/late', null],
+    ['/s/first', '/s/first'],
+    ['/s/second', '/s/second'],
+  ]);
+  const openings = [
+    ['/s/walk/rollout-a.jsonl', lookupThread],
+    ['/s/late/rollout-b.jsonl', laterLookupThread],
+  ] as const;
+  const answers = () => {
+    const lookup = compressedSessionIdLookup(openings);
+    return ['/s/first/rollout-a.jsonl', '/s/second/rollout-a.jsonl', '/s/second/rollout-b.jsonl'].map(lookup);
+  };
+  const [before, after] = withResolver('linux', physical, () => {
+    const first = answers();
+    physical.set('/s/walk', '/s/second');
+    physical.set('/s/late', '/s/second');
+    return [first, answers()];
+  });
+  assert.deepEqual(before, [lookupThread, null, null]);
+  assert.deepEqual(after, [null, lookupThread, laterLookupThread], 'a new lookup kept a directory of the earlier one');
+});
+
+const totalRecord = (file: string, dollars: number, requests: number): SpendFileIndex => {
+  const record = timedCodexSpend(file, dollars, STORE_CLOCK_START);
+  return { ...record, lifetimeBuckets: [{ ...record.buckets[0], requests }] };
+};
+
+const claudeRecord = (record: SpendFileIndex): SpendFileIndex => {
+  const buckets = record.lifetimeBuckets!.map((bucket) => ({ ...bucket, agent: 'claude', provider: 'anthropic' }));
+  return { ...record, parserKind: 'claude', buckets, lifetimeBuckets: buckets, rolling: undefined };
+};
+
+// The records that the selector shows with `sessionIdOf`, after it resolves each record path again.
+function shownRecords(
+  files: readonly SpendFileIndex[],
+  twins: readonly { thread: string; spend: SpendFileIndex; pairKey?: string }[],
+  sessionIdOf: (file: string) => string | null,
+) {
+  for (const { file } of files) invalidateSpendFileNormalization(file);
+  return compressedSpendDisplayFiles(
+    files,
+    twins.map(({ thread, spend, pairKey = 'no-path-match' }) => ({ pairKey, threadId: thread, spend, complete: true })),
+    sessionIdOf,
+    STORE_CLOCK_START,
+  );
+}
+
+// One pick holds every case, so the order of the shown records is part of the comparison.
+test.each(['win32', 'darwin', 'linux'] as const)(
+  'the name filter keeps the shown spend records and their order on %s',
+  (platform) => {
+    const root = platform === 'win32' ? 'C:/S' : '/s';
+    const at = (file: string) => `${root}/${file}`;
+    const caseJoins = platform === 'win32';
+    // Each record has the file, dollars and requests of its row. `thread` is the session id of an opening at `opened`.
+    const cases = [
+      // Two records of one thread reach its opening through two aliases, and the record with more dollars shows.
+      { file: 'real/a.jsonl', dollars: 3, requests: 9, opened: 'one/a.jsonl', thread: 'a', shows: false },
+      { file: 'two/a.jsonl', dollars: 10, requests: 2, shows: true },
+      { file: 'other/a.jsonl', dollars: 4, requests: 1, shows: true },
+      {
+        file: 'real/case.jsonl',
+        dollars: 2,
+        requests: 3,
+        opened: 'REAL/CASE.JSONL',
+        thread: 'case',
+        shows: !caseJoins,
+      },
+      { file: 'real/path.jsonl', dollars: 12, requests: 4, shows: true },
+      // The link and its target have different names, and the canonical path equals the pair key.
+      { file: 'real/link.jsonl', dollars: 1, requests: 6, opened: 'real/target.jsonl', thread: 'link', shows: false },
+      { file: 'real/renamed.jsonl', dollars: 5, requests: 5, opened: 'real/old.jsonl', thread: 'old', shows: true },
+      { file: 'real/parent/subagents/agent-claude.jsonl', dollars: 6, requests: 8, claude: true, shows: true },
+      {
+        file: 'real/child.jsonl',
+        dollars: 8,
+        requests: 1,
+        opened: 'real/child.jsonl.zst',
+        thread: 'child',
+        shows: true,
+      },
+      { file: 'real/slash.jsonl/', dollars: 2, requests: 2, opened: 'one/slash.jsonl', thread: 'slash', shows: false },
+      { file: 'real/named.jsonl', dollars: 3, requests: 1, opened: 'one/named.jsonl/', thread: 'named', shows: false },
+    ];
+    const files = cases.map(({ file, dollars, requests, claude }) => {
+      const record = totalRecord(at(file), dollars, requests);
+      return claude ? claudeRecord(record) : record;
+    });
+    const key = (file: string) => (platform === 'win32' ? at(file).toLowerCase() : at(file));
+    const twins = [
+      { thread: 'a', shows: false },
+      { thread: 'case', shows: true },
+      { thread: 'path', shows: false, pairKey: key('real/path.jsonl') },
+      { thread: 'link', shows: true, pairKey: key('real/target.jsonl') },
+      { thread: 'old', shows: true },
+      { thread: 'child', shows: false },
+      { thread: 'slash', shows: true },
+      { thread: 'named', shows: true },
+    ].map((twin) => ({ ...twin, spend: totalRecord(`twin-${twin.thread}`, 7, 7) }));
+    const physical = new Map<string, string>([
+      ...['one', 'two', 'real'].map((name) => [at(name), at('real')] as const),
+      [at('REAL'), at(caseJoins ? 'real' : 'REAL')],
+      [at('other'), at('other')],
+      [at('real/parent/subagents'), at('real/parent/subagents')],
+      ...cases.map(({ file }) => [at(file.replace(/\/$/, '')), at(file.replace(/\/$/, ''))] as const),
+      [at('real/link.jsonl'), at('real/target.jsonl')],
+    ]);
+    const opened = cases.flatMap(({ opened: file, thread }) => (file ? [[at(file), thread!] as const] : []));
+    // The opening with a trailing separator turns the filter off, so one of the two lists has no such opening.
+    for (const openings of [opened, opened.filter(([file]) => !file.endsWith('/'))]) {
+      const [shown, reference] = withResolver(platform, physical, () =>
+        [compressedSessionIdLookup, unfilteredSessionIdLookup].map((make) =>
+          shownRecords(files, twins, make(openings)),
+        ),
+      );
+      assert.ok(
+        shown.length === reference.length && shown.every((record, index) => record === reference[index]),
+        'the filtered pick shows other records than the unfiltered pick',
+      );
+      const names = shown.map((record) => record.file);
+      for (const { file, shows, thread } of cases)
+        if (thread !== 'named' || openings === opened) assert.equal(names.includes(at(file)), shows, file);
+      for (const { thread, shows } of twins) assert.equal(names.includes(`twin-${thread}`), shows, thread);
+    }
+  },
+);
+
+// A pick is synchronous, and another process can still change a directory during it.
+test('a directory that becomes an alias during a pick joins when no earlier record of that pick resolved it', () => {
+  const opening = [['/s/real/b.jsonl', lookupThread]] as const;
+  const [skip, joined] = [totalRecord('/s/walk/skip.jsonl', 1, 1), totalRecord('/s/walk/b.jsonl', 10, 10)];
+  const twins = [{ thread: lookupThread, spend: totalRecord('twin', 7, 7) }];
+  const dollars = (make: typeof unfilteredSessionIdLookup, late: string | null) => {
+    const physical = new Map<string, string | null>([
+      ['/s/real', '/s/real'],
+      ['/s/walk', late],
+      [skip.file, skip.file],
+      [joined.file, joined.file],
+    ]);
+    return withResolver('linux', physical, () => {
+      const lookup = make(opening);
+      return shownRecords([skip, joined], twins, (file) => {
+        if (file === joined.file) physical.set('/s/walk', '/s/real');
+        return lookup(file);
+      }).map((record) => spendRecordTotal(record).dollars);
+    });
+  };
+  assert.deepEqual(dollars(compressedSessionIdLookup, null), [1, 10]);
+  assert.deepEqual(dollars(unfilteredSessionIdLookup, null), [1, 10, 7]);
+  // The directory stands still through the next pick, and both lookups show the same records.
+  for (const make of [compressedSessionIdLookup, unfilteredSessionIdLookup])
+    assert.deepEqual(dollars(make, '/s/real'), [1, 10]);
 });
 
 test('a stepped read of the store yields after every file', async () => {

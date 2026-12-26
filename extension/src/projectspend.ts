@@ -1057,6 +1057,15 @@ export function normalizeSpendFile(file: string): string {
   return canonicalPath(file);
 }
 
+// The last part of a spend path in lower case, without one `.zst` ending. Both `/` and `\` end a part on every host.
+// The answer is null for an empty part, `.`, `..` or a part with `:`, because path rules can give those another name.
+// Two files with one pair key have one such name when neither answer is null.
+export function spendFileName(file: string): string | null {
+  const name = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1).replace(/\.zst$/, '');
+  if (!name || name === '.' || name === '..' || name.includes(':')) return null;
+  return name.toLowerCase();
+}
+
 export function invalidateSpendFileNormalization(file: string): void {
   if (canonicalPaths.delete(file)) {
     spendFileNormalizationGeneration++;

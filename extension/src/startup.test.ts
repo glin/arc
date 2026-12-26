@@ -143,6 +143,7 @@ import {
   compressedEntrySeed,
   compressedEntryVersions,
   compressedPairKey,
+  compressedSessionIdLookup,
   compressedTitleCurrent,
   readCompressedStore,
   withKeptUndercount,
@@ -6904,6 +6905,7 @@ function completeDiscoveryHarness(
 ): any {
   scope = {
     publicPricingValidUntil,
+    compressedSessionIdLookup,
     startingWorktree,
     QUIET_POLL_PROMPT_FILE_LIMIT,
     orderTimelineEntries: cardConsumers.orderTimelineEntries,
@@ -46190,6 +46192,91 @@ for (const [platform, shape, walkedDirectory, ledgerDirectory, physicalDirectory
     }
   });
 }
+
+// A provider with one opening of the thread and a $7 compressed entry that no record path reaches.
+function spendPickHarness(opening: string) {
+  const thread = '01a032c9-1a92-7931-845c-723117d24dbe';
+  const provider = projectSpendSnapshotHarness({ compressedSpendDisplayFiles });
+  const twin = path.join(path.dirname(opening), `rollout-a-${thread}.jsonl.zst`);
+  const twinSpend = { ...snapshotSpendFile(7), file: 'twin-spend' };
+  provider.compressedFacts = new Map([
+    [twin, { file: twin, pairKey: 'no-path-match', threadId: thread, complete: true, spend: twinSpend }],
+  ]);
+  provider.compressedFactsRevision = 1;
+  provider.compressedSpendPicks = new WeakMap();
+  provider.codexMetas = { revision: 1, keys: () => [opening], peek: () => ({ sessionId: thread }) };
+  return { provider, twinSpend };
+}
+
+test('a spend pick resolves no directory of a ledger record whose file name matches no opening', () => {
+  // No folder of these paths exists, and a missing folder keeps its written name.
+  const at = (...parts: string[]) => path.resolve('/pick-names', ...parts);
+  const opening = at('day', 'rollout-b.jsonl');
+  const { provider, twinSpend } = spendPickHarness(opening);
+  provider.performanceCounters = caseCounters(new PanelPerformanceCounters());
+  // The last record shares its name alone with the opening, so its directory resolves and it joins nothing.
+  const files = [
+    at('project-a', 'transcript-a.jsonl'),
+    at('project-b', 'transcript-b.jsonl'),
+    at('elsewhere', 'rollout-b.jsonl'),
+  ].map((file) => ({ ...snapshotSpendFile(1), file }));
+  const records = new Set(files.map((record) => record.file));
+  const now = Date.UTC(2026, 9, 21, 12);
+  const pick = (): readonly SpendFileIndex[] => provider.compressedSpendPick(files, now);
+  const counted = () => {
+    const { projectSpendPicks, projectSpendPickDirectories } = provider.performanceCounters.snapshot().work;
+    return [projectSpendPicks, projectSpendPickDirectories];
+  };
+  const resolver = vi.spyOn(mutableFs.realpathSync, 'native');
+  let directories: string[];
+  let first: readonly SpendFileIndex[];
+  try {
+    first = pick();
+    directories = resolver.mock.calls.map(([target]) => String(target)).filter((target) => !records.has(target));
+  } finally {
+    resolver.mockRestore();
+  }
+  assert.deepEqual(directories, [at('day'), at('elsewhere')], 'the pick resolved other directories');
+  assert.equal(first.length, files.length + 1);
+  assert.ok(
+    [...files, twinSpend].every((record, index) => record === first[index]),
+    'the pick changed a record or the order',
+  );
+  assert.deepEqual(counted(), [1, 2]);
+  assert.equal(pick(), first, 'an unchanged revision built another pick');
+  assert.deepEqual(counted(), [1, 2], 'a reused pick counted');
+  provider.projectSpendRevision++;
+  assert.notEqual(pick(), first);
+  assert.deepEqual(counted(), [2, 4]);
+});
+
+test('a spend pick after a directory becomes an alias joins the plain record to its compressed thread', () => {
+  const root = tempDir('pick-alias-');
+  const at = (...parts: string[]) => path.join(root, ...parts);
+  const record = { ...snapshotSpendFile(10), file: at('real', 'rollout-b.jsonl') };
+  // The second pick resolves `walk` to `real`.
+  const physical = new Map([at('walk'), at('real'), record.file].map((target) => [target, target]));
+  const unmapped: string[] = [];
+  const realpath = vi.spyOn(mutableFs.realpathSync, 'native').mockImplementation(((target: string) => {
+    if (!physical.has(target)) unmapped.push(target);
+    return physical.get(target) ?? target;
+  }) as never);
+  try {
+    const { provider, twinSpend } = spendPickHarness(at('walk', 'rollout-b.jsonl'));
+    const files = [record];
+    const first = provider.compressedSpendPick(files);
+    assert.equal(first.length, 2, 'a plain directory joined the record to the thread');
+    assert.ok(first[0] === record && first[1] === twinSpend, 'the first pick changed a record');
+    physical.set(at('walk'), at('real'));
+    provider.projectSpendRevision++;
+    const second = provider.compressedSpendPick(files);
+    assert.equal(second.length, 1, 'the alias kept two records for one thread');
+    assert.ok(second[0] === record, 'the pick showed another record than the larger plain one');
+  } finally {
+    realpath.mockRestore();
+  }
+  assert.deepEqual(unmapped, []);
+});
 
 test('Project cost hydration drops the saved spend of a compressed rollout and saves the ledger without it', async () => {
   vi.useFakeTimers();

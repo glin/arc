@@ -21,6 +21,7 @@ import {
   compressedEntrySame,
   compressedEntrySeed,
   compressedPairKey,
+  compressedSessionIdLookup,
   compressedTitleCurrent,
   withKeptUndercount,
   type CompressedFactDisplay,
@@ -7796,20 +7797,19 @@ export class PanelProvider implements vscode.Disposable {
           ]
         : [],
     );
-    // The cache keys openings by the walk's raw path, and a spend record names its file by the canonical path. Both sides
-    // go through the physical directory, so a directory alias reaches the same key.
-    const sessionIds = new Map<string, string>();
+    // The cache keys openings by the walk's raw path, and a spend record names its file by the canonical path. The
+    // lookup resolves the directory of each pair key that it compares, so a directory alias reaches the same key. Each
+    // built pick makes its own lookup.
     const directories = new Map<string, string>();
-    for (const file of this.codexMetas.keys()) {
-      const sessionId = this.codexMetas.peek(file)?.sessionId;
-      if (sessionId) sessionIds.set(compressedPairKey(file, directories), sessionId);
-    }
-    const picked = compressedSpendDisplayFiles(
-      files,
-      candidates,
-      (file) => sessionIds.get(compressedPairKey(file, directories)) ?? null,
-      now,
+    const metas = this.codexMetas;
+    const sessionIdOf = compressedSessionIdLookup(
+      Array.from(metas.keys(), (file) => [file, metas.peek(file)?.sessionId] as const),
+      directories,
     );
+    const picked = compressedSpendDisplayFiles(files, candidates, sessionIdOf, now);
+    // The lookup resolves the directories of records during the pick, so the count follows it.
+    this.performanceCounters?.recordWork?.('projectSpendPicks');
+    this.performanceCounters?.recordWork?.('projectSpendPickDirectories', directories.size);
     this.compressedSpendPicks.set(files, {
       revision: this.compressedFactsRevision,
       spend: this.projectSpendRevision,

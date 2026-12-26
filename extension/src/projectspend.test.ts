@@ -61,6 +61,7 @@ import {
   loadSpendLedger,
   compressedSpendDisplayFiles,
   normalizeSpendFile,
+  spendFileName,
   spendRecordTotal,
   spendDisplayRecord,
   type CompressedSpendCandidate,
@@ -3420,6 +3421,25 @@ test.skipIf(process.platform === 'win32' && !process.env.SystemRoot)(
     invalidateSpendFileNormalization(path.join(alias, 'rollout-e.jsonl'));
   },
 );
+
+// Both separators end a part on every host, so each row has one answer on Windows, macOS and Linux.
+test.each([
+  ['a forward slash path', 'D:/sessions/2026/12/02/rollout-a.jsonl', 'rollout-a.jsonl'],
+  ['a backslash path', 'D:\\sessions\\2026\\rollout-b.jsonl', 'rollout-b.jsonl'],
+  ['a mixed path', 'D:/sessions\\2026/12\\rollout-c.jsonl', 'rollout-c.jsonl'],
+  ['a name in upper case', '/home/me/sessions/ROLLOUT-D.JSONL', 'rollout-d.jsonl'],
+  ['a .zst ending', '/home/me/sessions/rollout-e.jsonl.zst', 'rollout-e.jsonl'],
+  ['a .ZST ending', '/home/me/sessions/rollout-f.jsonl.ZST', 'rollout-f.jsonl.zst'],
+  ['a name with no separator', 'rollout-g.jsonl', 'rollout-g.jsonl'],
+  ['a trailing slash', '/s/b.jsonl/', null],
+  ['a trailing backslash', 'C:\\s\\b.jsonl\\', null],
+  ['a last part of .', '/s/b.jsonl/.', null],
+  ['a last part of ..', '/s/b.jsonl/..', null],
+  ['a last part of .zst', '/s/.zst', null],
+  ['a drive-relative name', 'C:b.jsonl', null],
+] as const)('the spend file name of %s in %s is %s', (_shape, file, name) => {
+  assert.equal(spendFileName(file), name);
+});
 
 test('a thread with no complete record counts its plain records as they stand', () => {
   const plain = dollarRecord('rollout-f.jsonl', 2, { complete: false });

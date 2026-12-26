@@ -14,6 +14,7 @@ import {
   normalizeWorkspace,
   PROJECT_SPEND_PARSER_GENERATIONS,
   spendDisplayRecord,
+  spendFileName,
   spendParserCurrent,
   type SpendDisplayRecord,
   type SpendFileIndex,
@@ -199,6 +200,33 @@ export function compressedPairKey(twin: string, directories: Map<string, string>
     directories.set(directory, real);
   }
   return normalizeWorkspace(path.join(real, path.basename(twin).replace(/\.zst$/, '')));
+}
+
+// The session id of a spend record, read by pair key from the openings that have a session id. The last opening of a
+// pair key wins. A pair key ends in the file name. So a record whose `spendFileName` matches no opening answers null,
+// and its directory stays unresolved. A null name of an opening turns this filter off, and a null name of a record
+// passes it. `directories` keeps each directory that the lookup tried, under its own name when it cannot be resolved.
+export function compressedSessionIdLookup(
+  openings: Iterable<readonly [file: string, sessionId: string | null | undefined]>,
+  directories: Map<string, string> = new Map(),
+): (file: string) => string | null {
+  const sessionIds = new Map<string, string>();
+  const names = new Set<string>();
+  let filterByName = true;
+  for (const [file, sessionId] of openings) {
+    if (!sessionId) continue;
+    sessionIds.set(compressedPairKey(file, directories), sessionId);
+    const name = spendFileName(file);
+    if (name === null) filterByName = false;
+    else names.add(name);
+  }
+  return (file) => {
+    if (filterByName) {
+      const name = spendFileName(file);
+      if (name !== null && !names.has(name)) return null;
+    }
+    return sessionIds.get(compressedPairKey(file, directories)) ?? null;
+  };
 }
 
 // The session a rollout belongs to: the id of its opening, or the id in its file name for an opening with none.
