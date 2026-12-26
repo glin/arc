@@ -35,8 +35,8 @@ export interface CompactReceipt {
   observation: CompactObservation;
 }
 export interface CompactPersistence {
-  reserve(receipt: CompactReceipt): Promise<void>;
-  save(receipt: CompactReceipt): Promise<void>;
+  reserve(snapshot: () => CompactReceipt): Promise<void>;
+  save(receipt: CompactReceipt, inferredBinding?: Readonly<CompactBinding>): Promise<void>;
   read(id: string): CompactReceipt | null;
   ended(owner: string): boolean;
   release(): void;
@@ -185,6 +185,7 @@ interface Assignment {
   operation?: NativeCompactOperation;
   admittedAt: number;
   persisted: boolean;
+  observedBinding?: { inferred: Readonly<CompactBinding>; exact: Readonly<CompactBinding> };
   possibleWrite?: boolean;
   retired?: boolean;
   // Set while a reader message waits for the turn that answers it. Holds the host turns that message started or joined.
@@ -369,7 +370,7 @@ export class CompactRequests {
         if (!admitted.submitted && admitted.observation.state === 'queued') {
           admitted.toolId = event.toolId;
           admitted.observation = { ...admitted.observation, toolId: event.toolId };
-          if (!admitted.carry) this.rebind(payload.requestId, binding);
+          if (!admitted.carry) this.rebind(payload.requestId, binding, true);
           admitted.floating = false;
         }
       } else if (
@@ -465,7 +466,7 @@ export class CompactRequests {
         ([, a]) =>
           a.binding.sessionId === sessionId &&
           !a.submitted &&
-          a.persisted &&
+          this.savedForDelivery(a) &&
           !a.delivering &&
           a.observation.state === 'queued' &&
           a.turnEnded,
@@ -635,12 +636,19 @@ export class CompactRequests {
       return Promise.resolve(observation);
     const result = (async () => {
       try {
-        await this.persistence!.reserve(this.receipt(assignment));
+        await this.persistence!.reserve(() => this.receipt(assignment));
         if (!this.readyAssignment(assignment) || !eligible(assignment.binding)) {
           this.cancelContinuation(assignment, 'Arc canceled the compaction request before it could run.');
           this.change(assignment, 'cancelled', 'Arc canceled the compaction request before it could run.');
-        } else assignment.persisted = true;
+        }
+        assignment.persisted = true;
+        const savedBinding = assignment.binding;
         await this.persist(assignment);
+        if (
+          assignment.observedBinding?.inferred === savedBinding &&
+          assignment.observedBinding.exact === assignment.binding
+        )
+          await this.persist(assignment);
         return this.status(payload.requestId)!;
       } catch {
         this.cancelContinuation(assignment, 'The continuation could not be saved.');
@@ -654,6 +662,11 @@ export class CompactRequests {
       () => this.admissions.delete(payload.requestId),
     );
     return result;
+  }
+
+  // The reserved receipt can accept state updates while the admission save still blocks delivery.
+  private savedForDelivery(assignment: Assignment): boolean {
+    return assignment.persisted && !this.admissions.has(assignment.payload.requestId);
   }
 
   private readyAssignment(assignment: Assignment): boolean {
@@ -673,7 +686,7 @@ export class CompactRequests {
       .filter(
         ([, a]) =>
           a.binding.sessionId === sessionId &&
-          a.persisted &&
+          this.savedForDelivery(a) &&
           a.submitted &&
           !a.delivering &&
           a.observation.state === 'completed' &&
@@ -695,7 +708,7 @@ export class CompactRequests {
       assignment.delivering ||
       assignment.observation.state !== 'completed' ||
       assignment.observation.continuation?.state !== 'waiting' ||
-      !assignment.persisted
+      !this.savedForDelivery(assignment)
     )
       return;
     const check = (writing: boolean) =>
@@ -771,7 +784,11 @@ export class CompactRequests {
     });
   }
   private persist(assignment: Assignment): Promise<void> {
-    return this.persistence!.save(this.receipt(assignment));
+    const observed = assignment.observedBinding;
+    return this.persistence!.save(
+      this.receipt(assignment),
+      observed?.exact === assignment.binding ? observed.inferred : undefined,
+    );
   }
   private continuationChange(
     assignment: Assignment,
@@ -862,14 +879,16 @@ export class CompactRequests {
   }
 
   // Moves an unsubmitted assignment to a new binding and ends its hold. A new turn must end before delivery.
-  rebind(id: string, binding: Readonly<CompactBinding>): void {
+  rebind(id: string, binding: Readonly<CompactBinding>, observedTool = false): void {
     const assignment = this.assignments.get(id);
     if (!assignment || assignment.submitted || assignment.observation.state !== 'queued') return;
     if (assignment.binding.turn !== binding.turn || assignment.binding.submissionId !== binding.submissionId) {
       assignment.turnEnded = false;
       assignment.floating = false;
     }
+    const inferred = assignment.binding;
     assignment.binding = Object.freeze({ ...binding });
+    if (observedTool) assignment.observedBinding = { inferred, exact: assignment.binding };
     assignment.carry = undefined;
     assignment.observation = {
       ...assignment.observation,
@@ -877,7 +896,8 @@ export class CompactRequests {
       submissionId: binding.submissionId,
       readerRevision: binding.readerRevision,
     };
-    if (assignment.persisted && assignment.observation.continuation) void this.persist(assignment).catch(() => {});
+    if (assignment.persisted && assignment.observation.continuation && (!observedTool || !this.admissions.has(id)))
+      void this.persist(assignment).catch(() => {});
   }
 
   // Names the newest held request of a session, for the line Arc appends to the reader text it delivers.
@@ -937,6 +957,7 @@ export class CompactRequests {
       !assignment ||
       assignment.submitted ||
       assignment.delivering ||
+      !this.savedForDelivery(assignment) ||
       assignment.observation.state !== 'queued' ||
       !assignment.turnEnded
     )

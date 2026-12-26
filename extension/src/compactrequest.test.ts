@@ -9,7 +9,7 @@ import filesystem from 'node:fs';
 import * as crypto from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'node:path';
-import { afterEach, test, vi } from 'vitest';
+import { afterEach, onTestFinished, test, vi } from 'vitest';
 import { tempDir } from './temproot.ts';
 import {
   GUARDED_SEND_REASONS,
@@ -90,6 +90,7 @@ function compactHostFixture(
     writes: 0,
     continuationWrites: [] as string[],
     authority: 'source' as string | null,
+    sourceIdentity: undefined as string | null | undefined,
     unresolved: false,
     idle: true,
     continuationWork: 'none' as 'none' | 'pending' | 'absent' | 'unknown',
@@ -182,6 +183,7 @@ function compactHostFixture(
       readerWork: () => fixture.work,
       continuationWork: () => fixture.continuationWork,
       authority: () => fixture.authority,
+      source: () => (fixture.sourceIdentity === undefined ? fixture.authority : fixture.sourceIdentity),
       compacting: (provider, sessionId) => {
         const shown = {
           provider,
@@ -233,7 +235,8 @@ const continuationLiteral = (payload = continuationPayload) =>
 function memoryCompactionStore() {
   const records = new Map<string, CompactReceipt>();
   const store: CompactPersistence = {
-    reserve: async (receipt) => {
+    reserve: async (snapshot) => {
+      const receipt = snapshot();
       records.set(receipt.observation.requestId, structuredClone(receipt));
     },
     save: async (receipt) => {
@@ -244,6 +247,29 @@ function memoryCompactionStore() {
     release: () => {},
   };
   return { store, records };
+}
+
+function interceptReceiptRenames(
+  root: string,
+  intercept: (temporary: string, target: string) => void,
+  renamed?: (target: string) => void,
+): void {
+  const rename = filesystem.renameSync;
+  const spy = vi.spyOn(filesystem, 'renameSync').mockImplementation((temporary, target) => {
+    const receipt = path.dirname(String(target)) === root;
+    if (receipt) intercept(String(temporary), String(target));
+    rename(temporary, target);
+    if (receipt) renamed?.(String(target));
+  });
+  syncBuiltinESMExports();
+  onTestFinished(() => {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  });
+}
+
+function receiptRenameDenied(code = 'EPERM'): NodeJS.ErrnoException {
+  return Object.assign(new Error('Receipt rename denied.'), { code });
 }
 
 async function admitContinuation(
@@ -759,6 +785,101 @@ test('continuation admission reserves once across async storage and cancels chan
   assert.equal(records.get(continuationPayload.requestId)?.observation.continuation?.state, 'cancelled');
 });
 
+test.each(['clears', 'exhausts'] as const)(
+  'a continuation admission sends no input while a Windows receipt rename denial %s',
+  async (outcome) => {
+    const root = tempDir('continuation-admission-retry-');
+    let elapsed = 0;
+    let denialCleared = outcome === 'clears';
+    let savedClock = 0;
+    let paused!: () => void;
+    let resume!: () => void;
+    const pauseReached = new Promise<'paused'>((resolve) => {
+      paused = () => resolve('paused');
+    });
+    const retryAllowed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const wallClock = vi.spyOn(performance, 'now').mockImplementation(() => savedClock);
+    onTestFinished(() => wallClock.mockRestore());
+    const store = new CompactStore(root, compactWindow, () => savedClock, undefined, undefined, undefined, {
+      platform: 'win32',
+      now: () => elapsed,
+      pause: async (delay, waitForRetry) => {
+        paused();
+        await retryAllowed;
+        if (denialCleared) await waitForRetry();
+        elapsed += delay;
+      },
+    });
+    const attempts: string[] = [];
+    let unchangedBeforeFollowup: CompactReceipt | null = null;
+    interceptReceiptRenames(root, (temporary) => {
+      attempts.push(temporary);
+      if (outcome === 'exhausts' && elapsed === 2_000 && !denialCleared) {
+        unchangedBeforeFollowup = store.read(continuationPayload.requestId);
+        denialCleared = true;
+      }
+      if (attempts.length === 1 || !denialCleared) throw receiptRenameDenied();
+    });
+    const { fixture } = compactHostFixture('codex', store);
+    const admission = admitContinuation(fixture);
+    try {
+      assert.equal(await Promise.race([pauseReached, admission]), 'paused');
+      const reserved = store.read(continuationPayload.requestId);
+      assert.equal(reserved?.observation.state, 'queued');
+      await finishRequest(fixture);
+      fixture.host.sessionsRefreshed();
+      await fixture.host.drain('self');
+      assert.equal(fixture.calls, 0);
+      assert.deepEqual(fixture.continuationWrites, []);
+
+      const released = path.join(root, 'leases', compactWindow + '.released');
+      if (outcome === 'exhausts') {
+        const successor = new CompactStore(root, 'b'.repeat(24));
+        await assert.rejects(successor.reserve(reserved!), /Another window owns saved continuations/);
+        assert.equal(fs.existsSync(released), false);
+      }
+      // Spending the wall clock at the barrier must not consume the controlled retry window.
+      savedClock = 5_000;
+      resume();
+      assert.equal((await admission).state, outcome === 'clears' ? 'queued' : 'refused');
+      assert.ok(attempts.length > 1);
+      assert.equal(attempts[0], attempts[1]);
+      assert.equal(fs.existsSync(attempts[0]), false);
+      if (outcome === 'exhausts') {
+        await vi.waitFor(() => assert.equal(store.read(continuationPayload.requestId)?.observation.state, 'refused'));
+        assert.deepEqual(unchangedBeforeFollowup, reserved);
+        const refused = store.read(continuationPayload.requestId)!;
+        assert.equal(refused.observation.continuation?.state, 'cancelled');
+        assert.equal(refused.observation.continuation?.write, 'not-written');
+        const status = () => continuationState(fixture);
+        assert.equal(status().state, 'refused');
+        fixture.clock = COMPACT_LIMITS.retentionMs;
+        assert.equal(status().state, 'refused');
+        savedClock += COMPACT_LIMITS.retentionMs;
+        assert.equal(status().state, 'unavailable');
+        store.release();
+        await vi.waitFor(() => assert.equal(fs.existsSync(released), true));
+        await fixture.host.drain('self');
+        assert.equal(fixture.calls, 0);
+        assert.deepEqual(fixture.continuationWrites, []);
+      } else {
+        await fixture.host.drain('self');
+        assert.equal(fixture.writes, 1);
+        finishCompact(fixture);
+        fixture.state.busy = false;
+        await fixture.host.drain('self');
+        assert.deepEqual(fixture.continuationWrites, [continuationText]);
+        assert.equal(fixture.writes, 1);
+      }
+    } finally {
+      resume();
+      await admission;
+    }
+  },
+);
+
 test('continuation invalidations suppress input before preparation and at the final provider boundary', async () => {
   for (const change of [
     'reader',
@@ -1078,11 +1199,28 @@ test('continuation receipt updates bound lease reads across pending owners and r
   }
   const own = [...records.values()].find((receipt) => receipt.owner === compactWindow)!;
   let processEnded = false;
+  const targets = new Set<string>();
+  let elapsed = 0;
+  interceptReceiptRenames(root, (_temporary, target) => {
+    if (!processEnded || targets.has(target)) return;
+    targets.add(target);
+    throw receiptRenameDenied();
+  });
   const store = new CompactStore(
     root,
     compactWindow,
     () => 0,
     () => processEnded,
+    undefined,
+    undefined,
+    {
+      platform: 'win32',
+      now: () => elapsed,
+      pause: async (delay, waitForRetry) => {
+        await waitForRetry();
+        elapsed += delay;
+      },
+    },
   );
   const open = vi.spyOn(filesystem, 'openSync');
   syncBuiltinESMExports();
@@ -1102,6 +1240,7 @@ test('continuation receipt updates bound lease reads across pending owners and r
     open.mockClear();
     processEnded = true;
     await store.save(own);
+    assert.ok(targets.size > 1);
     assert.ok(chainReads() <= owners.length * 2, `Lease reads: ${chainReads()}`);
     for (const receipt of records.values()) {
       if (receipt.owner === compactWindow) continue;
@@ -1263,7 +1402,15 @@ test('a successor settles a near-limit receipt, retains status, and later reclai
     () => now,
     (pid) => pid === 1,
     2,
+    undefined,
+    { platform: 'win32' },
   );
+  let denied = false;
+  interceptReceiptRenames(root, () => {
+    if (denied) return;
+    denied = true;
+    throw receiptRenameDenied();
+  });
   const replacement = new CompactHost<CompactChild>(
     activation,
     { find: () => null, withActivity: async () => null, readerWork: () => 'none', source: () => 'source' },
@@ -1287,6 +1434,386 @@ test('a successor settles a near-limit receipt, retains status, and later reclai
   const receipts = fs.readdirSync(root).filter((name) => name.endsWith('.json'));
   assert.equal(receipts.length, 2);
   assert.equal(second.read(requestId), null);
+});
+
+test('a successor retires staging from an ended writer and preserves live and unfamiliar files', async () => {
+  const root = tempDir('continuation-ended-staging-');
+  const { store: captured, records } = memoryCompactionStore();
+  await admitContinuation(compactHostFixture('codex', captured).fixture);
+  const pending = records.get(continuationPayload.requestId)!;
+  const writer = new CompactStore(root, compactWindow, undefined, () => false, 2468);
+  await writer.reserve(pending);
+  // A host can exit after it synced replacement bytes and before the rename.
+  const abandoned = path.join(root, `${compactWindow}.2468.${crypto.randomUUID()}.staging`);
+  fs.writeFileSync(abandoned, JSON.stringify(pending));
+  const next = structuredClone(pending);
+  next.owner = 'b'.repeat(24);
+  next.binding.activation = next.owner;
+  next.observation.requestId = next.owner + ':' + crypto.randomUUID();
+  let ended = false;
+  const successor = new CompactStore(root, next.owner, undefined, (pid) => pid === 2468 && ended);
+  await assert.rejects(successor.reserve(next), /Another window owns/);
+  assert.equal(fs.existsSync(abandoned), true);
+  assert.deepEqual(writer.read(pending.observation.requestId), pending);
+
+  ended = true;
+  const foreign = path.join(root, `${compactWindow}.1357.${crypto.randomUUID()}.staging`);
+  fs.writeFileSync(foreign, 'other file');
+  const receipt = path.join(
+    root,
+    fs.readdirSync(root).find((name) => name.endsWith('.json'))!,
+  );
+  const alias = path.join(root, `${compactWindow}.2468.${crypto.randomUUID()}.staging`);
+  fs.linkSync(receipt, alias);
+  await assert.rejects(successor.reserve(next), /unfinished or unfamiliar files/);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'other file');
+  assert.equal(fs.readFileSync(alias, 'utf8'), JSON.stringify(pending));
+  assert.deepEqual(writer.read(pending.observation.requestId), pending);
+
+  fs.unlinkSync(foreign);
+  fs.unlinkSync(alias);
+  await successor.reserve(next);
+  assert.equal(fs.existsSync(abandoned), false);
+  assert.equal(successor.read(pending.observation.requestId)?.observation.state, 'uncertain');
+  assert.deepEqual(successor.read(next.observation.requestId), next);
+});
+
+test('continuation settlement and the requested replacement share one Windows rename wait window', async () => {
+  const root = tempDir('continuation-rename-window-');
+  const { store: captured, records } = memoryCompactionStore();
+  await admitContinuation(compactHostFixture('codex', captured).fixture);
+  const first = records.get(continuationPayload.requestId)!;
+  const second = structuredClone(first);
+  second.observation.requestId = first.owner + ':' + crypto.randomUUID();
+  const writer = new CompactStore(root, first.owner, undefined, undefined, 2468);
+  await writer.reserve(first);
+  await writer.reserve(second);
+  const next = structuredClone(first);
+  next.owner = 'b'.repeat(24);
+  next.binding.activation = next.owner;
+  next.observation.requestId = next.owner + ':' + crypto.randomUUID();
+  const fileFor = (receipt: CompactReceipt) =>
+    path.join(root, crypto.createHash('sha256').update(receipt.observation.requestId).digest('hex') + '.json');
+  const requested = fileFor(next);
+  fs.writeFileSync(requested, JSON.stringify(next));
+
+  let elapsed = 0;
+  let settled = 0;
+  let deniedTarget: string | undefined;
+  let nativeDeadline = Infinity;
+  const attempts = new Map<string, number>();
+  interceptReceiptRenames(
+    root,
+    (_temporary, target) => {
+      const count = (attempts.get(target) ?? 0) + 1;
+      attempts.set(target, count);
+      if (!deniedTarget) {
+        deniedTarget = target;
+        throw receiptRenameDenied();
+      }
+      if (target === requested && count === 1) throw receiptRenameDenied();
+    },
+    (target) => {
+      if (target !== requested && ++settled === 2) elapsed = 2_000;
+    },
+  );
+  const successor = new CompactStore(root, next.owner, undefined, (pid) => pid === 2468, undefined, undefined, {
+    platform: 'win32',
+    now: () => elapsed,
+    pause: async (delay, waitForRetry) => {
+      if (elapsed === 0) {
+        elapsed = 1_999;
+        nativeDeadline = performance.now() + 2_000;
+        return;
+      }
+      await waitForRetry();
+      if (settled === 2 || performance.now() >= nativeDeadline) elapsed += delay;
+    },
+  });
+  const update = structuredClone(next);
+  update.observation.sequence++;
+  await assert.rejects(successor.save(update), /Receipt rename denied/);
+  assert.equal(settled, 2);
+  assert.ok(attempts.get(deniedTarget!)! >= 2);
+  assert.equal(attempts.get(requested), 1);
+  assert.deepEqual(successor.read(next.observation.requestId), next);
+});
+
+test.each(['ended receipt settlement', 'admission save'] as const)(
+  'a saved token request takes its tool and turn during %s',
+  async (phase) => {
+    const root = tempDir('continuation-token-settlement-');
+    const { store: captured, records } = memoryCompactionStore();
+    await admitContinuation(compactHostFixture('claude', captured).fixture);
+    const pending = records.get(continuationPayload.requestId)!;
+    pending.owner = 'b'.repeat(24);
+    pending.binding.activation = pending.owner;
+    pending.observation.requestId = pending.owner + ':' + crypto.randomUUID();
+    await new CompactStore(root, pending.owner, undefined, undefined, 2468).reserve(pending);
+
+    let paused!: () => void;
+    let resume!: () => void;
+    const pauseReached = new Promise<'paused'>((resolve) => (paused = () => resolve('paused')));
+    const retryAllowed = new Promise<void>((resolve) => (resume = resolve));
+    let elapsed = 0;
+    let denied = false;
+    let priorDenied = false;
+    const store = new CompactStore(root, compactWindow, undefined, (pid) => pid === 2468, undefined, undefined, {
+      platform: 'win32',
+      now: () => elapsed,
+      pause: async (delay, waitForRetry) => {
+        if (denied) {
+          paused();
+          await retryAllowed;
+        }
+        await waitForRetry();
+        elapsed += delay;
+      },
+    });
+    const previousFile = crypto.createHash('sha256').update(pending.observation.requestId).digest('hex') + '.json';
+    interceptReceiptRenames(root, (_temporary, target) => {
+      const settling = path.basename(target) === previousFile;
+      if (phase === 'admission save' && settling && !priorDenied) {
+        priorDenied = true;
+        throw receiptRenameDenied();
+      }
+      if (denied || settling !== (phase === 'ended receipt settlement')) return;
+      denied = true;
+      throw receiptRenameDenied();
+    });
+    let reservedTurn: string | undefined;
+    const link = filesystem.linkSync;
+    const publish = vi.spyOn(filesystem, 'linkSync').mockImplementation((source, target) => {
+      if (path.dirname(String(target)) === root) {
+        const receipt = JSON.parse(fs.readFileSync(source, 'utf8')) as CompactReceipt;
+        reservedTurn = receipt.binding.turn;
+      }
+      link(source, target);
+    });
+    syncBuiltinESMExports();
+    onTestFinished(() => {
+      publish.mockRestore();
+      syncBuiltinESMExports();
+    });
+    const { fixture } = compactHostFixture('claude', store);
+    const { host, child } = fixture;
+    host.submitted(child, 7);
+    const admission = host.handle({
+      method: 'compact-request',
+      params: { ...continuationPayload, token: 'c'.repeat(32) },
+    }) as Promise<CompactObservation>;
+    try {
+      assert.equal(await Promise.race([pauseReached, admission]), 'paused');
+      assert.equal(host.requests.status(continuationPayload.requestId)?.toolId, '');
+      host.native(
+        child,
+        compactEvent('toolStart', {
+          provider: 'claude',
+          generation: 1,
+          command: continuationLiteral(),
+        }),
+        7,
+      );
+      await finishRequest(fixture);
+      assert.equal(fixture.writes, 0);
+      assert.deepEqual(fixture.continuationWrites, []);
+
+      fixture.state.busy = true;
+      resume();
+      const ack = await admission;
+      assert.deepEqual([ack.state, ack.toolId, ack.turn], ['queued', 'call', '1']);
+      assert.equal(reservedTurn, phase === 'ended receipt settlement' ? '1' : '');
+      await vi.waitFor(() => assert.equal(store.read(ack.requestId)?.binding.turn, '1'));
+      fixture.state.busy = false;
+      await host.drain('self');
+      assert.equal(fixture.writes, 1);
+      finishCompact(fixture);
+      fixture.state.busy = false;
+      await host.drain('self');
+      await host.drain('self');
+      assert.deepEqual(fixture.continuationWrites, [continuationText]);
+      assert.equal(fixture.writes, 1);
+    } finally {
+      resume();
+      await admission;
+    }
+  },
+);
+
+test.each([
+  ['unpublished source', null, null, true],
+  ['different authority', 'old-authority', null, false],
+  ['different source', null, 'old-source', false],
+] as const)(
+  'a saved token request observes a published row after reserving with %s',
+  async (_, authority, source, admits) => {
+    const root = tempDir('continuation-token-publication-');
+    const store = new CompactStore(root, compactWindow, () => 0);
+    const { fixture } = compactHostFixture('claude', store);
+    const { host, child, state } = fixture;
+    fixture.authority = authority;
+    fixture.sourceIdentity = source;
+    const requestId = continuationPayload.requestId;
+
+    let pause!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<'paused'>((resolve) => (pause = () => resolve('paused')));
+    const resumed = new Promise<void>((resolve) => (resume = resolve));
+    const save = store.save.bind(store);
+    const holdSave = vi.spyOn(store, 'save').mockImplementationOnce(async (...args) => {
+      pause();
+      await resumed;
+      await save(...args);
+    });
+    host.submitted(child, 7);
+    const admission = host.handle({
+      method: 'compact-request',
+      params: { ...continuationPayload, token: 'c'.repeat(32) },
+    }) as Promise<CompactObservation>;
+    try {
+      assert.equal(await Promise.race([paused, admission]), 'paused');
+      const reserved = store.read(requestId)!;
+      assert.deepEqual(
+        [reserved.observation.toolId, reserved.binding.authority, reserved.binding.sourceIdentity],
+        ['', authority ?? undefined, source ?? undefined],
+      );
+      fixture.authority = 'published-authority';
+      fixture.sourceIdentity = 'published-source';
+      host.native(
+        child,
+        compactEvent('toolStart', { provider: 'claude', generation: 1, command: continuationLiteral() }),
+        7,
+      );
+      await finishRequest(fixture);
+      assert.equal(fixture.calls, 0);
+      assert.deepEqual(store.read(requestId), reserved);
+
+      fixture.beforeWrite = () => {
+        const receipt = store.read(requestId)!;
+        assert.deepEqual(
+          [receipt.observation.toolId, receipt.binding.turn, receipt.binding.authority, receipt.binding.sourceIdentity],
+          ['call', '1', 'published-authority', 'published-source'],
+        );
+      };
+      state.busy = true;
+      resume();
+      const ack = await admission;
+      assert.equal(ack.state, admits ? 'queued' : 'refused', ack.reason);
+      state.busy = false;
+      await host.drain('self');
+      if (admits) {
+        assert.equal(fixture.writes, 1);
+        finishCompact(fixture);
+        state.busy = false;
+        await host.drain('self');
+        assert.deepEqual(fixture.continuationWrites, [continuationText]);
+
+        const observed = store.read(requestId)!;
+        const rebound = { ...observed, binding: { ...observed.binding, sourceIdentity: 'other-source' } };
+        await assert.rejects(store.save(rebound, reserved.binding), /Continuation ownership changed/);
+        assert.deepEqual(store.read(requestId), observed);
+      } else {
+        assert.equal(fixture.calls, 0);
+        assert.deepEqual(fixture.continuationWrites, []);
+        assert.deepEqual(store.read(requestId)?.binding, reserved.binding);
+      }
+    } finally {
+      resume();
+      await admission;
+      holdSave.mockRestore();
+      host.dispose();
+      await vi.waitFor(() => assert.equal(fs.existsSync(path.join(root, 'leases', compactWindow + '.released')), true));
+    }
+  },
+);
+
+test.each([
+  ['missing target', 'win32', 'EPERM'],
+  ['changed target', 'win32', 'EACCES'],
+  ['changed temporary', 'win32', 'EBUSY'],
+  ['released lease', 'win32', 'EPERM'],
+  ['successor lease', 'win32', 'EPERM'],
+  ['changed lease', 'win32', 'EPERM'],
+  ['other error', 'win32', 'EXDEV'],
+  ['non-Windows denial', 'linux', 'EPERM'],
+] as const)('continuation replacement stops on %s', async (change, platform, code) => {
+  const { store: captured, records } = memoryCompactionStore();
+  await admitContinuation(compactHostFixture('codex', captured).fixture);
+  const id = continuationPayload.requestId;
+  const reserved = records.get(id)!;
+  const root = tempDir('continuation-rename-guard-');
+  let temporary = '';
+  let target = '';
+  let attempts = 0;
+  let pauses = 0;
+  const store = new CompactStore(root, compactWindow, undefined, undefined, undefined, undefined, {
+    platform,
+    pause: async () => {
+      pauses++;
+      if (change === 'missing target') {
+        fs.unlinkSync(target);
+        return;
+      }
+      const leases = path.join(root, 'leases');
+      if (change === 'released lease') {
+        fs.writeFileSync(path.join(leases, compactWindow + '.released'), 'true');
+        return;
+      }
+      if (change === 'successor lease') {
+        fs.writeFileSync(
+          path.join(leases, compactWindow + '.next'),
+          JSON.stringify({ activation: 'b'.repeat(24), pid: process.pid }),
+        );
+        return;
+      }
+      if (change === 'changed lease') {
+        const initial = path.join(leases, 'initial');
+        const replacement = path.join(leases, 'replacement');
+        fs.copyFileSync(initial, replacement);
+        const lstat = filesystem.lstatSync;
+        const stat = vi
+          .spyOn(filesystem, 'lstatSync')
+          .mockImplementation(((file: fs.PathLike, options?: { bigint?: boolean }) =>
+            lstat(file === initial ? replacement : file, options as never)) as typeof fs.lstatSync);
+        syncBuiltinESMExports();
+        onTestFinished(() => {
+          stat.mockRestore();
+          syncBuiltinESMExports();
+        });
+        return;
+      }
+      const foreign = path.join(root, 'foreign');
+      fs.writeFileSync(foreign, 'another writer');
+      const changed = change === 'changed target' ? target : temporary;
+      fs.unlinkSync(changed);
+      fs.linkSync(foreign, changed);
+    },
+  });
+  await store.reserve(reserved);
+  interceptReceiptRenames(root, (from, to) => {
+    temporary = from;
+    target = to;
+    if (++attempts === 1) throw receiptRenameDenied(code);
+  });
+  const movingPath = change === 'missing target' || change === 'changed target' || change === 'changed temporary';
+  const lostLease = change.endsWith('lease');
+  const update = structuredClone(reserved);
+  update.observation.sequence++;
+  await assert.rejects(
+    store.save(update),
+    movingPath
+      ? /Continuation storage changed/
+      : lostLease
+        ? /Continuation ownership changed/
+        : /Receipt rename denied/,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(pauses, movingPath || lostLease ? 1 : 0);
+  if (change === 'missing target') assert.equal(fs.existsSync(target), false);
+  else if (change === 'changed target') assert.equal(fs.readFileSync(target, 'utf8'), 'another writer');
+  else assert.deepEqual(store.read(id), reserved);
+  if (change === 'changed temporary') assert.equal(fs.readFileSync(temporary, 'utf8'), 'another writer');
+  else assert.equal(fs.existsSync(temporary), false);
 });
 
 test('continuation storage opens replaced paths without blocking and refuses nonregular descriptors', () => {
@@ -2445,7 +2972,16 @@ test.each(['records', 'bytes'] as const)(
       () => false,
       process.pid,
       { records: budget === 'records' ? 2 : 20, bytes: budget === 'bytes' ? 3300 : 16 * 1024 * 1024 },
+      { platform: 'win32' },
     );
+    if (budget === 'records') {
+      let denied = false;
+      interceptReceiptRenames(root, () => {
+        if (denied) return;
+        denied = true;
+        throw receiptRenameDenied();
+      });
+    }
     const book = new CompactRequests(compactWindow, () => clock, 2, saved);
     const binding = { ...compactBinding, assignmentId: 'same-task', authority: 'source', sourceIdentity: 'source' };
     const ids: string[] = [];

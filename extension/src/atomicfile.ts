@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import * as path from 'node:path';
+import { setTimeout as delayFor } from 'node:timers/promises';
+import { types } from 'node:util';
 
 // A save replaces its target through a uniquely named temporary file.
 // Cleanup removes this process's leftover temporaries immediately, except the temporaries that a running asynchronous
@@ -103,6 +105,14 @@ function removeStaleTemporaries(target: string): void {
   }
 }
 
+const REPLACEMENT_WINDOW_MS = 2_000;
+const FIRST_REPLACEMENT_DELAY_MS = 10;
+const MAX_REPLACEMENT_DELAY_MS = 100;
+
+function replacementDenied(error: unknown): boolean {
+  return ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+}
+
 export interface ReplacementPolicy {
   windowMs?: number;
   now?: () => number;
@@ -128,25 +138,65 @@ const checkedRename: Replacement = (temporary, target, check) => {
 // Retry only replacement and reuse the same temporary file between attempts.
 // Callers that hold a write lock retain it during retries.
 export function retryingReplace({
-  windowMs = 2000,
+  windowMs = REPLACEMENT_WINDOW_MS,
   now = () => performance.now(),
   pause = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
 }: ReplacementPolicy = {}): Replacement {
   return (temporary, target, check) => {
     const deadline = now() + windowMs;
-    let delay = 10;
+    let delay = FIRST_REPLACEMENT_DELAY_MS;
     while (true) {
       try {
         checkedRename(temporary, target, check);
         return;
       } catch (error) {
-        if (!['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error;
+        if (!replacementDenied(error)) throw error;
         const remaining = deadline - now();
         if (remaining <= 0) throw error;
         pause(Math.min(delay, remaining));
-        delay = Math.min(100, delay * 2);
+        delay = Math.min(MAX_REPLACEMENT_DELAY_MS, delay * 2);
       }
     }
+  };
+}
+
+export interface AsyncReplacementPolicy {
+  platform?: NodeJS.Platform;
+  now?: () => number;
+  pause?: (milliseconds: number, waitForRetry: () => Promise<void>) => Promise<void>;
+}
+
+// Give each serialized operation one wait window for Windows rename denials.
+export function retryingReplaceAsync({
+  platform = process.platform,
+  now = () => performance.now(),
+  pause = (_milliseconds, waitForRetry) => waitForRetry(),
+}: AsyncReplacementPolicy = {}) {
+  return () => {
+    let deadline: number | undefined;
+    return async (temporary: string, target: string, check: () => void): Promise<void> => {
+      let delay = FIRST_REPLACEMENT_DELAY_MS;
+      let denied: Error | undefined;
+      for (;;) {
+        check();
+        if (denied !== undefined && now() >= deadline!) throw denied;
+        try {
+          fs.renameSync(temporary, target);
+          return;
+        } catch (error) {
+          if (platform !== 'win32' || !types.isNativeError(error) || !replacementDenied(error)) throw error;
+          const time = now();
+          deadline ??= time + REPLACEMENT_WINDOW_MS;
+          const remaining = deadline - time;
+          if (remaining <= 0) throw error;
+          const wait = Math.min(delay, remaining);
+          await pause(wait, () => delayFor(wait));
+          if (now() >= deadline) throw error;
+          denied = error;
+          delay = Math.min(MAX_REPLACEMENT_DELAY_MS, delay * 2);
+        }
+      }
+    };
   };
 }
 
