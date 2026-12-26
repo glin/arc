@@ -77,4 +77,6 @@ Unset, empty, whitespace-only, unsupported, and missing-file values select `omit
 
 Arc makes the same selection for metadata children. Existing children keep the environment they started with, including provisional children that Arc reuses. Changing the host environment requires restarting the relevant editor processes. A terminal environment change does not update a running editor. Attribution supplies no subscription-rate guarantee.
 
-Delegated Claude launches default to five-minute prompt-cache lifetime unless an explicit environment value exists. Ordinary reader launches keep the provider default. [`claudeCacheLifetime`](../extension/src/launchpolicy.ts) owns explicit lifetime selection.
+Delegated Claude launches default to five-minute prompt-cache lifetime unless an explicit environment value exists. Reader-owned launches set no cache lifetime by default. [`claudeCacheLifetime`](../extension/src/launchpolicy.ts) owns explicit lifetime selection.
+
+A writable `arc run claude` launch also passes a `5m` or `1h` lifetime as a session setting, because the Claude background service supplies the environment of its workers. The setting overrides `CLAUDE_CODE_PROMPT_CACHE_TTL` in the reader's Claude settings files. Without one of these lifetimes, the worker takes the value from those files, or else the value that the service holds. When neither has one, the provider default applies.

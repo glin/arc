@@ -263,7 +263,7 @@ const definitions: readonly Command[] = [
         ],
         [
           '--cache-lifetime 5m|1h',
-          'Set the Claude prompt cache lifetime. Overrides the caller environment. Default: 5m for Run by agents, provider default otherwise.',
+          'Set the Claude prompt cache lifetime. Overrides the caller environment. Default: 5m for Run by agents. Otherwise a writable launch takes it from Claude settings or the Claude background service, then the provider default. A read-only launch uses the provider default.',
         ],
         [
           '--completion manual|wait',
@@ -286,7 +286,7 @@ const definitions: readonly Command[] = [
         'Claude read-only uses print mode. Writable Claude uses --bg. Codex uses exec or an attended interactive session.',
         'Claude refuses a --bg launch in a directory it does not trust. Trust in a directory does not cover a repository nested inside it.',
         'CLAUDE_BIN and CODEX_BIN override executable selection.',
-        'Without --cache-lifetime, a caller cache TTL remains intact.',
+        'Without --cache-lifetime, a caller cache TTL of 5m or 1h remains intact.',
       ],
       refusals: [
         'Missing explicit settings, worktree flags, invalid prompts, and unavailable launch directories refuse before spawning.',

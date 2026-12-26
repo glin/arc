@@ -19,6 +19,7 @@ import {
   codexCatalogConfigured,
   cacheLifetimeRefusal,
   claudeCacheLifetime,
+  isCacheLifetime,
   CACHE_TTL_ENV,
   type RequestedCacheLifetime,
 } from '../../extension/src/launchpolicy.ts';
@@ -326,6 +327,11 @@ export function parseRun(args: string[], env = process.env, platform = process.p
   }
   if (instructions) applyClaudeInstructionEnv(launchEnv, instructionMode!);
   options.env = standaloneContext(launchEnv, cwd);
+  const workerLifetime = options.env[CACHE_TTL_ENV];
+  if (background && isCacheLifetime(workerLifetime)) {
+    // Claude's background service supplies its workers' environment, so the launch variable does not reach them.
+    options.args.push('--settings', JSON.stringify({ env: { [CACHE_TTL_ENV]: workerLifetime } }));
+  }
   return {
     options,
     tierCheck:

@@ -69,7 +69,7 @@ Reusing cached context costs 1/10 the normal input price or less. After cache ex
 | Claude Code subagents | 5m |
 | Claude coordinator that waits on workers, started by Arc | 1h with `--cache-lifetime 1h` on `arc run` or `arc start` |
 
-A coordinator that waits on long workers needs a cache lifetime longer than each wait. A subagent cannot get the 1 hour lifetime from its caller. Without `--cache-lifetime`, reader-owned Arc sessions inherit `CLAUDE_CODE_PROMPT_CACHE_TTL`, including a 5-minute value. Without that variable, the billing row above applies. Use `--cache-lifetime 1h` for a 1 hour lifetime.
+A coordinator that waits on long workers needs a cache lifetime longer than each wait. A subagent cannot get the 1 hour lifetime from its caller. Without `--cache-lifetime`, reader-owned Arc sessions inherit a `5m` or `1h` value of `CLAUDE_CODE_PROMPT_CACHE_TTL`. Without a lifetime from the launch or from Claude settings, the billing row above applies. For a writable `arc run claude` launch, the Claude background service can also supply one, as [Claude launch settings](agent-launches.md#claude-attribution-selection) describes. Use `--cache-lifetime 1h` for a 1 hour lifetime.
 
 Claude Code's [prompt-caching guide](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets) lists which requests get which lifetime and how to change it.
 

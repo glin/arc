@@ -3401,10 +3401,18 @@ test('standalone launch argv preserves platform executables and explicit permiss
       i === 0 ? 'claude' : i === args.indexOf('--model') + 1 ? 'claude-opus-4-5-20251101' : v,
     );
     for (const permission of ['auto', 'default', 'acceptEdits', 'dontAsk', 'bypassPermissions', 'plan']) {
-      const parsed = parseRun([...claudeArgs, '--permissions', permission], { CLAUDE_BIN: command }, platform);
+      const parsed = parseRun(
+        [...claudeArgs, '--permissions', permission, '--cache-lifetime', '1h', '--add-dir', home],
+        { CLAUDE_BIN: command },
+        platform,
+      );
       assert.equal(parsed.options.command, command);
       assert.equal(parsed.options.args[parsed.options.args.indexOf('--permission-mode') + 1], permission);
       assert.equal(parsed.options.args[parsed.options.args.indexOf('--model') + 1], 'claude-opus-4-5-20251101');
+      assert.deepEqual(valuesAfter(parsed.options.args, '--add-dir'), [home]);
+      assert.deepEqual(valuesAfter(parsed.options.args, '--settings'), [
+        '{"env":{"CLAUDE_CODE_PROMPT_CACHE_TTL":"1h"}}',
+      ]);
     }
     const readonlyClaude = parseRun([...claudeArgs, '--read-only'], { CLAUDE_BIN: command }, platform);
     assert.equal(readonlyClaude.options.args[readonlyClaude.options.args.indexOf('--permission-mode') + 1], 'dontAsk');
@@ -3994,51 +4002,72 @@ test('standalone Windows configured shell scripts use explicit Bash with literal
 test('standalone delegated Claude cache defaults preserve caller overrides and reader defaults', () => {
   const { args } = fixture();
   const input = withProvider(args, 'claude');
+  const inherited = {
+    CLAUDE_BIN: 'owned-claude',
+    CODEX_THREAD_ID: session,
+    ARC_WINDOW: 'old-window',
+    ARC_EDITOR_EXECUTABLE: 'old-editor',
+    ARC_SESSION_NONCE: 'a'.repeat(32),
+    Arc_Session_Nonce: 'b'.repeat(32),
+  };
+  const cases = [
+    [['--agent-run'], {}, '5m'],
+    [[], {}, null],
+    [['--agent-run=false'], {}, null],
+    [[], { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' }, '1h'],
+    [['--agent-run'], { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' }, '1h'],
+    [['--agent-run'], { claude_code_prompt_cache_ttl: '1h' }, '1h'],
+    [['--agent-run'], { claude_code_prompt_cache_ttl: '10m' }, '10m'],
+  ] as const;
   for (const readOnly of [false, true]) {
     const selected = readOnly ? [...input, '--read-only'] : input;
-    const inherited = {
-      CLAUDE_BIN: 'owned-claude',
-      CODEX_THREAD_ID: session,
-      ARC_WINDOW: 'old-window',
-      ARC_EDITOR_EXECUTABLE: 'old-editor',
-      ARC_SESSION_NONCE: 'a'.repeat(32),
-      Arc_Session_Nonce: 'b'.repeat(32),
-    };
-    const delegated = parseRun([...selected, '--agent-run'], inherited);
     assert.deepEqual(
       Object.keys(parseRun(selected, inherited).env).filter((key) => key.toUpperCase() === 'ARC_SESSION_NONCE'),
       [],
       'a standalone worker cannot compact the session that started it',
     );
-    assert.equal(delegated.env.CLAUDE_CODE_PROMPT_CACHE_TTL, '5m');
-    assert.equal(delegated.env.CODEX_THREAD_ID, undefined);
-    assert.equal(delegated.env.ARC_WINDOW, undefined);
-    assert.equal(delegated.env.ARC_EDITOR_EXECUTABLE, undefined);
-    assert.equal(parseRun(selected, inherited).env.CLAUDE_CODE_PROMPT_CACHE_TTL, undefined);
-    assert.equal(parseRun([...selected, '--agent-run=false'], inherited).env.CLAUDE_CODE_PROMPT_CACHE_TTL, undefined);
-    assert.equal(
-      parseRun([...selected, '--agent-run'], { ...inherited, CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' }).env
-        .CLAUDE_CODE_PROMPT_CACHE_TTL,
-      '1h',
-    );
-    assert.equal(
-      parseRun([...selected, '--agent-run'], { ...inherited, claude_code_prompt_cache_ttl: '10m' }).env
-        .claude_code_prompt_cache_ttl,
-      '10m',
-    );
+    for (const [flags, cacheEnv, lifetime] of cases) {
+      const { env, options } = parseRun([...selected, ...flags], { ...inherited, ...cacheEnv });
+      const cacheKey = Object.keys(cacheEnv)[0] ?? 'CLAUDE_CODE_PROMPT_CACHE_TTL';
+      assert.equal(env[cacheKey], lifetime ?? undefined);
+      assert.equal(env.CODEX_THREAD_ID, undefined);
+      assert.equal(env.ARC_WINDOW, undefined);
+      assert.equal(env.ARC_EDITOR_EXECUTABLE, undefined);
+      assert.equal(options.env!.CLAUDE_CODE_PROMPT_CACHE_TTL, lifetime);
+      const settings = valuesAfter(options.args, '--settings').map((value) => JSON.parse(value));
+      if (readOnly) {
+        assert.deepEqual(settings, [{ disableAllHooks: true }]);
+      } else if (lifetime === '5m' || lifetime === '1h') {
+        const background = options.args.indexOf('--bg');
+        assert.ok(background >= 0 && options.args.indexOf('--settings') > background);
+        assert.deepEqual(settings, [{ env: { CLAUDE_CODE_PROMPT_CACHE_TTL: lifetime } }]);
+      } else {
+        assert.ok(!options.args.includes('--settings'));
+      }
+    }
   }
 });
 
 test('standalone cache lifetime sets 5m or 1h for any Claude ownership and refuses other values and Codex', () => {
   const { args } = fixture();
   const input = withProvider(args, 'claude');
-  const inherited = { CLAUDE_BIN: 'owned-claude', claude_code_prompt_cache_ttl: '10m' };
+  const inherited = { CLAUDE_BIN: 'owned-claude' };
   for (const lifetime of ['5m', '1h'])
     for (const ownership of [[], ['--agent-run'], ['--agent-run=false']]) {
-      const parsed = parseRun([...input, ...ownership, '--cache-lifetime', lifetime], inherited);
+      const parsed = parseRun([...input, ...ownership, '--cache-lifetime', lifetime], {
+        ...inherited,
+        claude_code_prompt_cache_ttl: lifetime === '5m' ? '1h' : '5m',
+      });
       assert.equal(parsed.env.CLAUDE_CODE_PROMPT_CACHE_TTL, lifetime);
       assert.equal(parsed.env.claude_code_prompt_cache_ttl, undefined);
       assert.equal(parsed.options.env!.CLAUDE_CODE_PROMPT_CACHE_TTL, lifetime);
+      const argv = parsed.options.args;
+      const background = argv.indexOf('--bg');
+      assert.ok(background >= 0 && argv.indexOf('--settings') > background);
+      assert.deepEqual(
+        valuesAfter(argv, '--settings').map((value) => JSON.parse(value)),
+        [{ env: { CLAUDE_CODE_PROMPT_CACHE_TTL: lifetime } }],
+      );
     }
   for (const value of ['30m', '1H', ''])
     assert.throws(
@@ -5987,11 +6016,16 @@ test('fresh close at exact-budget EOF completes its original report', async () =
   }
 });
 
-function backgroundFixture(logged = false, env = process.env, prompt = 'Review this folder.') {
+function backgroundFixture(
+  logged = false,
+  env = process.env,
+  prompt = 'Review this folder.',
+  launchArgs: string[] = [],
+) {
   const { home, args } = fixture();
   fs.writeFileSync(path.join(home, 'prompt.txt'), prompt);
   const options = parseRun(
-    [...withProvider(args, 'claude'), ...(logged ? ['--log', path.join(home, 'native.log')] : [])],
+    [...withProvider(args, 'claude'), ...(logged ? ['--log', path.join(home, 'native.log')] : []), ...launchArgs],
     env,
   ).options;
   const script = path.join(home, 'native claude.cjs');
@@ -6244,7 +6278,10 @@ test(
       ARC_PROJECTS_ROOT: path.join(home, 'projects'),
       CODEX_MANAGED_PACKAGE_ROOT: path.join(home, 'package'),
     };
-    const { receipts, launch, options, script, calls } = backgroundFixture(true, selected);
+    const { receipts, launch, options, script, calls } = backgroundFixture(true, selected, undefined, [
+      '--cache-lifetime',
+      '1h',
+    ]);
     const keys = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'ARC_PROJECTS_ROOT', 'CODEX_MANAGED_PACKAGE_ROOT'];
     fs.writeFileSync(
       script,
@@ -6274,9 +6311,12 @@ else if(args[0]==='logs')console.log('Native output');`,
       nativeCalls.map((call) => (call.args.includes('--bg') ? '--bg' : call.args[0])),
       ['--bg', 'agents', 'logs', 'logs', 'attach', 'stop', 'agents', 'logs', 'agents', 'logs'],
     );
+    assert.deepEqual(valuesAfter(nativeCalls[0].args, '--settings'), ['{"env":{"CLAUDE_CODE_PROMPT_CACHE_TTL":"1h"}}']);
     for (const call of nativeCalls) {
       assert.deepEqual(call.env, Object.fromEntries(keys.map((key) => [key, selected[key as keyof typeof selected]])));
-      if (!call.args.includes('--bg') && call.args[0] !== 'agents') assert.equal(call.args[1], 'deadbeef');
+      if (call.args.includes('--bg')) continue;
+      assert.ok(!call.args.includes('--settings'));
+      if (call.args[0] !== 'agents') assert.equal(call.args[1], 'deadbeef');
     }
   },
 );
