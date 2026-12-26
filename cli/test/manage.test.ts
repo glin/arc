@@ -170,6 +170,60 @@ test('compact request with a launch token goes straight to admission and sends t
   );
 });
 
+// Catches a request for a stale window that reports uncertain admission although Arc sends nothing.
+test('compact request refuses a window whose registration lookup fails and sends nothing', async () => {
+  const fixture = await host();
+  try {
+    const current = fixture.channel.hostId;
+    const stale = 'c'.repeat(24);
+    const invalid = 'e'.repeat(24);
+    writeFileSync(join(fixture.home, 'hosts', `${invalid}.json`), '{}');
+    const send = async (window: string) => {
+      const requestId = `${window}:aaaaaaaa-1111-2222-3333-444444444444`;
+      const output = await runCompact([
+        'request',
+        '--self',
+        '--after-turn',
+        '--request-id',
+        requestId,
+        '--window',
+        window,
+        '--json',
+      ]);
+      return { requestId, answer: JSON.parse(output) };
+    };
+    const missing = `Arc window ${stale} is not registered. ARC_WINDOW is ${current} for this command. Run arc windows --json and select the intended folders.`;
+    vi.stubEnv('ARC_SESSION_NONCE', 'd'.repeat(32));
+    const unregistered = await send(stale);
+    assert.deepEqual(unregistered.answer, {
+      version: 1,
+      state: 'refused',
+      requestId: unregistered.requestId,
+      window: stale,
+      reason: missing,
+    });
+    const malformed = (await send(invalid)).answer;
+    assert.deepEqual([malformed.state, malformed.reason], ['refused', 'The selected Arc window is unavailable.']);
+    vi.stubEnv('ARC_SESSION_NONCE', undefined);
+    const tokenless = (await send(stale)).answer;
+    assert.deepEqual([tokenless.state, tokenless.reason], ['refused', missing]);
+    assert.deepEqual(fixture.requests, []);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// Catches a refusal for a request that the window can already hold, which would invite a retry.
+test('compact request keeps an error from the final exchange uncertain', async () => {
+  vi.stubEnv('ARC_SESSION_NONCE', 'd'.repeat(32));
+  vi.spyOn(sessionRequests, 'requestWindow').mockRejectedValueOnce(new Error('The window reported an error.'));
+  const answer = JSON.parse(await runCompact(compactArgs));
+  assert.deepEqual(
+    [answer.state, answer.reason],
+    ['uncertain', 'Admission is uncertain. Observe this request without retrying or switching transports.'],
+  );
+});
+
 const cancelArgs = [
   'cancel',
   '--self',

@@ -1,4 +1,4 @@
-import { requestWindow } from '../../extension/src/sessionrequests.ts';
+import { requestWindow, WindowUnavailableError } from '../../extension/src/sessionrequests.ts';
 import {
   COMPACT_CANCEL_REFUSALS,
   COMPACT_REJECTIONS,
@@ -127,7 +127,9 @@ export async function runCompact(args: string[]): Promise<string> {
     return JSON.stringify(
       await requestWindow('compact-request', request, payload.window, undefined, payload.requestId),
     );
-  } catch {
+  } catch (error) {
+    // For compact-request, only the registration lookup throws this class, before anything is sent.
+    if (error instanceof WindowUnavailableError) return result('refused', error.message);
     return result(
       'uncertain',
       'Admission is uncertain. Observe this request without retrying or switching transports.',
