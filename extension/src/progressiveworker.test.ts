@@ -86,7 +86,7 @@ import {
 } from './codex';
 import { readRolloutStat, scanCodexDispatchReferences } from './codex';
 import { railCacheMarkOf, sessionParentIndex, agentRunAnswer } from './turnrail';
-import { logOf, nextTurnBasisOf, sessionStatsFromFacts, toCard, turnCost } from './turncard';
+import { logOf, nextTurnBasisOf, sessionStatsFromFacts, toCard, turnCost, TURN_QUIET_MS } from './turncard';
 import { closeReadWindow, openReadWindow } from './readmeter';
 import { quoteUsage } from './pricing';
 import { codexAgentSpendVersion, codexSpendIndex, type CodexSubagentFile } from './codex';
@@ -11511,45 +11511,50 @@ test('Claude dispatch discovery resolves a unique catalog prefix without adding 
   }
 });
 
-test('an active dispatched transcript reads only its bounded metadata', async () => {
-  const directory = tempDir('panel-progressive-active-dispatch-');
+const dispatchWrittenAt = timestamp(3);
+const dispatchQuietAt = Date.parse(dispatchWrittenAt) + TURN_QUIET_MS;
+
+function dispatchedClaudeFiles(directory: string) {
   const parentFile = path.join(directory, 'parent.jsonl');
   const childId = '4f4bf298-958f-4751-8782-d8688ff808a6';
   const childFile = path.join(directory, `${childId}.jsonl`);
-  const parentRecords = [
-    {
-      type: 'assistant',
-      timestamp: timestamp(1),
-      message: {
-        role: 'assistant',
-        content: [
-          { type: 'tool_use', id: 'dispatch-1', name: 'Bash', input: { command: 'python review.py --arc-dispatch' } },
-        ],
-      },
-    },
-    {
-      type: 'user',
-      timestamp: timestamp(2),
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: 'dispatch-1',
-            content: `ARC_DISPATCH_SESSION=${JSON.stringify({ agent: 'claude', session_id: childId })}`,
-          },
-        ],
-      },
-      toolUseResult: { stdout: `ARC_DISPATCH_SESSION=${JSON.stringify({ agent: 'claude', session_id: childId })}` },
-    },
-  ];
-  fs.writeFileSync(parentFile, parentRecords.map((record) => JSON.stringify(record)).join('\n') + '\n');
-  const activeAt = new Date(Date.now() - 1000).toISOString();
+  const receipt = `ARC_DISPATCH_SESSION=${JSON.stringify({ agent: 'claude', session_id: childId })}`;
+  // The parent transcript starts at the command, after the launch prompt.
+  const records = claudeDispatchTranscript('python review.py --arc-dispatch', receipt).slice(1);
+  fs.writeFileSync(parentFile, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const row = (file: string, sessionId: string, writtenAt: string) => {
+    const time = new Date(writtenAt);
+    fs.utimesSync(file, time, time);
+    const { mtimeMs, size } = revisionOf(fs.statSync(file, { bigint: true }));
+    return { agent: 'claude' as const, file, sessionId, mtimeMs, size };
+  };
+  const parent = row(parentFile, 'parent', timestamp(2));
+  const request = () => ({
+    kind: 'claude-children' as const,
+    parents: [parent],
+    catalog: [parent, row(childFile, childId, dispatchWrittenAt)],
+    repositoryRoots: ['C:/repo'],
+  });
+  return { childFile, request };
+}
+
+// The worker reads the most recent write one second later and crosses the quiet limit on the requested generation.
+function dispatchClock(quietGeneration = Infinity): string {
+  const writtenAt = Date.parse(dispatchWrittenAt);
+  return `let simulatedNow = ${writtenAt + 1000}; Date.now = () => simulatedNow;
+    require('node:worker_threads').parentPort.on('message', (message) => {
+      if (message.generation >= ${quietGeneration}) simulatedNow = ${dispatchQuietAt + 1};
+    });`;
+}
+
+test('an active dispatched transcript reads only its bounded metadata', async () => {
+  const directory = tempDir('panel-progressive-active-dispatch-');
+  const { childFile, request } = dispatchedClaudeFiles(directory);
   const activeRecords: Record<string, unknown>[] = [
-    { type: 'user', cwd: 'C:/repo', timestamp: activeAt, message: { role: 'user', content: 'Review' } },
+    { type: 'user', cwd: 'C:/repo', timestamp: dispatchWrittenAt, message: { role: 'user', content: 'Review' } },
     ...Array.from({ length: 40 }, (_unused, index) => ({
       type: 'assistant',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       message: {
         role: 'assistant',
         stop_reason: 'tool_use',
@@ -11567,7 +11572,7 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
   activeRecords.push(
     {
       type: 'assistant',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       message: {
         role: 'assistant',
         id: 'edit-message',
@@ -11586,7 +11591,7 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
     },
     {
       type: 'user',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'edit-file', content: 'changed' }] },
       toolUseResult: {
         filePath: 'C:/repo/changed.ts',
@@ -11596,7 +11601,7 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
     },
     {
       type: 'assistant',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       cwd: 'C:/repo',
       message: {
         role: 'assistant',
@@ -11610,7 +11615,7 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
     },
     {
       type: 'user',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       cwd: 'C:/repo',
       message: {
         role: 'user',
@@ -11622,58 +11627,33 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
     },
   );
   fs.writeFileSync(childFile, activeRecords.map((record) => JSON.stringify(record)).join('\n') + '\n');
-  const parentStat = revisionOf(fs.statSync(parentFile, { bigint: true }));
-  const childStat = revisionOf(fs.statSync(childFile, { bigint: true }));
-  const parent = {
-    agent: 'claude' as const,
-    file: parentFile,
-    sessionId: 'parent',
-    mtimeMs: parentStat.mtimeMs,
-    size: parentStat.size,
-  };
-  const child = {
-    agent: 'claude' as const,
-    file: childFile,
-    sessionId: childId,
-    mtimeMs: childStat.mtimeMs,
-    size: childStat.size,
-  };
+  const input = request();
+  const childBytes = input.catalog[1].size;
+  const metadataBudget = 400 * 1024;
+  assert.ok(childBytes > metadataBudget, 'the active transcript fits inside the metadata read budget');
   const observedSource =
+    dispatchClock(2) +
     `const observedFs = require('node:fs'); const observedRead = observedFs.readSync;
-    let simulatedNow = ${Date.parse(activeAt) + 1000}; Date.now = () => simulatedNow;
     let activeBytes = 0; let completionBytes = 0; Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 64);
     observedFs.readSync = function (fd, buffer, ...args) { const read = observedRead.call(this, fd, buffer, ...args);
-      try { if (observedFs.fstatSync(fd).size === ${childStat.size}) {
+      try { if (observedFs.fstatSync(fd).size === ${childBytes}) {
         if (String(new Error().stack).includes('coverageStep')) completionBytes += read; else activeBytes += read;
       } } catch {} return read; };
     const observedPort = require('node:worker_threads').parentPort; const observedPost = observedPort.postMessage;
-    observedPort.on('message', (message) => {
-      if (message.generation > 1) simulatedNow = ${Date.parse(activeAt) + 2 * 60 * 60 * 1000};
-    });
     observedPort.postMessage = function (message) { if (message.result) Object.assign(message.result, { activeBytes, completionBytes }); return observedPost.call(this, message); };` +
     source;
   const worker = new ProgressiveWorker(observedSource);
   try {
-    const result = await completeDiscovery(
-      worker,
-      { kind: 'claude-children', parents: [parent], catalog: [parent, child], repositoryRoots: ['C:/repo'] },
-      1,
-      new AbortController().signal,
-    );
+    const result = await completeDiscovery(worker, input, 1, new AbortController().signal);
     assert.ok(result?.value.kind === 'claude-children');
     assert.ok(result.value.dispatchFacts[0], JSON.stringify(result.value));
-    assert.equal(result.value.dispatchFacts[0]?.spend.found, false);
-    assert.ok(
-      (result as typeof result & { activeBytes: number }).activeBytes < 400 * 1024,
-      'an active dispatched transcript read beyond its metadata window',
-    );
-    const stopped = await completeDiscovery(
-      worker,
-      { kind: 'claude-children', parents: [parent], catalog: [parent, child], repositoryRoots: ['C:/repo'] },
-      2,
-      new AbortController().signal,
-    );
+    assert.equal(result.value.dispatchFacts[0].refreshAt, dispatchQuietAt);
+    assert.equal(result.value.dispatchFacts[0].spend.found, false);
+    const activeBytes = (result as typeof result & { activeBytes: number }).activeBytes;
+    assert.ok(activeBytes > 0 && activeBytes < metadataBudget, `active metadata read ${activeBytes} bytes`);
+    const stopped = await completeDiscovery(worker, input, 2, new AbortController().signal);
     assert.ok(stopped?.value.kind === 'claude-children');
+    assert.equal(stopped.value.dispatchFacts[0]?.refreshAt, null);
     const spend = stopped.value.dispatchFacts[0]?.spend;
     assert.equal(spend?.found, true, 'a quiet unfinished child kept its empty active spend');
     assert.equal(spend?.unfinished, true);
@@ -11691,23 +11671,19 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
     const settledBytes = (stopped as typeof stopped & { activeBytes: number }).activeBytes;
     // The quiet child's spend read carries its person fact, so the file is read whole once.
     assert.ok(
-      settledBytes - (result as typeof result & { activeBytes: number }).activeBytes < childStat.size + 512 * 1024,
+      settledBytes - activeBytes < childBytes + 512 * 1024,
       'a quiet dispatched transcript was read whole more than once',
     );
     // Background completion of the repeated-record map, which the bounded metadata read requested,
     // reads the file at most once more, outside every request.
     const completionBytes = (stopped as typeof stopped & { completionBytes: number }).completionBytes;
     assert.ok(
-      completionBytes <= childStat.size + 64 * 1024,
-      `background completion read ${completionBytes} bytes of a ${childStat.size}-byte transcript`,
+      completionBytes <= childBytes + 64 * 1024,
+      `background completion read ${completionBytes} bytes of a ${childBytes}-byte transcript`,
     );
-    const retained = await completeDiscovery(
-      worker,
-      { kind: 'claude-children', parents: [parent], catalog: [parent, child], repositoryRoots: ['C:/repo'] },
-      3,
-      new AbortController().signal,
-    );
+    const retained = await completeDiscovery(worker, input, 3, new AbortController().signal);
     assert.ok(retained?.value.kind === 'claude-children');
+    assert.deepEqual(retained.value.dispatchFacts, stopped.value.dispatchFacts);
     assert.equal(
       (retained as typeof retained & { activeBytes: number }).activeBytes,
       settledBytes,
@@ -11720,97 +11696,50 @@ test('an active dispatched transcript reads only its bounded metadata', async ()
 });
 
 // A running child scan excludes its launch prompt. A follow-up typed prompt is classified when the quiet child receives a whole-file read.
-
 test('a running dispatched child reads as a person only from its whole file', async () => {
   const directory = tempDir('panel-progressive-person-dispatch-');
-  const parentFile = path.join(directory, 'parent.jsonl');
-  const childId = '4f4bf298-958f-4751-8782-d8688ff808a6';
-  const childFile = path.join(directory, `${childId}.jsonl`);
-  const receipt = `ARC_DISPATCH_SESSION=${JSON.stringify({ agent: 'claude', session_id: childId })}`;
-  fs.writeFileSync(
-    parentFile,
-    [
-      {
-        type: 'assistant',
-        timestamp: timestamp(1),
-        message: {
-          role: 'assistant',
-          content: [
-            { type: 'tool_use', id: 'dispatch-1', name: 'Bash', input: { command: 'python review.py --arc-dispatch' } },
-          ],
-        },
-      },
-      {
-        type: 'user',
-        timestamp: timestamp(2),
-        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'dispatch-1', content: receipt }] },
-        toolUseResult: { stdout: receipt },
-      },
-    ]
-      .map((record) => JSON.stringify(record))
-      .join('\n') + '\n',
-  );
-  const activeAt = new Date(Date.now() - 1000).toISOString();
+  const { childFile, request } = dispatchedClaudeFiles(directory);
   const append = (record: Record<string, unknown>) => fs.appendFileSync(childFile, JSON.stringify(record) + '\n');
   append({
     type: 'system',
     subtype: 'informational',
     sessionKind: 'bg',
     cwd: 'C:/repo',
-    timestamp: activeAt,
+    timestamp: dispatchWrittenAt,
     content: 'Starting',
   });
-  const parentStat = revisionOf(fs.statSync(parentFile, { bigint: true }));
-  const parent = {
-    agent: 'claude' as const,
-    file: parentFile,
-    sessionId: 'parent',
-    mtimeMs: parentStat.mtimeMs,
-    size: parentStat.size,
-  };
-  const catalog = () => {
-    const stat = revisionOf(fs.statSync(childFile, { bigint: true }));
-    return [
-      parent,
-      { agent: 'claude' as const, file: childFile, sessionId: childId, mtimeMs: stat.mtimeMs, size: stat.size },
-    ];
-  };
-  const clockedSource =
-    `let simulatedNow = ${Date.parse(activeAt) + 1000}; Date.now = () => simulatedNow;
-    require('node:worker_threads').parentPort.on('message', (message) => {
-      if (message.generation > 2) simulatedNow = ${Date.parse(activeAt) + 2 * 60 * 60 * 1000};
-    });` + source;
-  const worker = new ProgressiveWorker(clockedSource);
-  const person = async (generation: number) => {
-    const result = await completeDiscovery(
-      worker,
-      { kind: 'claude-children', parents: [parent], catalog: catalog(), repositoryRoots: ['C:/repo'] },
-      generation,
-      new AbortController().signal,
-    );
+  const worker = new ProgressiveWorker(dispatchClock(3) + source);
+  const facts = async (generation: number) => {
+    const result = await completeDiscovery(worker, request(), generation, new AbortController().signal);
     assert.ok(result?.value.kind === 'claude-children');
-    return result.value.dispatchFacts.map((facts) => facts.person);
+    assert.equal(result.value.dispatchFacts.length, 1);
+    return result.value.dispatchFacts[0];
   };
   try {
-    assert.deepEqual(await person(1), [false]);
+    assert.equal((await facts(1)).person, false);
     append({
       type: 'user',
       sessionKind: 'bg',
       origin: { kind: 'human' },
       cwd: 'C:/repo',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       message: { role: 'user', content: 'Review the branch' },
     });
-    assert.deepEqual(await person(2), [false], 'the launch prompt written after discovery read as a person');
+    const launch = await facts(2);
+    assert.equal(launch.person, false, 'the launch prompt written after discovery read as a person');
+    assert.equal(launch.refreshAt, dispatchQuietAt);
+    const quiet = await facts(3);
+    assert.equal(quiet.refreshAt, null, 'the unchanged launch stayed active past the quiet limit');
+    assert.equal(quiet.person, false, 'the whole-file read counted the launch as a follow-up');
     append({
       type: 'user',
       sessionKind: 'bg',
       origin: { kind: 'human' },
       cwd: 'C:/repo',
-      timestamp: activeAt,
+      timestamp: dispatchWrittenAt,
       message: { role: 'user', content: 'Use the other fixture' },
     });
-    assert.deepEqual(await person(3), [true], 'the whole file of a quiet child was not read for a person');
+    assert.equal((await facts(4)).person, true, 'the whole file of a quiet child was not read for a person');
   } finally {
     await stopWorker(worker);
     fs.rmSync(directory, { recursive: true, force: true });
@@ -11819,37 +11748,7 @@ test('a running dispatched child reads as a person only from its whole file', as
 
 test('a completed dispatched transcript beyond its metadata tail keeps its spend and artifacts', async () => {
   const directory = tempDir('panel-progressive-completed-dispatch-');
-  const parentFile = path.join(directory, 'parent.jsonl');
-  const childId = '4f4bf298-958f-4751-8782-d8688ff808a6';
-  const childFile = path.join(directory, `${childId}.jsonl`);
-  const parentRecords = [
-    {
-      type: 'assistant',
-      timestamp: timestamp(1),
-      message: {
-        role: 'assistant',
-        content: [
-          { type: 'tool_use', id: 'dispatch-1', name: 'Bash', input: { command: 'python review.py --arc-dispatch' } },
-        ],
-      },
-    },
-    {
-      type: 'user',
-      timestamp: timestamp(2),
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: 'dispatch-1',
-            content: `ARC_DISPATCH_SESSION=${JSON.stringify({ agent: 'claude', session_id: childId })}`,
-          },
-        ],
-      },
-      toolUseResult: { stdout: `ARC_DISPATCH_SESSION=${JSON.stringify({ agent: 'claude', session_id: childId })}` },
-    },
-  ];
-  fs.writeFileSync(parentFile, parentRecords.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const { childFile, request } = dispatchedClaudeFiles(directory);
   const completedRecords = [
     { type: 'user', cwd: 'C:/repo', timestamp: timestamp(0), message: { role: 'user', content: 'Review' } },
     {
@@ -11880,7 +11779,7 @@ test('a completed dispatched transcript beyond its metadata tail keeps its spend
     },
     {
       type: 'assistant',
-      timestamp: timestamp(3),
+      timestamp: dispatchWrittenAt,
       message: {
         role: 'assistant',
         model: 'claude',
@@ -11904,31 +11803,11 @@ test('a completed dispatched transcript beyond its metadata tail keeps its spend
       .map((record) => JSON.stringify(record))
       .join('\n') + '\n',
   );
-  assert.ok(fs.statSync(childFile).size > 256 * 1024, 'fixture did not exceed the metadata tail');
-  const parentStat = revisionOf(fs.statSync(parentFile, { bigint: true }));
-  const childStat = revisionOf(fs.statSync(childFile, { bigint: true }));
-  const parent = {
-    agent: 'claude' as const,
-    file: parentFile,
-    sessionId: 'parent',
-    mtimeMs: parentStat.mtimeMs,
-    size: parentStat.size,
-  };
-  const child = {
-    agent: 'claude' as const,
-    file: childFile,
-    sessionId: childId,
-    mtimeMs: childStat.mtimeMs,
-    size: childStat.size,
-  };
-  const worker = new ProgressiveWorker(source);
+  const input = request();
+  assert.ok(input.catalog[1].size > 256 * 1024, 'fixture did not exceed the metadata tail');
+  const worker = new ProgressiveWorker(dispatchClock() + source);
   try {
-    const result = await completeDiscovery(
-      worker,
-      { kind: 'claude-children', parents: [parent], catalog: [parent, child], repositoryRoots: ['C:/repo'] },
-      1,
-      new AbortController().signal,
-    );
+    const result = await completeDiscovery(worker, input, 1, new AbortController().signal);
     assert.ok(result?.value.kind === 'claude-children');
     const facts = result.value.dispatchFacts[0];
     assert.ok(facts?.spend.found, JSON.stringify(result.value));

@@ -456,13 +456,26 @@ test('a session cleared on a shared Codex child shows no request of the old sess
   host.dispose();
 });
 
-test('a turn from another client makes a Codex session busy until it ends, and Stop interrupts it', async () => {
-  const { host, children } = fakeHost();
+async function openCodexThread() {
+  const { host, children, events } = fakeHost();
   const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
   const child = children[0];
+  onTestFinished(() => {
+    host.dispose();
+    child.close();
+  });
   await answerCodexHandshake(child);
   child.reply({ thread: { id: 'thread-7' } });
   const session = await starting;
+  const opened = events.find(({ event }) => event.kind === 'session')?.event;
+  assert.ok(opened?.kind === 'session');
+  assert.equal(opened.sessionId, 'thread-7');
+  assert.equal(session.state().sessionId, opened.sessionId);
+  return { child, session, events };
+}
+
+test('a turn from another client makes a Codex session busy until it ends, and Stop interrupts it', async () => {
+  const { child, session } = await openCodexThread();
   const notify = (method: string, params: object) => child.say(JSON.stringify({ method, params }) + '\n');
   notify('remoteControl/status/changed', { status: 'connected' });
   notify('turn/started', { threadId: 'thread-7', turn: { id: 'phone-turn' } });
@@ -475,7 +488,6 @@ test('a turn from another client makes a Codex session busy until it ends, and S
   assert.equal(session.state().busy, true);
   notify('turn/completed', { threadId: 'thread-7', turn: { id: 'phone-turn', status: 'interrupted' } });
   assert.equal(session.state().busy, false);
-  host.dispose();
 });
 
 // A fresh host must publish the question that was visible before the original host ended.
@@ -6319,12 +6331,7 @@ test('a Codex plan without a permission pick leaves the thread and turn unconfig
 });
 
 test('Stop cancels hosted Codex input awaiting a refreshed skill catalog', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
   child.say(JSON.stringify({ method: 'skills/changed', params: {} }) + '\n');
   const delivery = session.prompt('/recap');
   let outcome: string | null = null;
@@ -6452,12 +6459,7 @@ test('a Codex skill change during thread startup remains after opening completes
 });
 
 test('Codex compaction stays pending through its reported turn and sends no prompt turn', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
   assert.equal(session.readyForFirstInput(), true);
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -6572,12 +6574,7 @@ test.each(['early timeout', 'early refusal', 'late timeout', 'unattributed timeo
 );
 
 test('Codex clear starts a replacement thread and reports the previous session', async () => {
-  const { host, children, events } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session, events } = await openCodexThread();
 
   const clearing = session.clear();
   const request = child.sent().at(-1);
@@ -6597,12 +6594,7 @@ test('Codex clear starts a replacement thread and reports the previous session',
 });
 
 test('Codex new names its replacement thread without starting a model turn', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
 
   const replacing = session.clear('follow-up');
   assert.equal(child.sent().at(-1)?.method, 'thread/start');
@@ -6623,12 +6615,7 @@ test('Codex new names its replacement thread without starting a model turn', asy
 });
 
 test('a refused Codex new name keeps the adopted replacement usable', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
 
   const replacing = session.clear('follow-up');
   child.reply({ thread: { id: 'thread-8' } });
@@ -6685,12 +6672,7 @@ test('a Codex clear keeps the current Default model for its replacement thread',
 });
 
 test('a rejected native compaction clears the running state and keeps the reason', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
 
   const compacting = session.compact();
   await tick();
@@ -6711,12 +6693,7 @@ test('a rejected native compaction clears the running state and keeps the reason
 });
 
 test('a compaction the agent gave no reason for leaves no dangling colon behind', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
 
   const compacting = session.compact();
   await tick();
@@ -6926,12 +6903,7 @@ test('a Codex continuation keeps its accepted setup through retirement and reope
 });
 
 test('a Codex approval reaches the panel as the same kind of ask a Claude one does', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
   child.say(
     JSON.stringify({
       id: 0,
@@ -6948,12 +6920,7 @@ test('a Codex approval reaches the panel as the same kind of ask a Claude one do
 });
 
 test('a Codex async question stays open after its turn ends, and answering it starts a new turn', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
   const prompting = session.prompt('check the rail');
   child.reply({ turn: { id: 'turn-1' } });
   await prompting;
@@ -7489,12 +7456,7 @@ test.each([
 });
 
 test('a Codex async answer whose steer and prompt are both refused leaves the session idle', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
   const prompting = session.prompt('check the rail');
   child.reply({ turn: { id: 'turn-1' } });
   await prompting;
@@ -7542,12 +7504,7 @@ test('a Codex async answer whose steer and prompt are both refused leaves the se
 });
 
 test('a prompt the agent will not take clears the running state and says why', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
   const delivery = session.prompt('hello');
   await tick();
   child.replyError(-32600, 'the server refused this turn');
@@ -7594,12 +7551,7 @@ test('a Codex resume refusal closes the unusable child and keeps the refusal', a
 });
 
 test('a Codex prompt is not reported delivered before the app server accepts the turn', async () => {
-  const { host, children } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session } = await openCodexThread();
 
   const delivery = session.prompt('hello');
   let delivered = false;
@@ -7615,12 +7567,7 @@ test('a Codex prompt is not reported delivered before the app server accepts the
 });
 
 test('Codex prompts accepted into one server turn share its Stop and completion', async () => {
-  const { host, children, events } = fakeHost();
-  const starting = host.session('cx', codexPlan(CODEX, { cwd: WS, clientInfo: CODEX_CLIENT }));
-  const child = children[0];
-  await answerCodexHandshake(child);
-  child.reply({ thread: { id: 'thread-7' } });
-  const session = await starting;
+  const { child, session, events } = await openCodexThread();
 
   const delivery = session.prompt('first');
   await tick();
