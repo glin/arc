@@ -12,7 +12,7 @@
     },
     "selection": {
       "reason": "Host block executions per added listed session stay fixed until a reduction lowers this row.",
-      "budget": -20.52,
+      "budget": -20.08,
       "margin": 0
     },
     "one turn": {

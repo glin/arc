@@ -17121,13 +17121,18 @@ export class PanelProvider implements vscode.Disposable {
   // Preserve session-list placement within running and inactive groups. Catalog consumers retain newest-activity order.
   private railRows(statuses: ReturnType<typeof sessionStatusOf>): typeof this.sessionRows {
     if (this.selectionRows) {
+      const rows = [...this.selectionRows];
+      if (rows.length < 2) return rows;
       const order = this.railOrder ?? [];
-      const place = (id: string) => {
-        const at = order.indexOf(id);
-        return at < 0 ? Infinity : at;
-      };
+      // Each search reads the held order, so one search serves every comparison of a session.
+      const places = new Map<string, number>();
+      for (const row of rows) {
+        if (places.has(row.id)) continue;
+        const at = order.indexOf(row.id);
+        places.set(row.id, at < 0 ? Infinity : at);
+      }
       return stableRailOrder(
-        [...this.selectionRows].sort((a, b) => place(a.id) - place(b.id)),
+        rows.sort((a, b) => places.get(a.id)! - places.get(b.id)!),
         [],
         statuses,
       );

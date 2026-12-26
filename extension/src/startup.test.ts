@@ -32714,6 +32714,60 @@ test('a selection that changes only the shown session computes a fixed number of
   }
 });
 
+const scopedRowsCases = [
+  {
+    name: 'repeated and unplaced sessions',
+    scope: ['x', 'b', 'y', 'a', 'a'],
+    statuses: {},
+    expected: ['3 a', '1 b', '0 x', '2 y'],
+    searched: ['a', 'b', 'x', 'y'],
+  },
+  {
+    name: 'a running group',
+    scope: ['x', 'b', 'y', 'a', 'a'],
+    statuses: { b: 'running', y: 'waiting' },
+    expected: ['1 b', '2 y', '3 a', '0 x'],
+    searched: ['a', 'b', 'x', 'y'],
+  },
+  { name: 'an empty scope', scope: [], statuses: {}, expected: [], searched: [] },
+  { name: 'one session', scope: ['b'], statuses: {}, expected: ['0 b'], searched: [] },
+];
+test.each(scopedRowsCases)(
+  'the session list order of a scope searches each session at most once with $name',
+  ({ scope, statuses, expected, searched }) => {
+    const provider = switchHarness(3);
+    const rows = scope.map((id, index) => ({ id, label: `${index} ${id}` }));
+    provider.sessionRows = [{ id: 'listed', label: 'listed' }];
+    provider.selectionRows = [...rows];
+    provider.railOrder = ['a', 'b', 'a'];
+    const search = vi.spyOn(provider.railOrder as string[], 'indexOf');
+    try {
+      const ordered = provider.railRows(new Map(Object.entries(statuses)));
+      assert.deepEqual(
+        ordered,
+        expected.map((label) => rows.find((row) => row.label === label)),
+      );
+      assert.deepEqual(provider.selectionRows, rows, 'the scope keeps its own order');
+      assert.deepEqual(search.mock.calls.map(([id]) => id).sort(), searched);
+    } finally {
+      search.mockRestore();
+    }
+  },
+);
+
+test('the session list order of a scope searches 500 sessions at most 500 times', () => {
+  const provider = switchHarness(3);
+  provider.railOrder = Array.from({ length: 5000 }, (_, index) => `listed-${index}`);
+  provider.selectionRows = Array.from({ length: 500 }, (_, index) => ({ id: `listed-${((index * 97) % 500) * 10}` }));
+  const search = vi.spyOn(provider.railOrder as string[], 'indexOf');
+  try {
+    assert.equal(provider.railRows(new Map()).length, 500);
+    assert.ok(search.mock.calls.length <= 500, `${search.mock.calls.length} searches`);
+  } finally {
+    search.mockRestore();
+  }
+});
+
 // Puts the shown session's transcript on disk, so the poll's check of the shown file finds the row's revision, and polls
 // over a directory gate that asks for no walk. `poll` waits for the refresh that the poll runs.
 function quietSwitch(provider: any): { poll: () => Promise<void>; work: Record<string, number> } {
