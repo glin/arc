@@ -60,11 +60,16 @@ interface RunResult {
   startupRecord?: {
     outcome?: unknown;
     stages?: Record<string, number>;
-    counters?: { discovery?: { discoveryRequests?: number; passMs?: number } | null } | null;
+    counters?: {
+      discovery?: { discoveryRequests?: number; passMs?: number } | null;
+      work?: Record<string, number>;
+      gauges?: Record<string, number>;
+    } | null;
   } | null;
   memory?: { peakWorkingSetBytes?: number | null; sampledMaximumWorkingSetBytes?: number | null };
   soak?: { end?: Record<string, number> | null };
   discoveryCompleteMs?: number | null;
+  refusedParentStartup?: Record<string, number>;
   // Startup times and the snapshot that the runner takes after a `--warm-until` hold ends.
   warmUp?: {
     hold?: { snapshot?: Record<string, number> | null } | null;
@@ -182,6 +187,46 @@ export function isReportOnly(name: string): boolean {
   return REPORT_ONLY.has(name) || REPORT_ONLY_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
+const REFUSAL_MEASURES: Record<string, Kind> = {
+  'cachedLinks:refused:parent': 'count',
+  'cachedLinks:published': 'count',
+  'walkedFirst:published': 'count',
+  firstDiscoveryWaitMs: 'time',
+  firstDiscoveryHostMs: 'time',
+  catalogReady: 'time',
+  metadataPrepared: 'time',
+  firstRenderPosted: 'time',
+  'paintAckDelayMs:usableRow': 'time',
+  knownRowPaintMs: 'time',
+  firstSelectedTextMs: 'time',
+  firstCostPostedMs: 'time',
+  firstListPlaceholders: 'count',
+  firstListWithoutNewestTurnTime: 'count',
+  firstListUnknownRunClassifications: 'count',
+  staleNames: 'count',
+  changedActivityTimes: 'count',
+  changedStatuses: 'count',
+  movedTimeGroupRows: 'count',
+  placeholdersGainingNames: 'count',
+  'discoveryRequests:completeRender': 'count',
+  'discoveryPassMs:completeRender': 'time',
+  firstDiscoveryPassMs: 'time',
+};
+const REFUSAL_COUNTERS = ['cachedLinks:refused:parent', 'cachedLinks:published', 'walkedFirst:published'] as const;
+
+function refusalValues(result: RunResult): Record<string, number | undefined> {
+  const stages = result.startupRecord?.stages;
+  return {
+    ...result.refusedParentStartup,
+    catalogReady: stages?.catalogReady,
+    metadataPrepared: stages?.metadataPrepared,
+    firstRenderPosted: stages?.firstRenderPosted,
+    'paintAckDelayMs:usableRow': result.startupRecord?.counters?.gauges?.['paintAckDelayMs:usableRow'],
+    firstSelectedTextMs: stages?.firstCard,
+    ...Object.fromEntries(REFUSAL_COUNTERS.map((name) => [name, result.startupRecord?.counters?.work?.[name] ?? 0])),
+  };
+}
+
 function kindOf(name: string): Kind {
   const snapshotName = name.replace(/^warmUp:/, '');
   if (
@@ -239,7 +284,10 @@ const WARM_UP_MEASURES = new Set([
 ]);
 
 // Read the comparison's measures from one runner result.
-export function measuresOf(result: RunResult): Map<string, { kind: Kind; value: number | null }> {
+export function measuresOf(
+  result: RunResult,
+  refuseSavedParent = false,
+): Map<string, { kind: Kind; value: number | null }> {
   const out = new Map<string, { kind: Kind; value: number | null }>();
   // Both startup times come from the measured host's startup record, so every value shares the host's clock origin.
   out.set('firstUsableRowMs', { kind: 'time', value: result.startupRecord?.stages?.firstUsableRow ?? null });
@@ -264,6 +312,13 @@ export function measuresOf(result: RunResult): Map<string, { kind: Kind; value: 
     kind: 'memory',
     value: result.memory?.peakWorkingSetBytes ?? result.memory?.sampledMaximumWorkingSetBytes ?? null,
   });
+  if (refuseSavedParent) {
+    const values = refusalValues(result);
+    for (const [name, kind] of Object.entries(REFUSAL_MEASURES)) {
+      const value = values[name];
+      if (value !== undefined && Number.isFinite(value)) out.set(name, { kind, value });
+    }
+  }
   return out;
 }
 
@@ -278,10 +333,17 @@ export const REQUIRED_MEASURES = [
 
 // Every repetition must report each required measure, each bounded measure and each measure with its own margin. A
 // non-finite value counts as missing.
-export function missingMeasures(result: RunResult | RunResult[], bounds: Bounds = {}, margins: Margins = {}): string[] {
+export function missingMeasures(
+  result: RunResult | RunResult[],
+  bounds: Bounds = {},
+  margins: Margins = {},
+  refuseSavedParent = false,
+): string[] {
   const runs = Array.isArray(result) ? result : [result];
   const required = [...new Set([...REQUIRED_MEASURES, ...Object.keys(bounds), ...Object.keys(margins)])];
-  return required.filter((name) => runs.some((run) => !Number.isFinite(measuresOf(run).get(name)?.value ?? NaN)));
+  return required.filter((name) =>
+    runs.some((run) => !Number.isFinite(measuresOf(run, refuseSavedParent).get(name)?.value ?? NaN)),
+  );
 }
 
 function median(values: number[]): number | null {
@@ -304,11 +366,12 @@ export function compareResults(
   candidate: RunResult | RunResult[],
   bounds: Bounds = {},
   margins: Margins = {},
+  refuseSavedParent = false,
 ): Measure[] {
   const values = (runs: RunResult | RunResult[]) => {
     const out = new Map<string, { kind: Kind; values: number[] }>();
     for (const run of Array.isArray(runs) ? runs : [runs])
-      for (const [name, { kind, value }] of measuresOf(run)) {
+      for (const [name, { kind, value }] of measuresOf(run, refuseSavedParent)) {
         const entry = out.get(name) ?? { kind, values: [] };
         if (value !== null && Number.isFinite(value)) entry.values.push(value);
         out.set(name, entry);
@@ -333,7 +396,11 @@ export function compareResults(
     const own = margins[name];
     const margin = own ?? MARGINS[kind];
     const floor = own === undefined ? FLOORS[kind] : 0;
-    const reportOnly = !bound && own === undefined && isReportOnly(name);
+    const diagnostic =
+      refuseSavedParent && (name === 'discoveryCompleteMs' || name === 'firstRenderPosted')
+        ? false
+        : isReportOnly(name) || (refuseSavedParent && Object.hasOwn(REFUSAL_MEASURES, name));
+    const reportOnly = !bound && own === undefined && diagnostic;
     // A measure only the candidate reports compares with zero, so a new refresh reason still counts.
     const regressed = bound
       ? outside || runs.length < candidates
@@ -701,6 +768,37 @@ function holdsReason(note: string, reason: string): boolean {
   return false;
 }
 
+interface RefusalRequirements {
+  minimumFirstWaitMs?: number;
+}
+
+function refusalReasons(result: RunResult, side: Side, requirements: RefusalRequirements): string[] {
+  const values = refusalValues(result);
+  const reasons: string[] = [];
+  const check = (name: string, value: number | null | undefined, meets: boolean, requirement: string) => {
+    if (!meets)
+      reasons.push(`${name} reads ${Number.isFinite(value) ? value : 'not reported'}. It must ${requirement}.`);
+  };
+  for (const [name, expected] of [
+    [REFUSAL_COUNTERS[0], 1],
+    [REFUSAL_COUNTERS[1], 0],
+    [REFUSAL_COUNTERS[2], side === 'baseline' ? 0 : 1],
+  ] as const)
+    check(name, values[name], values[name] === expected, `equal ${expected}`);
+  for (const [name, value] of [
+    ['discoveryCompleteMs', result.discoveryCompleteMs],
+    ['firstPassMs', result.startupRecord?.stages?.completeRender],
+    ['firstRenderPosted', values.firstRenderPosted],
+  ] as const)
+    check(name, value, Number.isFinite(value), 'be present');
+  const floor = requirements.minimumFirstWaitMs;
+  if (side === 'baseline' && floor !== undefined) {
+    const wait = values.firstDiscoveryWaitMs;
+    check('firstDiscoveryWaitMs', wait, Number.isFinite(wait) && wait! >= floor, `reach ${floor} ms`);
+  }
+  return reasons;
+}
+
 // The state of one run as the comparison counts it. A run is incomplete when its runner left it incomplete. It is also
 // incomplete when it reads below a floor of `--prove-scale`, or when it lacks a measure that its side must report.
 // The note names each reason. A runner note of only white space counts as no note. A reason that the saved note of
@@ -711,6 +809,7 @@ function runState(
   floors: Record<string, number> | null,
   bounds: Bounds,
   margins: Margins,
+  refusal: RefusalRequirements | null,
 ): RunState {
   const saved = result.complete !== true && result.note?.trim() ? result.note : null;
   const reasons: string[] = [];
@@ -725,8 +824,11 @@ function runState(
         : `${measure} reads ${value}, below its scale floor of ${floor}.`,
     );
   // Only the candidate takes the bounds.
-  const missing = missingMeasures(result, run.side === 'candidate' ? bounds : {}, margins);
+  const missing = missingMeasures(result, run.side === 'candidate' ? bounds : {}, margins, refusal !== null).filter(
+    (name) => !refusal || !['firstPassMs', 'discoveryCompleteMs', 'firstRenderPosted'].includes(name),
+  );
   if (missing.length) add(`It reports no ${missing.join(', ')}.`);
+  if (refusal) for (const reason of refusalReasons(result, run.side, refusal)) add(reason);
   return { ...run, complete: !reasons.length, note: reasons.length ? reasons.join(' ') : null };
 }
 
@@ -830,6 +932,15 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
   const installed = (dependencies.installed ?? installedCommit)();
   const bounds = boundsOf(args);
   const margins = marginsOf(args);
+  const refusal: RefusalRequirements | null = args.includes('--refuse-saved-parent') ? {} : null;
+  if (args.includes('--minimum-first-wait')) {
+    if (!refusal) throw new Error('--minimum-first-wait needs --refuse-saved-parent.');
+    const input = value('--minimum-first-wait');
+    const minimum = Number(input);
+    if (!input?.trim() || !Number.isFinite(minimum) || minimum < 0)
+      throw new Error('--minimum-first-wait takes a nonnegative number of milliseconds.');
+    refusal.minimumFirstWaitMs = minimum;
+  }
   const repeat = Number(value('--repeat') ?? '1');
   if (!Number.isInteger(repeat) || repeat < 1) throw new Error('--repeat takes a whole number of repetitions.');
   let baselineResults: RunResult[];
@@ -865,7 +976,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
       ['baseline', baselineLabel, baselineResults[0]],
       ['candidate', candidateLabel, candidateResults[0]],
     ] as const)
-      finished.push(runState({ side, commit: label, run: 1 }, result, floors, bounds, margins));
+      finished.push(runState({ side, commit: label, run: 1 }, result, floors, bounds, margins, refusal));
   } else {
     const manifest = value('--fixture');
     const candidate = value('--candidate');
@@ -905,6 +1016,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
           '--commit',
           refs[side],
           '--warm-up',
+          ...(refusal ? ['--refuse-saved-parent'] : []),
           '--soak',
           soak,
           '--timeout',
@@ -920,7 +1032,14 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
         path.join(output, `${side}${suffix}.log`),
       );
       // The floors, the bounds and the margins are known before the first run, so the state of a run is known here.
-      const state = runState({ side, commit: refs[side], run: index + 1 }, repetition.result, floors, bounds, margins);
+      const state = runState(
+        { side, commit: refs[side], run: index + 1 },
+        repetition.result,
+        floors,
+        bounds,
+        margins,
+        refusal,
+      );
       // The saved result is the one that the comparison reads. A run that the comparison counts as incomplete saves
       // its result with `complete: false` and the note of its state. The runner's own file can say that the run is
       // complete. Only a complete run saves a copy of that file.
@@ -945,21 +1064,49 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     baselineLabel = baseline.slice(0, 9);
     candidateLabel = candidate.slice(0, 9);
   }
-  const measures = compareResults(baselineResults, candidateResults, bounds, margins);
+  const measures = compareResults(baselineResults, candidateResults, bounds, margins, refusal !== null);
   const missing = {
-    baseline: missingMeasures(baselineResults, {}, margins),
-    candidate: missingMeasures(candidateResults, bounds, margins),
+    baseline: missingMeasures(baselineResults, {}, margins, refusal !== null),
+    candidate: missingMeasures(candidateResults, bounds, margins, refusal !== null),
   };
   const runs = { baseline: baselineResults, candidate: candidateResults };
   const shortfalls = floors ? scaleShortfalls(floors, runs) : [];
+  const runCount = results ? 1 : repeat;
+  const postingMedian = (results: RunResult[]) => {
+    const values = results.map((run) => run.startupRecord?.stages?.firstRenderPosted ?? NaN);
+    return values.every(Number.isFinite) ? median(values) : null;
+  };
+  const baselinePosting = refusal ? postingMedian(baselineResults) : null;
+  const candidatePosting = refusal ? postingMedian(candidateResults) : null;
+  const firstRenderPostedGainMs =
+    baselinePosting === null || candidatePosting === null ? null : baselinePosting - candidatePosting;
+  const postingMiss =
+    refusal?.minimumFirstWaitMs !== undefined && firstRenderPostedGainMs !== null && firstRenderPostedGainMs <= 0
+      ? `Candidate ${runCount === 1 ? 'run 1' : `runs 1 to ${runCount}`} median firstRenderPosted reads ${candidatePosting} ms. It must be below the baseline median of ${baselinePosting} ms.`
+      : null;
+  const discovery = refusal
+    ? finished.map(({ side, run }) => {
+        const requests = runs[side][run - 1]?.refusedParentStartup?.['discoveryRequests:completeDiscovery'];
+        const count = Number.isSafeInteger(requests) && requests! > 0 ? requests! : null;
+        return { side, run, requests: count };
+      })
+    : [];
+  const unavailable = refusal
+    ? Object.keys(REFUSAL_MEASURES).filter(
+        (name) =>
+          !measures.some(
+            (measure) => measure.name === name && (measure.baseline !== null || measure.candidate !== null),
+          ),
+      )
+    : [];
   // A repetition that fails or times out, or a run below a floor of `--prove-scale`, leaves the comparison incomplete.
   const complete =
     [...baselineResults, ...candidateResults].every((result) => result.complete === true) &&
     !missing.baseline.length &&
     !missing.candidate.length &&
-    !shortfalls.length;
+    !shortfalls.length &&
+    (!refusal || (finished.every((state) => state.complete) && !postingMiss));
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
-  const runCount = results ? 1 : repeat;
   // The result line opens the report, and a line for each incomplete run follows it. Its note names what the runner
   // reported, each floor of `--prove-scale` that the run misses and each measure that it lacks. The run order and UTC
   // date note follow the comparison measures table.
@@ -970,6 +1117,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
         ...finished
           .filter((state) => !state.complete)
           .map((state) => `Incomplete run: ${runName(state, runCount)}. ${state.note ?? 'The run left no note.'}`),
+        ...(postingMiss ? [postingMiss] : []),
       ].join('\n\n')
     : regressions.length
       ? `Result: regressed: ${regressions.join(', ')}.`
@@ -980,6 +1128,19 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     measuredLaunchTable(finished, runs, Boolean(results)),
     '### Comparison measures',
     markdownTable(measures, baselineLabel, candidateLabel),
+    ...(refusal
+      ? [
+          `Posting gain (baseline median minus candidate median): ${firstRenderPostedGainMs === null ? 'not reported' : `${firstRenderPostedGainMs} ms`}.`,
+          ...discovery.map(
+            ({ side, run, requests }) =>
+              `${side} run ${run} discovery: ${requests === null ? 'not reported' : requests === 1 ? 'one request' : `several requests (${requests})`}.`,
+          ),
+          'Discovery requests and cumulative worker pass time use the first accepted complete render as their cutoff.',
+          'The posted list carries no activity source. Missing newest-turn time is a count of rows without that timestamp.',
+          'Group changes use time groups from the posted rows. Known-row paint uses the selected row in its complete-render group.',
+          ...(unavailable.length ? [`No run reports ${unavailable.join(', ')}.`] : []),
+        ]
+      : []),
     ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
     ...(midnight ? [midnight] : []),
   ].join('\n\n');
@@ -990,8 +1151,8 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     return {
       label,
       source: runs[0]?.source ?? null,
-      complete: states.every((state) => state.complete),
-      note: states.find((state) => !state.complete)?.note ?? null,
+      complete: states.every((state) => state.complete) && (side === 'baseline' || !postingMiss),
+      note: states.find((state) => !state.complete)?.note ?? (side === 'candidate' ? postingMiss : null),
       repetitions: runs.length,
     };
   };
@@ -1014,6 +1175,15 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
       missing,
       regressions,
       ...(floors ? { scale: { floors, shortfalls } } : {}),
+      ...(refusal
+        ? {
+            refusedSavedParent: {
+              minimumFirstWaitMs: refusal.minimumFirstWaitMs ?? null,
+              firstRenderPostedGainMs,
+              discovery,
+            },
+          }
+        : {}),
       complete,
     },
     table,

@@ -30,6 +30,10 @@ on:
           - ci
           - owner
         default: ci
+      refuse_saved_parent:
+        description: Measure startup when Arc refuses a saved parent link.
+        type: boolean
+        default: false
   push:
     branches:
       - 'ci/perf-*'
@@ -188,8 +192,10 @@ jobs:
           REPEAT: ${{ inputs.repeat || '3' }}
           IDLE_MINUTES: ${{ inputs.idle_minutes || '10' }}
           SCALE: ${{ inputs.scale || 'ci' }}
+          REFUSE_SAVED_PARENT: ${{ github.event_name == 'workflow_dispatch' && inputs.refuse_saved_parent }}
         run: |
           scale=()
+          refusal=()
           if [ "$SCALE" = owner ]; then
             scale=(
               --hold-both --warm-until compressedPending=0 --warm-until lastLedgerSaveSucceeded=1 --warm-cap-minutes 60 --timeout 3000 --prove-scale
@@ -202,7 +208,11 @@ jobs:
               --margin storeReadBytes:derivedCache=1.10
             )
           fi
-          npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT" "${scale[@]}"
+          if [ "$REFUSE_SAVED_PARENT" = true ]; then
+            refusal=(--refuse-saved-parent)
+            if [ "$SCALE" = owner ]; then refusal+=(--minimum-first-wait 2000); fi
+          fi
+          npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT" "${scale[@]}" "${refusal[@]}"
       # Without `compare.md`, the summary takes `status.md` and the outcome of each setup step. `RUNNER_TEMP` names the
       # report directory, because a failed first step leaves `REPORT` unset.
       - name: Publish the comparison

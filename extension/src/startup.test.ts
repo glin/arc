@@ -528,6 +528,9 @@ import {
   outcomeOf,
   instrumentStartup,
   discoveryCompleteMs,
+  refuseSavedParent,
+  refusedParentStartup,
+  type ListRow,
   pollStartup,
   liveDirectories,
   compressedPending,
@@ -1260,7 +1263,7 @@ test('isolated startup observes accepted browser content without replacing start
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(__dirname, relative), target);
   }
-  instrumentStartup(tree);
+  instrumentStartup(tree, true);
   const host = fs.readFileSync(path.join(tree, 'extension/src/panelhost.ts'), 'utf8');
   const browser = fs.readFileSync(path.join(tree, 'extension/src/webview/panel.ts'), 'utf8');
   assert.match(host, /accepted: this.readyHosts.has\(host\) && msg.generation === this.refreshGeneration/);
@@ -1271,12 +1274,160 @@ test('isolated startup observes accepted browser content without replacing start
   assert.match(browser, /measurementObservation:/);
   assert.match(browser, /if \(stamp.complete\) send\('completeRender'\)/);
   assert.match(browser, /item.key === article\?\.dataset.key/);
+  assert.match(host, /measurementDiscoveryStage/);
+  assert.match(host, /measurementDiscoveryRequest/);
+  assert.match(host, /measurementDiscoveryPass/);
+  assert.match(host, /measurementListPosted/);
+  assert.match(browser, /measurementListPaint:/);
   const hostFile = path.join(tree, 'extension/src/panelhost.ts');
   const source = fs.readFileSync(path.join(__dirname, 'panelhost.ts'), 'utf8');
   fs.writeFileSync(hostFile, source.replace('this.claudeChildrenDiscovered = true;', ''));
   fs.copyFileSync(path.join(__dirname, 'webview/panel.ts'), path.join(tree, 'extension/src/webview/panel.ts'));
   instrumentStartup(tree);
   assert.doesNotMatch(fs.readFileSync(hostFile, 'utf8'), /measurementDiscovery/);
+});
+
+test('the startup cache edit reaches the dispatch parent check with one field changed', () => {
+  const cwd = tempDir('refused-parent');
+  const file = path.join(cwd, 'derived-session-cache-v2.json');
+  const parent = {
+    agent: 'claude',
+    file: path.join(cwd, 'parent.jsonl'),
+    sessionId: 'measurement-absent-parent',
+    cwd,
+    size: 10,
+    mtimeMs: 1,
+  } as const;
+  const child = {
+    ...parent,
+    file: path.join(cwd, 'agent-child.jsonl'),
+    sessionId: 'measurement-absent-parent-other',
+    parentSessionId: parent.sessionId,
+    childTranscript: true,
+    agentRun: true,
+    toolUseIds: ['tool'],
+    dev: 4,
+    ino: 8,
+  } as const;
+  const saved = {
+    savedAt: 1,
+    scope: JSON.stringify([cwd]),
+    compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
+    receiptStore: '4:6',
+    children: [{ ...child, toolUseIds: [...child.toolUseIds] }],
+    references: [
+      {
+        kind: 'subagent' as const,
+        file: child.file,
+        sessionId: child.sessionId,
+        parentSessionId: parent.sessionId,
+        toolUseIds: ['tool'],
+      },
+      {
+        kind: 'dispatch' as const,
+        file: null,
+        agent: 'claude' as const,
+        owned: true,
+        name: null,
+        sessionId: 'target',
+        parentSessionId: parent.sessionId,
+        toolUseIds: ['tool'],
+      },
+      {
+        kind: 'dispatch' as const,
+        file: null,
+        agent: 'claude' as const,
+        owned: false,
+        name: null,
+        sessionId: 'later',
+        parentSessionId: parent.sessionId,
+        toolUseIds: [],
+      },
+    ],
+  };
+  const sources = { roots: [cwd], parents: [parent], children: [child] };
+  saveDerivedCache(file, [], [], [], undefined, undefined, [], undefined, saved);
+  const original = fs.readFileSync(file, 'utf8');
+  const edit = refuseSavedParent(original, loadDerivedCache(file), sources);
+  assert.ok('text' in edit, 'the fixture has a settled dispatch link');
+  fs.writeFileSync(file, edit.text);
+  const decoded = loadDerivedCache(file);
+  const edited = JSON.parse(edit.text);
+  assert.ok(decoded.links);
+  assert.equal(decoded.links.references[1].parentSessionId, 'measurement-absent-parent-other-other');
+  edited.links.references[1].parentSessionId = parent.sessionId;
+  assert.deepEqual(edited, JSON.parse(original));
+
+  for (const [expected, change] of [
+    [
+      /active derived cache/,
+      (data) => {
+        data.formatVersion = -1;
+      },
+    ],
+    [
+      /\(missing\)/,
+      (data) => {
+        delete data.links;
+      },
+    ],
+    [
+      /\(malformed\)/,
+      (data) => {
+        data.links.references[1].parentSessionId = '';
+      },
+    ],
+    [
+      /\(scope\)/,
+      (data) => {
+        data.links.scope = '[]';
+      },
+    ],
+    [
+      /\(incompatible\)/,
+      (data) => {
+        data.links.compatibility = 'other';
+      },
+    ],
+    [
+      /no dispatch reference/,
+      (data) => {
+        data.links.references.length = 1;
+      },
+    ],
+    [
+      /saved child is missing/,
+      (data) => {
+        data.links.children[0].ino++;
+      },
+    ],
+    [
+      /saved child already has an absent parent/,
+      (data) => {
+        data.links.children[0].parentSessionId = 'absent';
+      },
+    ],
+    [
+      /saved reference already has an absent parent/,
+      (data) => {
+        data.links.references[1].parentSessionId = 'absent';
+      },
+    ],
+    [
+      /before the dispatch names a file absent/,
+      (data) => {
+        data.links.references[0].file = path.join(cwd, 'missing');
+      },
+    ],
+  ] satisfies [RegExp, (data: ReturnType<typeof JSON.parse>) => void][]) {
+    const data = JSON.parse(original);
+    change(data);
+    const text = JSON.stringify(data);
+    fs.writeFileSync(file, text);
+    const result = refuseSavedParent(text, loadDerivedCache(file), sources);
+    assert.ok('note' in result, String(expected));
+    assert.match(result.note, expected);
+  }
 });
 
 test('isolated startup pins source provenance before a moving reference builds', async () => {
@@ -2195,6 +2346,259 @@ function runnerResult(end: Record<string, number> = {}, firstUsableRow = 60_000)
     },
   };
 }
+
+test('the refused-parent comparison requires the path and timings on each side', async () => {
+  const root = tempDir('compare-refused-parent');
+  const result = (side: 'baseline' | 'candidate') => {
+    const base = runnerResult();
+    return {
+      ...base,
+      startupRecord: {
+        stages: {
+          ...base.startupRecord.stages,
+          firstRenderPosted: side === 'baseline' ? 8000 : 3000,
+          catalogReady: 1000,
+          metadataPrepared: 1200,
+          firstCard: 8500,
+        } as Record<string, number>,
+        counters: {
+          work: {
+            'cachedLinks:refused:parent': 1,
+            ...(side === 'candidate' ? { 'walkedFirst:published': 1 } : {}),
+          } as Record<string, number>,
+          gauges: { 'paintAckDelayMs:usableRow': 12 },
+        },
+      },
+      discoveryCompleteMs: 9000 as number | null,
+      refusedParentStartup: {
+        firstDiscoveryWaitMs: 2000,
+        firstDiscoveryHostMs: 10,
+        'discoveryRequests:completeDiscovery': side === 'baseline' ? 1 : 2,
+        'discoveryRequests:completeRender': 2,
+        'discoveryPassMs:completeRender': 2500,
+        firstDiscoveryPassMs: 1000,
+      } as Record<string, number>,
+    };
+  };
+  const save = (name: string, value: unknown) => {
+    const file = path.join(root, `${name}.json`);
+    fs.writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  const compare = async (name: string, baseline: unknown, candidate: unknown, flags: string[]) => {
+    const output = path.join(root, name);
+    const status = await runComparison(
+      ['--results', save('base', baseline), save('candidate', candidate), '--output', output, ...flags],
+      { installed: () => null },
+    );
+    return {
+      status,
+      markdown: fs.readFileSync(path.join(output, 'compare.md'), 'utf8'),
+      json: fs.readFileSync(path.join(output, 'compare.json'), 'utf8'),
+    };
+  };
+  const refusalFlags = ['--refuse-saved-parent'];
+  const flags = [...refusalFlags, '--minimum-first-wait', '2000'];
+  const passed = await compare('passed', result('baseline'), result('candidate'), flags);
+  assert.equal(passed.status, 0);
+  assert.match(passed.markdown, /Posting gain .*: 5000 ms/);
+  assert.match(passed.markdown, /baseline run 1 discovery: one request/);
+  assert.match(passed.markdown, /candidate run 1 discovery: several requests \(2\)/);
+  assert.match(passed.markdown, /\| discoveryPassMs:completeRender \|/);
+  assert.doesNotMatch(passed.markdown, /\| firstCostPostedMs \|/);
+  assert.match(passed.markdown, /No run reports [^.]*firstCostPostedMs/);
+
+  for (const [side, name, detail, change] of [
+    [
+      'baseline',
+      'cachedLinks:refused:parent',
+      /reads 0.*equal 1/,
+      (run) => {
+        delete run.startupRecord.counters.work['cachedLinks:refused:parent'];
+      },
+    ],
+    [
+      'candidate',
+      'cachedLinks:refused:parent',
+      /reads 2.*equal 1/,
+      (run) => {
+        run.startupRecord.counters.work['cachedLinks:refused:parent'] = 2;
+      },
+    ],
+    [
+      'candidate',
+      'cachedLinks:published',
+      /reads 1.*equal 0/,
+      (run) => {
+        run.startupRecord.counters.work['cachedLinks:published'] = 1;
+      },
+    ],
+    [
+      'baseline',
+      'walkedFirst:published',
+      /reads 1.*equal 0/,
+      (run) => {
+        run.startupRecord.counters.work['walkedFirst:published'] = 1;
+      },
+    ],
+    [
+      'candidate',
+      'walkedFirst:published',
+      /reads 0.*equal 1/,
+      (run) => {
+        delete run.startupRecord.counters.work['walkedFirst:published'];
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
+      /reads 1999.*reach 2000 ms/,
+      (run) => {
+        run.refusedParentStartup.firstDiscoveryWaitMs = 1999;
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
+      /reads not reported.*reach 2000 ms/,
+      (run) => {
+        delete run.refusedParentStartup.firstDiscoveryWaitMs;
+      },
+    ],
+    [
+      'candidate',
+      'discoveryCompleteMs',
+      /reads not reported.*be present/,
+      (run) => {
+        run.discoveryCompleteMs = null;
+      },
+    ],
+    [
+      'baseline',
+      'firstPassMs',
+      /reads not reported.*be present/,
+      (run) => {
+        delete run.startupRecord.stages.completeRender;
+      },
+    ],
+    [
+      'candidate',
+      'firstRenderPosted',
+      /reads not reported.*be present/,
+      (run) => {
+        delete run.startupRecord.stages.firstRenderPosted;
+      },
+    ],
+    [
+      'candidate',
+      'median firstRenderPosted',
+      /reads 8000 ms.*below.*8000 ms/,
+      (run) => {
+        run.startupRecord.stages.firstRenderPosted = 8000;
+      },
+    ],
+  ] satisfies ['baseline' | 'candidate', string, RegExp, (run: ReturnType<typeof result>) => void][]) {
+    const results = { baseline: result('baseline'), candidate: result('candidate') };
+    change(results[side]);
+    const failure = await compare('missed', results.baseline, results.candidate, flags);
+    assert.equal(failure.status, 2, failure.markdown);
+    const line = failure.markdown
+      .split('\n')
+      .find((line) => line.toLowerCase().includes(side) && line.includes('run 1') && line.includes(name));
+    assert.ok(line, failure.markdown);
+    assert.match(line, detail);
+  }
+
+  const baseline = result('baseline');
+  const candidate = result('candidate');
+  const postedLater = result('candidate');
+  postedLater.startupRecord.stages.firstRenderPosted = 8100;
+  const withoutMinimum = await compare('posting-without-minimum', baseline, postedLater, refusalFlags);
+  assert.equal(withoutMinimum.status, 0);
+  assert.match(withoutMinimum.markdown, /Posting gain .*: -100 ms/);
+  assert.equal((await compare('posting-with-minimum', baseline, postedLater, flags)).status, 2);
+  postedLater.startupRecord.stages.firstRenderPosted = 12_001;
+  const postingRegression = await compare('posting-regression', baseline, postedLater, refusalFlags);
+  assert.equal(postingRegression.status, 1);
+  assert.match(postingRegression.markdown, /Result: regressed: firstRenderPosted\./);
+
+  candidate.discoveryCompleteMs = 13_501;
+  assert.equal((await compare('regression', baseline, candidate, flags)).status, 1);
+  candidate.discoveryCompleteMs = 13_500;
+  assert.equal((await compare('ratio', baseline, candidate, flags)).status, 0);
+  candidate.discoveryCompleteMs = 13_501;
+  assert.equal(
+    (await compare('margin', baseline, candidate, [...flags, '--margin', 'discoveryCompleteMs=2'])).status,
+    0,
+  );
+  assert.equal(
+    (await compare('limit', baseline, candidate, [...flags, '--limit', 'discoveryCompleteMs=14000'])).status,
+    0,
+  );
+  assert.equal(
+    (await compare('floor', baseline, candidate, [...flags, '--floor', 'discoveryCompleteMs=14000'])).status,
+    1,
+  );
+  const underFloor = compareResults(
+    [{ ...baseline, discoveryCompleteMs: 1000 }],
+    [{ ...candidate, discoveryCompleteMs: 1800 }],
+    {},
+    {},
+    true,
+  ).find(({ name }) => name === 'discoveryCompleteMs');
+  assert.equal(underFloor?.reportOnly, false);
+  assert.equal(underFloor?.regressed, false);
+
+  const seen: string[] = [];
+  const repeated = path.join(root, 'repeated');
+  const status = await runComparison(
+    [
+      '--fixture',
+      save('manifest', {}),
+      '--baseline',
+      'baseline',
+      '--candidate',
+      'candidate',
+      '--repeat',
+      '2',
+      '--output',
+      repeated,
+      ...flags,
+    ],
+    {
+      installed: () => null,
+      measure: async (args) => {
+        const options = readOptions(args);
+        assert.equal(options.warmUp, true);
+        assert.equal(options.refuseSavedParent, true);
+        const side = options.commit === 'baseline' ? 'baseline' : 'candidate';
+        const run = result(side);
+        const seenSide = seen.includes(side);
+        run.startupRecord.stages.firstRenderPosted =
+          side === 'baseline' ? (seenSide ? 10_000 : 8000) : seenSide ? 6500 : 8500;
+        seen.push(side);
+        return { result: run, file: null, scratch: null };
+      },
+    },
+  );
+  assert.equal(status, 0);
+  assert.deepEqual(seen, ['baseline', 'candidate', 'candidate', 'baseline']);
+  assert.match(fs.readFileSync(path.join(repeated, 'compare.md'), 'utf8'), /Posting gain .*: 1500 ms/);
+
+  const old = await compare(
+    'old',
+    { ...runnerResult(), discoveryCompleteMs: 9000 },
+    {
+      ...runnerResult(),
+      discoveryCompleteMs: 13_501,
+    },
+    [],
+  );
+  const unflagged = await compare('unflagged', baseline, candidate, []);
+  assert.equal(old.status, 0);
+  assert.deepEqual(unflagged, old);
+  await assert.rejects(compare('no-refusal-flag', baseline, candidate, flags.slice(1)), /needs --refuse-saved-parent/);
+});
 
 test('repeat builds each side once', async () => {
   const output = tempDir('compare-repeat');
@@ -3535,6 +3939,95 @@ test('paint acknowledgement gauges stay out of build comparison measures', () =>
       counters: { gauges: { 'paintAckDelayMs:usableRow': 4000, 'paintAckDelayMs:card': 4000, compressedRows: 2 } },
     }),
     soakMeasures({ counters: { gauges: { compressedRows: 2 } } }),
+  );
+});
+
+test('refused startup counts changes by session and uses the first complete render cutoff', () => {
+  const launchedAt = new Date(2026, 1, 10, 10).getTime();
+  const row = (id: string, fields: Partial<ListRow> = {}): ListRow => ({
+    id,
+    name: id,
+    at: launchedAt,
+    newestTurnAt: launchedAt - 10,
+    runByAgent: false,
+    agentRun: false,
+    archived: false,
+    pinnedTop: false,
+    status: 'done',
+    ...fields,
+  });
+  const first = [
+    row('abcdefghi', { name: 'Session abcdefgh', newestTurnAt: null, runByAgent: null }),
+    row('selected', { name: 'Old name' }),
+    row('moving'),
+    row('removed'),
+  ];
+  const complete = [
+    row('moving', { agentRun: true, runByAgent: true }),
+    row('selected', { name: 'New name', at: launchedAt - 1, status: 'running' }),
+    row('abcdefghi', { name: 'Resolved' }),
+    row('added'),
+  ];
+  const fixtureRow = (group: string, elapsed: number) => ({ id: 'selected', group, paintedAt: launchedAt + elapsed });
+  const list = { event: 'measurementListPosted', listRows: first };
+  const counts = {
+    firstListPlaceholders: 1,
+    firstListWithoutNewestTurnTime: 1,
+    firstListUnknownRunClassifications: 1,
+  };
+  assert.deepEqual(refusedParentStartup([list], launchedAt, 'selected'), counts);
+  assert.deepEqual(
+    refusedParentStartup(
+      [
+        { event: 'measurementDiscoveryStage', stage: 'discovery-wait', ms: 24 },
+        { event: 'measurementDiscoveryStage', stage: 'discovery-wait', ms: 81 },
+        { event: 'measurementDiscoveryStage', stage: 'discovery-host', ms: 5 },
+        { event: 'measurementDiscoveryRequest' },
+        { event: 'measurementDiscoveryPass', passMs: 11, firstRequest: true },
+        list,
+        { event: 'measurementListPosted', listRows: complete },
+        { event: 'measurementListPaint', stage: 'railReady', fixtureRow: fixtureRow('railruns', 120) },
+        { event: 'measurementListPaint', stage: 'railReady', fixtureRow: fixtureRow('railtoday', 125) },
+        { event: 'measurementDiscoveryRequest' },
+        { event: 'measurementDiscoveryPass', passMs: 18 },
+        { event: 'measurementDiscovery', hostMs: 129 },
+        { event: 'measurementDiscoverySettled' },
+        { event: 'measurementCostPosted', hostMs: 134 },
+        {
+          event: 'measurementListPaint',
+          stage: 'completeRender',
+          fixtureRow: fixtureRow('railtoday', 150),
+          listRows: complete,
+        },
+        { event: 'startup', milestone: 'completeRender' },
+        { event: 'measurementDiscoveryRequest' },
+        { event: 'measurementDiscoveryPass', passMs: 50 },
+        {
+          event: 'measurementListPaint',
+          stage: 'completeRender',
+          fixtureRow: fixtureRow('railruns', 240),
+          listRows: first,
+        },
+      ],
+      launchedAt,
+      'selected',
+    ),
+    {
+      ...counts,
+      firstDiscoveryWaitMs: 24,
+      firstDiscoveryHostMs: 5,
+      'discoveryRequests:completeRender': 2,
+      'discoveryPassMs:completeRender': 29,
+      'discoveryRequests:completeDiscovery': 2,
+      firstDiscoveryPassMs: 11,
+      firstCostPostedMs: 134,
+      knownRowPaintMs: 125,
+      staleNames: 1,
+      changedActivityTimes: 1,
+      changedStatuses: 1,
+      movedTimeGroupRows: 1,
+      placeholdersGainingNames: 1,
+    },
   );
 });
 
