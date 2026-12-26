@@ -296,8 +296,8 @@
       "margin": 0
     },
     "automatic save | posted:render:rows": {
-      "reason": "The delta of the cold start already carries the finished status of the selected session, so this delta carries only the child rows. A rise means a step publishes more or carries more rows.",
-      "budget": 4,
+      "reason": "The delta of the cold start already carries the finished status of the selected session, so this delta carries the child rows and each row whose relative age changed on the script clock. A rise means a step publishes more or carries more rows.",
+      "budget": 44,
       "margin": 0
     },
     "automatic save | readBytes": {
@@ -475,16 +475,6 @@
       "budget": 1,
       "margin": 0
     },
-    "cold start | discoveryRequest:walked": {
-      "reason": "A discovery request follows a catalog walk, and a held catalog sends none. A rise means a step reopens the receipt scan.",
-      "budget": 1,
-      "margin": 0
-    },
-    "cold start | discoveryRequest:walked:shell-ready": {
-      "reason": "A discovery request follows a catalog walk, and a held catalog sends none. A rise means a step reopens the receipt scan.",
-      "budget": 1,
-      "margin": 0
-    },
     "cold start | dispatchSpendBytes": {
       "reason": "A spend pass reads each pending root once. A rise means a pass reads spend sources again inside one root.",
       "budget": 24606,
@@ -541,17 +531,17 @@
       "margin": 0
     },
     "cold start | posted:render": {
-      "reason": "A cold start lists the walked rows at the first partial reply, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
+      "reason": "A cold start lists the walked rows before the first discovery request, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
       "budget": 2,
       "margin": 0
     },
     "cold start | posted:render:delta": {
-      "reason": "A cold start lists the walked rows at the first partial reply, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
+      "reason": "A cold start lists the walked rows before the first discovery request, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
       "budget": 1,
       "margin": 0
     },
     "cold start | posted:render:rows": {
-      "reason": "A cold start lists the walked rows at the first partial reply, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
+      "reason": "A cold start lists the walked rows before the first discovery request, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
       "budget": 253,
       "margin": 0
     },
@@ -606,7 +596,7 @@
       "margin": 0
     },
     "cold start | renderPost:shell-ready": {
-      "reason": "A cold start lists the walked rows at the first partial reply, and the complete reply adds the child rows in one delta. A rise means a step redraws without new facts.",
+      "reason": "A cold start lists the walked rows before the first discovery request, and the complete reply adds the child rows in one delta. A rise means a step redraws without new facts.",
       "budget": 1,
       "margin": 0
     },

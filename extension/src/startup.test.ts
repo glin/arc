@@ -25750,6 +25750,38 @@ function cachedLinksHarness(
   return { ...harness, other, link, savedChild, work, requests, now };
 }
 
+// Holds each worker call until the test answers it. `list` settles when its refresh ends or waits for the worker, and
+// `ended` settles when that refresh ends.
+function heldDiscovery({ provider, requests }: { provider: any; requests: ProgressiveRequest[] }) {
+  const calls: { generation: number; resolve: (result: unknown) => void }[] = [];
+  let called = () => {};
+  let refresh: Promise<void>;
+  provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
+    requests.push(request);
+    called();
+    return new Promise((resolve) => calls.push({ generation, resolve }));
+  };
+  return {
+    list(...args: unknown[]) {
+      const waits = new Promise<void>((resolve) => (called = resolve));
+      refresh = provider.refresh(...args);
+      return Promise.race([refresh, waits]);
+    },
+    ended: () => refresh,
+    answer(value: unknown) {
+      const { generation, resolve } = calls.shift()!;
+      resolve(value && { generation, value });
+    },
+  };
+}
+
+// The counts of the first list and of each discovery request. A `walkKept` name counts a check and not a request.
+function firstListWork(work: ReadonlyMap<string, number>) {
+  return Object.fromEntries(
+    [...work].filter(([name]) => /^(cachedLinks:|walkedFirst:|discoveryRequest:(?!walkKept))/.test(name)),
+  );
+}
+
 function savedLinkWork(work: ReadonlyMap<string, number>) {
   return Object.fromEntries([...work].filter(([name]) => name.startsWith('savedLinks:')));
 }
@@ -25781,42 +25813,72 @@ test.each(['same', 'different'] as const)(
         'savedLinks:subagent:file': 1,
         [`savedLinks:store:${store}`]: 1,
       });
-      assert.deepEqual(
-        requests.map((request) => request.kind),
-        ['claude-children'],
-      );
+      assert.equal(requests.length, 0, 'the first list waited for a discovery reply');
     } finally {
       vi.useRealTimers();
     }
   },
 );
 
-test('a saved endpoint refusal counts once even when the refresh stops before acceptance', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  try {
-    const { provider, work, now } = cachedLinksHarness((fixture) => {
-      fixture.saved.references = [{ ...fixture.saved.references[0], parentSessionId: 'gone' }];
-    });
-    vi.setSystemTime(now);
-    const prepareMetadata = provider.prepareMetadata;
-    provider.prepareMetadata = () => Promise.resolve(false);
-    await provider.refresh(true);
-    assert.equal(provider.authoritativeCatalog, null);
-    const counts = {
-      'savedLinks:size:child': 1,
-      'savedLinks:size:dispatch': 0,
-      'savedLinks:size:subagent': 1,
-      'savedLinks:subagent:parent': 1,
-      'savedLinks:store:same': 1,
-    };
-    assert.deepEqual(savedLinkWork(work), counts);
-    provider.prepareMetadata = prepareMetadata;
-    await provider.refresh(true);
-    assert.deepEqual(savedLinkWork(work), counts);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+// The first refresh refuses the saved links and stops. The second one reuses the catalog that the saved openings list.
+test.each(['rows', 'no row'])(
+  'a refusal whose refresh stops counts once, and the next refresh over saved openings with %s adds no discovery request',
+  async (listed) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const harness = cachedLinksHarness(
+        (fixture) => {
+          fixture.saved.references = [{ ...fixture.saved.references[0], parentSessionId: 'gone' }];
+        },
+        { methods: ['noteColdPassNamedPaths', 'armColdPassPaintLimit'] },
+      );
+      const { provider, codex, claude, other, claudeWalk, codexWalk, work, requests, now } = harness;
+      vi.setSystemTime(now);
+      provider.showing = null;
+      if (listed === 'no row') claudeWalk.length = codexWalk.length = 0;
+      provider.codexColdPass = { listing: { status: 'incomplete', files: [], uncertain: ['sessions'] } };
+      const discovery = heldDiscovery(harness);
+      const { prepareMetadata, allSessions } = provider;
+      provider.prepareMetadata = async () => false;
+      await discovery.list(true);
+      const sent = requests.length;
+      assert.equal(sent, listed === 'rows' ? 0 : 1, 'the first refresh sent another number of discovery requests');
+      if (listed === 'no row') discovery.answer(null);
+      await discovery.ended();
+      assert.equal(provider.authoritativeCatalog, null);
+      assert.equal(provider.messages.length, 0);
+      const counts = savedLinkWork(work);
+      assert.equal(counts['savedLinks:subagent:parent'], 1);
+
+      // A session loses its admission between the two refreshes.
+      provider.hasHumanPrompt = (session: SessionFile) => session.sessionId !== other.sessionId;
+      provider.prepareMetadata = prepareMetadata;
+      const reuse = vi.fn<(...args: unknown[]) => unknown>(allSessions);
+      provider.allSessions = reuse;
+      const before = firstListWork(work);
+      await discovery.list(true);
+      assert.equal(reuse.mock.calls[0][0], true, 'the second refresh did not reuse the catalog');
+      assert.equal(requests.length, sent, 'the open offer added a discovery request');
+      assert.equal(provider.messages.length, 1, 'the second refresh posted no list');
+      assert.deepEqual(
+        provider.messages[0].sessions.map((row: { id: string }) => row.id).sort(),
+        listed === 'rows' ? [codex.sessionId, claude.sessionId].sort() : [],
+      );
+      assert.deepEqual(savedLinkWork(work), counts, 'the second refresh diagnosed the saved links again');
+      assert.deepEqual(
+        firstListWork(work),
+        listed === 'rows' ? { ...before, 'walkedFirst:published': 1 } : before,
+        'the second refresh counted another refusal or a discovery request',
+      );
+      assert.equal(before['cachedLinks:refused:parent'], 1);
+      if (listed === 'rows')
+        assert.equal(provider.dispatchDiscoveryPending, true, 'no discovery follows the first list');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('a passing saved link set counts its sizes only when it installs', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -25868,6 +25930,11 @@ test('a warm start publishes its first catalog from the saved links before the w
     await provider.refresh(true);
     assert.equal(requests.length, 0, 'the first catalog waited for a discovery reply');
     assert.equal(work.get('cachedLinks:published'), 1, 'the publication from saved links was not counted');
+    assert.equal(work.get('walkedFirst:published'), undefined, 'a passing saved set counted as a refused one');
+    assert.ok(
+      provider.messages[0].sessions.some((posted: { id: string }) => posted.id === child.sessionId),
+      'the first post lacks the saved child row',
+    );
     const row = provider.authoritativeCatalog.find((session: SessionFile) => session.file === child.file);
     assert.ok(row, 'the first accepted catalog lacks the saved child row');
     assert.equal(row.parentSessionId, claude.sessionId);
@@ -26032,23 +26099,51 @@ test.each([
   ['parent', (fixture: any) => (fixture.saved.references[0].parentSessionId = 'gone')],
   ['child', (fixture: any) => (fixture.census = [{ ...fixture.census[0], size: fixture.saved.children[0].size - 1 }])],
   ['parent', (fixture: any) => (fixture.saved.children[0].parentSessionId = 'gone')],
-])('a saved link set refused for %s leaves the first catalog to the discovery reply', async (reason, change) => {
+])('a saved link set refused for %s posts the walked rows before discovery answers', async (reason, change) => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
-    const { provider, work, requests, now } = cachedLinksHarness((fixture) => {
+    const harness = cachedLinksHarness((fixture) => {
       fixture.saved = structuredClone(fixture.saved);
       change(fixture);
     });
+    const { provider, codex, claude, other, work, requests, now } = harness;
     vi.setSystemTime(now);
-    await provider.refresh(true);
+    const discovery = heldDiscovery(harness);
+    const metadata = vi.spyOn(provider, 'prepareMetadata');
+    await discovery.list(true);
+    assert.equal(provider.messages.length, 1, 'the first list waited for the discovery reply');
+    assert.equal(requests.length, 0, 'a discovery request went out before the first list');
+    const files = () => provider.authoritativeCatalog.map((session: SessionFile) => session.file).sort();
+    const walked = [codex, claude, other];
     assert.deepEqual(
-      [...work].filter(([name]) => name.startsWith('cachedLinks:')),
-      [[`cachedLinks:refused:${reason}`, 1]],
+      provider.messages[0].sessions.map((row: { id: string }) => row.id).sort(),
+      walked.map((session) => session.sessionId).sort(),
+      'the first list lacks a walked row or shows a refused child row',
     );
+    assert.equal(provider.sessionParentsOf().size, 0, 'a refused link drew a parent edge');
+    const counts = { [`cachedLinks:refused:${reason}`]: 1, 'walkedFirst:published': 1 };
+    assert.deepEqual(firstListWork(work), counts);
     if (reason !== 'child' && reason !== 'parent') assert.deepEqual(savedLinkWork(work), {});
-    assert.equal(requests.length, 1, 'the refused link set skipped the discovery request');
-    assert.equal(provider.dispatchDiscoveryPending, false);
+    assert.equal(provider.messages[0].startup.complete, false, 'the first list completed without a discovery reply');
+    assert.deepEqual(provider.sessionLoadingBlocker(provider.refreshGeneration), { reason: 'discovery pending' });
+    assert.equal(provider.dispatchDiscoveryPending, true);
+    assert.equal(provider.dispatchDiscoveryPendingWriter, 'walkedFirst');
+    assert.equal(provider.membershipCoverage.status, 'incomplete');
+    assert.equal(provider.sessionReadDiscoveryRevision, undefined, 'the walked rows granted the session read revision');
+    assert.equal(provider.membershipOf(claude.sessionId), 'present');
+    assert.equal(provider.membershipOf('removed-session'), 'unknown', 'the walked rows proved a session absent');
+
+    // A partial reply with the same rows leads to the next request with no render and no metadata pass between them.
+    await vi.runOnlyPendingTimersAsync();
+    assert.equal(requests.length, 1, 'no continuation asked for discovery after the first list');
+    discovery.answer(partialLinksReply(requests[0]));
+    await vi.waitFor(() => assert.equal(requests.length, 2, 'the partial reply ended discovery'));
+    assert.deepEqual(firstListWork(work), counts, 'an unchanged partial reply started a refresh');
+    assert.equal(metadata.mock.calls.length, 1, 'an unchanged partial reply ran another metadata pass');
+    assert.equal(provider.messages.length, 1, 'an unchanged partial reply posted another list');
+    assert.deepEqual(files(), walked.map((session) => session.file).sort());
   } finally {
+    vi.clearAllTimers();
     vi.useRealTimers();
   }
 });
@@ -26187,6 +26282,15 @@ function activeDiscoveryHarness(extras: string[] = [], scope: Record<string, unk
     setReply(answer: typeof reply) {
       reply = answer;
     },
+    // Posts the first list, which leaves discovery pending, and accepts the settled reply of the continuation after it.
+    async settledStart() {
+      await provider.refresh(true);
+      await vi.runOnlyPendingTimersAsync();
+      await vi.waitFor(() => assert.ok(provider.completeCatalogScope, 'the settled reply was not accepted'));
+      await vi.waitFor(() =>
+        assert.equal(provider.refreshController, null, 'the refresh after the reply kept running'),
+      );
+    },
     appendSupervisor(moveActivity: boolean) {
       const source = { ...claudeWalk[0], size: claudeWalk[0].size + 100 };
       claudeWalk[0] = source;
@@ -26218,7 +26322,7 @@ test.each(['full render', 'separate session list'])(
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
       const f = activeDiscoveryHarness();
-      await f.provider.refresh(true);
+      await f.settledStart();
       const phases = [partialLinksReply, settledLinksReply([], []), partialLinksReply, settledLinksReply([], [])];
       for (const [step, reply] of phases.entries()) {
         f.setReply(reply);
@@ -26230,21 +26334,21 @@ test.each(['full render', 'separate session list'])(
         if (publication === 'separate session list') f.postList(step);
       }
       const renders = f.raw.filter((message) => message.type === 'render');
-      assert.equal(renders.length, 5);
+      assert.equal(renders.length, 6);
       assert.equal(renders[0].rows.base, null);
       assert.ok(renders.slice(1).every((message) => message.rows.base !== null));
       const expected = f.sources.map((source) => source.sessionId).sort();
-      const posts = f.messages.filter(
-        (message) => message.type === (publication === 'full render' ? 'render' : 'rail'),
-      );
+      // The first render precedes the settled reply, so it holds no settled evidence.
+      const settled = f.messages.filter((message) => message.type === 'render').slice(1);
+      const posts = publication === 'full render' ? settled : f.messages.filter((message) => message.type === 'rail');
       assert.equal(posts.length, publication === 'full render' ? 5 : 4);
       assert.deepEqual(
         posts.map((post) => activeIds(post, f.now)),
         posts.map(() => expected),
       );
       assert.deepEqual(
-        f.messages.filter((message) => message.type === 'render').map((post) => activeIds(post, f.now)),
-        renders.map(() => expected),
+        settled.map((post) => activeIds(post, f.now)),
+        settled.map(() => expected),
       );
     } finally {
       vi.clearAllTimers();
@@ -26290,13 +26394,70 @@ test.each(['without', 'with'])(
   },
 );
 
+test('the first list after a refusal files a grown run and an unread headless Codex launch as agent runs', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = activeDiscoveryHarness(['prepareMetadata'], {
+      INITIAL_RAIL_READ_BYTES,
+      metadataReadBudget,
+      unreadHeadBytes,
+      acceptsProgressiveResult,
+      onlyGrew,
+      carryDerivedTitleFacts,
+      shownTitleFacts,
+    });
+    const { provider, claudeWalk, codexWalk, now } = f;
+    provider.observeStoredEntry = () => {};
+    provider.codexMetas.savedOpening = () => null;
+    const grown = { ...f.sources[3], size: f.sources[3].size + 100 };
+    claudeWalk[3] = grown;
+    provider.titles.set(grown.file, f.title(f.sources[3], grown.mtimeMs, true));
+    const headless = {
+      ...f.sources[4],
+      agent: 'codex' as const,
+      file: 'fixture/headless.jsonl',
+      sessionId: 'headless',
+      agentRun: true,
+      ino: 40,
+    };
+    codexWalk.push(headless as never);
+    const kinds: string[] = [];
+    provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number) => {
+      kinds.push(request.kind);
+      if (request.kind !== 'metadata') return new Promise(() => {});
+      const { session } = request;
+      return Promise.resolve({
+        generation,
+        revision: { size: session.size, mtimeMs: session.mtimeMs, dev: session.dev, ino: session.ino },
+        value: {
+          kind: 'metadata',
+          coverage: { whole: true, windowBytes: 16 * 1024 * 1024 },
+          entry: f.title(session, session.mtimeMs, true),
+        },
+      });
+    };
+    void provider.refresh(true);
+    await vi.waitFor(() => assert.equal(f.messages.length, 1, 'the first list waited for the discovery reply'));
+    const [render] = f.messages;
+    for (const run of [grown, headless]) {
+      const card = render.rail.find((row: { id: string }) => row.id === run.sessionId);
+      assert.equal(card?.runByAgent, true, `${run.sessionId} is no agent run in the first list`);
+      assert.ok(!activeIds(render, now).includes(run.sessionId));
+    }
+    assert.deepEqual(kinds.slice(0, 2), ['metadata', 'metadata'], 'discovery started before the metadata pass');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
 test('Active retains a negative classification that arrives after the same source settles', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
     const f = activeDiscoveryHarness();
     const source = f.sources[3];
     f.provider.titles.set(source.file, f.title(source, source.mtimeMs, null));
-    await f.provider.refresh(true);
+    await f.settledStart();
     assert.ok(!activeIds(f.messages.at(-1), f.now).includes(source.sessionId));
     const requests = f.requests.length;
     f.provider.storeTitleEntry(source.file, f.title(source, source.mtimeMs));
@@ -26325,7 +26486,7 @@ test.each([
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
     const f = activeDiscoveryHarness();
-    await f.provider.refresh(true);
+    await f.settledStart();
     const source = f.sources[3];
     switch (change) {
       case 'append':
@@ -26395,7 +26556,7 @@ test.each(['directory', 'transcript'] as const)(
       source.file = directory + '/active-3.jsonl';
       f.provider.titles.set(source.file, f.title(source, source.mtimeMs));
       visible = f.claudeWalk;
-      await f.provider.refresh(true);
+      await f.settledStart();
       f.setReply(partialLinksReply);
       unread = true;
       f.appendSupervisor(true);
@@ -26463,7 +26624,7 @@ test.each(['direct walk stat', 'Codex identity sweep'] as const)(
       current = [...f.claudeWalk, ...f.codexWalk];
       const settled = settledLinksReply([], []);
       f.setReply((request) => ({ ...settled(request), receiptRevision: { store: 'test', observedAt: f.now } }));
-      await f.provider.refresh(true);
+      await f.settledStart();
       observed.length = 0;
       changed = { ...source, size: source.size + 10 };
       f.setReply(partialLinksReply);
@@ -26634,7 +26795,7 @@ test('a strict unknown answer still records a reader prompt while the panel keep
     const f = activeDiscoveryHarness(['notePrompted'], { SESSION_LIMIT: 2000 });
     f.provider.isAgentRunLaunch = () => false;
     f.provider.persistHostState = async () => {};
-    await f.provider.refresh(true);
+    await f.settledStart();
     f.setReply(partialLinksReply);
     f.appendSupervisor(false);
     await f.provider.refresh(false);
@@ -26745,7 +26906,7 @@ test.each(['next', 'previous', 'failed stat', 'failed revalidation', 'changed af
           { entries: [activeSearchEntry(source, 'hello from ' + source.sessionId)] },
         ]),
       );
-      await f.provider.refresh(true);
+      await f.settledStart();
       f.setReply(partialLinksReply);
       f.appendSupervisor(false);
       await f.provider.refresh(false);
@@ -26880,7 +27041,7 @@ test('one ready panel receives a classification changed outside its selection', 
       [peer.host, other.sessionId],
     ]);
     f.provider.hostPreviousSessions = new Map(f.provider.hostSessions);
-    await f.provider.refresh(true);
+    await f.settledStart();
     f.setReply(partialLinksReply);
     f.appendSupervisor(true);
     await f.provider.refresh(false);
@@ -26964,7 +27125,7 @@ test('an unfinished Codex person scan stays unknown in the session list and reta
       await f.provider.onMessage({ type: 'search', text: 'find:hello ' + filter, retained: true }, host);
       return results.at(-1).hits.map((hit: any) => hit.sessionId);
     };
-    await f.provider.refresh(true);
+    await f.settledStart();
     f.setReply(partialLinksReply);
     f.appendSupervisor(true);
     await f.provider.refresh(false);
@@ -27011,7 +27172,7 @@ test('a verified dispatched edge removes an unpinned and unlabelled session from
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
     const f = activeDiscoveryHarness();
-    await f.provider.refresh(true);
+    await f.settledStart();
     const source = f.sources[3];
     f.setReply(partialLinksReply);
     await f.provider.refresh(false);
@@ -27040,21 +27201,21 @@ test('a verified dispatched edge removes an unpinned and unlabelled session from
   }
 });
 
-test('a cold start with no saved links lists the walked rows at the first partial reply and adds the children at the complete reply', async () => {
+test('a cold start with no saved links lists the walked rows before discovery and adds the children at the complete reply', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
-    let answer: (request: ProgressiveRequest) => unknown = partialLinksReply;
-    const { provider, claude, child, link, savedChild, work, requests, now } = cachedLinksHarness((fixture) => {
+    const { provider, claude, child, work, requests, now } = cachedLinksHarness((fixture) => {
+      const { references, children } = fixture.saved;
       fixture.saved = undefined;
-      fixture.reply = (request: ProgressiveRequest) => answer(request);
+      fixture.reply = settledLinksReply(references, children);
     });
     vi.setSystemTime(now);
     await provider.refresh(true);
     assert.equal(work.get('cachedLinks:refused:missing'), 1);
-    assert.equal(requests.length, 1, 'the first catalog did not wait for one discovery reply');
+    assert.equal(requests.length, 0, 'the first catalog waited for a discovery reply');
     assert.ok(
       provider.authoritativeCatalog?.some((session: SessionFile) => session.sessionId === claude.sessionId),
-      'the first partial reply published no walked row',
+      'the first list holds no walked row',
     );
     assert.equal(
       provider.authoritativeCatalog.some((session: SessionFile) => session.file === child.file),
@@ -27065,40 +27226,12 @@ test('a cold start with no saved links lists the walked rows at the first partia
     assert.deepEqual(provider.sessionLoadingBlocker(provider.refreshGeneration), { reason: 'discovery pending' });
     assert.equal(provider.dispatchDiscoveryPending, true);
     assert.equal(provider.completeCatalogScope, undefined, 'the list completed before the complete reply');
-    answer = settledLinksReply([link], [savedChild]);
     await vi.runOnlyPendingTimersAsync();
     await vi.waitFor(() => assert.ok(provider.completeCatalogScope, 'the complete reply was not accepted'));
     const row = provider.authoritativeCatalog.find((session: SessionFile) => session.file === child.file);
     assert.equal(row?.parentSessionId, claude.sessionId, 'the complete reply did not add the child row');
     assert.equal(provider.sessionParentsOf().get(child.sessionId)?.parent, claude.sessionId);
     assert.equal(provider.dispatchDiscoveryPending, false);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test('a start whose saved links are refused lists the walked rows at the first partial reply', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  try {
-    const { provider, claude, child, work, requests, now } = cachedLinksHarness((fixture) => {
-      fixture.census = [];
-      fixture.reply = partialLinksReply;
-    });
-    vi.setSystemTime(now);
-    await provider.refresh(true);
-    assert.equal(work.get('cachedLinks:refused:child'), 1);
-    assert.equal(requests.length, 1, 'the first catalog did not wait for one discovery reply');
-    assert.ok(
-      provider.authoritativeCatalog?.some((session: SessionFile) => session.sessionId === claude.sessionId),
-      'the first partial reply published no walked row',
-    );
-    assert.equal(
-      provider.authoritativeCatalog.some((session: SessionFile) => session.file === child.file),
-      false,
-      'a child transcript listed before the complete reply',
-    );
-    assert.equal(provider.sessionParentsOf().get(child.sessionId), undefined, 'an edge drew before its reply');
-    assert.deepEqual(provider.sessionLoadingBlocker(provider.refreshGeneration), { reason: 'discovery pending' });
   } finally {
     vi.useRealTimers();
   }
@@ -27142,6 +27275,32 @@ function settledLinksReply(references: unknown[], children: unknown[]) {
     receiptStore: 'store-1',
   });
 }
+
+test('a complete reply from older roots keeps a newer row that the first list posted after a refusal', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { provider, codex, claude, other, now } = cachedLinksHarness((fixture) => {
+      fixture.saved = undefined;
+      // An uncertain census leaves coverage incomplete after the reply.
+      fixture.censusUncertain = ['fixture/unread'];
+      const settled = settledLinksReply([], []);
+      fixture.reply = (request: ProgressiveRequest) => ({ ...settled(request), roots: [codex, claude] });
+    });
+    vi.setSystemTime(now);
+    await provider.refresh(true);
+    await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => assert.equal(provider.messages.length, 2, 'the complete reply posted no list'));
+    assert.equal(provider.claudeChildrenDiscovered, true);
+    assert.equal(provider.membershipCoverage.status, 'incomplete', 'the census was not uncertain');
+    assert.ok(
+      provider.messages[1].sessions.some((row: { id: string }) => row.id === other.sessionId),
+      'the reply removed a session whose file is still on disk',
+    );
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
 
 test.each([
   ['keeps', (link: any) => [link], undefined],
@@ -37188,6 +37347,7 @@ test.each([
     await provider.refresh(true);
     const { startup, sessions } = provider.messages.at(-1);
     assert.deepEqual(sessions, []);
+    assert.equal(requests.length, 0, 'the empty list waited for a discovery reply');
     assert.equal(typeof startup.firstProject, 'number', 'the empty message stood without New session');
     assert.equal(startup.complete, true, 'the list kept reading sessions after a walk that found none');
     assert.equal(provider.dispatchDiscoveryPending, true, 'the scan ended before the check');
@@ -37252,6 +37412,7 @@ test.each([
     await provider.refresh(true);
     const { startup, sessions } = provider.messages.at(-1);
     assert.deepEqual(sessions, []);
+    assert.equal(harness.requests.length, 0, 'the empty list waited for a discovery reply');
     assert.equal(startup.complete, false, 'the list finished although a session can still arrive');
     assert.equal(typeof startup.firstProject, 'number', 'the empty message stood without New session');
   } finally {
@@ -37263,14 +37424,15 @@ test.each([
 test('saved openings without a session here list the finished walk before the project reads as empty', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
-    const { provider, claudeWalk, codex, codexWalk, now } = cachedLinksHarness(
+    const harness = cachedLinksHarness(
       (fixture: any): void => {
         fixture.census = [];
         fixture.saved = undefined;
-        fixture.reply = partialLinksReply;
       },
       { methods: ['listFinishedColdPass', 'noteColdPassNamedPaths', 'relistHeldCodex', 'armColdPassPaintLimit'] },
     );
+    const { provider, claudeWalk, codex, codexWalk, requests: discoveries, now } = harness;
+    const discovery = heldDiscovery(harness);
     vi.setSystemTime(now);
     claudeWalk.length = 0;
     codexWalk.length = 0;
@@ -37281,11 +37443,10 @@ test('saved openings without a session here list the finished walk before the pr
     const requests: string[] = [];
     provider.refreshFrom = (reason: string) => requests.push(reason);
     provider.codexColdPass = { listing: { status: 'incomplete', files: [], uncertain: ['sessions'] } };
-    await provider.refresh(true);
-    assert.equal(provider.authoritativeCatalog, null, 'saved openings published an empty project');
-    assert.equal(provider.messages.length, 0);
+    await discovery.list(true);
+    assert.equal(discoveries.length, 1, 'an empty list of saved openings asked for no discovery');
 
-    // The pass finds a rollout that no saved opening names.
+    // The pass finds a rollout that no saved opening names, and ends while discovery still runs.
     codexWalk.push(codex);
     provider.codexColdPass = null;
     provider.finishedColdPass = {
@@ -37295,8 +37456,14 @@ test('saved openings without a session here list the finished walk before the pr
       walkGeneration: Infinity,
     };
     provider.listFinishedColdPass();
+    assert.deepEqual(requests, [], 'the finished walk listed before discovery was pending');
+    discovery.answer(partialLinksReply(discoveries[0]));
+    await discovery.ended();
     assert.deepEqual(requests, ['cold-pass'], 'the finished walk waited for a paint of a list that never published');
-    await provider.refresh(false, true);
+    assert.equal(provider.authoritativeCatalog, null, 'saved openings published an empty project');
+    assert.equal(provider.messages.length, 0);
+    await discovery.list(false, true);
+    assert.equal(provider.messages.length, 1, 'the walked rows waited for another discovery reply');
     assert.deepEqual(
       provider.authoritativeCatalog.map((session: SessionFile) => session.sessionId),
       [codex.sessionId],

@@ -1058,6 +1058,7 @@ type DiscoveryPendingWriter =
   | 'acceptedUnsettled'
   | 'catalogMismatch'
   | 'cachedLinks'
+  | 'walkedFirst'
   | 'spendUnheld';
 
 // The scope text and source roots that physical membership checks share within one synchronous run.
@@ -1823,8 +1824,11 @@ interface HeldDefaults {
   answered?: true;
 }
 
-// A first catalog that the saved links of the previous activation can publish.
+// A first catalog that a start can publish before the first discovery reply. A `saved` catalog holds a saved set that
+// passed validation, which can be empty. A `walked` catalog follows a refusal and holds the walked rows with no link
+// and no child row.
 interface CachedLinksCatalog {
+  readonly source: 'saved' | 'walked';
   readonly references: readonly ClaudeChildSessionReference[];
   readonly children: readonly ClaudeChildSessionFile[];
   readonly sessions: SessionFile[];
@@ -2364,15 +2368,21 @@ export class PanelProvider implements vscode.Disposable {
   // from the set that the previous activation saved.
   private savedLinks?: SavedDiscoveryLinks;
   private savedLinksMalformed = false;
-  // True once the first catalog of this activation published from the saved links or refused them.
+  // True once `installCachedLinks` accepted the first catalog of this activation, from the saved links or the walked
+  // rows.
   private cachedLinksOffered = false;
-  // A usable saved set that a catalog refresh found, which the acceptance of that refresh's generation publishes.
+  // True once this activation refused the saved links. Until `cachedLinksOffered` is set, each eligible refresh offers
+  // its walked rows instead.
+  private savedLinksRefused = false;
+  // The first catalog that a catalog refresh offers, which the acceptance of that refresh's generation publishes.
   private cachedLinksCandidate?: { readonly generation: number; readonly catalog: CachedLinksCatalog };
-  // The saved links and child rows that the first catalog published, under the roots of that catalog. Until the first complete
-  // reply, the session list's parent edges and agent run classification use them. Export, the channel's session page, reads,
-  // the worker's input and file actions use `claudeChildReferences` and `claudeChildren`, which stay empty until that reply.
-  // `settled` marks a settled reply under any roots. The next acceptance under the same roots drops each published child row
-  // that the reply does not list. The first acceptance after that reply clears the field under any roots.
+  // The saved links and child rows that the first catalog published, under the roots of that catalog. Until the first
+  // complete reply, the session list's parent edges and agent run classification use them. Export, the channel's
+  // session page, reads, the worker's input and file actions use `claudeChildReferences` and `claudeChildren`, which
+  // stay empty until that reply. `settled` marks a settled reply under any roots. The next acceptance under the same
+  // roots drops each published child row that the reply does not list. The first acceptance after that reply clears the
+  // field under any roots. After a refusal the field holds empty lists, so a held value does not show that a saved set
+  // passed validation.
   private cachedLinks?: {
     readonly scope: string;
     readonly references: readonly ClaudeChildSessionReference[];
@@ -14853,22 +14863,28 @@ export class PanelProvider implements vscode.Disposable {
         this.dispatchSpendPending = true;
         this.performanceCounters.recordWork('discoveryRequest:dispatchSpend');
       }
+      const offersFirst =
+        !selectedOnly &&
+        !metadataAfterRender &&
+        this.authoritativeCatalog === null &&
+        !this.claudeChildrenDiscovered &&
+        this.walkedCatalog?.scope === JSON.stringify(this.repositoryScopeRoots);
+      // A refresh that stopped after a refusal leaves the walked rows on offer. The next refresh publishes them, also
+      // when it reuses the catalog. A saved opening list with no row makes no offer, so it adds no discovery request
+      // here.
+      const walkedFirst = offersFirst && this.savedLinksRefused ? this.publishCachedLinks(all) : null;
       if (
         !selectedOnly &&
-        (!reuseCatalog || (!replyHeld && ((dispatchChanged && !spendOnly) || this.dispatchDiscoveryPending)))
+        (!reuseCatalog ||
+          (!replyHeld && ((dispatchChanged && !spendOnly) || this.dispatchDiscoveryPending || walkedFirst)))
       ) {
         this.startupHistory?.stage('relationshipsStarted');
         const listed = new Map(all.map((session) => [session.file, session]));
         if (this.panelAgentRunCatalog) this.recheckPanelAgentRunListing(listed, humanPromptWork.unknown);
-        // The first catalog of an activation can publish from the links the previous activation saved, before the worker's first
-        // reply. Discovery stays pending, and the continuation after this refresh sends the request that verifies the links.
-        const cachedFirst =
-          !metadataAfterRender &&
-          this.authoritativeCatalog === null &&
-          !this.claudeChildrenDiscovered &&
-          this.walkedCatalog?.scope === JSON.stringify(this.repositoryScopeRoots)
-            ? this.publishCachedLinks(all)
-            : null;
+        // The first catalog of an activation can publish before the worker's first reply, from the links the previous
+        // activation saved or, after a refusal, from the walked rows alone. Discovery stays pending.
+        // A queued refresh or a discovery continuation sends the request.
+        const cachedFirst = walkedFirst ?? (offersFirst ? this.publishCachedLinks(all) : null);
         this.cachedLinksCandidate = cachedFirst ? { generation, catalog: cachedFirst } : undefined;
         if (cachedFirst) {
           all = cachedFirst.sessions;
@@ -20705,7 +20721,8 @@ export class PanelProvider implements vscode.Disposable {
   // Whether a partial reply publishes the first catalog from the walked rows, because the activation has no saved links to
   // publish. Child transcripts join when the complete reply arrives. Discovery stays pending, as it does after saved links.
   private publishesWalkedRows(): boolean {
-    if (!this.catalog || !this.cachedLinksOffered || this.cachedLinks) return false;
+    const noSavedLinks = this.savedLinksRefused || (this.cachedLinksOffered && !this.cachedLinks);
+    if (!this.catalog || !noSavedLinks) return false;
     const rows = this.catalog.sessions.filter((session) => session.childTranscript !== true);
     if (!rows.length && this.codexListingSeeded) {
       // Saved openings prove no empty project. Without a list to paint, the walk of the cold pass has no paint to wait for.
@@ -20717,13 +20734,28 @@ export class PanelProvider implements vscode.Disposable {
     return true;
   }
 
-  // The catalog of a first acceptance built from the walked rows and the links that the previous activation saved, or null when
-  // the saved set is unusable. A refusal is counted and ends the offer for this activation. `installCachedLinks` takes a usable
-  // set at the acceptance, so a refresh that stops before it offers the set again.
+  // The catalog of a first acceptance built from the walked rows and the links that the previous activation saved, or
+  // from the walked rows alone when the saved set is unusable. An activation counts one refusal and then checks the
+  // saved set no more. `installCachedLinks` ends the offer at the acceptance, so a refresh that stops before it leaves
+  // the offer to the next one. Null when the offer ended, or when a refusal leaves no row from saved openings, which
+  // prove no empty project.
   private publishCachedLinks(walked: readonly SessionFile[]): CachedLinksCatalog | null {
     if (this.cachedLinksOffered) return null;
-    const refuse = (reason: string): null => {
-      this.cachedLinksOffered = true;
+    const rows = walked.filter((session) => session.childTranscript !== true);
+    const catalogOf = (
+      source: CachedLinksCatalog['source'],
+      references: CachedLinksCatalog['references'],
+      children: CachedLinksCatalog['children'],
+    ): CachedLinksCatalog => ({
+      source,
+      references,
+      children,
+      sessions: orderSessionCatalog([...rows, ...children], (session) => this.activityFor(session)),
+    });
+    const walkedOnly = () => (!rows.length && this.codexListingSeeded ? null : catalogOf('walked', [], []));
+    if (this.savedLinksRefused) return walkedOnly();
+    const refuse = (reason: string): CachedLinksCatalog | null => {
+      this.savedLinksRefused = true;
       this.performanceCounters.recordWork(`cachedLinks:refused:${reason}`);
       if (reason === 'child' || reason === 'parent') {
         const saved = this.savedLinks!;
@@ -20738,7 +20770,7 @@ export class PanelProvider implements vscode.Disposable {
         const store = this.receiptStoreIdentity() === saved.receiptStore ? 'same' : 'different';
         this.performanceCounters.recordWork(`savedLinks:store:${store}`);
       }
-      return null;
+      return walkedOnly();
     };
     const refusal = savedLinksRefusal(
       this.savedLinks,
@@ -20775,27 +20807,24 @@ export class PanelProvider implements vscode.Disposable {
       if (file !== null && !parents.has(file) && !childSources.has(file)) return refuse('child');
     }
     if (this.receiptStoreIdentity() !== saved.receiptStore) return refuse('store');
-    return {
-      references: saved.references,
-      children,
-      sessions: orderSessionCatalog(
-        [...walked.filter((session) => session.childTranscript !== true), ...children],
-        (session) => this.activityFor(session),
-      ),
-    };
+    return catalogOf('saved', saved.references, children);
   }
 
-  // Accepts a first catalog from saved links with discovery pending, so the links supply no absence proof, no read revision and
-  // no delivery authority. The verified collections stay empty until the first complete reply.
+  // Accepts a first catalog with discovery pending, so its rows and links supply no absence proof and no read revision,
+  // and the links supply no delivery authority. The verified collections stay empty until the first complete reply.
   private installCachedLinks(published: CachedLinksCatalog, scope: string): void {
     this.cachedLinksOffered = true;
     this.cachedLinks = { scope, references: published.references, children: published.children };
     if (this.catalog) this.catalog = { ...this.catalog, sessions: published.sessions };
     this.dispatchDiscoveryPending = true;
-    this.dispatchDiscoveryPendingWriter = 'cachedLinks';
+    this.dispatchDiscoveryPendingWriter = published.source === 'saved' ? 'cachedLinks' : 'walkedFirst';
     this.sessionQueryDiscoveryPending = true;
     this.discoveryComplete = undefined;
     this.publishSessionQueryContext();
+    if (published.source === 'walked') {
+      this.performanceCounters.recordWork('walkedFirst:published');
+      return;
+    }
     this.performanceCounters.recordWork('cachedLinks:published');
     for (const [name, count] of Object.entries(savedLinkSizes(published.children, published.references)))
       this.performanceCounters.recordWork(name, count);
@@ -21983,7 +22012,7 @@ export class PanelProvider implements vscode.Disposable {
     return parents;
   }
 
-  // True while the session list draws its parent edges from saved links that no complete reply verified.
+  // True before a complete reply when the first catalog holds saved links or the empty set from a refusal.
   private savedLinksDrawn(): boolean {
     return !this.claudeChildrenDiscovered && this.cachedLinks !== undefined;
   }
