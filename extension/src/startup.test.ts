@@ -1288,11 +1288,23 @@ test('isolated startup observes accepted browser content without replacing start
 });
 
 test('the startup cache edit reaches the dispatch parent check with one field changed', () => {
-  const cwd = tempDir('refused-parent');
-  const file = path.join(cwd, 'derived-session-cache-v2.json');
+  const file = path.join(tempDir('refused-parent'), 'derived-session-cache-v2.json');
+  const cwd = 'C:/Fixture/Project';
+  const fixtureRoots = [path.win32.normalize(cwd), path.win32.join(cwd, '..', 'Side')];
+  const savedRoots = ['c:/Fixture/Side', 'c:/Fixture/Project'];
+  const alias = path.win32.join(cwd, '..', 'Alias');
+  const other = path.win32.join(cwd, '..', 'Other');
+  const physicalRoots = new Map([...fixtureRoots, other].map((root) => [normalizeFsPath(root), root]));
+  physicalRoots.set(normalizeFsPath(alias), cwd);
+  const unmapped: string[] = [];
+  const realpath = (root: string) => {
+    const physical = physicalRoots.get(normalizeFsPath(root));
+    if (physical === undefined) unmapped.push(root);
+    return physical ?? null;
+  };
   const parent = {
     agent: 'claude',
-    file: path.join(cwd, 'parent.jsonl'),
+    file: path.win32.join(cwd, 'parent.jsonl'),
     sessionId: 'measurement-absent-parent',
     cwd,
     size: 10,
@@ -1300,7 +1312,7 @@ test('the startup cache edit reaches the dispatch parent check with one field ch
   } as const;
   const child = {
     ...parent,
-    file: path.join(cwd, 'agent-child.jsonl'),
+    file: path.win32.join(cwd, 'agent-child.jsonl'),
     sessionId: 'measurement-absent-parent-other',
     parentSessionId: parent.sessionId,
     childTranscript: true,
@@ -1311,7 +1323,7 @@ test('the startup cache edit reaches the dispatch parent check with one field ch
   } as const;
   const saved = {
     savedAt: 1,
-    scope: JSON.stringify([cwd]),
+    scope: JSON.stringify(savedRoots),
     compatibility: discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
     receiptStore: '4:6',
     children: [{ ...child, toolUseIds: [...child.toolUseIds] }],
@@ -1345,19 +1357,35 @@ test('the startup cache edit reaches the dispatch parent check with one field ch
       },
     ],
   };
-  const sources = { roots: [cwd], parents: [parent], children: [child] };
+  const sources = { parents: [parent], children: [child] };
   saveDerivedCache(file, [], [], [], undefined, undefined, [], undefined, saved);
   const original = fs.readFileSync(file, 'utf8');
-  const edit = refuseSavedParent(original, loadDerivedCache(file), sources);
-  assert.ok('text' in edit, 'the fixture has a settled dispatch link');
-  fs.writeFileSync(file, edit.text);
-  const decoded = loadDerivedCache(file);
-  const edited = JSON.parse(edit.text);
-  assert.ok(decoded.links);
-  assert.equal(decoded.links.references[1].parentSessionId, 'measurement-absent-parent-other-other');
-  edited.links.references[1].parentSessionId = parent.sessionId;
-  assert.deepEqual(edited, JSON.parse(original));
+  for (const [roots, expectedWalkRoots] of [
+    [fixtureRoots, fixtureRoots],
+    [[alias, fixtureRoots[1]], savedRoots],
+  ]) {
+    fs.writeFileSync(file, original);
+    const edit = refuseSavedParent(
+      original,
+      loadDerivedCache(file),
+      roots,
+      (walkRoots) => {
+        assert.deepEqual(walkRoots, expectedWalkRoots);
+        return sources;
+      },
+      realpath,
+    );
+    assert.ok('text' in edit, 'the fixture has a settled dispatch link');
+    fs.writeFileSync(file, edit.text);
+    const decoded = loadDerivedCache(file);
+    const edited = JSON.parse(edit.text);
+    assert.ok(decoded.links);
+    assert.equal(decoded.links.references[1].parentSessionId, 'measurement-absent-parent-other-other');
+    edited.links.references[1].parentSessionId = parent.sessionId;
+    assert.deepEqual(edited, JSON.parse(original));
+  }
 
+  const scopeFailure = /The scope check failed/;
   for (const [expected, change] of [
     [
       /active derived cache/,
@@ -1378,9 +1406,27 @@ test('the startup cache edit reaches the dispatch parent check with one field ch
       },
     ],
     [
-      /\(scope\)/,
+      scopeFailure,
       (data) => {
         data.links.scope = '[]';
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = JSON.stringify([savedRoots[0], other]);
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = 'not JSON';
+      },
+    ],
+    [
+      scopeFailure,
+      (data) => {
+        data.links.scope = JSON.stringify([cwd, 1]);
       },
     ],
     [
@@ -1416,7 +1462,7 @@ test('the startup cache edit reaches the dispatch parent check with one field ch
     [
       /before the dispatch names a file absent/,
       (data) => {
-        data.links.references[0].file = path.join(cwd, 'missing');
+        data.links.references[0].file = path.win32.join(cwd, 'missing');
       },
     ],
   ] satisfies [RegExp, (data: ReturnType<typeof JSON.parse>) => void][]) {
@@ -1424,10 +1470,15 @@ test('the startup cache edit reaches the dispatch parent check with one field ch
     change(data);
     const text = JSON.stringify(data);
     fs.writeFileSync(file, text);
-    const result = refuseSavedParent(text, loadDerivedCache(file), sources);
+    const result = refuseSavedParent(text, loadDerivedCache(file), fixtureRoots, () => sources, realpath);
     assert.ok('note' in result, String(expected));
     assert.match(result.note, expected);
+    if (expected === scopeFailure) {
+      assert.ok(result.note.includes(data.links.scope));
+      assert.ok(result.note.includes(JSON.stringify(fixtureRoots)));
+    }
   }
+  assert.deepEqual(unmapped, []);
 });
 
 test('isolated startup pins source provenance before a moving reference builds', async () => {

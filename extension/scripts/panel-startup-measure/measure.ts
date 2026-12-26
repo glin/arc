@@ -39,6 +39,7 @@ import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION, loadDerivedCache, savedLinksRefu
 import { writeFileAtomically } from '../../src/atomicfile.ts';
 import type { StartupMilestone } from '../../src/performancediagnostics.ts';
 import { discoveryCompatibility } from '../../src/progressiveworker.ts';
+import { nodeRepositoryKeyFs } from '../../src/repositorykey.ts';
 import { parseWorktreeRoots } from '../../src/repositoryscope.ts';
 import { discoveryParentsOf } from '../../src/sessionreads.ts';
 import { sessionScopeMatcher } from '../../src/sessionscope.ts';
@@ -603,23 +604,51 @@ function loadFixture(manifest: string): void {
 }
 
 interface SavedParentSources {
-  roots: string[];
   parents: readonly SessionFile[];
   children: readonly SessionFile[];
+}
+
+function parseSavedScopeRoots(scope: string): string[] | null {
+  try {
+    const roots: unknown = JSON.parse(scope);
+    return Array.isArray(roots) &&
+      roots.every(
+        (root: unknown) =>
+          typeof root === 'string' &&
+          !root.includes('\0') &&
+          (path.posix.isAbsolute(root) || path.win32.isAbsolute(root)),
+      )
+      ? roots
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 // The codec supplies the settled set. Patch its original JSON so unrelated cache fields survive the edit.
 export function refuseSavedParent(
   text: string,
   cache: ReturnType<typeof loadDerivedCache>,
-  { roots, parents, children }: SavedParentSources,
+  fixtureRoots: string[],
+  walk: (roots: string[]) => SavedParentSources,
+  realpath = nodeRepositoryKeyFs.realpath,
 ): { text: string } | { note: string } {
   if (cache.reuse?.format !== 2)
     return { note: `The active derived cache is unavailable or invalid (${cache.reuse?.reason ?? 'unreadable'}).` };
+  const scope = cache.links?.scope;
+  const savedRoots = scope === undefined ? null : parseSavedScopeRoots(scope);
+  const sameFolders = (left: string[], right: string[], identity: (root: string) => string) =>
+    isDeepStrictEqual(new Set(left.map(identity)), new Set(right.map(identity)));
+  const sameWrittenRoots = savedRoots !== null && sameFolders(savedRoots, fixtureRoots, normalizeFsPath);
+  const physical = (root: string) => normalizeFsPath(realpath(root) ?? root);
+  if (scope !== undefined && (!savedRoots || (!sameWrittenRoots && !sameFolders(savedRoots, fixtureRoots, physical))))
+    return {
+      note: `The scope check failed. The saved scope is ${scope}. The fixture roots are ${JSON.stringify(fixtureRoots)}.`,
+    };
   const refusal = savedLinksRefusal(
     cache.links,
     cache.linksMalformed === true,
-    JSON.stringify(roots),
+    scope ?? '',
     discoveryCompatibility(CLAUDE_CHILD_REFERENCE_PARSER_VERSION),
   );
   if (refusal) return { note: `The settled saved links fail validation (${refusal}).` };
@@ -627,10 +656,12 @@ export function refuseSavedParent(
   const target = saved.references.findIndex((reference) => reference.kind === 'dispatch');
   if (target < 0) return { note: 'The settled saved links contain no dispatch reference.' };
 
+  // An alias can change which session directories and working directories the walk admits.
+  const { parents, children } = walk(sameWrittenRoots ? fixtureRoots : savedRoots!);
   const parentPaths = new Set(parents.map((source) => normalizeFsPath(source.file)));
   const childSources = new Map(children.map((source) => [normalizeFsPath(source.file), source]));
   const sessionIds = new Set([...parents, ...childSources.values()].map((source) => source.sessionId));
-  const inScope = sessionScopeMatcher(roots);
+  const inScope = sessionScopeMatcher(savedRoots!);
   for (const child of saved.children) {
     const source = childSources.get(normalizeFsPath(child.file));
     if (
@@ -691,10 +722,14 @@ function editWarmCache(workspace: string): string | null {
     const cache = loadDerivedCache(file, { agentOf });
     step.children = cache.links?.children.length ?? null;
     step.references = cache.links?.references.length ?? null;
-    const claude = sessionFilesFor(projects, roots, undefined, [workspace]);
-    const parents = discoveryParentsOf([...claude, ...codexSessionFiles(codex, roots).sessions]);
-    const { sessions: children } = enumerateClaudeChildSources(claude);
-    const edit = refuseSavedParent(text, cache, { roots, parents, children });
+    const edit = refuseSavedParent(text, cache, roots, (walkRoots) => {
+      // The frozen workspace has no registered worktrees. Its aliases are also open folder spellings.
+      const openFolders = walkRoots === roots ? [workspace] : walkRoots;
+      const claude = sessionFilesFor(projects, walkRoots, undefined, openFolders);
+      const parents = discoveryParentsOf([...claude, ...codexSessionFiles(codex, walkRoots).sessions]);
+      const { sessions: children } = enumerateClaudeChildSources(claude);
+      return { parents, children };
+    });
     if ('note' in edit) return edit.note;
     writeFileAtomically(file, edit.text);
     const written = loadDerivedCache(file, { agentOf });
