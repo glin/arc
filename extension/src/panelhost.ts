@@ -1842,7 +1842,8 @@ interface CachedLinksCatalog {
 }
 
 // Host state that a computation of every listed session reads, by identity or by value. `basisInputMoved` compares it with the
-// state that the host holds now.
+// state that the host holds now. A quiet poll compares each input. A selection does not compare `saved`, and it compares
+// `prompted` and `agentRuns` by content.
 interface BasisInputs {
   readonly catalog: readonly SessionFile[];
   readonly scope: string;
@@ -1870,13 +1871,16 @@ interface BasisInputs {
 }
 
 // What the last computation of every listed session read, by identity or by value. A selection that finds the same state
-// computes only the sessions in its scope. Every other session keeps the rows, figures and order of that computation.
+// computes only the sessions in its scope. Every other session keeps the rows, figures and order of that computation. Of the
+// saved state, those rows read only `prompted` and `agentRuns`.
 interface SelectionBasis extends BasisInputs {
   readonly day: string;
   // The lifetime rail facts that the computation read for its outcomes.
   readonly lifetime: Readonly<Record<string, SessionRailFacts>> | undefined;
   // The sessions whose rows the computation drew as shown.
   readonly shown: ReadonlySet<string>;
+  // The revision of the stop records that the outcomes read.
+  readonly stops: number;
 }
 
 // What a refresh of the held catalog, or a walk that kept the settled discovery, read when it named no path, read no file
@@ -15125,6 +15129,8 @@ export class PanelProvider implements vscode.Disposable {
       const selectionScope = selectedOnly
         ? this.selectionScope(new Set([...switched!, ...this.switchedSessions(previousSelection)]), now)
         : null;
+      // The inputs that the scope compared by content, as it read them.
+      const compared = { prompted: this.saved.prompted, agentRuns: this.saved.agentRuns };
       if (selectedOnly)
         all = orderSessionCatalog(this.selectionSourcesOf(selectionScope, all), (session) => this.activityFor(session));
       const scopedPendingRecords = Object.values(this.awaitingSessionRecords).filter(
@@ -15850,7 +15856,7 @@ export class PanelProvider implements vscode.Disposable {
       // A computation of every listed session builds each row whose wording moved, so the instants that passed have their
       // successors.
       if (!selectionScope && this.railClock) advanceRailClock(this.railClock, now, []);
-      if (selectionScope) this.advanceSelectionBasis(now, shownIds);
+      if (selectionScope) this.advanceSelectionBasis(now, shownIds, compared);
       else if (!selectedOnly && all !== this.authoritativeCatalog) this.selectionBasis = undefined;
       else this.recordSelectionBasis(now, wordingDay, shownIds, selectedOnly);
       if (!this.hosts.length) this.heldSessionRows?.clear();
@@ -16038,7 +16044,8 @@ export class PanelProvider implements vscode.Disposable {
   // The sessions that a selection computes, or null when the selection computes every listed session. A selection extends the
   // last computation of every listed session while the state that the computation read stands. The scope holds the switched
   // sessions with the sessions that they dispatched, the sessions drawn as shown, the running group, the sessions whose facts
-  // changed, and the rows whose age wording or cache mark moved.
+  // changed, and the rows whose age wording or cache mark moved. Revoked agent-run evidence and a moved stop record end the
+  // scope, because each can change the row or the outcome of a session outside it.
   private selectionScope(switched: ReadonlySet<string>, now: number): Set<string> | null {
     const basis = this.selectionBasis;
     const catalog = this.authoritativeCatalog;
@@ -16058,9 +16065,17 @@ export class PanelProvider implements vscode.Disposable {
       this.performanceCounters?.recordWork('selectionScope:miss:order');
       return null;
     }
-    const moved = this.basisInputMoved(basis, catalog, now);
+    const moved = this.basisInputMoved(basis, catalog, now, true);
     if (moved) {
       this.performanceCounters?.recordWork(`selectionScope:miss:${moved}`);
+      return null;
+    }
+    if (this.panelAgentRunEvidenceRevoked) {
+      this.performanceCounters?.recordWork('selectionScope:miss:evidence');
+      return null;
+    }
+    if (basis.stops !== this.stopsRevision) {
+      this.performanceCounters?.recordWork('selectionScope:miss:stops');
       return null;
     }
     if (basis.day !== railWordingDay(now)) {
@@ -16191,7 +16206,13 @@ export class PanelProvider implements vscode.Disposable {
       for (const [id, mark] of Object.entries(this.metadataRailCaches)) if (mark) instants.push([id, mark.expiresAt]);
       this.railClock = railClockOf(instants);
     }
-    this.selectionBasis = { ...this.basisInputs(catalog, now), day, lifetime: this.lifetimeRead, shown };
+    this.selectionBasis = {
+      ...this.basisInputs(catalog, now),
+      day,
+      lifetime: this.lifetimeRead,
+      shown,
+      stops: this.stopsRevision,
+    };
   }
 
   // The host state that a computation of every listed session at `at` reads.
@@ -16222,8 +16243,15 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The first input of `basis` that the host state no longer holds, or an empty string when every input stands. A clock
-  // before the computation moves the input `clock`.
-  private basisInputMoved(basis: BasisInputs, catalog: readonly SessionFile[] | null, now: number): string {
+  // before the computation moves the input `clock`. A `selection` skips `saved`, because it computes the sessions that it
+  // posts from the present state. It compares `prompted` and `agentRuns` by content, because each save of the page state
+  // copies them.
+  private basisInputMoved(
+    basis: BasisInputs,
+    catalog: readonly SessionFile[] | null,
+    now: number,
+    selection = false,
+  ): string {
     if (basis.catalog !== catalog) return 'catalog';
     if (basis.scope !== this.authoritativeCatalogScope || basis.scope !== JSON.stringify(this.repositoryScopeRoots))
       return 'scope';
@@ -16239,9 +16267,11 @@ export class PanelProvider implements vscode.Disposable {
     if (basis.exits !== this.exitedNow) return 'exits';
     if (basis.children !== this.claudeChildren) return 'children';
     if (basis.references !== this.claudeChildReferences) return 'references';
-    if (basis.saved !== this.saved) return 'saved';
-    if (basis.prompted !== this.saved.prompted) return 'prompted';
-    if (basis.agentRuns !== this.saved.agentRuns) return 'agentRuns';
+    if (!selection && basis.saved !== this.saved) return 'saved';
+    const { prompted, agentRuns } = this.saved;
+    if (basis.prompted !== prompted && !(selection && isDeepStrictEqual(basis.prompted, prompted))) return 'prompted';
+    if (basis.agentRuns !== agentRuns && !(selection && isDeepStrictEqual(basis.agentRuns, agentRuns)))
+      return 'agentRuns';
     if (basis.dispatchPending !== this.dispatchDiscoveryPending) return 'dispatchPending';
     if (basis.figures !== this.dispatchFiguresRevision) return 'figures';
     if (basis.ownSessions !== (this.startedHere?.size ?? 0)) return 'ownSessions';
@@ -16249,13 +16279,18 @@ export class PanelProvider implements vscode.Disposable {
     return '';
   }
 
-  // Drops the instants that passed by `now`, and records the sessions now shown. The rows and marks that the selection built
-  // added their next instants.
-  private advanceSelectionBasis(now: number, shown: ReadonlySet<string>): void {
+  // Drops the instants that passed by `now`, and records the sessions now shown and the inputs that the scope `compared`. The
+  // rows and marks that the selection built added their next instants.
+  private advanceSelectionBasis(
+    now: number,
+    shown: ReadonlySet<string>,
+    compared: Pick<SelectionBasis, 'prompted' | 'agentRuns'>,
+  ): void {
     const basis = this.selectionBasis;
     if (basis)
       this.selectionBasis = {
         ...basis,
+        ...compared,
         shown,
         at: now,
         lifetime: this.lifetimeRead,

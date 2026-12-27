@@ -353,6 +353,7 @@ import {
   spendSourceSignature,
   newestTurnLoading,
   normalizePanelState,
+  type PanelState,
   remapReaderParents,
   orderSessionCatalog,
   placeInSessionCatalog,
@@ -502,7 +503,7 @@ import {
   backstopListingReady,
   foreignRolloutPaths,
 } from './scheduler';
-import { compaction, turn, subagent, claudeCostState } from './turnfixtures';
+import { comment, compaction, turn, subagent, claudeCostState } from './turnfixtures';
 import {
   selectionCoverage,
   selectionFinished,
@@ -3737,7 +3738,7 @@ test('the counters that name why walks and passes ran reach the measures as repo
         'poll:quiet': 30,
         'poll:quietMiss:basis': 2,
         'selectionScope:kept': 9,
-        'selectionScope:miss:saved': 3,
+        'selectionScope:miss:stops': 3,
         'catalogBuild:orderedRows': 40,
         'catalogBuild:compressedRowStatsAsync': 11,
         'catalogBuild:compressedRowStatFallback:age': 1,
@@ -3762,7 +3763,7 @@ test('the counters that name why walks and passes ran reach the measures as repo
     ['poll:quiet', 30],
     ['poll:quietMiss:basis', 2],
     ['selectionScope:kept', 9],
-    ['selectionScope:miss:saved', 3],
+    ['selectionScope:miss:stops', 3],
     ['catalogBuild:orderedRows', 40],
     ['catalogBuild:compressedRowStatsAsync', 11],
     ['catalogBuild:compressedRowStatFallback:age', 1],
@@ -32132,7 +32133,7 @@ test('a row whose title entry is replaced takes its new place in the order of th
   assert.deepEqual(order(), ['switch-2', 'switch-0', 'switch-1'], 'the row kept the place of its replaced entry');
 });
 
-// The rows, order, figures and windows that the host holds, in a form that compares by value.
+// The rows, order, running group, figures, outcomes and windows that the host holds, in a form that compares by value.
 function switchHostState(provider: any): string {
   const byId = (rows: readonly any[]) => [...rows].sort((left, right) => (left.id < right.id ? -1 : 1));
   const record = (value: Record<string, unknown>) => Object.fromEntries(Object.entries(value).sort());
@@ -32142,6 +32143,9 @@ function switchHostState(provider: any): string {
     stats: record(provider.metadataStatsBySession),
     caches: record(provider.metadataRailCaches),
     cache: [...provider.cache.keys()].sort(),
+    outcomes: [...provider.sessionOutcomes].sort(),
+    windows: [...provider.windows].sort(),
+    runningGroup: provider.railOrderGroups?.running,
   });
 }
 
@@ -32261,6 +32265,25 @@ test(
       side.provider.titles.get(side.provider.partial.find((source: any) => source.sessionId === session).file);
     let drafts = 0;
     let adopted: string | null = null;
+    const twin = (one: any) => one.file === 'twin.jsonl';
+    // Selects a session after a change that keeps the scope of the selection. A repeated session id ends each scope, and so
+    // does a list of instants that the host dropped at its size limit.
+    const scoped = new Set<string>();
+    const selectInScope = async (side: Side, session: string, step: string) => {
+      const ends = !side.provider.railClock || side.provider.partial.some(twin);
+      const recordWork = vi.spyOn(side.provider.performanceCounters, 'recordWork');
+      try {
+        await select(side, side.panels[0], session);
+        if (side.reference || ends) return;
+        const counted = recordWork.mock.calls
+          .map(([name]) => String(name))
+          .filter((name) => /^selectionScope:/.test(name));
+        if (counted.includes('selectionScope:kept')) scoped.add(step);
+        else divergent.push(`${step}: ${counted.join(', ')}`);
+      } finally {
+        recordWork.mockRestore();
+      }
+    };
     // Each step runs on both sides with the same arguments.
     const steps: Record<
       string,
@@ -32532,7 +32555,6 @@ test(
       },
       'two-sources': async (side, pick) => {
         const { provider } = side;
-        const twin = (one: any) => one.file === 'twin.jsonl';
         const owner = provider.partial.find((one: any) => one.sessionId === pick.other);
         provider.partial = provider.partial.some(twin)
           ? provider.partial.filter((one: any) => !twin(one))
@@ -32550,6 +32572,30 @@ test(
         const named = side.panels[0].state.sessions.find((row: any) => row.id === pick.session)?.parent?.label;
         const first = provider.sessionRows.find((row: any) => row.id === parent)?.label;
         if (named !== first) divergent.push(`two-sources: ${side.reference ? 'reference' : 'panel'} parent ${named}`);
+        provider.saved.readerParents = {};
+      },
+      // The page saves its state, which replaces the saved object and copies each list in it.
+      'page-save': async (side, pick) => {
+        const { provider } = side;
+        const ids = [pick.session, pick.other];
+        const each = <T>(value: (id: string) => T) => Object.fromEntries(ids.map((id) => [id, value(id)]));
+        const newest = (id: string) => titleOf(side, id).starts.starts[0];
+        provider.hidden = new Set(ids);
+        provider.pinnedTop = new Set(ids);
+        provider.drafts = each((id) => 'draft of ' + id);
+        provider.saved = normalizePanelState({
+          ...provider.saved,
+          read: [turnKey({ sessionId: pick.other, startedAt: newest(pick.other) })],
+          readTo: { [pick.session]: newest(pick.session) },
+          labels: each((id) => ['label of ' + id]),
+          comments: ids.map((sessionId) => comment({ id: 'comment-' + sessionId, sessionId })),
+          drafts: provider.drafts,
+          pinnedTop: ids,
+          hidden: ids,
+          readerParents: { [pick.session]: 'switch-1996', [pick.other]: 'switch-1997' },
+          showing: provider.showing ?? '',
+        });
+        await selectInScope(side, pick.session, 'page-save');
         provider.saved.readerParents = {};
       },
     };
@@ -32638,7 +32684,9 @@ test(
       }
       compare('long run catalog');
       let fullSelections = 0;
-      for (let run = 0; run < 120; run++) {
+      // Each selection adds two instants, and the host drops the list at 256 more instants than listed sessions. So this run
+      // reaches a complete selection from any start.
+      for (let run = 0; run < 130; run++) {
         const pick = { session: target(), other: target(), panel: random(2), codex: random(990) };
         outcomeInputs = 0;
         for (const side of sides) await steps.switch(side, pick);
@@ -32647,6 +32695,7 @@ test(
         compare(`long run ${run}`);
       }
       assert.deepEqual(divergent, [], 'the selection differs from the reference');
+      assert.deepEqual([...scoped].sort(), ['page-save'], 'a step never selected with a scope');
       assert.ok(
         fullSelections > 0 && fullSelections < 10,
         fullSelections + ' selections of the long run were complete',
@@ -32985,8 +33034,8 @@ test('each selection scope counts a kept answer or the first miss', async () => 
     basisInputMoved.mockClear();
 
     provider.saved = { ...provider.saved };
-    assert.equal(provider.selectionScope(switched, now), null);
-    assert.deepEqual(recordWork.mock.calls, [['selectionScope:miss:saved']]);
+    assert.ok(provider.selectionScope(switched, now)?.has('switch-1'));
+    assert.deepEqual(recordWork.mock.calls, [['selectionScope:kept']]);
     assert.equal(basisInputMoved.mock.calls.length, 1);
     recordWork.mockClear();
     basisInputMoved.mockClear();
@@ -33000,6 +33049,170 @@ test('each selection scope counts a kept answer or the first miss', async () => 
     provider.selectionBasis = undefined;
     assert.equal(provider.selectionScope(switched, now), null);
     assert.deepEqual(recordWork.mock.calls, [['selectionScope:miss:noBasis']]);
+
+    for (const [input, write] of [
+      ['parents', (moved: any) => (moved.codexSubagents = [])],
+      ['dispatchPending', (moved: any) => (moved.dispatchDiscoveryPending = true)],
+      ['evidence', (moved: any) => (moved.panelAgentRunEvidenceRevoked = true)],
+      ['stops', (moved: any) => moved.moveStops()],
+    ] as const) {
+      const moved = switchHarness(3);
+      openSwitchPanel(moved);
+      await moved.refresh(true);
+      write(moved);
+      const counted = vi.spyOn(moved.performanceCounters, 'recordWork');
+      assert.equal(moved.selectionScope(switched, now), null, `the ${input} writer kept the scope`);
+      assert.deepEqual(counted.mock.calls, [[`selectionScope:miss:${input}`]]);
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+// What a selection does when the content of each saved field changes. A field that ends the scope reaches the rows of the
+// sessions outside it.
+const SAVED_FIELDS = {
+  initialNames: 'kept',
+  readerParents: 'kept',
+  submittedPrompts: 'kept',
+  open: 'kept',
+  collapsed: 'kept',
+  hidden: 'kept',
+  pinnedTop: 'kept',
+  labels: 'kept',
+  views: 'kept',
+  read: 'kept',
+  agentRead: 'kept',
+  readRevision: 'kept',
+  readTo: 'kept',
+  since: 'kept',
+  showing: 'kept',
+  filter: 'kept',
+  railFilter: 'kept',
+  railFilterId: 'kept',
+  railFilters: 'kept',
+  railSort: 'kept',
+  railDefaultSort: 'kept',
+  railGroupBy: 'kept',
+  railDensity: 'kept',
+  railShowArchived: 'kept',
+  railShowRuns: 'kept',
+  railQuickFilters: 'kept',
+  railActiveWindow: 'kept',
+  railWidth: 'kept',
+  composerHidden: 'kept',
+  promptFloor: 'kept',
+  commentWidth: 'kept',
+  railFolds: 'kept',
+  comments: 'kept',
+  drafts: 'kept',
+  sentPrompts: 'kept',
+  draftCommentIds: 'kept',
+  started: 'kept',
+  agentRuns: 'ends the scope',
+  prompted: 'ends the scope',
+  assets: 'kept',
+  queues: 'kept',
+} satisfies Record<keyof PanelState, 'ends the scope' | 'kept'>;
+
+test('a changed saved field ends the selection scope only when the rows outside it read the field', async () => {
+  assert.deepEqual(
+    Object.keys(normalizePanelState(null)).filter((key) => !Object.hasOwn(SAVED_FIELDS, key)),
+    [],
+    'a saved field has no class',
+  );
+  const now = new Date(2026, 0, 15, 18, 0).getTime();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const provider = switchHarness(3);
+    const saved: Record<string, unknown> = {
+      ...normalizePanelState({ prompted: ['switch-2'], agentRuns: ['switch-2'] }),
+    };
+    provider.saved = saved;
+    openSwitchPanel(provider);
+    await provider.refresh(true);
+    const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
+    const other = (value: unknown): unknown =>
+      Array.isArray(value)
+        ? [...value, 'other']
+        : typeof value === 'object'
+          ? { ...value, other: 'other' }
+          : typeof value === 'number'
+            ? value + 1
+            : typeof value === 'boolean'
+              ? !value
+              : `${value} other`;
+    for (const [field, change] of Object.entries(SAVED_FIELDS)) {
+      provider.saved = { ...saved, [field]: other(saved[field]) };
+      recordWork.mockClear();
+      const scope = provider.selectionScope(new Set(['switch-1']), now);
+      assert.equal(!!scope, change === 'kept', field);
+      assert.deepEqual(
+        recordWork.mock.calls,
+        [[change === 'kept' ? 'selectionScope:kept' : `selectionScope:miss:${field}`]],
+        field,
+      );
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a selection after the page saves its state computes the same number of rows at 5 and 40 listed sessions', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 0, 15, 18, 0).getTime());
+  try {
+    const computed: number[][] = [];
+    for (const count of [5, 40]) {
+      const { provider, inputs } = countedSwitchHarness(
+        count,
+        ['saveState', 'saveHostState', 'readOwner', 'readSynchronization'],
+        {
+          normalizePanelState,
+          HostReadPersistence,
+          preserveHostRead,
+          remapReaderParents,
+          readMovedOnlyFor,
+          STATE_KEY: 'arc.panel',
+        },
+      );
+      provider.saved = normalizePanelState({ prompted: ['switch-3'], agentRuns: ['switch-4'] });
+      let store!: () => void;
+      const stored = new Promise<void>((resolve) => (store = resolve));
+      provider.memento = { update: () => stored };
+      const { host } = openSwitchPanel(provider);
+      await provider.refresh(true);
+      const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
+      const rows: number[] = [];
+      const select = async (session: string) => {
+        recordWork.mockClear();
+        inputs.sessionRowOf = 0;
+        provider.show(session, host);
+        await provider.lastRefresh;
+        assert.deepEqual(
+          recordWork.mock.calls.filter(([name]) => String(name).startsWith('selectionScope:')),
+          [['selectionScope:kept']],
+          `the selection of ${session} among ${count}`,
+        );
+        rows.push(inputs.sessionRowOf);
+      };
+      await select('switch-1');
+      await select('switch-2');
+      const opened = provider.saved;
+      const saving = provider.saveState({ ...opened, showing: 'switch-2' });
+      const assigned = provider.saved;
+      assert.notEqual(assigned, opened, 'the save kept the state object');
+      await select('switch-3');
+      store();
+      await saving;
+      assert.notEqual(provider.saved.prompted, assigned.prompted, 'the save kept the list of prompted sessions');
+      await select('switch-1');
+      computed.push(rows);
+    }
+    assert.ok(
+      computed[0].every((rows) => rows > 0),
+      'a selection computed no row',
+    );
+    assert.deepEqual(computed[1], computed[0], 'a selection computes more rows in a longer list');
   } finally {
     clock.mockRestore();
   }
