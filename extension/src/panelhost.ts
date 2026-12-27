@@ -1841,9 +1841,10 @@ interface CachedLinksCatalog {
   readonly sessions: SessionFile[];
 }
 
-// Host state that a computation of every listed session reads, by identity or by value. `basisInputMoved` compares it with the
-// state that the host holds now. A quiet poll compares each input. A selection does not compare `saved`, and it compares
-// `prompted` and `agentRuns` by content.
+// Host state that a computation of every listed session reads, by identity or by value. `basisInputMoved` compares it
+// with the state that the host holds now. A quiet poll compares each input. A selection does not compare `saved`, and
+// it compares `prompted` and `agentRuns` by content. When `running` or `figures` moved, a selection adds the affected
+// sessions to its scope.
 interface BasisInputs {
   readonly catalog: readonly SessionFile[];
   readonly scope: string;
@@ -1870,9 +1871,9 @@ interface BasisInputs {
   readonly ownSessions: number;
 }
 
-// What the last computation of every listed session read, by identity or by value. A selection that finds the same state
-// computes only the sessions in its scope. Every other session keeps the rows, figures and order of that computation. Of the
-// saved state, those rows read only `prompted` and `agentRuns`.
+// What the last computation of every listed session read, by identity or by value. A selection that finds the same
+// state computes only the sessions in its scope. Every other session keeps the rows, figures and order of that
+// computation. Of the saved state, those rows read only `prompted` and `agentRuns`.
 interface SelectionBasis extends BasisInputs {
   readonly day: string;
   // The lifetime rail facts that the computation read for its outcomes.
@@ -1881,6 +1882,8 @@ interface SelectionBasis extends BasisInputs {
   readonly shown: ReadonlySet<string>;
   // The revision of the stop records that the outcomes read.
   readonly stops: number;
+  // The dispatch facts at the revision `figures`. The agent-run answer of a dispatched session reads its facts.
+  readonly dispatchFacts: ReadonlyMap<string, DispatchSessionFacts>;
 }
 
 // What a refresh of the held catalog, or a walk that kept the settled discovery, read when it named no path, read no file
@@ -15129,8 +15132,14 @@ export class PanelProvider implements vscode.Disposable {
       const selectionScope = selectedOnly
         ? this.selectionScope(new Set([...switched!, ...this.switchedSessions(previousSelection)]), now)
         : null;
-      // The inputs that the scope compared by content, as it read them.
-      const compared = { prompted: this.saved.prompted, agentRuns: this.saved.agentRuns };
+      // The inputs that can move while the scope stands, as the scope read them.
+      const compared = {
+        prompted: this.saved.prompted,
+        agentRuns: this.saved.agentRuns,
+        running: this.running,
+        figures: this.dispatchFiguresRevision,
+        dispatchFacts: this.dispatchFacts,
+      };
       if (selectedOnly)
         all = orderSessionCatalog(this.selectionSourcesOf(selectionScope, all), (session) => this.activityFor(session));
       const scopedPendingRecords = Object.values(this.awaitingSessionRecords).filter(
@@ -16041,11 +16050,13 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  // The sessions that a selection computes, or null when the selection computes every listed session. A selection extends the
-  // last computation of every listed session while the state that the computation read stands. The scope holds the switched
-  // sessions with the sessions that they dispatched, the sessions drawn as shown, the running group, the sessions whose facts
-  // changed, and the rows whose age wording or cache mark moved. Revoked agent-run evidence and a moved stop record end the
-  // scope, because each can change the row or the outcome of a session outside it.
+  // The sessions that a selection computes, or null when the selection computes every listed session. A selection
+  // extends the last computation of every listed session while the state that the computation read stands. The scope
+  // holds the switched sessions, the sessions drawn as shown, the running group, the sessions whose facts changed, and
+  // the rows whose age wording or cache mark moved. It also holds each session that a switched session dispatched. A
+  // moved running set adds the sessions of the old and of the new set. Moved dispatch facts add each session whose
+  // person answer differs. Revoked agent-run evidence and a moved stop record end the scope, because each can change the
+  // row or outcome of a session outside it.
   private selectionScope(switched: ReadonlySet<string>, now: number): Set<string> | null {
     const basis = this.selectionBasis;
     const catalog = this.authoritativeCatalog;
@@ -16104,6 +16115,19 @@ export class PanelProvider implements vscode.Disposable {
     }
     for (const id of [...(this.railOrder ?? []).slice(0, groups.running), ...basis.shown])
       if (rows.has(id)) scope.add(id);
+    // A key that leaves and returns holds a later start time, so the scope takes both sets and not their difference.
+    if (basis.running !== this.running)
+      for (const key of [...basis.running, ...this.running]) {
+        const id = key.slice(key.indexOf(':') + 1);
+        if (rows.has(id)) scope.add(id);
+      }
+    if (basis.figures !== this.dispatchFiguresRevision)
+      for (const id of new Set([...basis.dispatchFacts.keys(), ...this.dispatchFacts.keys()])) {
+        const read = basis.dispatchFacts.get(id);
+        const held = this.dispatchFacts.get(id);
+        const same = read && held && read.person === held.person && read.personPending === held.personPending;
+        if (!same && rows.has(id)) scope.add(id);
+      }
     // A write to a child can make its parent live again with no change of the parent's own facts.
     for (const id of parents.keys()) {
       const outcome = this.sessionOutcomes.get(id);
@@ -16212,6 +16236,7 @@ export class PanelProvider implements vscode.Disposable {
       lifetime: this.lifetimeRead,
       shown,
       stops: this.stopsRevision,
+      dispatchFacts: this.dispatchFacts,
     };
   }
 
@@ -16243,9 +16268,9 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // The first input of `basis` that the host state no longer holds, or an empty string when every input stands. A clock
-  // before the computation moves the input `clock`. A `selection` skips `saved`, because it computes the sessions that it
-  // posts from the present state. It compares `prompted` and `agentRuns` by content, because each save of the page state
-  // copies them.
+  // before the computation moves the input `clock`. A `selection` skips `saved`, because it computes the sessions that
+  // it posts from the present state. It skips `running` and `figures`, because `selectionScope` adds their sessions. It
+  // compares `prompted` and `agentRuns` by content, because each save of the page state copies them.
   private basisInputMoved(
     basis: BasisInputs,
     catalog: readonly SessionFile[] | null,
@@ -16262,7 +16287,7 @@ export class PanelProvider implements vscode.Disposable {
     if (basis.drafts !== this.selectionDraftsKey()) return 'drafts';
     if (basis.titles !== this.titles) return 'titles';
     if (basis.compressed !== this.compressedFactsRevision) return 'compressed';
-    if (basis.running !== this.running) return 'running';
+    if (!selection && basis.running !== this.running) return 'running';
     if (basis.asks !== this.asks) return 'asks';
     if (basis.exits !== this.exitedNow) return 'exits';
     if (basis.children !== this.claudeChildren) return 'children';
@@ -16273,18 +16298,18 @@ export class PanelProvider implements vscode.Disposable {
     if (basis.agentRuns !== agentRuns && !(selection && isDeepStrictEqual(basis.agentRuns, agentRuns)))
       return 'agentRuns';
     if (basis.dispatchPending !== this.dispatchDiscoveryPending) return 'dispatchPending';
-    if (basis.figures !== this.dispatchFiguresRevision) return 'figures';
+    if (!selection && basis.figures !== this.dispatchFiguresRevision) return 'figures';
     if (basis.ownSessions !== (this.startedHere?.size ?? 0)) return 'ownSessions';
     if (now < basis.at) return 'clock';
     return '';
   }
 
-  // Drops the instants that passed by `now`, and records the sessions now shown and the inputs that the scope `compared`. The
-  // rows and marks that the selection built added their next instants.
+  // Drops the instants that passed by `now`, and records the sessions now shown and the inputs that the scope
+  // `compared`. The rows and marks that the selection built added their next instants.
   private advanceSelectionBasis(
     now: number,
     shown: ReadonlySet<string>,
-    compared: Pick<SelectionBasis, 'prompted' | 'agentRuns'>,
+    compared: Pick<SelectionBasis, 'prompted' | 'agentRuns' | 'running' | 'figures' | 'dispatchFacts'>,
   ): void {
     const basis = this.selectionBasis;
     if (basis)

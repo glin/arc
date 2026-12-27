@@ -32161,13 +32161,17 @@ test(
     const zone = process.env.TZ;
     let outcomeInputs = 0;
     const sides = [
-      switchHarness(2000, {
-        outcomesFor: (...args: Parameters<typeof outcomesFor>) => {
-          outcomeInputs = Math.max(outcomeInputs, args[0].length);
-          return outcomesFor(...args);
+      switchHarness(
+        2000,
+        {
+          outcomesFor: (...args: Parameters<typeof outcomesFor>) => {
+            outcomeInputs = Math.max(outcomeInputs, args[0].length);
+            return outcomesFor(...args);
+          },
         },
-      }),
-      switchHarness(2000),
+        ['applyDispatchFacts'],
+      ),
+      switchHarness(2000, {}, ['applyDispatchFacts']),
     ].map((provider, slot) => ({ provider, reference: slot === 1, panels: [] as SwitchPanel[] }));
     type Side = (typeof sides)[number];
     let seed = 1907;
@@ -32266,12 +32270,14 @@ test(
     let drafts = 0;
     let adopted: string | null = null;
     const twin = (one: any) => one.file === 'twin.jsonl';
-    // Selects a session after a change that keeps the scope of the selection. A repeated session id ends each scope, and so
-    // does a list of instants that the host dropped at its size limit.
+    // Selects a session after a change that keeps the scope of the selection. A repeated session id ends each scope. So
+    // do a list of instants that the host dropped at its size limit, and a draft that the panel leaves.
     const scoped = new Set<string>();
     const selectInScope = async (side: Side, session: string, step: string) => {
-      const ends = !side.provider.railClock || side.provider.partial.some(twin);
-      const recordWork = vi.spyOn(side.provider.performanceCounters, 'recordWork');
+      const { provider } = side;
+      const shown = provider.hostSessions.get(side.panels[0].host) ?? provider.showing;
+      const ends = !provider.railClock || provider.partial.some(twin) || !!provider.newDrafts[shown];
+      const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
       try {
         await select(side, side.panels[0], session);
         if (side.reference || ends) return;
@@ -32598,6 +32604,50 @@ test(
         await selectInScope(side, pick.session, 'page-save');
         provider.saved.readerParents = {};
       },
+      // A settled turn is newer than the running claim of its session, so the session is outside the running group. The
+      // session then starts again with no refresh, under the same key.
+      'running-restart': async (side, pick) => {
+        const { provider } = side;
+        const title = titleOf(side, pick.other);
+        const key = runningKey(title.agent, pick.other);
+        provider.storeTitleEntry(title.file, {
+          ...title,
+          outcome: { ...title.outcome, startedAt: Date.now() - 2000, endedAt: Date.now() - 1000, finished: true },
+        });
+        const claim = (since: number) => {
+          provider.running = new Set([key]);
+          provider.runningSinceKeys = new Map([[key, since]]);
+        };
+        claim(Date.now() - 3000);
+        await provider.refresh(true, true);
+        provider.running = new Set();
+        provider.runningSinceKeys = new Map();
+        claim(Date.now());
+        await selectInScope(side, pick.session, 'running-restart');
+      },
+      // The answer to who prompts a dispatched session arrives with no refresh.
+      'dispatch-person': async (side, pick) => {
+        const { provider } = side;
+        provider.claudeChildReferences = [
+          {
+            kind: 'dispatch',
+            agent: titleOf(side, pick.other).agent,
+            parentSessionId: 'switch-1996',
+            sessionId: pick.other,
+            toolUseIds: ['launch'],
+            name: 'Dispatched',
+            owned: false,
+          },
+        ];
+        const answer = (person: object) =>
+          provider.applyDispatchFacts([
+            { sessionId: pick.other, revision: null, refreshAt: null, spend: { models: [] }, ...person },
+          ]);
+        answer({ person: false, personPending: true });
+        await provider.refresh(true, true);
+        answer({ person: true });
+        await selectInScope(side, pick.session, 'dispatch-person');
+      },
     };
     const divergent: string[] = [];
     const compare = (label: string) => {
@@ -32684,8 +32734,8 @@ test(
       }
       compare('long run catalog');
       let fullSelections = 0;
-      // Each selection adds two instants, and the host drops the list at 256 more instants than listed sessions. So this run
-      // reaches a complete selection from any start.
+      // Each selection adds two instants, and the host drops the list at 256 more instants than listed sessions. So
+      // this run reaches a complete selection from any start.
       for (let run = 0; run < 130; run++) {
         const pick = { session: target(), other: target(), panel: random(2), codex: random(990) };
         outcomeInputs = 0;
@@ -32695,7 +32745,11 @@ test(
         compare(`long run ${run}`);
       }
       assert.deepEqual(divergent, [], 'the selection differs from the reference');
-      assert.deepEqual([...scoped].sort(), ['page-save'], 'a step never selected with a scope');
+      assert.deepEqual(
+        [...scoped].sort(),
+        ['dispatch-person', 'page-save', 'running-restart'],
+        'a step never selected with a scope',
+      );
       assert.ok(
         fullSelections > 0 && fullSelections < 10,
         fullSelections + ' selections of the long run were complete',
@@ -33069,8 +33123,8 @@ test('each selection scope counts a kept answer or the first miss', async () => 
   }
 });
 
-// What a selection does when the content of each saved field changes. A field that ends the scope reaches the rows of the
-// sessions outside it.
+// What a selection does when the content of each saved field changes. A field that ends the scope reaches the rows of
+// the sessions outside it.
 const SAVED_FIELDS = {
   initialNames: 'kept',
   readerParents: 'kept',
