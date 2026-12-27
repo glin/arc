@@ -46,14 +46,14 @@ function scratch(prefix: string) {
   homes.push(directory);
   return directory;
 }
-function fixture(completion: 'manual' | 'wait' = 'manual', alias: string | null = null) {
+function fixture(completion: 'manual' | 'wait' = 'manual', alias: string | null = null, prompt = 'review') {
   const home = scratch('arc-dispatch-');
   const receipts = new DispatchReceipts(home);
   const launch = receipts.reserve({
     origin,
     requester: { provider: 'codex', id: session },
     policy: null,
-    promptSha256: payloadSha256('review'),
+    promptSha256: payloadSha256(prompt),
     completion,
     alias,
   });
@@ -2174,14 +2174,20 @@ function sessionSource(
   agent: 'claude' | 'codex',
   text: string,
   turnId: string,
-  { parts = [text], padding = false }: { parts?: string[]; padding?: boolean } = {},
+  {
+    parts = [text],
+    padding = false,
+    prompt = 'review',
+    sessionId = session,
+    fileName = `${agent}.jsonl`,
+  }: { parts?: string[]; padding?: boolean; prompt?: string; sessionId?: string; fileName?: string } = {},
 ) {
   const at = '2026-01-01T00:00:00Z';
   const filler = padding ? [{ type: 'progress', padding: 'x'.repeat(600 * 1024) }] : [];
   const rows =
     agent === 'claude'
       ? [
-          { type: 'user', uuid: 'prompt', timestamp: at, message: { role: 'user', content: 'review' } },
+          { type: 'user', uuid: 'prompt', timestamp: at, message: { role: 'user', content: prompt } },
           ...filler,
           {
             type: 'assistant',
@@ -2196,9 +2202,9 @@ function sessionSource(
           },
         ]
       : [
-          { type: 'session_meta', payload: { id: session, cwd: home, source: 'vscode' } },
+          { type: 'session_meta', payload: { id: sessionId, cwd: home, source: 'vscode' } },
           { type: 'event_msg', timestamp: at, payload: { type: 'task_started', turn_id: turnId } },
-          { type: 'event_msg', timestamp: at, payload: { type: 'user_message', message: 'review' } },
+          { type: 'event_msg', timestamp: at, payload: { type: 'user_message', message: prompt } },
           ...filler,
           {
             type: 'response_item',
@@ -2211,10 +2217,10 @@ function sessionSource(
             payload: { type: 'task_complete', turn_id: turnId, last_agent_message: text },
           },
         ];
-  const file = path.join(home, `${agent}.jsonl`);
+  const file = path.join(home, fileName);
   const encoded = rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
   fs.writeFileSync(file, encoded);
-  const source = { file, agent, sessionId: session, ...revisionOf(fs.statSync(file, { bigint: true })) } as SessionFile;
+  const source = { file, agent, sessionId, ...revisionOf(fs.statSync(file, { bigint: true })) } as SessionFile;
   return { rows, source, encoded };
 }
 test('private reports remain independent when output aliases collide', () => {
@@ -3538,6 +3544,43 @@ test('startup error observation and subsequent child exit publish one unknown ev
   host.unavailable(launch.launchId);
   host.exited(child);
   assert.equal(receipts.status(launch.launchId).events.length, 1);
+});
+
+test.each([
+  { prompt: 'review\n', savedPrompt: 'review\n', cleaned: 'review', availability: 'available' },
+  { prompt: '<note>review</note>', savedPrompt: '<note>review</note>', cleaned: 'review', availability: 'available' },
+  { prompt: 'review\n  this', savedPrompt: 'review\n  this', cleaned: 'review\nthis', availability: 'available' },
+  { prompt: 'review  this', savedPrompt: 'review  this', cleaned: 'review this', availability: 'available' },
+  { prompt: 'review\n', savedPrompt: 'revise\n', cleaned: 'revise', availability: 'pending' },
+])('hosted prompt agreement with saved $cleaned is $availability', ({ prompt, savedPrompt, cleaned, availability }) => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const { receipts, launch, home } = fixture('manual', null, prompt);
+    const { source } = sessionSource(home, agent, 'Final', turn, { prompt: savedPrompt });
+    const evidence = vi.fn<() => SavedDispatchResponse | null>(() =>
+      savedDispatchResponse(source, agent === 'claude' ? '1' : turn),
+    );
+    const { host, child } = hosted(receipts, launch.launchId, evidence, { agent, prompt });
+    host.observe(child, { kind: 'text', text: 'Final', sourceId: 'response' }, 1);
+    host.observe(
+      child,
+      {
+        kind: 'native',
+        event: agent === 'claude' ? { ...ending, provider: agent, turnId: null, generation: 1 } : ending,
+      },
+      1,
+    );
+    assert.equal(evidence.mock.results[0]?.value?.prompt, cleaned, agent);
+    assert.equal(receipts.latest(launch.launchId)?.availability, availability, agent);
+  }
+});
+
+test('an empty saved prompt does not match a launch with only tags and whitespace', () => {
+  const prompt = '<note></note>\n';
+  const { receipts, launch } = fixture('manual', null, prompt);
+  const { host, child } = hosted(receipts, launch.launchId, () => savedResponse('Final', { prompt: '' }), { prompt });
+  host.observe(child, { kind: 'text', text: 'Final', sourceId: 'response' }, 1);
+  host.observe(child, { kind: 'native', event: ending }, 1);
+  assert.equal(receipts.latest(launch.launchId)?.availability, 'pending');
 });
 
 test.each(['claude', 'codex'] as const)(

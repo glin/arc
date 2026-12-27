@@ -2,7 +2,7 @@ import type { WireEvent, NativeEvent } from './agentwire';
 import type { DispatchLaunch, DispatchEvent } from './dispatchreceipts';
 import { DispatchReceipts } from './dispatchreceipts';
 import { payloadSha256, type SessionWriteParams } from './sessionwrites';
-import { isSlashPrompt, launchPromptMatches } from './transcript';
+import { cleanPrompt, isSlashPrompt, launchPromptMatches } from './transcript';
 
 export interface DispatchChild {
   key: string;
@@ -259,7 +259,9 @@ export class HostedDispatch {
       saved &&
       (saved.finished || saved.failed || saved.interrupted) &&
       (payloadSha256(saved.prompt) === assignment.launch.promptSha256 ||
-        (assignment.prompt !== null && launchPromptMatches(saved.prompt, assignment.prompt))) &&
+        (assignment.prompt !== null &&
+          (launchPromptMatches(saved.prompt, assignment.prompt) ||
+            (saved.prompt !== '' && saved.prompt === cleanPrompt(assignment.prompt))))) &&
       saved.text === text &&
       (assignment.child.agent !== 'codex' || saved.promptId === assignment.nativeTurn) &&
       (assignment.child.agent === 'codex' ||
