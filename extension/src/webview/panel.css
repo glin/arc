@@ -6196,8 +6196,10 @@ body {
 .projectspendperiod[aria-pressed='true']:hover,
 .casktab[aria-selected='true'],
 .casktab[aria-selected='true']:hover:not(:disabled),
-.railfiltermatch .railfilterlabel:is([aria-checked='true'], [aria-pressed='true']),
-.railfiltermatch .railfilterlabel:is([aria-checked='true'], [aria-pressed='true']):hover:not(:disabled) {
+.railfiltermatch .railfilterlabel[aria-checked='true'],
+.railfiltermatch .railfilterlabel[aria-pressed='true'],
+.railfiltermatch .railfilterlabel[aria-checked='true']:hover:not(:disabled),
+.railfiltermatch .railfilterlabel[aria-pressed='true']:hover:not(:disabled) {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
   border-color: var(--vscode-focusBorder);
   background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));

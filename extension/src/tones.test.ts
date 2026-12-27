@@ -744,6 +744,7 @@ test('the chosen pick-one button and the answer in a chosen tab read on the sele
     ".projectspendperiod[aria-pressed='true']",
     ".casktab[aria-selected='true']",
     ".railfiltermatch .railfilterlabel[aria-checked='true']",
+    ".railfiltermatch .railfilterlabel[aria-pressed='true']",
   ];
   const rule = cssContract(panel).find((r) => chosen.every((s) => r.selector.split(', ').includes(s)));
   assert.ok(rule, 'the pick-one buttons no longer share one chosen rule');
