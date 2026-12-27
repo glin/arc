@@ -16037,8 +16037,8 @@ export class PanelProvider implements vscode.Disposable {
 
   // The sessions that a selection computes, or null when the selection computes every listed session. A selection extends the
   // last computation of every listed session while the state that the computation read stands. The scope holds the switched
-  // sessions, the sessions drawn as shown, the running group, the sessions whose facts changed, and the rows whose age wording
-  // or cache mark moved.
+  // sessions with the sessions that they dispatched, the sessions drawn as shown, the running group, the sessions whose facts
+  // changed, and the rows whose age wording or cache mark moved.
   private selectionScope(switched: ReadonlySet<string>, now: number): Set<string> | null {
     const basis = this.selectionBasis;
     const catalog = this.authoritativeCatalog;
@@ -16069,6 +16069,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.sourcesForSelection(catalog, new Set());
     const index = this.selectionSources!;
+    const parents = this.childParents();
     const scope = new Set<string>();
     for (const id of switched) {
       if (!rows.has(id)) {
@@ -16080,11 +16081,16 @@ export class PanelProvider implements vscode.Disposable {
         return null;
       }
       scope.add(id);
+      // The cards of a session draw the status of each session that it dispatched.
+      const links = parents.get(id);
+      if (links)
+        for (const { kind, sessionId } of links.references)
+          if (kind === 'dispatch' && rows.has(sessionId)) scope.add(sessionId);
     }
     for (const id of [...(this.railOrder ?? []).slice(0, groups.running), ...basis.shown])
       if (rows.has(id)) scope.add(id);
     // A write to a child can make its parent live again with no change of the parent's own facts.
-    for (const id of this.childParents().keys()) {
+    for (const id of parents.keys()) {
       const outcome = this.sessionOutcomes.get(id);
       if (
         rows.has(id) &&

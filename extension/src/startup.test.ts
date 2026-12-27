@@ -33005,6 +33005,98 @@ test('each selection scope counts a kept answer or the first miss', async () => 
   }
 });
 
+test('a selected card keeps the status of its dispatched sessions that no panel shows', async () => {
+  const now = new Date(2026, 0, 15, 18, 0).getTime();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const provider = switchHarness(
+      6,
+      {
+        turnBudget,
+        currentRecordsBySession,
+        groupBySession,
+        newestPerSession,
+        composerRuntimeBySession: () => new Map(),
+        recallPromptsOf: () => [],
+        statsBySession: () => ({}),
+        pressOfKind,
+        toCard,
+        colorActivityCommands,
+        renderedReplies,
+        renderStoredMarkdown: (text: string) => text,
+        dispatchedAgentCard: cardConsumers.dispatchedAgentCard,
+        dispatchedChip: cardConsumers.dispatchedChip,
+        dispatchedState: cardConsumers.dispatchedState,
+      },
+      ['collect', 'drawTurnCards', 'renderTurnCard'],
+    );
+    Object.assign(provider, {
+      turnsByKey: new Map(),
+      promptsBySession: new Map(),
+      sentPrompts: {},
+      trimOlderHistory() {},
+      observeParsedNames() {},
+      headingTitle: () => '',
+      withActivity: (recorded: Turn) => recorded,
+      cardCacheExpiryWarning: () => null,
+      childExpiryCosts: () => new Map(),
+    });
+    const [, , parent, done, failed] = provider.partial;
+    const links = [done, failed].map((source) => ({
+      kind: 'dispatch',
+      agent: source.agent,
+      parentSessionId: parent.sessionId,
+      sessionId: source.sessionId,
+      toolUseIds: ['launch-' + source.sessionId],
+      name: source.sessionId,
+      owned: false,
+    }));
+    provider.claudeChildReferences = links;
+    const title = provider.titles.get(failed.file);
+    provider.titles.set(failed.file, { ...title, outcome: { ...title.outcome, error: true } });
+    provider.titles.set(parent.file, { ...provider.titles.get(parent.file), stats: null });
+    const read = {
+      turns: [turn({ sessionId: parent.sessionId, dispatchToolUseIds: links.flatMap((link) => link.toolUseIds) })],
+      compactions: [],
+      openChildren: [],
+    };
+    provider.cache.set(parent.file, { bytes: 1, usedAt: now, read });
+    provider.readFor = () => ({ read, maxTurns: 40, revision: { mtimeMs: parent.mtimeMs, size: parent.size } });
+    const { host } = openSwitchPanel(provider);
+    const posts: any[] = [];
+    const post = host.webview.postMessage;
+    host.webview.postMessage = (message: any) => {
+      if (message.type === 'selection') posts.push(message);
+      return post(message);
+    };
+    await provider.refresh(true);
+    const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
+    for (const session of ['switch-1', parent.sessionId]) {
+      provider.show(session, host);
+      await provider.lastRefresh;
+    }
+    assert.deepEqual(
+      recordWork.mock.calls.filter(([name]) => String(name).startsWith('selectionScope:')),
+      [['selectionScope:kept'], ['selectionScope:kept']],
+    );
+    assert.deepEqual(
+      posts.at(-1).cards[0].dispatched.map((row: any) => [row.description, row.state]),
+      [
+        [done.sessionId, 'done'],
+        [failed.sessionId, 'failed'],
+      ],
+      'the card of the selected session draws a finished dispatched session with another status',
+    );
+    assert.deepEqual(
+      posts.at(-1).replaces,
+      [parent.sessionId, 'switch-1'],
+      'the selection posted the row of another session',
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 // Each writer that moves one input of the quiet basis, with the name that the poll after it counts. Saved links that the
 // session list draws hold the parent edges while a writer replaces the child sources.
 const drawSavedLinks = (provider: any) =>
