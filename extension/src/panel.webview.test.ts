@@ -38424,6 +38424,7 @@ test('startup shows only the restored selected quick filter until the workspace 
           ['running', 'active'],
         );
       },
+      tick: noop,
       place: noop,
       adoptSessionIdentity: noop,
     },
@@ -53050,7 +53051,7 @@ function queryContextPanel(refreshSearch: () => void = () => {}) {
   const calls = { railUpdates: [] as unknown[], searchRefreshes: 0, timelineDraws: 0, posts: [] as unknown[] };
   const ignore: any = new Proxy(function () {}, { get: () => ignore, apply: () => undefined });
   const owners: Record<string, unknown> = {
-    railRenderer: { update: (...args: unknown[]) => calls.railUpdates.push(args[6]), place() {} },
+    railRenderer: { update: (...args: unknown[]) => calls.railUpdates.push(args[6]), tick() {}, place() {} },
     searchRenderer: {
       refresh: () => {
         calls.searchRefreshes++;

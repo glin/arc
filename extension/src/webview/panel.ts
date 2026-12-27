@@ -724,6 +724,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         preventDefaultContextMenuItems: true,
         sessionLabeled: sessionLabeled(session),
       }),
+    // The labels in the context come from the rows that the session list already compares.
+    rowContextInputs: () => ({ sessions: latest?.sessions, membership: sessionState.membershipRevision() }),
     // Session list sash changes alter request-card width without a viewport resize event.
     onLayoutChange() {
       composerPresentation?.place();
@@ -1194,10 +1196,11 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       workspaceCatalogAvailable,
       queryContext,
     );
-    // Place session list popovers after both owners draw because their timeline-heading anchors can move.
-    railRenderer.place();
     projectSpend.update(latest.projectSpend);
     clock.tick();
+    // Place session list popovers after both owners draw because their timeline-heading anchors can move.
+    // The clock step can move rows when the message skips the list draw. The list draw places only the view editor.
+    railRenderer.place();
     selectionPaint.schedule();
     acknowledgePaint();
   }
@@ -1506,6 +1509,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         if (labeledBefore) {
           refreshLabeledCards(labeledBefore);
         }
+        // Step the session list clock here so its time texts and filter matches can change with equal rows.
+        railRenderer.tick();
         railRenderer.place();
       },
       // Open the prompt setting menu requested by a submitted panel command.

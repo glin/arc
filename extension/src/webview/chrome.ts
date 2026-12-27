@@ -8,7 +8,7 @@ import {
   effortPicks,
   defaultsForModel,
 } from '../view/model-picks.ts';
-import { Fragment, h, render, type ComponentChildren } from 'preact';
+import { Component, Fragment, h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type {
   SessionLauncherView,
@@ -199,13 +199,15 @@ function heldCaution(view: SessionLauncherView, held: LauncherChoice): string[] 
     .map((name) => say(name, values[name === 'permission' ? 'permissionMode' : name] ?? ''));
 }
 
-function CompactPicker(props: {
+interface CompactPickerProps {
   document: Document;
   pickerName: string;
   sessions: CompactSession[];
   showing: string;
   showSession(session: string): void;
-}): ComponentChildren {
+}
+
+function CompactPicker(props: CompactPickerProps): ComponentChildren {
   const next = { sessions: props.sessions, showing: props.showing };
   const latest = useRef(next);
   latest.current = next;
@@ -243,6 +245,23 @@ function CompactPicker(props: {
       ),
     ),
   );
+}
+
+// The picker holds one option for each session, so a draw of the controls reaches it only with a changed prop.
+class RetainedCompactPicker extends Component<CompactPickerProps> {
+  shouldComponentUpdate(next: Readonly<CompactPickerProps>): boolean {
+    return (
+      next.sessions !== this.props.sessions ||
+      next.showing !== this.props.showing ||
+      next.showSession !== this.props.showSession ||
+      next.pickerName !== this.props.pickerName ||
+      next.document !== this.props.document
+    );
+  }
+
+  render(): ComponentChildren {
+    return h(CompactPicker, this.props);
+  }
 }
 
 function CompactControls(props: {
@@ -299,7 +318,7 @@ function CompactControls(props: {
         ])
       : null,
     picker
-      ? h(CompactPicker, {
+      ? h(RetainedCompactPicker, {
           key: 'picker',
           document: props.document,
           pickerName: props.pickerName,
@@ -316,6 +335,30 @@ function CompactControls(props: {
   ]);
 }
 
+// Order the sessions as the session list sorts them, then add the sessions that the list lacks.
+// The open session stays offered when the match leaves it out.
+function offeredSessions(
+  sessions: readonly CompactSession[],
+  showing: string | null,
+  rail: readonly PanelRailCard[],
+  sort: RailSort,
+): CompactSession[] {
+  const remaining = new Map(sessions.map((session) => [session.id, session]));
+  const ordered: CompactSession[] = [];
+  for (const card of sortRailCards(rail, sort)) {
+    const session = remaining.get(card.id);
+    if (session) {
+      ordered.push(session);
+      remaining.delete(card.id);
+    }
+  }
+  const all = ordered.concat([...remaining.values()]);
+  const offered = matchSessions(all, '');
+  return !showing || offered.some((session) => session.id === showing)
+    ? offered
+    : offered.concat(all.filter((session) => session.id === showing));
+}
+
 export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
   initializeChoicePickers(options.document);
   const compactElement = options.document.createElement('div');
@@ -328,6 +371,14 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
 
   let launcherView: SessionLauncherView | null = null;
   let compactState: CompactState = { railUp: true, sessions: [], showing: '' };
+  // The offered sessions and the inputs that made them.
+  let offers: {
+    sessions: readonly CompactSession[];
+    rail: readonly PanelRailCard[];
+    showing: string | null;
+    sort: RailSort;
+    offered: CompactSession[];
+  } | null = null;
   let launcherNode: HTMLElement | null = null;
   let compactMenuNode: HTMLElement | null = null;
   let launcherSnapshot: LauncherState = {
@@ -1053,22 +1104,10 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       compactRender();
     },
     updateResponsive(sessions, showing, railUp, rail, sort) {
-      const remaining = new Map(sessions.map((session) => [session.id, session]));
-      const ordered: CompactSession[] = [];
-      for (const card of sortRailCards(rail, sort)) {
-        const session = remaining.get(card.id);
-        if (session) {
-          ordered.push(session);
-          remaining.delete(card.id);
-        }
+      if (offers?.sessions !== sessions || offers.rail !== rail || offers.showing !== showing || offers.sort !== sort) {
+        offers = { sessions, rail, showing, sort, offered: offeredSessions(sessions, showing, rail, sort) };
       }
-      const all = ordered.concat([...remaining.values()]);
-      const offered = matchSessions(all, '');
-      const visible =
-        !showing || offered.some((session) => session.id === showing)
-          ? offered
-          : offered.concat(all.filter((session) => session.id === showing));
-      controller.updateCompact({ railUp, sessions: visible, showing: showing ?? '' });
+      controller.updateCompact({ railUp, sessions: offers.offered, showing: showing ?? '' });
       options.projectSpend.setRailVisible(railUp);
     },
     compactMenu: () => compactMenuNode,

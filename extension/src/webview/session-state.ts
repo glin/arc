@@ -58,6 +58,8 @@ export interface PanelSessionState {
   readonly open: Set<string>;
   readonly hidden: Set<string>;
   readonly pinnedTop: Set<string>;
+  // Rises when the archived or pinned sessions change. An equal set from the host keeps it.
+  membershipRevision(): number;
   readonly initialRail: InitialRailState;
   readonly initialPromptFloor: number;
   readonly initialCommentWidth: number;
@@ -105,6 +107,10 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+function sameSessions(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  return left.size === right.size && [...left].every((session) => right.has(session));
+}
+
 export function createPanelSessionState(options: SessionStateOptions): PanelSessionState {
   const initial = options.savedState.initial;
   const open = new Set(strings(initial.open));
@@ -113,6 +119,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
   const initialRead = new Set(strings(initial.read));
   const initialReadTo = new Map(Object.entries(record(initial.readTo)));
   const initialSince = typeof initial.since === 'number' ? initial.since : 0;
+  let membership = 0;
   let showing = typeof initial.showing === 'string' ? initial.showing : '';
   // Browser state bypasses host normalization. Convert stored lens fields and Warm query terms here.
   const storedRail = migrateStoredRailLens({
@@ -143,6 +150,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
     open,
     hidden,
     pinnedTop,
+    membershipRevision: () => membership,
     initialRail,
     initialPromptFloor,
     initialCommentWidth,
@@ -202,6 +210,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
         return;
       }
       hidden.add(session);
+      membership += 1;
       options.refreshContext(session);
       options.sendToHost({ type: 'sessionMembership', action: 'archive', session });
     },
@@ -210,6 +219,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
       if (!hidden.delete(session)) {
         return;
       }
+      membership += 1;
       options.refreshContext(session);
       options.sendToHost({ type: 'sessionMembership', action: 'unarchive', session });
     },
@@ -224,6 +234,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
       } else {
         pinnedTop.delete(session);
       }
+      membership += 1;
       options.refreshContext(session);
       options.sendToHost(
         pinned
@@ -240,11 +251,14 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
         }
         return identities.get(session) ?? session;
       };
+      const archivedBefore = new Set(hidden);
+      const pinnedBefore = new Set(pinnedTop);
       hidden.clear();
       nextHidden.forEach((session) => hidden.add(adopted(session)));
       pinnedTop.clear();
       nextPinnedTop.forEach((session) => pinnedTop.add(adopted(session)));
       hidden.forEach((session) => pinnedTop.delete(session));
+      if (!sameSessions(archivedBefore, hidden) || !sameSessions(pinnedBefore, pinnedTop)) membership += 1;
       const next = adopted(nextShowing ?? '');
       if (showing !== next) {
         showing = next;
@@ -253,6 +267,7 @@ export function createPanelSessionState(options: SessionStateOptions): PanelSess
     },
     reset() {
       open.clear();
+      if (hidden.size || pinnedTop.size) membership += 1;
       hidden.clear();
       pinnedTop.clear();
       showing = '';

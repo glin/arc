@@ -365,6 +365,57 @@ test('a delta carries only rows whose content changed', () => {
   assert.equal(sender.encode({ rail: rows('B2'), stats: { a: 1 } }, { day: 'next' }).rows?.base, null);
 });
 
+test('a delta returns a new object only for a list or figures that it changes', () => {
+  const sender = new RowDeltaSender();
+  const receiver = new RowDeltaReceiver();
+  interface Lists {
+    sessions?: { id: string; label: string }[];
+    rail: { id: string; label: string }[];
+    stats: Record<string, unknown>;
+  }
+  const apply = (message: Lists): Lists => {
+    const drawn = receiver.expand(structuredClone(sender.encode(message, {})));
+    assert.ok(drawn, 'the receiver lost a message in order');
+    assert.deepEqual(
+      { sessions: drawn.sessions, rail: drawn.rail, stats: drawn.stats },
+      { sessions: undefined, ...message },
+    );
+    return drawn;
+  };
+  const rows = ['a', 'b', 'c', 'd'].map((id) => ({ id, label: id }));
+  let message: Required<Lists> = { sessions: rows, rail: rows, stats: { a: ['$1'], b: ['$2'] } };
+  let held = apply(message);
+  const step = (name: string, change: Partial<Lists>, moved: readonly (keyof Lists)[]) => {
+    message = { ...message, ...change };
+    const next = apply(message);
+    const changed = (['sessions', 'rail', 'stats'] as const).filter((key) => next[key] !== held[key]);
+    assert.deepEqual(changed, moved, name);
+    held = next;
+  };
+  step('an empty delta', {}, []);
+  step('a changed session row', { sessions: rows.map((row) => (row.id === 'b' ? { ...row, label: 'B' } : row)) }, [
+    'sessions',
+  ]);
+  step('a changed session list row', { rail: rows.map((row) => (row.id === 'c' ? { ...row, label: 'C' } : row)) }, [
+    'rail',
+  ]);
+  step('a move', { rail: [message.rail[1], message.rail[0], ...message.rail.slice(2)] }, ['rail']);
+  step('a removal', { sessions: message.sessions.slice(0, -1) }, ['sessions']);
+  step('a sent figure', { stats: { ...message.stats, a: ['$3'] } }, ['stats']);
+  step('a removed figure', { stats: { a: ['$3'] } }, ['stats']);
+  step('an empty delta after the changes', {}, []);
+
+  // A session list message without `sessions` keeps their base, so the next render extends the held rows.
+  const { sessions, ...list } = message;
+  const listed = apply(list);
+  assert.equal(listed.rail, held.rail);
+  assert.equal(listed.stats, held.stats);
+  step('a render after a session list message', { sessions }, []);
+
+  sender.encode(message, {});
+  assert.equal(receiver.expand(sender.encode(message, {})), null, 'an empty delta after a loss used the held rows');
+});
+
 test('exact row text keeps unchanged rows and sends changed rows including one-character edits', () => {
   const sender = new RowDeltaSender();
   const rows = [

@@ -275,18 +275,22 @@ export class RowDeltaSender {
 }
 
 interface HeldList {
+  list: readonly Row[];
   order: string[];
   rows: Map<string, Row>;
 }
 
 function holdList(rows: readonly Row[]): HeldList {
   return {
+    list: rows,
     order: rows.map((row) => row.id),
     rows: new Map(rows.map((row) => [row.id, row])),
   };
 }
 
-function mergeList(held: HeldList, changed: readonly Row[], edit: RowOrderEdit | undefined): Row[] | null {
+// Returns the held array itself when the message changes neither a row nor the order.
+function mergeList(held: HeldList, changed: readonly Row[], edit: RowOrderEdit | undefined): readonly Row[] | null {
+  if (!edit && !changed.length) return held.list;
   if (edit && edit.head + edit.tail > held.order.length) return null;
   const order = edit
     ? [...held.order.slice(0, edit.head), ...edit.ids, ...held.order.slice(held.order.length - edit.tail)]
@@ -308,7 +312,7 @@ export class RowDeltaReceiver {
   // The revision of the last message that carried the held `sessions`.
   private sessionsRevision: number | null = null;
   private rail: HeldList | null = null;
-  private stats: Record<string, unknown> = {};
+  private stats: RowLists['stats'] = {};
   // True from a loss until the next snapshot, so one loss asks for one snapshot.
   private waiting = false;
 
@@ -316,6 +320,7 @@ export class RowDeltaReceiver {
   constructor(private readonly onGap: () => void = () => {}) {}
 
   // Returns the message with complete lists, or null when the message cannot apply to the held rows.
+  // A delta that changes nothing in a list or in the figures returns the held object, so readers can compare identity.
   // A message without a header is complete and starts no sequence.
   expand<M extends RowLists & { rows?: RowDeltaHeader }>(message: M): M | null {
     const header = message.rows;
@@ -337,14 +342,20 @@ export class RowDeltaReceiver {
     }
     const rail = railWhole || !this.rail ? message.rail : mergeList(this.rail, message.rail, header.railOrder);
     if (!rail) return this.lose();
-    const stats = railWhole ? { ...message.stats } : { ...this.stats, ...message.stats };
-    for (const id of railWhole ? [] : (header.statsRemoved ?? [])) delete stats[id];
+    const removed = railWhole ? [] : (header.statsRemoved ?? []);
+    let stats = this.stats;
+    if (railWhole) stats = message.stats;
+    else if (removed.length || Object.keys(message.stats).length) {
+      const merged = { ...this.stats, ...message.stats };
+      for (const id of removed) delete merged[id];
+      stats = merged;
+    }
     const revision = header ? header.revision : null;
     if (sessions) {
-      this.sessions = holdList(sessions);
+      if (this.sessions?.list !== sessions) this.sessions = holdList(sessions);
       this.sessionsRevision = revision;
     }
-    this.rail = holdList(rail);
+    if (this.rail?.list !== rail) this.rail = holdList(rail);
     this.stats = stats;
     this.revision = revision;
     if (railWhole) this.waiting = false;
@@ -353,7 +364,7 @@ export class RowDeltaReceiver {
       ...message,
       ...(sessions ? { sessions } : {}),
       rail,
-      stats: { ...stats },
+      stats,
     };
   }
 

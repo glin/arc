@@ -34,6 +34,8 @@ Delta headers identify their revision and base. Snapshots extend no revision and
 
 `RowDeltaReceiver` rejects invalid bases and orders before dispatching complete lists. A row gap posts `rowsGap` once and preserves drawn rows. Further deltas fail until a snapshot. The panel also posts `rowsGap` once for each identity list it lacks. The host resets that panel's sender, publishes the full query context, and requests a row snapshot from its held catalog.
 
+An empty delta advances its base and keeps the complete lists. The session list, the compact controls and the prompt box reuse their work while these lists and their other inputs stay the same. Clock steps redraw the list when time texts, cache states, filter matches, or header counts change, skipping header checks during saved view naming. A text selection in the list holds that draw.
+
 Send snapshots on page readiness, gaps, failed or unready posts, and changes to local day, repository scope roots, or catalog folders. Repeated row IDs require snapshots for that message and the next. Unkeyed row lists or non-record `stats` post complete and force the next snapshot. Age wording changes resend affected rows.
 
 Selection messages replace drawn rows without changing delta bases. The next render replaces all three drawn lists. The next session list message replaces drawn `rail` and `stats`.

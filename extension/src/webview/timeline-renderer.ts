@@ -861,8 +861,8 @@ function sessionsOf(
   view: TimelineView,
   stats: Record<string, SessionStat[]>,
   options: TimelineRendererOptions,
+  rows: ReadonlyMap<string, SessionRow>,
 ): SessionView[] {
-  const rows = new Map(view.sessions.map((row) => [row.id, row]));
   const order: string[] = [];
   const cards = new Map<string, CardView[]>();
   for (const card of view.cards) {
@@ -1021,6 +1021,9 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   // Latest host-supplied session figures, independent of the drawn view.
   // render and rail messages both update them. The last arrival takes precedence.
   let sessionStats: Record<string, SessionStat[]> = {};
+  // The session rows by ID, and the array that they come from. The last row with an ID wins.
+  let indexedSessions: readonly SessionRow[] | null = null;
+  let sessionRows: ReadonlyMap<string, SessionRow> = new Map();
   let latest: TimelineView | null = null;
   let renderedShowing: string | null | undefined;
   // Keep replacement views and card updates separately so Activity updates cannot discard pending search results.
@@ -1224,7 +1227,11 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
       }
     }
     const shown = { ...view, cards: view.cards.map((card) => nextCards.get(card.key)!) };
-    const sessions = sessionsOf(shown, sessionStats, options);
+    if (indexedSessions !== view.sessions) {
+      indexedSessions = view.sessions;
+      sessionRows = new Map(view.sessions.map((row) => [row.id, row]));
+    }
+    const sessions = sessionsOf(shown, sessionStats, options, sessionRows);
     render(h(Timeline, { sessions, options, hosts, redraws, prints, pins, headings, toggles }), tree);
     options.onDraw?.();
     renderedCards.clear();

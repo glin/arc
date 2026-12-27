@@ -89,6 +89,30 @@ test('membership follows the displayed provisional identity until the complete r
   assert.deepEqual([...state.pinnedTop], ['s1']);
 });
 
+test('the membership revision rises only when the archived or pinned sessions change', () => {
+  const { state } = owner({ hidden: ['s1'], pinnedTop: ['s2'] });
+  const step = (name: string, act: () => void, rises: boolean) => {
+    const before = state.membershipRevision();
+    act();
+    assert.equal(state.membershipRevision() > before, rises, name);
+  };
+  step('equal host membership', () => state.adopt(['s1'], ['s2'], null), false);
+  step('a pin that the host lists for an archived session', () => state.adopt(['s1'], ['s2', 's1'], null), false);
+  step('an archive from the host', () => state.adopt(['s1', 's3'], ['s2'], null), true);
+  step('another archive in the place of one', () => state.adopt(['s1', 's4'], ['s2'], null), true);
+  step('a pin that the host drops', () => state.adopt(['s1', 's4'], [], null), true);
+  step('a local pin', () => state.setPinned('s5', true), true);
+  step('the same local pin', () => state.setPinned('s5', true), false);
+  step('a refused local pin', () => state.adopt(['s1', 's4'], [], null), true);
+  step('a local archive', () => state.hide('s5'), true);
+  step('the same local archive', () => state.hide('s5'), false);
+  step('a local unarchive', () => state.unarchive('s5'), true);
+  step('a reset', () => state.reset(), true);
+  const adoptions = [{ provisional: 'draft:s6', durable: 's6' }];
+  step('a pin of a durable identity', () => state.adopt([], ['s6'], null), true);
+  step('its provisional identity', () => state.adopt([], ['draft:s6'], null, adoptions), false);
+});
+
 test('a membership action does not queue saveState through the real saved-state service', async () => {
   const messages: PanelToHost[] = [];
   const browserWrites: unknown[] = [];

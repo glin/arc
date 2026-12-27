@@ -10,6 +10,7 @@ import {
   IS_PREFIX,
   IS_VALUES,
   LABEL_PREFIX,
+  localDayStart,
   NEGATE_MARK,
   parseSessionQuery,
   type SessionQueryContext,
@@ -347,6 +348,9 @@ interface RailOptions {
   // Native menu context carries read-state section, pin state, archive state, and saved-session status.
   // Session headings and session list rows use the same pin and archive state.
   rowContext(sessionId: string, menuSection: string, persisted: boolean): string;
+  // What rowContext reads outside the session list rows: the session rows, and a number that rises with each
+  // change of the archived and pinned sessions.
+  rowContextInputs(): { sessions: unknown; membership: number };
   onLayoutChange(): void;
   onVisibilityChange(visible: boolean, filterable: boolean): void;
   onLabelEditorChange(): void;
@@ -438,6 +442,24 @@ interface FilterOffer {
   name: string;
   count: string;
   said: string;
+}
+
+// Compared by identity, so an equal object that arrives again counts as a change. Text and numbers compare by value.
+interface ListInputs {
+  cards: readonly RailCardView[];
+  stats: Readonly<Record<string, readonly PanelStat[]>>;
+  sessions: unknown;
+  membership: number;
+  queryContext: SessionQueryContext | undefined;
+  filter: string;
+  sort: RailSort;
+  groupBy: RailGroupBy;
+  density: RailDensity;
+  showArchived: boolean;
+  showRuns: boolean;
+  views: string;
+  labelEditor: string;
+  day: number;
 }
 
 interface OpenLabels {
@@ -1664,6 +1686,8 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
   // Keep the newest figures separately from the drawn figures. Retained rows must use the figures in their current accessible names.
   let latestStats: Readonly<Record<string, readonly PanelStat[]>> = {};
   let drawnStats: Record<string, readonly RailStat[]> = {};
+  // The payload figures that drawnStats projects.
+  let drawnFrom: Readonly<Record<string, readonly PanelStat[]>> = latestStats;
   // Build a hover box from the drawn row and its figures. A missing session or a complete row closes the hint.
   options.hintBody('railcard', (anchor) => {
     const card = drawnCards.find((candidate) => candidate.id === anchor.dataset.session);
@@ -1691,6 +1715,11 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
   let hasPayload = false;
   let countsKnown = false;
   let repaintOwed = false;
+  // The inputs of the last completed list draw. Null while no complete list is drawn.
+  let drawnInputs: ListInputs | null = null;
+  // A query change or a changed saved view cleared kept rows, folds or Show more steps since the last list draw.
+  // The compared inputs can be equal again by the next message.
+  let drawOwed = false;
   // Retain rows during a pointer drag until release, including when the selected session changes.
   let dragging = false;
   let railToTop = false;
@@ -1837,6 +1866,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       railKept = null;
       filteredFolds.clear();
       railTermsUnfolded = false;
+      drawOwed = true;
     }
     filter = query;
     noteUsageFilter();
@@ -1894,6 +1924,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       held.cards === latestCards &&
       held.at === at &&
       held.rail.query === rail.query &&
+      held.rail.queryContext === rail.queryContext &&
       held.shown.showArchived === shown.showArchived &&
       held.shown.showRuns === shown.showRuns &&
       held.window === railActiveChoice
@@ -2195,8 +2226,8 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
         headLenses: railQuickFilters,
         groupBy: railGroupBy,
         density: railDensity,
-        // A session a Show switch hides leaves the chip counts with the list.
-        labels: railShownLabelCounts(labels, latestCards, shownBuckets()),
+        // A session a Show switch hides leaves the chip counts with the list. The closed menu reads no counts.
+        labels: railFilterOpen ? railShownLabelCounts(labels, latestCards, shownBuckets()) : [],
         labelsExpanded: railFilterLabelsExpanded,
         search: railFilterSearch,
         nameMode: railFilterNameMode,
@@ -3172,6 +3203,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       for (const key of [...choices.keys()]) {
         if (key.startsWith(VIEW_FOLD_PREFIX) && !live.has(key)) {
           choices.delete(key);
+          drawOwed = true;
         }
       }
     }
@@ -3179,6 +3211,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       const section = key.slice(key.lastIndexOf('\u0000') + 1);
       if (section.startsWith(VIEW_FOLD_PREFIX) && (!live.has(section) || changed.has(section))) {
         railRaised.delete(key);
+        drawOwed = true;
       }
     }
   };
@@ -3312,13 +3345,49 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     raisePending = section;
     drawList();
   };
+  // These inputs and the clock text that `tick` compares help determine when the session list redraws.
+  // Folds, kept rows and Show more steps are absent. Each writer draws the list or sets `drawOwed` or `railToTop`.
+  // `day` is the local start of the day, which divides Today from Yesterday.
+  const listInputs = (at: number): ListInputs => ({
+    cards: drawnCards,
+    stats: drawnFrom,
+    ...options.rowContextInputs(),
+    queryContext,
+    filter,
+    sort: railSort,
+    groupBy: railGroupBy,
+    density: railDensity,
+    showArchived: railShowArchived,
+    showRuns: railShowRuns,
+    views: JSON.stringify(views),
+    labelEditor: labelsOpen ? JSON.stringify([labelsOpen.session, labelsOpen.section]) : '',
+    day: localDayStart(at),
+  });
+  const sameListInputs = (): boolean => {
+    if (!drawnInputs || latestCards !== drawnCards || latestStats !== drawnFrom) return false;
+    const next = listInputs(Date.now());
+    return (Object.keys(next) as (keyof ListInputs)[]).every((key) => next[key] === drawnInputs?.[key]);
+  };
+  // The list draw closes a view editor that lost its heading.
+  const lostViewAnchor = (): boolean => !!viewOpen && !viewAnchor();
+  const adoptLatest = () => {
+    drawnCards = latestCards;
+    drawnStats = drawnRailStats(latestStats);
+    drawnFrom = latestStats;
+    now = Date.now();
+    repaintOwed = false;
+  };
   const drawList = () => {
     const raising = raisePending;
     raisePending = null;
+    // A draw that does not finish leaves no inputs, so the next message draws.
+    drawnInputs = null;
+    drawOwed = false;
     if (!hasPayload) {
       render(null, list);
       return;
     }
+    const inputs = listInputs(now);
     const active = document.activeElement as HTMLElement | null;
     const activeWasInRail = !!(active && nav.contains(active));
     const controlBefore = activeWasInRail ? (active?.dataset.control ?? null) : null;
@@ -3495,6 +3564,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     if (raising && focused && (focused === target || focused.dataset.control === `railmore:${raising}`)) {
       focused.scrollIntoView?.({ block: 'nearest' });
     }
+    drawnInputs = inputs;
   };
 
   const labelFold = (name: string) => name.trim().toLocaleLowerCase();
@@ -3891,7 +3961,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       drawTop();
       drawRailFilterPop();
       // Move the current-session highlight despite retained text selection, unless a pointer drag is still active.
-      const movedOn = currentOf(latestCards) !== currentOf(drawnCards) && !dragging;
+      const movedOn = latestCards !== drawnCards && currentOf(latestCards) !== currentOf(drawnCards) && !dragging;
       if (!movedOn && options.selectionWithin(nav)) {
         repaintOwed = true;
         if (rescue) {
@@ -3899,11 +3969,12 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
         }
         return;
       }
-      drawnCards = latestCards;
-      drawnStats = drawnRailStats(latestStats);
-      now = Date.now();
-      repaintOwed = false;
-      drawList();
+      // With equal inputs, the clock check of this message draws the list when a time text moved.
+      // `now` stays at the time that the list shows, because that check compares against it.
+      if (repaintOwed || railToTop || drawOwed || lostViewAnchor() || !sameListInputs()) {
+        adoptLatest();
+        drawList();
+      }
       if (rescue) {
         focusAfterViewGone();
       }
@@ -3936,10 +4007,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       if (!repaintOwed || options.selectionWithin(nav)) {
         return;
       }
-      drawnCards = latestCards;
-      drawnStats = drawnRailStats(latestStats);
-      now = Date.now();
-      repaintOwed = false;
+      adoptLatest();
       // Refresh header counts deferred by the selection together with the list.
       drawTop();
       drawList();
@@ -3957,6 +4025,8 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
               (railCacheState(card.cache ?? null, now) !== null) !== (railCacheState(card.cache ?? null, at) !== null),
           ));
       if (!rowsMoved && !headMoved && !clockMoved) {
+        // Every compared text is equal at both times. A row that a local action mounts next reads the later time.
+        now = at;
         // An open hover box can move while its row stays the same.
         options.redrawHint('railcard');
         return;

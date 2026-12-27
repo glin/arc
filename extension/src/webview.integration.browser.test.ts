@@ -1,11 +1,12 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
 import type { Page } from 'playwright-core';
-import { browserOrNone, SETTLED } from '../test/browser.ts';
+import { browserOrNone, pauseClock, SETTLED } from '../test/browser.ts';
 import { NOW, pageHtml, renderPayload, themed } from './panelfixture.ts';
 import { ROVING_SELECTOR } from './webview/navigation.ts';
 import { READ_LIMIT } from './domain/read.ts';
 import { createReadState, type ReadCard } from './webview/read-state.ts';
+import { RowDeltaSender, type RowLists } from './webview/row-deltas.ts';
 import { RAIL_MIN_WIDTH } from './view/rail.ts';
 
 test(
@@ -518,9 +519,9 @@ test('session selection reuses unchanged mounted rows at 100 and 1000 sessions',
         Array(selected).fill('Started by agent'),
       );
       const mutationBefore = await constructed();
-      // Reuse the same input objects so shared references cannot hide changed nested values.
+      // Change nested values and keep every other value equal. A real post always carries new objects.
       await page.evaluate(() => {
-        const message = (window as any).__rowReuseMessage;
+        const message = structuredClone((window as any).__rowReuseMessage);
         const card = message.rail.find((row: { id: string }) => row.id === 'bulk2');
         card.name = 'Mutated session';
         card.agentWord = 'Started by another agent';
@@ -572,12 +573,353 @@ test('session selection reuses unchanged mounted rows at 100 and 1000 sessions',
       );
       assert.equal(observed.equal, 0, 'equal reconstructed inputs must preserve mounted rows');
       assert.equal(observed.changed, observed.selected, 'changed session values must redraw every occurrence');
-      assert.equal(observed.mutated, observed.selected, 'in-place changes must redraw every occurrence');
+      assert.equal(observed.mutated, observed.selected, 'changed nested values must redraw every occurrence');
     }
   } finally {
     await browser.close();
   }
 });
+
+// Posts to one page as the host does. The page clock and its timers stand still, so only the posted message can change
+// what `read` returns. `before` runs in the same evaluation, ahead of the message.
+function encodedPosts(page: Page) {
+  const sender = new RowDeltaSender();
+  const encode = (message: unknown) => sender.encode(structuredClone(message) as RowLists, {});
+  const dispatch = (message: unknown, read: string, before = ''): Promise<{ value: any; draws: number }> =>
+    page.evaluate(`(async () => {
+      ${before};
+      const drawn = window.__arcDrawCounts.rail;
+      window.dispatchEvent(new MessageEvent('message', { data: ${JSON.stringify(message)} }));
+      // The compact picker adopts its options in a microtask.
+      await Promise.resolve();
+      return { value: ${read}, draws: window.__arcDrawCounts.rail - drawn };
+    })()`);
+  return {
+    dispatch,
+    encode,
+    render: (message: Payload, read: string, before = '') => dispatch(encode(message), read, before),
+    rail: (message: Payload, read: string) => {
+      const { rail, labels, views, railFilters, stats, hidden, pinnedTop } = message;
+      const post = { type: 'rail', rail, labels, views, railFilters, stats, hidden, pinnedTop, sessionAdoptions: [] };
+      return dispatch(encode(post), read);
+    },
+  };
+}
+
+test('a message without a changed row draws no list of 15,000 sessions', { timeout: 120_000 }, async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no browser available');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    const failures: string[] = [];
+    page.on('pageerror', (error) => failures.push(String(error)));
+    await page.clock.install({ time: NOW });
+    await page.setContent(themed(drawCountedPageHtml()));
+    await pauseClock(page);
+    await page.clock.setFixedTime(NOW);
+    const posts = encodedPosts(page);
+    let message: Payload = {
+      ...scaledPayload(15_000, 12),
+      // The host repeats a finished adoption in each render for some minutes.
+      sessionAdoptions: [{ provisional: 'draft:bulk1', durable: 'bulk1' }],
+    };
+    // Keep the rows that the page receives, so the counters below see each later read of them.
+    await posts.render(
+      message,
+      'null',
+      `window.addEventListener('message', ({ data }) => { window.__heldRows ??= { sessions: data.sessions, rail: data.rail }; }, true)`,
+    );
+    // The session list and picker options read labels. The prompt box prune and timeline row index read session IDs.
+    // The timeline heading reads the open session, so its row has no counter.
+    await page.evaluate(`(() => {
+      window.__labelReads = 0;
+      window.__sessionIdReads = 0;
+      const { sessions, rail } = window.__heldRows;
+      for (const row of [...sessions, ...rail]) {
+        if (row.id === 'bulk0') continue;
+        const label = row.label;
+        Object.defineProperty(row, 'label', { enumerable: true, configurable: true, get() { window.__labelReads++; return label; } });
+      }
+      for (const row of sessions) {
+        const id = row.id;
+        if (id === 'bulk0') continue;
+        Object.defineProperty(row, 'id', { enumerable: true, configurable: true, get() { window.__sessionIdReads++; return id; } });
+      }
+    })()`);
+    const changeCard = (headline: string) => {
+      const [card, ...cards] = message.cards;
+      message = { ...message, cards: [{ ...card, headline, headlineHtml: undefined }, ...cards] };
+    };
+    const read = `({
+      headline: document.querySelector('#list article.turn .headline').textContent,
+      labels: window.__labelReads,
+      sessionIds: window.__sessionIdReads,
+    })`;
+    changeCard('Changed card');
+    await page.clock.setFixedTime(NOW + 5);
+    assert.deepEqual(await posts.render(message, read), {
+      value: { headline: 'Changed card', labels: 0, sessionIds: 0 },
+      draws: 0,
+    });
+
+    changeCard('Changed card and row');
+    message.rail = message.rail.map((row, index) => (index === 1 ? { ...row, unread: true } : row));
+    const changed = await posts.render(message, read);
+    assert.equal(changed.value.headline, 'Changed card and row');
+    assert.equal(changed.draws, 1);
+    assert.ok(changed.value.labels > 0, 'the counters miss the row reads of a list draw');
+    assert.deepEqual(failures, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test(
+  'each input of the session list draws it in the message that changes the input',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no browser available');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      const failures: string[] = [];
+      page.on('pageerror', (error) => failures.push(String(error)));
+      await page.setViewportSize({ width: 1350, height: 900 });
+      // Each row starts 15 seconds after a minute, so its age moves at that second and midnight moves none.
+      const local = (hour: number, minute: number, second: number, day = 0): number => {
+        const date = new Date(NOW);
+        return new Date(date.getFullYear(), date.getMonth(), date.getDate() + day, hour, minute, second).getTime();
+      };
+      await page.clock.install({ time: local(23, 50, 0) });
+      await page.setContent(themed(drawCountedPageHtml()));
+      await pauseClock(page);
+      await page.clock.setFixedTime(local(23, 50, 10));
+      const posts = encodedPosts(page);
+      const base = scaledPayload(100, 3);
+      const place = (row: Record<string, unknown>, index: number) => ({
+        ...row,
+        at: local(23, 20, 15) - index * 60_000,
+      });
+      let state: Payload = {
+        ...base,
+        sessions: base.sessions.map(place),
+        rail: base.rail.map((row, index) => ({ ...place(row, index), cache: null, costDollars: 100 - index })),
+        views: [{ id: 'waiting', name: 'Waiting', query: 'is:input', archived: false }],
+        railFilters: [{ id: 'cheap', name: 'Cheap first', query: '', sort: 'cost-asc' }],
+      };
+      const edit = (list: 'rail' | 'sessions', id: string, change: Record<string, unknown>) => {
+        state = { ...state, [list]: state[list].map((row) => (row.id === id ? { ...row, ...change } : row)) };
+      };
+      const row = (id: string) => `document.querySelector('.railcard[data-session="${id}"]')`;
+      const text = (selector: string) => `document.querySelector('${selector}')?.textContent ?? null`;
+      const order = `[...document.querySelectorAll('.railrow:not([data-rail-bucket^="railgroup:view:"]) .railcard')].map((node) => node.dataset.session)`;
+      const options = `[...document.querySelectorAll('[data-control="picker"] option')].map((node) => node.value)`;
+      const press = (control: string) => `document.querySelector('[data-control="${control}"]').click()`;
+      const type = (query: string) => `(() => {
+      const box = document.querySelector('.railfilter');
+      box.value = '${query}';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`;
+      const ids = () => state.rail.map((one) => one.id as string);
+      const unchanged = async (name: string, read: string, expected: unknown) =>
+        assert.deepEqual(await posts.render(state, read), { value: expected, draws: 0 }, name);
+      await posts.render(state, 'null');
+      await posts.render(state, 'null');
+
+      // Rows and figures.
+      const name = `${row('bulk3')}.querySelector('.railname').textContent`;
+      edit('rail', 'bulk3', { label: 'Renamed row', name: 'Renamed row' });
+      assert.equal((await posts.render(state, name)).value, 'Renamed row');
+      await unchanged('an equal message keeps the drawn rows', name, 'Renamed row');
+      const option = text('[data-control="picker"] option[value="bulk3"]');
+      edit('sessions', 'bulk3', { label: 'Renamed option' });
+      assert.match((await posts.render(state, option)).value, /^Renamed option/);
+      const cost = `${row('bulk3')}.querySelector('[data-metric="cost"]').textContent`;
+      state = {
+        ...state,
+        stats: {
+          ...state.stats,
+          bulk3: (state.stats.bulk3 as Record<string, unknown>[]).map((stat) =>
+            stat.metric === 'cost' ? { ...stat, compactLabel: '$99' } : stat,
+          ),
+        },
+      };
+      assert.equal((await posts.render(state, cost)).value, '$99');
+      // Its age moves at another second than the ages of the other rows.
+      const joined = { id: 'abcdefgh-one', current: false, shown: false, at: local(23, 20, 45) };
+      state = {
+        ...state,
+        sessions: [{ ...state.sessions[1], ...joined }, ...state.sessions],
+        rail: [{ ...state.rail[1], ...joined, costDollars: 200 }, ...state.rail],
+      };
+      assert.deepEqual((await posts.render(state, order)).value, ids(), 'a joined session');
+      state = {
+        ...state,
+        sessions: state.sessions.filter((one) => one.id !== 'bulk50'),
+        rail: state.rail.filter((one) => one.id !== 'bulk50'),
+      };
+      assert.deepEqual((await posts.render(state, order)).value, ids(), 'a removed session');
+      state = { ...state, rail: [state.rail[0], state.rail[2], state.rail[1], ...state.rail.slice(3)] };
+      assert.deepEqual((await posts.render(state, order)).value, ids(), 'a move without a changed row');
+      edit('rail', 'bulk4', { unread: true });
+      assert.equal((await posts.render(state, `${row('bulk4')}.matches('.is-unread')`)).value, true);
+      const running = text('[data-control="railcount:running"] .railcountfig');
+      edit('rail', 'abcdefgh-one', { status: 'running', runningSince: null });
+      assert.deepEqual(
+        (await posts.render(state, `[${row('abcdefgh-one')}.matches('.running'), ${running}]`)).value,
+        [true, '1'],
+        'a running session',
+      );
+      edit('rail', 'abcdefgh-one', { status: null });
+
+      // The clock. The joined session alone moves its age between these times. The Active count stays the same, so no
+      // change of the header draws the list.
+      const joinedAge = `${row('abcdefgh-one')}?.querySelector('.railwhen:not([hidden])')?.textContent ?? null`;
+      for (const [minute, post] of [
+        [50, posts.render],
+        [51, posts.rail],
+      ] as const) {
+        await page.clock.setFixedTime(local(23, minute, 30));
+        const started = (await posts.render(state, joinedAge)).value;
+        await page.clock.setFixedTime(local(23, minute, 50));
+        assert.notEqual((await post(state, joinedAge)).value, started, `an age at minute ${minute}`);
+      }
+      const age = `${row('bulk10')}.querySelector('.railwhen:not([hidden])').textContent`;
+      await page.clock.setFixedTime(local(23, 59, 50));
+      const day = `[${row('bulk10')}.closest('.railrow').dataset.railBucket, ${age}]`;
+      const evening = (await posts.render(state, day)).value;
+      assert.equal(evening[0], 'railtoday');
+      await page.clock.setFixedTime(local(0, 0, 5, 1));
+      assert.deepEqual((await posts.render(state, day)).value, ['railyesterday', evening[1]], 'midnight');
+
+      // The filter, its folds and the saved views.
+      const fold = `document.querySelector('[data-control="railyesterday"]').getAttribute('aria-expanded')`;
+      await page.evaluate(press('railsearch'));
+      await page.clock.setFixedTime(local(0, 0, 20, 1));
+      const earlier = (await posts.render(state, joinedAge)).value;
+      await posts.render(state, 'null', type('id:bulk10'));
+      await page.clock.setFixedTime(local(0, 0, 50, 1));
+      await unchanged('a filter that leaves out the row whose age moves', joinedAge, null);
+      const everyRow = { type: 'applySessionFilter', query: '', request: 'every-row', deadline: local(0, 1, 0, 1) };
+      const mounted = (await posts.dispatch(everyRow, joinedAge)).value;
+      assert.notEqual(mounted, null, 'clearing the filter mounts the joined session');
+      assert.notEqual(mounted, earlier, 'a row that a local draw mounts shows the time of an earlier draw');
+      await posts.render(state, 'null', type('bulk'));
+      await page.evaluate(press('railyesterday'));
+      await unchanged('a fold under a filter', fold, 'false');
+      assert.equal(
+        (await posts.render(state, fold, `${type('bulks')}; ${type('bulk')}`)).value,
+        'true',
+        'a query that changes and returns before the frame keeps the folds of the earlier query',
+      );
+      await posts.render(state, 'null', type(''));
+      state = { ...state, views: [{ id: 'waiting', name: 'Needs input', query: 'is:input', archived: false }] };
+      assert.equal((await posts.render(state, text('.railviewheading .railbucketname'))).value, 'Needs input');
+      await page.evaluate(`${press('railfilters')}; ${press('railfilterpick:cheap')}; ${press('railfilters')}`);
+      const orders = `[${order}, ${options}]`;
+      const cheap = ids().sort((left, right) => {
+        const dollars = (id: string) => state.rail.find((one) => one.id === id)!.costDollars as number;
+        return dollars(left) - dollars(right);
+      });
+      assert.deepEqual((await posts.render(state, orders)).value, [cheap, cheap], 'a saved filter with another order');
+      state = { ...state, railFilters: [] };
+      assert.deepEqual((await posts.render(state, orders)).value, [ids(), ids()], 'the deleted saved filter');
+
+      // The row menu.
+      const context = `JSON.parse(${row('bulk3')}.dataset.vscodeContext)`;
+      const pinned = `${context}.sessionPinned`;
+      assert.equal(
+        (await posts.dispatch({ type: 'setSessionPinned', session: 'bulk3', pinned: true }, pinned)).value,
+        true,
+      );
+      assert.equal((await posts.render(state, pinned)).value, false, 'the row menu keeps a pin that the host refused');
+      const resumable = `${context}.sessionResumable === true`;
+      await unchanged('an ID that Claude cannot resume', resumable, false);
+      edit('sessions', 'bulk3', { agentKey: 'codex' });
+      assert.equal((await posts.render(state, resumable)).value, true, 'the row menu keeps the earlier agent');
+
+      // The query context.
+      const identities = ids().map((sessionId) => ({ agent: 'claude', sessionId }));
+      const queryContext = { scope: 'scope', revision: 'one', coverage: 'complete', identities };
+      await posts.dispatch({ type: 'queryContext', identityBase: 1, queryContext }, 'null');
+      const active = text('[data-control="railcount:active"] .railcountfig');
+      const matched = `[${order}, ${active}]`;
+      assert.deepEqual(
+        (await posts.render(state, matched, type('id:abcdefgh'))).value,
+        [['abcdefgh-one'], '1'],
+        'a prefix with complete coverage',
+      );
+      const incomplete = await posts.dispatch(
+        { type: 'queryContext', identityBase: 1, queryContext: { ...queryContext, coverage: 'incomplete' } },
+        matched,
+      );
+      assert.deepEqual(incomplete.value[0], [], 'the rows keep the earlier coverage');
+      assert.equal(incomplete.value[1], null, 'the header count keeps the earlier coverage');
+      await posts.render(state, 'null', type(''));
+
+      // The row above the rename editor's anchor leaves the Active window first.
+      await page.clock.setFixedTime(local(0, 20, 10, 1));
+      state = {
+        ...state,
+        rail: [state.rail.find((one) => one.id === 'bulk0')!, ...state.rail.filter((one) => one.id !== 'bulk0')],
+      };
+      assert.deepEqual((await posts.render(state, order, type('active:1h'))).value, ['bulk0', 'abcdefgh-one']);
+      const renameTop = `document.getElementById('sessionrenamepop').hidden
+        ? null : document.getElementById('sessionrenamepop').getBoundingClientRect().top`;
+      await posts.dispatch(
+        { type: 'openSessionRename', session: 'abcdefgh-one', title: 'Bulk session 1' },
+        'null',
+        `${row('abcdefgh-one')}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))`,
+      );
+      await page.clock.setFixedTime(local(0, 20, 20, 1));
+      const atEdge = posts.encode(state);
+      const afterEdge = posts.encode(state);
+      const { value: placement } = await posts.dispatch(
+        atEdge,
+        `(() => {
+          const top = ${renameTop};
+          const rows = ${order};
+          window.dispatchEvent(new MessageEvent('message', { data: ${JSON.stringify(afterEdge)} }));
+          return {
+            rows,
+            moved: beforeTop !== null && top !== null && top !== beforeTop,
+            top,
+            settledTop: ${renameTop},
+          };
+        })()`,
+        `const beforeTop = ${renameTop}`,
+      );
+      assert.deepEqual(
+        placement,
+        { rows: ['abcdefgh-one'], moved: true, top: placement.settledTop, settledTop: placement.settledTop },
+        'the rename editor follows its row in the message that removes the row above it',
+      );
+      await posts.render(state, 'null', `${press('session-rename-cancel')}; ${type('')}`);
+
+      // A view editor that lost its heading.
+      const editor = `document.getElementById('viewpop').hidden`;
+      const opened = await posts.dispatch(
+        { type: 'openViewEditor', view: 'waiting', mode: 'rename' },
+        editor,
+        `document.querySelector('.railviewheading').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))`,
+      );
+      assert.equal(opened.value, false);
+      await page.setViewportSize({ width: RAIL_MIN_WIDTH - 50, height: 900 });
+      await page.locator('#rail').waitFor({ state: 'hidden' });
+      assert.equal(await page.evaluate(editor), false);
+      assert.equal((await posts.render(state, editor)).value, true, 'the view editor stays over a hidden session list');
+      assert.deepEqual(failures, []);
+    } finally {
+      await browser.close();
+    }
+  },
+);
 
 test('Activity publishes only the changed card beside unchanged cards', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();

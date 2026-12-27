@@ -246,8 +246,8 @@
   },
   "extension/src/webview.integration.browser.test.ts": {
     "reason": "Host publications must update the mounted production panel while preserving browser interaction and bounded rendering. A returning zoomed panel must become visible despite device-pixel rounding.",
-    "cases": 23,
-    "matricesSha256": "b8805cbe9cf12b5e706a611e43ac131c618ed6a95087b2ee8dbb573dec9d97c4"
+    "cases": 25,
+    "matricesSha256": "29ab1bfcfa5f046800ab7dc689954bdbde968e5890e0859f5c56367c9f9e6994"
   },
   "extension/src/webview/attachments.browser.test.ts": {
     "reason": "File attachments must preserve native paste, drop, focus, and prompt submission behavior.",

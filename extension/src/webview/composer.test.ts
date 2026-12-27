@@ -2,10 +2,11 @@ import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'vitest';
-import { sendWaitsForStaging } from './composer.ts';
+import { createUnlistedPrune, sendWaitsForStaging } from './composer.ts';
 
 // The renderer needs a browser document. Node tests check staging decisions and
 // confirm that the send handler checks staging before posting sendPrompt.
+// They also check which undo entries a prune removes.
 
 test('a Codex /rename draft sends while a file stages', () => {
   assert.equal(sendWaitsForStaging('codex', '/rename quest pro root', true), false);
@@ -56,4 +57,27 @@ test('a Claude Remote Control toggle sends while a file stages', () => {
   assert.equal(sendWaitsForStaging('claude', '/rc', true), false);
   assert.equal(sendWaitsForStaging('claude', '/remote-control', true), false);
   assert.equal(sendWaitsForStaging('claude', 'use /rc', true), true);
+});
+
+test('a prune removes an undo entry of an unlisted session that arrived after the last prune', () => {
+  const prune = createUnlistedPrune();
+  let reads = 0;
+  const listed = ['s1', 's2'].map((id) => ({
+    get id() {
+      reads += 1;
+      return id;
+    },
+  }));
+  const entries = new Map<string | null, string>([
+    [null, 'no session'],
+    ['s1', 'listed'],
+  ]);
+  prune(entries, listed);
+  assert.equal(reads, listed.length);
+  entries.set('gone', 'unlisted');
+  prune(entries, listed);
+  assert.deepEqual([...entries.keys()], [null, 's1']);
+  assert.equal(reads, listed.length, 'a prune with the same array read the listed sessions again');
+  prune(entries, [{ id: 's2' }]);
+  assert.deepEqual([...entries.keys()], [null]);
 });

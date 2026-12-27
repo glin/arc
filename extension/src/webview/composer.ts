@@ -370,6 +370,25 @@ function attachLineClipboard(box: HTMLTextAreaElement, platform: string): void {
   });
 }
 
+// Removes the entries of sessions that the list lacks, and keeps the entry of the prompt without a session.
+// Each call checks every entry. It reads the listed IDs again only for another array.
+export function createUnlistedPrune(): (
+  entries: Map<string | null, unknown>,
+  sessions: readonly { id: string }[],
+) => void {
+  let source: readonly { id: string }[] | null = null;
+  let listed = new Set<string>();
+  return (entries, sessions) => {
+    if (source !== sessions) {
+      source = sessions;
+      listed = new Set(sessions.map((session) => session.id));
+    }
+    for (const session of entries.keys()) {
+      if (session !== null && !listed.has(session)) entries.delete(session);
+    }
+  };
+}
+
 // Codex `/rename`, `/fast`, and Remote Control send no attachments and do not wait for staging.
 // All other drafts wait, including Claude `/rename`, which runs as a prompt.
 export function sendWaitsForStaging(agent: string, text: string, staging: boolean): boolean {
@@ -422,6 +441,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
   const revisionOrigin = Date.now() * 1000 + Math.floor(Math.random() * 1000);
   let revisionClock = revisionOrigin;
   const undoStacks = new Map<string | null, UndoStack>();
+  const pruneUndo = createUnlistedPrune();
   let historyWalk: HistoryWalk | null = null;
   let walkShutMenu = false;
   let walkTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1759,12 +1779,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       );
     },
     prune(sessions) {
-      const listed = new Set(sessions.map((session) => session.id));
-      for (const session of undoStacks.keys()) {
-        if (session !== null && !listed.has(session)) {
-          undoStacks.delete(session);
-        }
-      }
+      pruneUndo(undoStacks, sessions);
     },
     advanceRevision,
     revision,
