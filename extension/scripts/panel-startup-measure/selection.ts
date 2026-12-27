@@ -659,9 +659,10 @@ export function instrumentResponse(tree: string): void {
   );
   patch(
     'panelhost.ts',
-    '      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true, current.file);',
+    // The first arguments are the same in every measured build, so the overlay also patches older builds.
+    '      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, ',
     `      selectionTrace('response-read-accepted', {sessionId,generation,result});
-      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true, current.file);`,
+      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, `,
   );
   patch(
     'panelhost.ts',

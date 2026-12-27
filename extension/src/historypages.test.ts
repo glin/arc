@@ -20,6 +20,7 @@ import {
   HISTORY_EMPTY_RUN_LIMIT,
   HISTORY_PAGE_READ_CEILING,
   HISTORY_PAGE_TURNS,
+  HistoryPage,
   HistoryPageOutcome,
   admitHistoryRecords,
   afterHistoryPage,
@@ -593,42 +594,52 @@ test('retained pages give the list everything the ordinary tail does not already
   assert.deepEqual(historyRecordKeys(pages).length, 7, 'the retained identities are not all counted');
 });
 
-test('retaining displaced turns respects the recent limit and keeps explicit older pages', () => {
-  const older = turn({ startedAt: at(10), summary: 'Older response' });
-  const middle = turn({ startedAt: at(20), summary: 'Middle response' });
-  const recent = turn({ startedAt: at(30), summary: 'Recent response' });
-  const prior = turn({ startedAt: at(40), summary: 'Prior response' });
-  const current = turn({ startedAt: at(50), summary: 'Current response' });
-  const explicit = { turns: [older], compactions: [], bytes: historyPageBytes({ turns: [older], compactions: [] }) };
+const minutes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+// The turns of each page. The timeline sorts them, so their order in a page has no meaning.
+const startsOf = (pages: readonly HistoryPage[]) =>
+  pages.map((entry) => entry.turns.map((each) => each.startedAt).sort((a, b) => a - b));
+
+test('every finished turn that leaves a full tail stays in the recent page', () => {
+  let history = held();
+  for (const newest of [41, 42, 43]) {
+    history = retainDisplacedWindow(
+      history,
+      page(minutes(newest - 40, newest - 1)),
+      page(minutes(newest - 39, newest)),
+      200,
+    );
+  }
+  assert.deepEqual(startsOf(history.pages), [[at(1), at(2), at(3)]], 'a new turn removed an older turn');
+  assert.equal(history.pages[0].bytes, historyPageBytes(history.pages[0]), 'the recent page has a wrong byte charge');
+});
+
+test('displaced turns stay beside an explicit older page without a hole or a second copy', () => {
+  const loaded = page(minutes(1, 20));
+  const explicit = { ...loaded, bytes: historyPageBytes(loaded) };
   const retained = retainDisplacedWindow(
     held({ pages: [explicit] }),
-    { turns: [older, middle, recent, prior], compactions: [] },
-    { turns: [current], compactions: [] },
-    3,
-    Number.MAX_SAFE_INTEGER,
+    page(minutes(21, 60)),
+    page(minutes(22, 61)),
     200,
   );
   assert.equal(retained.pages[0], explicit, 'an accepted window replaced an explicitly loaded page');
-  assert.deepEqual(
-    [current, ...historyRecordsOutside(retained.pages, { turns: [current], compactions: [] }).turns]
-      .map((record) => record.summary)
-      .sort(),
-    ['Current response', 'Older response', 'Prior response', 'Recent response'],
-    'the recent limit or deduplication changed the visible turns',
-  );
-  const bytesForOne = historyPageBytes({ turns: [prior], compactions: [] });
-  const bounded = retainDisplacedWindow(
+  assert.deepEqual(startsOf(retained.pages.slice(1)), [[at(21)]], 'turn 21 is not on the timeline exactly once');
+});
+
+test('the recent page keeps a displaced compaction and leaves out an unfinished turn', () => {
+  const unfinished = turn({ startedAt: at(2), finished: false });
+  const previous = page([3, 4], [1, 4]);
+  const retained = retainDisplacedWindow(
     held(),
-    { turns: [middle, recent, prior], compactions: [] },
-    { turns: [current], compactions: [] },
-    3,
-    bytesForOne,
+    { ...previous, turns: [unfinished, ...previous.turns] },
+    page([4, 5], [4]),
     200,
   );
+  assert.deepEqual(startsOf(retained.pages), [[at(3)]], 'the page holds an unfinished turn or lost the finished one');
   assert.deepEqual(
-    bounded.pages[0].turns.map((record) => record.summary),
-    ['Prior response'],
-    'the recent page exceeded the selected cache budget',
+    retained.pages[0].compactions.map((entry) => entry.at),
+    [at(1)],
+    'a compaction older than every retained turn left the page',
   );
 });
 

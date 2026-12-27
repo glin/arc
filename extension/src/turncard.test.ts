@@ -15304,8 +15304,6 @@ test.each(['claude', 'codex'] as const)(
       startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
       previous,
       tail,
-      40,
-      Number.MAX_SAFE_INTEGER,
       NOW,
     );
     const retained = historyRecordsOutside(history.pages, tail).turns;
@@ -15326,7 +15324,7 @@ test.each(['claude', 'codex'] as const)(
       endedAt: fourth.startedAt + 4_200_000,
     };
     const later = { turns: [fourth, fifth], compactions: [] };
-    const moved = retainDisplacedWindow(history, tail, later, 40, Number.MAX_SAFE_INTEGER, NOW);
+    const moved = retainDisplacedWindow(history, tail, later, NOW);
     const kept = historyRecordsOutside(moved.pages, later).turns;
     assert.deepEqual(kept.map((each) => each.startedAt).sort(), [RECEIPT_STARTS[0], RECEIPT_STARTS[2]]);
     const shown = [...kept, ...later.turns].sort((a, b) => a.startedAt - b.startedAt);
@@ -15362,8 +15360,6 @@ test.each(['claude', 'codex'] as const)(
       startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
       previous,
       tail,
-      40,
-      Number.MAX_SAFE_INTEGER,
       NOW,
     );
     const retained = historyRecordsOutside(pages, tail).turns;

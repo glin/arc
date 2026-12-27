@@ -13461,8 +13461,6 @@ test('a kept child row that a window completion closes takes its ending and cost
       startSessionHistory({ sessionId: 'parent', size: 0, mtimeMs: 0 }, 0),
       first.read,
       second.read,
-      40,
-      Number.MAX_SAFE_INTEGER,
       0,
     );
     assert.deepEqual(

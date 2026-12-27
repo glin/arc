@@ -3117,6 +3117,13 @@ const olderGrowthRecord = (text: string) =>
     message: { role: 'user', content: [{ type: 'text', text }] },
   }) + '\n';
 
+// The records of finished turn `index` of the large Claude fixture.
+const largeGrowthTurn = (index: number) =>
+  largeClaudeTurns(index + 1)
+    .slice(-2)
+    .map((record) => JSON.stringify(record) + '\n')
+    .join('');
+
 // The panel host of a selected Claude session of 60 large turns, with its own window, page and history methods. Each
 // wait of the case, also each press, takes its bound from one deadline. Teardown has its own later deadline, below the
 // test timeout of 30 s. `cleanup` ends a pending press and awaits it, then awaits every queued window read. It then puts
@@ -3197,6 +3204,29 @@ function olderGrowthFixture(prefix: string) {
   return { file, stat, session, provider, settled, left, press, prompts, workers, cleanup };
 }
 
+test('a turn that a new turn moves out of the full tail stays on the timeline', { tags: ['subprocess'] }, async () => {
+  const growth = olderGrowthFixture('panel-older-stays-');
+  const { file, stat, session, provider, settled, left, prompts } = growth;
+  try {
+    provider.show('0', provider.hosts[0]);
+    await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
+    await settled();
+    fs.appendFileSync(file, largeGrowthTurn(60));
+    Object.assign(session, stat());
+    void provider.completeSelectedWindow('0', provider.selectionGeneration);
+    await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
+    await settled();
+    assert.deepEqual(prompts(), ['turn 20']);
+    provider.collect([session]);
+    assert.deepEqual(
+      [...provider.turnsByKey.values()].map((turn: any) => turn.prompt),
+      Array.from({ length: 41 }, (_, index) => `turn ${60 - index}`),
+    );
+  } finally {
+    await growth.cleanup();
+  }
+});
+
 test(
   'an older page of a growing Claude session loads and survives the next window',
   { tags: ['subprocess'] },
@@ -3212,7 +3242,7 @@ test(
     growth.workers.push(pageWorker);
     const older = Array.from({ length: 20 }, (_, index) => `turn ${index}`);
     try {
-      provider.show('0');
+      provider.show('0', provider.hosts[0]);
       await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
       await settled();
       provider.collect([session]);
@@ -3232,7 +3262,8 @@ test(
       await settled();
       provider.collect([session]);
       const history = provider.history.get('0');
-      assert.deepEqual(prompts(), older);
+      // The window after the page displaced turn 20, which joins the loaded turns.
+      assert.deepEqual(prompts().sort(), [...older, 'turn 20'].sort());
       assert.ok(history.requests > 0);
       assert.equal(history.failed, false);
       // Each appended prompt displaces a turn from the full tail, so coverage starts again after the page reached turn 0.
@@ -3253,20 +3284,14 @@ test(
     const read = provider.readOlderHistoryPage;
     let reads = 0;
     try {
-      provider.show('0');
+      provider.show('0', provider.hosts[0]);
       await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
       await settled();
       provider.collect([session]);
       // Turn 60 ends before the first page read, and the window accepted then displaces turn 20 from its full tail.
       provider.readOlderHistoryPage = async (...args: any[]) => {
         if (++reads === 1) {
-          fs.appendFileSync(
-            file,
-            largeClaudeTurns(61)
-              .slice(-2)
-              .map((record) => JSON.stringify(record) + '\n')
-              .join(''),
-          );
+          fs.appendFileSync(file, largeGrowthTurn(60));
           const grown = stat().size;
           void provider.completeSelectedWindow('0', provider.selectionGeneration);
           await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: left() });
@@ -3283,8 +3308,9 @@ test(
         'a turn of the drawn window was counted as an older turn',
       );
       assert.deepEqual(
-        prompts(),
-        Array.from({ length: 20 }, (_, index) => `turn ${index + 1}`),
+        prompts().sort(),
+        // The page of displaced turns holds turn 20, so the older page adds only the 19 turns before it.
+        Array.from({ length: 20 }, (_, index) => `turn ${index + 1}`).sort(),
       );
     } finally {
       await growth.cleanup(() => {
@@ -3304,7 +3330,7 @@ test(
     let displaced: string | undefined;
     let restarted = false;
     try {
-      provider.show('0');
+      provider.show('0', provider.hosts[0]);
       await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
       await settled();
       provider.collect([session]);
@@ -3319,13 +3345,7 @@ test(
           provider.history.get('0')?.scanTailTurnKeys.includes(turnKey(oldest))
         ) {
           displaced = oldest.prompt;
-          fs.appendFileSync(
-            file,
-            largeClaudeTurns(61)
-              .slice(-2)
-              .map((record) => JSON.stringify(record) + '\n')
-              .join(''),
-          );
+          fs.appendFileSync(file, largeGrowthTurn(60));
           const grown = stat().size;
           void provider.completeSelectedWindow('0', provider.selectionGeneration);
           await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, grown), { timeout: left() });
@@ -13034,8 +13054,8 @@ test('collected turns place receipt-only dispatched sessions on the card that re
     endedAt: base + 1.6 * hour,
     agents: [],
   });
-  // The tail window is full. The retained page keeps the first turn, and the oversized second turn was left out. The
-  // page records that the second turn directly followed the first.
+  // The retained page keeps the first turn. The second turn is in no page and not in the window. The page records that
+  // the second turn directly followed the first.
   const windows: Record<string, ReturnType<typeof turn>[]> = { parent: [third, fourth], other: [other] };
   const pages = [
     {

@@ -7825,7 +7825,7 @@ function selectedWindowHarness(
       cache = new Map(); refreshes = 0; published = []; dropped = 0; lastError = null;
       commitRepositories = new CommitRepositories({ run: async () => null }, () => {});
       repositoryCommits = new RepositoryCommits({ run: async () => null }, () => {});
-      history = new Map(); historyStructuralKeys = new Map(); structural = ''; historyRequest = null;
+      history = new Map(); historyStructuralKeys = new Map(); structural = ''; historyRequest = null; hosts = [];
       session = { file: 'selected.jsonl', sessionId: 'selected', agent: 'claude', size: 10, mtimeMs: 10, dev: 1, ino: 2 };
       catalog = null; refreshResults = [];
       walkedClaude = []; titles = new Map(); carriedNames = new Map(); cwds = new Map(); humanScans = new Map(); claudeChildStatWrites = new Map();
@@ -9266,6 +9266,12 @@ function loadedHistory(revision: { size: number; mtimeMs: number }, pages: any[]
   };
 }
 
+// Open one panel that shows the selected session.
+function openSelectedPanel(provider: any): void {
+  provider.hosts = [{ visible: () => true }];
+  provider.hostSessions = new Map([[provider.hosts[0], 'selected']]);
+}
+
 test('a completed Codex response stays on the selected timeline after later turns push it out of the tail', async () => {
   const first = turn({
     agent: 'codex',
@@ -9316,6 +9322,7 @@ test('a completed Codex response stays on the selected timeline after later turn
     };
     return result;
   });
+  openSelectedPanel(provider);
   provider.session = { ...provider.session, agent: 'codex' };
   provider.cache.set('selected.jsonl', {
     key: 'previous',
@@ -9347,6 +9354,109 @@ test('a completed Codex response stays on the selected timeline after later turn
       'a completed response disappeared when a later turn exceeded the tail window',
     );
     assert.equal(older.compactions.length, 1, 'the compaction boundary disappeared with the preceding response');
+  }
+});
+
+// A Codex session whose first turn leaves the tail when an append takes the file from 10 to 20 bytes. Each window request
+// waits in `replies` until the case answers it. `kept` lists the prompts in the retained pages.
+function displacedTurnHarness() {
+  const at = (startedAt: number, prompt: string) =>
+    turn({ agent: 'codex', sessionId: 'selected', startedAt, prompt, summary: 'Done' });
+  const before = { size: 10, mtimeMs: 10, dev: 1, ino: 2 };
+  const after = { ...before, size: 20, mtimeMs: 20 };
+  const read = (turns: Turn[]) => ({ turns, compactions: [], readBytes: 10, turnLimitReached: false });
+  const replies: ((bodyHash?: string) => void)[] = [];
+  const provider = selectedWindowHarness(
+    (request, generation) => {
+      if (request.kind === 'retained')
+        return Promise.resolve({ generation, revision: after, value: { kind: 'retained', pages: request.pages } });
+      assert.equal(request.kind, 'window');
+      return new Promise((resolve) =>
+        replies.push((bodyHash) => {
+          const result = windowResult(generation, after);
+          assert.ok(result.value.kind === 'window');
+          result.value.appendFrom = before;
+          result.value.read = read([at(20, 'Second prompt')]);
+          result.value.checkpoint = { bodyHash } as ProgressiveCheckpoint;
+          resolve(result);
+        }),
+      );
+    },
+    ['prepareProgressive'],
+  );
+  provider.session = { ...provider.session, agent: 'codex', ...after };
+  provider.cache.set('selected.jsonl', {
+    key: 'previous',
+    agentKey: '',
+    structuralKey: '',
+    revision: before,
+    read: read([at(10, 'First prompt')]),
+    checkpoint: {} as ProgressiveCheckpoint,
+    bytes: 100,
+    checkpointBytes: 1,
+  });
+  const readSelected = (): Promise<void> => provider.completeSelectedWindow('selected', 1);
+  const readBackground = (): Promise<boolean> =>
+    provider.prepareProgressive([provider.session], 1, new AbortController().signal);
+  const kept = (): string[] =>
+    (provider.history.get('selected')?.pages ?? []).flatMap((page: any) => page.turns.map((held: Turn) => held.prompt));
+  return { provider, replies, readSelected, readBackground, kept };
+}
+
+test('two accepted reads of one append keep the turn that it moved out of the tail', async () => {
+  for (const first of ['selected', 'background']) {
+    for (const bodyHash of [undefined, 'another body']) {
+      const { provider, replies, readSelected, readBackground, kept } = displacedTurnHarness();
+      const [front, second] = [{}, {}];
+      provider.hosts = [front, second];
+      provider.hostSessions = new Map([
+        [front, 'other'],
+        [second, 'selected'],
+      ]);
+      provider.showing = 'other';
+      const reads = [readSelected(), readBackground()];
+      await vi.waitFor(() => assert.equal(replies.length, 2, 'the reads did not overlap'));
+      const order = first === 'selected' ? [0, 1] : [1, 0];
+      replies[order[0]]();
+      await reads[order[0]];
+      assert.deepEqual(kept(), ['First prompt'], `the ${first} reply did not keep the displaced turn`);
+      const drawn = provider.cache.get('selected.jsonl').read;
+      replies[order[1]](bodyHash);
+      await reads[order[1]];
+      assert.equal(provider.lastError, null);
+      assert.notEqual(provider.cache.get('selected.jsonl').read, drawn, 'the second reply was not accepted');
+      assert.deepEqual(
+        kept(),
+        bodyHash ? [] : ['First prompt'],
+        `the reply after the ${first} reply left the wrong pages for ${bodyHash ?? 'the same body'}`,
+      );
+    }
+  }
+});
+
+test('an append keeps its displaced turn only while an open panel shows the session', async () => {
+  const front = { visible: () => true };
+  const second = { visible: () => true };
+  const hidden = { visible: () => false };
+  for (const { name, hosts, sessions, showing, expected } of [
+    { name: 'a second panel', hosts: [front, second], sessions: ['other', 'selected'], showing: 'other', expected: 1 },
+    { name: 'a hidden panel', hosts: [front, hidden], sessions: ['other', 'selected'], showing: 'other', expected: 1 },
+    { name: 'a panel without its own entry', hosts: [front], sessions: [], showing: 'selected', expected: 1 },
+    { name: 'no panel', hosts: [front, second], sessions: ['other', 'other'], showing: 'other', expected: 0 },
+    // Closing a panel removes it and its entry, and `showing` keeps the session it showed.
+    { name: 'a closed panel', hosts: [front], sessions: ['other'], showing: 'selected', expected: 0 },
+  ]) {
+    const { provider, replies, readSelected, readBackground, kept } = displacedTurnHarness();
+    provider.hosts = hosts;
+    provider.hostSessions = new Map(sessions.map((session, index) => [hosts[index], session]));
+    provider.showing = showing;
+    // The background pass leaves out the session that `showing` names.
+    const read = showing === 'selected' ? readSelected() : readBackground();
+    await vi.waitFor(() => assert.equal(replies.length, 1, `${name}: no window was read`));
+    replies[0]();
+    await read;
+    assert.equal(provider.cache.get('selected.jsonl').revision.size, 20, `${name}: the window was not accepted`);
+    assert.deepEqual(kept(), expected ? ['First prompt'] : [], name);
   }
 });
 
@@ -9436,6 +9546,7 @@ function keptAgentHarness(transcript: ReturnType<typeof growingAgentTranscript>,
     previous = revision();
     return result;
   }, extra);
+  openSelectedPanel(provider);
   provider.revisionOf = revision;
   provider.session = { ...provider.session, file: transcript.file, ...revision() };
   const accept = async () => {
@@ -9487,7 +9598,6 @@ test('an older page that loads after the notice closes the row of its child', as
   grow(prompt(24, 'Third'), answer(25, 'Third answer'));
   const { provider, accept, keptRow } = keptAgentHarness(transcript, ['loadOlderHistory']);
   await accept();
-  provider.hostSessions = new Map();
   provider.historyGeneration = 0;
   provider.readWindows = new Map([['selected', { loadedTurns: 1 }]]);
   provider.allSessions = () => [provider.session];

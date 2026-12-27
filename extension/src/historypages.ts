@@ -294,14 +294,13 @@ export function historyRecordsOutside(
   return { turns, compactions };
 }
 
-// Retain completed turns displaced by an append without changing explicit older pages.
-// Limit the recent page by remaining turn slots and byte budget, allowing one oversized newest turn.
+// Keep the finished turns and the compactions that an append displaced from the tail in one recent page, without changing
+// explicit older pages. The page has no turn or byte limit. An unfinished turn is left out, because a later record can
+// still add its answer. The caller runs this only while a panel shows the session.
 export function retainDisplacedWindow<Cursor>(
   held: SessionHistory<Cursor>,
   previous: { turns: readonly Turn[]; compactions: readonly Compaction[] },
   tail: { turns: readonly Turn[]; compactions: readonly Compaction[] },
-  maxTurns: number,
-  maxBytes: number,
   at: number,
 ): SessionHistory<Cursor> {
   const tailKeys = new Set(tail.turns.map(turnKey));
@@ -315,36 +314,13 @@ export function retainDisplacedWindow<Cursor>(
     return held;
   }
   const explicit = held.pages.filter((page) => !page.fromWindow);
-  const explicitKeys = new Set(explicit.flatMap((page) => page.turns.map(turnKey)));
-  const admitted = admitHistoryRecords([...tailKeys, ...tailCompactions, ...historyRecordKeys(explicit)], {
-    turns: [...recent.flatMap((page) => page.turns), ...displacedTurns],
-    compactions: [...recent.flatMap((page) => page.compactions), ...displacedCompactions],
-  });
-  const turns: Turn[] = [];
-  let bytes = 0;
-  const remainingBytes = Math.max(0, maxBytes - historyBytes(explicit));
-  const limit = Math.max(0, Math.floor(maxTurns) - tail.turns.length);
-  for (const turn of admitted.turns.sort((a, b) => b.startedAt - a.startedAt)) {
-    if (turns.length >= limit) {
-      break;
-    }
-    const cost = historyPageBytes({ turns: [turn], compactions: [] });
-    if (turns.length && bytes + cost > remainingBytes) {
-      continue;
-    }
-    turns.push(turn);
-    bytes += cost;
-  }
-  const oldest = turns.at(-1)?.startedAt ?? Infinity;
-  const compactions: Compaction[] = [];
-  for (const compaction of admitted.compactions.filter((entry) => entry.at >= oldest).sort((a, b) => b.at - a.at)) {
-    const cost = historyPageBytes({ turns: [], compactions: [compaction] });
-    if (bytes + cost > remainingBytes) {
-      continue;
-    }
-    compactions.push(compaction);
-    bytes += cost;
-  }
+  const { turns, compactions } = admitHistoryRecords(
+    [...tailKeys, ...tailCompactions, ...historyRecordKeys(explicit)],
+    {
+      turns: [...recent.flatMap((page) => page.turns), ...displacedTurns],
+      compactions: [...recent.flatMap((page) => page.compactions), ...displacedCompactions],
+    },
+  );
   const retained = new Set(turns.map(turnKey));
   // A page keeps the successors of the turns it retains, from earlier pages and from the window read the turns left.
   const following = new Map<string, number>();
@@ -354,12 +330,6 @@ export function retainDisplacedWindow<Cursor>(
     }
   }
   recordSuccessors(previous.turns, retained, following);
-  const lost = recent.some((page) =>
-    page.turns.some(
-      (turn) => !retained.has(turnKey(turn)) && !tailKeys.has(turnKey(turn)) && !explicitKeys.has(turnKey(turn)),
-    ),
-  );
-  const basis = lost ? restartHistoryCoverage(held, { size: held.size, mtimeMs: held.mtimeMs }, at) : held;
   const fromWindow: HistoryPage | null =
     turns.length || compactions.length
       ? {
@@ -371,7 +341,7 @@ export function retainDisplacedWindow<Cursor>(
         }
       : null;
   return {
-    ...basis,
+    ...held,
     pages: [...explicit, ...(fromWindow ? [fromWindow] : [])],
     usedAt: at,
   };

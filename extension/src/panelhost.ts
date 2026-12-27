@@ -8924,7 +8924,7 @@ export class PanelProvider implements vscode.Disposable {
           return;
         }
         const value = result.value;
-        this.updateHistoryAfterAcceptedWindow(sessionId, held, result, sessionId === this.showing, session.file);
+        this.updateHistoryAfterAcceptedWindow(sessionId, held, result, session.file);
         this.carryCommitRepositories(session, held?.read.turns, value.read.turns);
         this.cache.set(session.file, {
           key: transcriptReadCacheKey(session, TRANSCRIPT_TURN_LIMIT, TRANSCRIPT_TAIL_BYTES, this.folders()),
@@ -23277,7 +23277,7 @@ export class PanelProvider implements vscode.Disposable {
         return;
       }
       this.interruptedRereads.delete(current.file);
-      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, true, current.file);
+      this.updateHistoryAfterAcceptedWindow(sessionId, previous, result, current.file);
       this.acceptCompressedWindow(current, result.value, sessionId, generation);
       this.acceptSelectedMetadataRead(current, generation);
       this.carryCommitRepositories(current, previous?.read.turns, result.value.read.turns);
@@ -23467,7 +23467,7 @@ export class PanelProvider implements vscode.Disposable {
       if (!revision) {
         return false;
       }
-      this.updateHistoryAfterAcceptedWindow(session.sessionId, previous, result, false, session.file);
+      this.updateHistoryAfterAcceptedWindow(session.sessionId, previous, result, session.file);
       this.carryCommitRepositories(session, previous?.read.turns, result.value.read.turns);
       this.cache.set(session.file, {
         key: transcriptReadCacheKey(session, TRANSCRIPT_TURN_LIMIT, TRANSCRIPT_TAIL_BYTES, this.folders()),
@@ -23923,15 +23923,27 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Admit the tail and retained pages as one revision. Metadata alone cannot prove an
-  // append, and a proof for the cached tail cannot preserve pages from another revision.
+  // append, and a proof for the cached tail cannot preserve pages from another revision. Finished turns that the append
+  // displaced stay in the pages while any open panel shows the session.
   private updateHistoryAfterAcceptedWindow(
     sessionId: string,
-    previous: CacheEntry | undefined,
+    readFrom: CacheEntry | undefined,
     result: ProgressiveResult,
-    selected: boolean,
     file: string,
   ): void {
     const held = this.history.get(sessionId);
+    const drawn = this.cache.get(file);
+    // Two reads can start from one cached window and both reach the same revision. The first reply moves the pages and
+    // the drawn window there, so the second reply is compared with the drawn window. The pages then keep their records.
+    const previous =
+      held &&
+      drawn &&
+      result.revision !== null &&
+      held.size === drawn.revision.size &&
+      held.mtimeMs === drawn.revision.mtimeMs &&
+      sameProgressiveRevision(drawn.revision, result.revision)
+        ? drawn
+        : readFrom;
     if (
       !previous ||
       result.revision === null ||
@@ -23942,7 +23954,6 @@ export class PanelProvider implements vscode.Disposable {
     ) {
       // A window read that started before any window was cached can land at the revision of the window drawn since.
       // A pending first page binds to that drawn window, so the press stays.
-      const drawn = this.cache.get(file);
       if (
         !held &&
         this.historyRequest?.sessionId === sessionId &&
@@ -23958,6 +23969,8 @@ export class PanelProvider implements vscode.Disposable {
       }
       return;
     }
+    // `showing` can still name the session of a closed panel, so only the open panels count.
+    const shown = this.hosts.some((host) => (this.hostSessions?.get(host) ?? this.showing) === sessionId);
     const now = Date.now();
     const current = { sessionId, size: result.revision.size, mtimeMs: result.revision.mtimeMs };
     let updated = historyStateAfterRevision(
@@ -23965,21 +23978,14 @@ export class PanelProvider implements vscode.Disposable {
       current,
       true,
       result.value.read,
-      selected ? now : (held?.usedAt ?? now),
+      shown ? now : (held?.usedAt ?? now),
     );
     if (!updated) {
       this.dropOlderHistory(sessionId);
       return;
     }
-    if (selected && result.revision.size > previous.revision.size) {
-      updated = retainDisplacedWindow(
-        updated,
-        previous.read,
-        result.value.read,
-        TRANSCRIPT_TURN_LIMIT,
-        this.sessionCacheBudgetBytes(),
-        now,
-      );
+    if (shown && result.revision.size > previous.revision.size) {
+      updated = retainDisplacedWindow(updated, previous.read, result.value.read, now);
     }
     const pages = applyClaudeCompletionsToPages(updated.pages, result.value.read.taskCompletions);
     if (pages !== updated.pages) updated = { ...updated, pages };
