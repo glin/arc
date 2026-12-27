@@ -445,6 +445,7 @@ export function soakMeasures(snapshot: {
     'receiptChecks',
     'receiptLaunchesRead',
     'receiptLaunchesRejectedAtRequester',
+    'receiptLaunchesProved',
     'receiptScanTurns',
     'receiptPassEnds',
     'receiptLaunchesSkippedByScope',

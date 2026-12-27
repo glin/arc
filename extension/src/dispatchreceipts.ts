@@ -320,6 +320,46 @@ export interface DispatchRelationshipStep extends DispatchRelationshipAllowance 
   keyed?: { cwd: string } | 'never';
   // The final step of a launch that the scope of a scan skipped. The scan read no file of the launch.
   skipped?: true;
+  // What a later scan checks in place of a read of the launch. A read that cannot give a proof has none.
+  proof?: DispatchLaunchProof;
+  // The proof of an earlier read held, so this scan read no file of the launch.
+  proved?: true;
+}
+// What the last read of a launch depended on. While each part holds, another read gives the same result for the same
+// catalog rows, so a scan settles the launch without a read. It holds no catalog row.
+export interface DispatchLaunchProof {
+  // Each path that the read checked, in order, with its state. A file gives its device, inode, size, modification time
+  // and change time, a folder its device and inode, and an absent path `-`.
+  states: Array<[path: string, state: string]>;
+  // The native real path of the working folder. Only a link whose working folder was present holds it.
+  real?: string;
+  identities?: DispatchRelationshipIdentities;
+  requester?: DispatchRelationshipIdentities['requester'];
+  // The startup file and the startup ancestor. A read that reached the lookup of the dispatched session names the file,
+  // and a read that reached the ancestor names both.
+  file?: string;
+  ancestor?: string;
+  startup?: DispatchStartupRevision;
+  link?: DispatchReceiptLink;
+  absent?: string[];
+  keyed?: { cwd: string } | 'never';
+  cache?: true;
+  // The revision of the saved verification. A link whose working folder was present holds for a later scan only with
+  // it.
+  saved?: string;
+}
+// The parts of a dispatch reference that the receipt alone gives.
+type DispatchReceiptLink = Pick<ClaudeDispatchSessionReference, 'name' | 'owned' | 'reservedAt'>;
+// The folder states that the proofs of one discovery request share, by path. The owner of the scan raises `run` and
+// clears `states` at the start of each request, so no proof uses a state from before a pause.
+export interface DispatchSharedStates {
+  run: number;
+  states: Map<string, string>;
+}
+// The proofs that a scan checks before it reads a launch. `proof` answers once for each read, just before it starts.
+export interface DispatchLaunchProofs {
+  proof(launchId: string): DispatchLaunchProof | undefined;
+  shared: DispatchSharedStates;
 }
 // What the key index holds for one launch, or null for a launch that never links. A standalone launch holds the repository
 // key root and the real path of its working folder in key form, and its working folder as written in the form that the
@@ -334,10 +374,12 @@ export function sameDispatchLaunchKey(one: DispatchLaunchKey | undefined, two: D
 }
 // The launches that a receipt scan skips without a read. The iterator asks once for each launch directory, just before it
 // reads that launch. With `growingTranscripts`, a dispatched transcript that grows during its opening check keeps its link
-// when further reads find the same opening. Without it, that launch gives no link and no refusal.
+// when further reads find the same opening. Without it, that launch gives no link and no refusal. With `proofs`, a
+// launch whose proof holds gives its final step without a read.
 export interface DispatchReceiptScope {
   skip(launchId: string): boolean;
   growingTranscripts?: boolean;
+  proofs?: DispatchLaunchProofs;
 }
 // The sessions that the records of one launch name, before any check of those records. A launch that never links names none.
 // `unsaved` is true when a verification can run now and no saved one is newer than the records.
@@ -406,6 +448,12 @@ function keptOrGrew(earlier: string | null | undefined, later: string | null): b
     from.length === 5 && to.length === 5 && from[0] === to[0] && from[1] === to[1] && BigInt(to[2]) >= BigInt(from[2])
   );
 }
+// True when a revision names no file whose modification time or change time is later than `latest`, in milliseconds. A
+// folder revision holds no time.
+function revisionQuiet(revision: string, latest: number): boolean {
+  const parts = revision.split(':');
+  return parts.length !== 5 || parts.slice(3).every((time) => BigInt(time) <= BigInt(Math.floor(latest)) * 1_000_000n);
+}
 // The device, inode, size, modification time and change time of a dispatched transcript, in the form of the revision that
 // its opening check read, or null when the path holds nothing. A link or another failure to stat it never matches.
 export function dispatchStartupRevision(file: string): string | null {
@@ -432,6 +480,40 @@ export function dispatchRevisionModifiedAt(revision: string): number | undefined
 export function dispatchFileKey(file: string, platform: NodeJS.Platform): string {
   return platform === 'win32' ? path.win32.resolve(file).toLowerCase() : path.posix.resolve(file);
 }
+const requesterRows = (rows: readonly SessionFile[], requester: DispatchRelationshipIdentities['requester']) =>
+  rows.filter((value) => value.agent === requester.agent && value.sessionId === requester.sessionId);
+// The two catalog rows of a launch, or the stop of a launch that its rows do not link. `file` is the startup file.
+function dispatchedRows(
+  rows: readonly SessionFile[],
+  { requester, child }: Required<DispatchRelationshipIdentities>,
+  file: string,
+  platform: NodeJS.Platform,
+): { parent: SessionFile; child: SessionFile } | 'session' | 'file' {
+  const parents = requesterRows(rows, requester);
+  const children = rows.filter((value) => value.agent === child.agent && value.sessionId === child.sessionId);
+  if (
+    parents.length !== 1 ||
+    children.length !== 1 ||
+    children[0].childTranscript ||
+    requester.sessionId === child.sessionId
+  )
+    return 'session';
+  if (dispatchFileKey(file, platform) !== dispatchFileKey(children[0].file, platform)) return 'file';
+  return { parent: parents[0], child: children[0] };
+}
+const dispatchReference = (
+  rows: { parent: SessionFile; child: SessionFile },
+  child: Required<DispatchRelationshipIdentities>['child'],
+  link: DispatchReceiptLink,
+): ClaudeDispatchSessionReference => ({
+  kind: 'dispatch',
+  agent: child.agent,
+  parentSessionId: rows.parent.sessionId,
+  sessionId: child.sessionId,
+  file: rows.child.file,
+  toolUseIds: [],
+  ...link,
+});
 const emptyRelationshipStep = (): DispatchRelationshipStep => ({ entries: 0, bytes: 0, checks: 0 });
 
 // Each next call grants one filesystem operation. Zero grants preserve its position.
@@ -451,6 +533,15 @@ class RelationshipReader {
   // opening again.
   growing?: string;
   grew = false;
+  // What only a proof needs. These parts never join `revisions`, because the verification digest covers that map.
+  readonly startedAt = Date.now();
+  requester?: DispatchRelationshipIdentities['requester'];
+  real?: string;
+  file?: string;
+  ancestor?: string;
+  link?: DispatchReceiptLink;
+  // True after the read used evidence that a later stat cannot check.
+  unprovable = false;
   readonly revisions = new Map<string, string | null>();
   readonly digests = new Map<string, string>();
   private readonly descriptors = new Set<number>();
@@ -464,6 +555,31 @@ class RelationshipReader {
     for (const fd of this.descriptors) fs.closeSync(fd);
     this.descriptors.clear();
   };
+  // What a later scan can check in place of this read, or undefined for a read that it must repeat. A file that changed
+  // inside the write margin of the start of the read can change again and keep its times.
+  proof(): DispatchLaunchProof | undefined {
+    if (this.unprovable || this.signal?.aborted) return undefined;
+    if (!this.link && (this.stop === 'path' || this.stop === 'opening')) return undefined;
+    // A relative working folder depends on the folder of the process.
+    if (this.real !== undefined && typeof this.keyed !== 'object') return undefined;
+    const states: DispatchLaunchProof['states'] = [];
+    for (const [file, revision] of this.revisions) {
+      if (revision !== null && !revisionQuiet(revision, this.startedAt - STORE_REVISION_MARGIN_MS)) return undefined;
+      states.push([file, revision ?? '-']);
+    }
+    return {
+      states,
+      ...(this.identities ? { identities: this.identities } : this.requester ? { requester: this.requester } : {}),
+      ...(this.file !== undefined ? { file: this.file } : {}),
+      ...(this.ancestor !== undefined ? { ancestor: this.ancestor } : {}),
+      ...(this.link ? { link: this.link } : {}),
+      ...(this.link && this.real !== undefined ? { real: this.real } : {}),
+      ...(this.link && this.startup ? { startup: this.startup } : {}),
+      ...(this.absent ? { absent: this.absent } : {}),
+      ...(this.keyed ? { keyed: this.keyed } : {}),
+      ...(this.cache ? { cache: this.cache } : {}),
+    };
+  }
   dispose(): void {
     this.signal?.removeEventListener('abort', this.close);
     this.close();
@@ -516,7 +632,10 @@ class RelationshipReader {
       if ([os.homedir(), os.tmpdir()].some((base) => normalized(current) === normalized(base))) break;
       if (this.platform === 'darwin' && current === '/tmp') {
         const physical = yield* this.operation('checks', () => fs.realpathSync.native(current));
-        if (physical === '/private/tmp') break;
+        if (physical === '/private/tmp') {
+          this.unprovable = true;
+          break;
+        }
       }
       if (!(yield* this.stat(current)) && !allowMissing) {
         this.missing = true;
@@ -610,7 +729,8 @@ export class DispatchReceipts {
     }
   }
   // The device, inode and modification time of the store and relationship cache directories, or undefined when a directory is
-  // too young to prove the next write or cannot be read. Writes inside a launch directory wait for the full pass age bound.
+  // too young to prove the next write or cannot be read. A write inside a launch directory moves neither directory, so
+  // it waits for the full pass age bound. That scan checks the proof or reads each launch the key index admits.
   storeRevision(now = Date.now()): string | undefined {
     return joinedStoreRevision(this.storeRevisions(now));
   }
@@ -787,14 +907,21 @@ export class DispatchReceipts {
       return null;
     }
   }
-  // Callers publish completed verification separately from receipt discovery.
-  checkpointRelationships(): void {
+  // Callers publish completed verification separately from receipt discovery. The result holds the revision of each
+  // saved verification that this call found equal before any write. The file kept that revision across the read and is
+  // older than the write margin. A verification that this call writes gives none.
+  checkpointRelationships(): Map<string, string> {
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    const saved = new Map<string, string>();
+    const latest = Date.now() - STORE_REVISION_MARGIN_MS;
     for (const [id, digest] of this.verifiedRelationships) {
       try {
         const file = this.relationshipCacheFile(id);
         try {
+          const before = publishedEntryRevision(file);
           if (JSON.parse(read(file)) === digest) {
+            if (before !== '-' && revisionQuiet(before, latest) && publishedEntryRevision(file) === before)
+              saved.set(id, before);
             this.verifiedRelationships.delete(id);
             continue;
           }
@@ -821,17 +948,117 @@ export class DispatchReceipts {
       }
       this.verifiedRelationships.delete(id);
     }
+    return saved;
   }
-  // The first next call yields without reading. Each later call needs a remaining work allowance.
+  // Checks each part of a proof with one filesystem call per step and reads no file. After checking the real path and
+  // saved verification, it checks the path states again. Both passes use one shared stat for each eligible ancestor.
+  // A changed part, a link or a failed call breaks the proof. The read that follows decides on refusal.
+  // An interrupted proof fails when the next request starts a new run.
+  private *proves(
+    id: string,
+    proof: DispatchLaunchProof,
+    shared: DispatchSharedStates,
+    reader: RelationshipReader,
+  ): RelationshipScan<boolean> {
+    if (proof.real !== undefined && proof.saved === undefined) return false;
+    const { run } = shared;
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    const cwd = typeof proof.keyed === 'object' ? proof.keyed.cwd : undefined;
+    const starts = [this.root, cwd, proof.ancestor].flatMap((file) =>
+      file === undefined ? [] : [paths.resolve(file)],
+    );
+    const own = new Set([...starts, paths.join(this.root, id)]);
+    const above = new Set<string>();
+    for (const start of starts)
+      for (let current = paths.dirname(start); !above.has(current); current = paths.dirname(current))
+        above.add(current);
+    // A failed call gives `!`, which no state equals.
+    const observe = (work: () => string) =>
+      reader.operation('checks', () => {
+        try {
+          return work();
+        } catch {
+          return '!';
+        }
+      });
+    const shares = (file: string, state: string) => state.endsWith(':directory') && above.has(file) && !own.has(file);
+    const observeState = (file: string) =>
+      observe(() => {
+        const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        return stat?.isSymbolicLink() ? '!' : (relationshipRevision(stat ?? null) ?? '-');
+      });
+    for (const [file, state] of proof.states) {
+      const common = shares(file, state);
+      let current = common ? shared.states.get(file) : undefined;
+      if (current === undefined) {
+        current = yield* observeState(file);
+        if (shared.run !== run) return false;
+        if (common) shared.states.set(file, current);
+      }
+      if (current !== state) return false;
+    }
+    if (proof.real !== undefined && (yield* observe(() => fs.realpathSync.native(cwd!))) !== proof.real) return false;
+    if (
+      proof.saved !== undefined &&
+      (yield* observe(() => publishedEntryRevision(this.relationshipCacheFile(id)))) !== proof.saved
+    )
+      return false;
+    for (const [file, state] of proof.states) {
+      if (shares(file, state)) continue;
+      if ((yield* observeState(file)) !== state || shared.run !== run) return false;
+    }
+    return shared.run === run;
+  }
+  // The final step that a read of a launch gives for the current catalog while its proof holds, or null when only a
+  // read can tell. The proof itself stays valid when a catalog row is missing.
+  private provedStep(
+    proof: DispatchLaunchProof,
+    rows: readonly SessionFile[],
+  ): Omit<DispatchRelationshipStep, keyof DispatchRelationshipAllowance> | null {
+    const { identities, file, link } = proof;
+    const keyed = proof.keyed ? { keyed: proof.keyed } : {};
+    const absent = proof.absent ? { absent: proof.absent } : {};
+    const requester = identities?.requester ?? proof.requester;
+    if (requester && requesterRows(rows, requester).length !== 1) return { identities: { requester }, ...keyed };
+    if (!identities) return { ...absent, ...keyed };
+    const { child } = identities;
+    if (!child || file === undefined) return null;
+    const found = dispatchedRows(rows, { requester: identities.requester, child }, file, this.platform);
+    if (typeof found === 'string') return { identities, stop: found, ...absent, ...keyed };
+    if (!link) return null;
+    return {
+      identities,
+      reference: dispatchReference(found, child, link),
+      ...(proof.startup ? { startup: proof.startup } : {}),
+      ...(proof.cache ? { cache: proof.cache } : {}),
+      ...absent,
+      ...keyed,
+    };
+  }
+  // The first next call yields without reading. Each later call needs a remaining work allowance. A launch whose proof
+  // holds gives its final step without a read.
   *relationship(
     id: string,
     catalog: readonly SessionFile[] | (() => readonly SessionFile[]),
     signal?: AbortSignal,
     growingTranscripts = false,
+    proofs?: DispatchLaunchProofs,
   ): RelationshipScan<ClaudeDispatchSessionReference | null> {
     const reader = new RelationshipReader(signal, this.platform);
+    // A growing transcript can change during the read that accepts it.
+    if (growingTranscripts) reader.unprovable = true;
     try {
+      const held = proofs?.proof(id);
+      if (held && (yield* this.proves(id, held, proofs!.shared, reader))) {
+        const step = this.provedStep(held, typeof catalog === 'function' ? catalog() : catalog);
+        if (step) {
+          yield { ...reader.progress, launchId: id, ...step, proof: held, proved: true };
+          reader.progress = emptyRelationshipStep();
+          return step.reference ?? null;
+        }
+      }
       const reference = yield* this.readRelationship(id, catalog, reader, growingTranscripts);
+      const proof = reader.proof();
       yield {
         ...reader.progress,
         launchId: id,
@@ -841,10 +1068,14 @@ export class DispatchReceipts {
         ...(reader.cache ? { cache: reader.cache } : {}),
         ...(reader.absent ? { absent: reader.absent } : {}),
         ...(reader.keyed ? { keyed: reader.keyed } : {}),
+        ...(proof ? { proof } : {}),
       };
       reader.progress = emptyRelationshipStep();
       return reference;
     } catch {
+      // An absent path is a state that a later scan can check. Any other failure, such as a refusal, needs the read
+      // again.
+      const proof = reader.missing ? reader.proof() : undefined;
       yield {
         ...reader.progress,
         launchId: id,
@@ -855,6 +1086,7 @@ export class DispatchReceipts {
         ...(reader.unread ? { unread: reader.unread } : {}),
         ...(reader.absent ? { absent: reader.absent } : {}),
         ...(reader.keyed ? { keyed: reader.keyed } : {}),
+        ...(proof ? { proof } : {}),
       };
       return null;
     } finally {
@@ -910,7 +1142,7 @@ export class DispatchReceipts {
           yield { ...emptyRelationshipStep(), launchId: entry.name, skipped: true };
           continue;
         }
-        yield* this.relationship(entry.name, catalog, signal, scope?.growingTranscripts);
+        yield* this.relationship(entry.name, catalog, signal, scope?.growingTranscripts, scope?.proofs);
       }
       if (root) {
         for (const [id, names] of listed) root.names.set(id, names.sort().join('\0'));
@@ -1036,14 +1268,13 @@ export class DispatchReceipts {
     reader.keyed = typeof options.cwd === 'string' && paths.isAbsolute(options.cwd) ? { cwd: options.cwd } : undefined;
     const requester = { agent: launch.requester.provider, sessionId: launch.requester.id };
     const sessions = () => (typeof catalog === 'function' ? catalog() : catalog);
-    const requesterRows = (rows: readonly SessionFile[]) =>
-      rows.filter((value) => value.agent === requester.agent && value.sessionId === requester.sessionId);
     // The catalog lookup needs one row for the requester, so the read ends here without one. The final step names the
     // requester, and a later catalog that changes its rows reads the launch again.
-    if (requesterRows(sessions()).length !== 1) {
+    if (requesterRows(sessions(), requester).length !== 1) {
       reader.identities = { requester };
       return null;
     }
+    reader.requester = requester;
     const binding = (kind: 'accepted' | 'startup') =>
       published(`${id}.${kind}.json`, () => bound(kind), paths.join(directory, `${kind}.json`));
     const bound = function* (kind: 'accepted' | 'startup'): RelationshipScan<Record<string, unknown>> {
@@ -1095,26 +1326,17 @@ export class DispatchReceipts {
       return null;
     // The receipt check reads plain transcripts only. A compressed child transcript counts as missing.
     if (isCompressedRollout(startup.file)) return null;
-    reader.identities = { requester, child: { agent: options.provider, sessionId: accepted.sessionId } };
-    const lookup = () => {
-      const rows = sessions();
-      const parents = requesterRows(rows);
-      const children = rows.filter(
-        (value) => value.agent === options.provider && value.sessionId === accepted.sessionId,
-      );
-      return parents.length === 1 && children.length === 1 ? { parent: parents[0], child: children[0] } : null;
-    };
+    const child = { agent: options.provider, sessionId: accepted.sessionId };
+    reader.identities = { requester, child };
+    reader.file = startup.file;
+    const lookup = () => dispatchedRows(sessions(), { requester, child }, startup.file, this.platform);
     const scoped = lookup();
-    if (!scoped || scoped.child.childTranscript || scoped.parent.sessionId === accepted.sessionId) {
-      reader.stop = 'session';
-      return null;
-    }
-    const normalize = (value: string) => dispatchFileKey(value, this.platform);
-    if (normalize(startup.file) !== normalize(scoped.child.file)) {
-      reader.stop = 'file';
+    if (typeof scoped === 'string') {
+      reader.stop = scoped;
       return null;
     }
     reader.stop = 'path';
+    reader.ancestor = startup.ancestor;
     yield* reader.path(startup.ancestor);
     const ancestor = yield* reader.stat(startup.ancestor);
     if (!ancestor?.isDirectory() || `${ancestor.dev}:${ancestor.ino}` !== startup.directory) return null;
@@ -1125,8 +1347,12 @@ export class DispatchReceipts {
     yield* reader.path(options.cwd, !cwdPresent);
     if (cwdPresent) {
       const cwd = yield* reader.operation('checks', () => fs.realpathSync.native(options.cwd));
+      reader.real = cwd;
       if (cwd !== startup.cwd) return null;
-    } else if (this.verifiedRelationships.get(id) !== verification) {
+    } else if (this.verifiedRelationships.get(id) === verification) {
+      // Only this object holds that verification, so no file of the read shows it.
+      reader.unprovable = true;
+    } else {
       const retained = JSON.parse(yield* reader.read(this.relationshipCacheFile(id)));
       if (retained !== verification) return null;
     }
@@ -1140,27 +1366,12 @@ export class DispatchReceipts {
       yield* reader.recheck();
     }
     const current = lookup();
-    if (
-      reader.signal?.aborted ||
-      !current ||
-      current.child.childTranscript ||
-      normalize(current.child.file) !== normalize(scoped.child.file)
-    )
-      return null;
+    if (reader.signal?.aborted || typeof current === 'string') return null;
     if (cwdPresent) this.verifiedRelationships.set(id, verification);
     const opened = reader.revisions.get(startup.file);
     if (opened) reader.startup = { file: startup.file, revision: opened };
-    return {
-      kind: 'dispatch',
-      agent: options.provider,
-      parentSessionId: current.parent.sessionId,
-      sessionId: accepted.sessionId,
-      file: current.child.file,
-      toolUseIds: [],
-      name: options.name,
-      owned: !options.agentRun,
-      ...reservationTime(launch, receipt),
-    };
+    reader.link = { name: options.name, owned: !options.agentRun, ...reservationTime(launch, receipt) };
+    return dispatchReference(current, child, reader.link);
   }
   // Joined instruction text becomes `instructions.md` in the launch folder, and the saved worker arguments pass it to
   // Claude. The receipt holds its path and not its text. Only a standalone launch takes joined text.

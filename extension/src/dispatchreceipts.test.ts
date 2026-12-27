@@ -20,7 +20,7 @@ import { savedDispatchResponse, savedDispatchRevision, SESSION_READ_LIMITS } fro
 import { revisionOf, type SessionFile } from './transcript';
 import { ClaudeWire } from './claudewire';
 import { comparableKeyPath, writtenKeyPath } from './repositorykey';
-import type { DispatchRelationshipAllowance, DispatchRelationshipStep } from './dispatchreceipts';
+import type { DispatchLaunchProof, DispatchRelationshipAllowance, DispatchRelationshipStep } from './dispatchreceipts';
 
 const origin = 'a'.repeat(24);
 const session = 'aaaaaaaa-1111-2222-3333-444444444444';
@@ -806,8 +806,11 @@ test('retained verification rejects a forged requester even when file revisions 
   assert.deepEqual(drainRelationships(new DispatchReceipts(fx.home).relationships(fx.catalog)), []);
 });
 
-function competingRelationshipFixture(parent: 'claude' | 'codex', child: 'claude' | 'codex') {
-  const fx = relationshipFixture(parent, child);
+function competingRelationshipFixture(
+  parent: 'claude' | 'codex',
+  child: 'claude' | 'codex',
+  fx = relationshipFixture(parent, child),
+) {
   const other = 'cccccccc-1111-2222-3333-444444444444';
   const competitor = fx.receipts.reserve({ ...fx.launch, requester: { provider: parent, id: other } });
   const { launchId: _launchId, ...startup } = JSON.parse(
@@ -1592,6 +1595,338 @@ test('the final step of a launch whose startup ancestor was replaced names the s
   assert.deepEqual([last?.reference, last?.stop], [undefined, 'path']);
 });
 
+// A linked launch with its working folder and its transcript in folders of their own. The clock reads an hour after the
+// real time, so each file is older than the write margin. `read` gives the final step of one read of the launch, and
+// `proved` the final step of a read that takes a proof.
+function proofFixture(name = path.join('transcripts', 'native.jsonl')) {
+  const cwd = path.join(scratch('arc-dispatch-worker-'), 'work');
+  fs.mkdirSync(cwd);
+  const fx = relationshipFixture('claude', 'codex', false, cwd, name);
+  const id = fx.launch.launchId;
+  const now = Date.now() + 3_600_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const read = (catalog: Parameters<DispatchReceipts['relationship']>[1] = fx.catalog, receipts = fx.receipts) =>
+    readOneLaunch(receipts.relationship(id, catalog)).last!;
+  const proved = (proof: DispatchLaunchProof, catalog = fx.catalog) =>
+    readOneLaunch(
+      new DispatchReceipts(fx.home).relationship(id, catalog, undefined, false, {
+        proof: () => proof,
+        shared: { run: 0, states: new Map() },
+      }),
+    ).last!;
+  // The proof of a second read, with the revision of the verification that the first read saved.
+  const link = () => {
+    read();
+    fx.receipts.checkpointRelationships();
+    const proof = read().proof!;
+    return { ...proof, saved: fx.receipts.checkpointRelationships().get(id)! };
+  };
+  const entry = (name: string) => path.join(fx.receipts.root, name.replaceAll('<id>', id));
+  return { ...fx, id, cwd, now, read, proved, link, entry };
+}
+type ProofFixture = ReturnType<typeof proofFixture>;
+const aCatalogThat = (fx: ProofFixture, change: (lookup: number) => boolean) => {
+  let lookups = 0;
+  return () => (change(++lookups) ? [] : fx.catalog);
+};
+
+test.each<[string, (fx: ProofFixture) => DispatchRelationshipStep, Partial<DispatchLaunchProof>]>([
+  ['a link', (fx) => fx.read(), { link: { name: 'test', owned: true } }],
+  [
+    'a link whose working folder is gone and whose verification is saved',
+    (fx) => {
+      fx.link();
+      fs.rmdirSync(fx.cwd);
+      return fx.read(fx.catalog, new DispatchReceipts(fx.home));
+    },
+    { cache: true },
+  ],
+  [
+    'a stop at the requester',
+    (fx) => fx.read([]),
+    { identities: { requester: { agent: 'claude', sessionId: session } } },
+  ],
+  ['a stop at the dispatched session', (fx) => fx.read(fx.catalog.slice(0, 1)), {}],
+  ['a stop at the row file', (fx) => fx.read([fx.catalog[0], { ...fx.catalog[1], file: `${fx.file}.other` }]), {}],
+  [
+    'a missing binding',
+    (fx) => {
+      fs.rmSync(fx.entry('<id>/accepted.json'));
+      return fx.read();
+    },
+    {},
+  ],
+])('%s gives a proof that another read of the launch confirms', (_name, last, parts) => {
+  const fx = proofFixture();
+  const step = last(fx);
+  assert.ok(step.proof, 'the read gave no proof');
+  for (const [name, value] of Object.entries(parts)) {
+    const held: unknown = step.proof[name as keyof DispatchLaunchProof];
+    if (name === 'link')
+      assert.deepEqual({ ...(held as object), reservedAt: undefined }, { ...(value as object), reservedAt: undefined });
+    else assert.deepEqual(held, value, name);
+  }
+});
+
+test.each<[string, (fx: ProofFixture) => DispatchRelationshipStep]>([
+  [
+    'a refusal',
+    (fx) => {
+      failStat(fx.entry('<id>/accepted.json'));
+      return fx.read();
+    },
+  ],
+  [
+    'a cancel',
+    (fx) => {
+      const controller = new AbortController();
+      const catalog = () => (controller.abort(), []);
+      return readOneLaunch(fx.receipts.relationship(fx.id, catalog, controller.signal)).last!;
+    },
+  ],
+  [
+    'a transcript that can grow',
+    (fx) => readOneLaunch(fx.receipts.relationship(fx.id, fx.catalog, undefined, true)).last!,
+  ],
+  [
+    'a verification that only the memory holds',
+    (fx) => {
+      fx.read();
+      fs.rmdirSync(fx.cwd);
+      const step = fx.read();
+      assert.ok(step.reference, 'the retained verification gave no link');
+      return step;
+    },
+  ],
+  [
+    'a witness that does not parse',
+    (fx) => {
+      fs.writeFileSync(fx.entry('<id>.accepted.json'), '{');
+      return fx.read();
+    },
+  ],
+  [
+    'a stop at the paths',
+    (fx) => {
+      const ancestor = path.dirname(fx.file);
+      fs.renameSync(ancestor, `${ancestor}-replaced`);
+      fs.mkdirSync(ancestor);
+      const step = fx.read();
+      assert.equal(step.stop, 'path');
+      return step;
+    },
+  ],
+  [
+    'a stop at the opening',
+    (fx) => {
+      const step = fx.read(aCatalogThat(fx, (lookup) => lookup === 3));
+      assert.equal(step.stop, 'opening');
+      return step;
+    },
+  ],
+  [
+    'a young modification time',
+    (fx) => {
+      const time = (fx.now - 1_000) / 1000;
+      fs.utimesSync(fx.entry('<id>.json'), time, time);
+      return fx.read();
+    },
+  ],
+  [
+    'a young change time',
+    (fx) => {
+      const { ctimeMs } = fs.statSync(fx.entry('<id>.json'));
+      for (const name of fs.readdirSync(fx.receipts.root, { recursive: true, encoding: 'utf8' }))
+        if (name.endsWith('.json')) fs.utimesSync(path.join(fx.receipts.root, name), 1, 1);
+      fs.utimesSync(fx.file, 1, 1);
+      vi.spyOn(Date, 'now').mockImplementation(() => ctimeMs);
+      return fx.read();
+    },
+  ],
+])('a read with %s gives no proof', (_name, last) => {
+  assert.equal(last(proofFixture()).proof, undefined);
+});
+
+// Throws an access failure for each stat of one path.
+function failStat(file: string, times = Infinity) {
+  const stat = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options: any) => {
+    if (String(target) === file && times-- > 0) throw Object.assign(new Error('No access'), { code: 'EACCES' });
+    return stat(target, options);
+  }) as typeof fs.lstatSync);
+  syncBuiltinESMExports();
+}
+
+// The store lies in `/tmp` of a simulated macOS. When the alias resolves to `/private/tmp`, the read stops its walk
+// there.
+test.each([
+  ['/private/tmp', false],
+  ['/tmp', true],
+])('a read below a macOS /tmp whose real path is %s gives a proof: %s', (physical, provable) => {
+  const fx = proofFixture();
+  const ancestors = new Map([
+    ['/', path.join(fx.home, 'virtual-root')],
+    ['/tmp', path.join(fx.home, 'virtual-tmp')],
+  ]);
+  for (const directory of ancestors.values()) fs.mkdirSync(directory);
+  const unmapped: string[] = [];
+  const mapped = (file: fs.PathLike) => {
+    const value = String(file);
+    const relative = path.posix.relative('/tmp/arc', value);
+    if (relative === '' || (!relative.startsWith('..') && !path.posix.isAbsolute(relative)))
+      return path.join(fx.home, relative);
+    const ancestor = ancestors.get(value);
+    if (ancestor) return ancestor;
+    unmapped.push(value);
+    throw new Error(`Unmapped filesystem path: ${value}`);
+  };
+  const { lstatSync, openSync } = fs;
+  vi.spyOn(os, 'homedir').mockReturnValue('/reader');
+  vi.spyOn(os, 'tmpdir').mockReturnValue('/configured/temp');
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options: any) =>
+    lstatSync(mapped(file), options)) as typeof fs.lstatSync);
+  vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => openSync(mapped(file), ...args));
+  vi.spyOn(fs.realpathSync, 'native').mockImplementation((file) => {
+    if (String(file) === '/tmp') return physical;
+    unmapped.push(String(file));
+    throw new Error(`Unmapped real path: ${String(file)}`);
+  });
+  syncBuiltinESMExports();
+  const step = fx.read([], new DispatchReceipts('/tmp/arc', 'darwin'));
+  assert.deepEqual(step.identities, { requester: { agent: 'claude', sessionId: session } });
+  assert.equal(step.proof !== undefined, provable);
+  assert.deepEqual(unmapped, []);
+});
+
+test('a proof that holds gives the final step of a read and opens no file, and each changed part breaks it', () => {
+  const fx = proofFixture();
+  const proof = fx.link();
+  const read = fx.read();
+  const open = vi.spyOn(fs, 'openSync');
+  syncBuiltinESMExports();
+  const step = fx.proved(proof);
+  assert.equal(open.mock.calls.length, 0);
+  assert.equal(step.proof, proof);
+  assert.deepEqual({ ...step, proof: undefined, proved: undefined }, { ...read, proof: undefined, proved: undefined });
+  assert.equal(step.proved, true);
+  const stat = fs.lstatSync;
+  const changed = (file: string, change: (held: fs.BigIntStats) => object) => {
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options: any) => {
+      const held = stat(target, options) as unknown as fs.BigIntStats | undefined;
+      if (String(target) !== file) return held;
+      return held
+        ? Object.assign(Object.create(Object.getPrototypeOf(held)), held, change(held))
+        : stat(fx.file, options);
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    const last = fx.proved(proof);
+    spy.mockRestore();
+    syncBuiltinESMExports();
+    return last.proved;
+  };
+  assert.ok(proof.states.length > 15);
+  for (const [file, state] of proof.states) {
+    assert.equal(
+      changed(file, (held) => ({ ino: held.ino + 1n })),
+      undefined,
+      `another identity of ${file}`,
+    );
+    if (state !== '-')
+      assert.equal(
+        changed(file, () => ({ isSymbolicLink: () => true })),
+        undefined,
+        `a link at ${file}`,
+      );
+    if (state.split(':').length === 5)
+      for (const part of ['size', 'mtimeNs', 'ctimeNs'] as const)
+        assert.equal(
+          changed(file, (held) => ({ [part]: held[part] + 1n })),
+          undefined,
+          `another ${part} of ${file}`,
+        );
+  }
+  const native = vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => `${proof.real}-other`);
+  syncBuiltinESMExports();
+  assert.equal(fx.proved(proof).proved, undefined, 'another real path');
+  native.mockRestore();
+  syncBuiltinESMExports();
+  assert.equal(fx.proved({ ...proof, saved: undefined }).proved, undefined, 'no saved revision');
+  assert.equal(fx.proved(proof).proved, true, 'the restored parts');
+  // A failed call breaks the proof without a refusal, and the read that follows gives the link.
+  failStat(fx.entry('<id>.json'), 1);
+  const failed = fx.proved(proof);
+  assert.deepEqual([failed.proved, failed.refusal, !!failed.reference], [undefined, undefined, true]);
+  fs.rmSync(path.join(fx.home, 'cache', 'dispatch-relationships', `${fx.id}.json`));
+  assert.equal(fx.proved(proof).proved, undefined, 'a deleted verification');
+});
+
+test('two proofs share one stat of each folder above their paths and take their own of the folders that they name', () => {
+  // The transcript lies in the home, so the startup ancestor is also the folder above the store root.
+  const fx = proofFixture('native.jsonl');
+  const { competitor } = competingRelationshipFixture('claude', 'codex', fx);
+  const read = () => readOneLaunch(fx.receipts.relationship(competitor.launchId, fx.catalog)).last!;
+  read();
+  fx.receipts.checkpointRelationships();
+  const other = read().proof!;
+  other.saved = fx.receipts.checkpointRelationships().get(competitor.launchId);
+  const proof = fx.link();
+  const shared = { run: 0, states: new Map<string, string>() };
+  const calls = new Map<string, number>();
+  const stat = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options: any) => {
+    calls.set(String(file), (calls.get(String(file)) ?? 0) + 1);
+    return stat(file, options);
+  }) as typeof fs.lstatSync);
+  const native = vi.spyOn(fs.realpathSync, 'native');
+  syncBuiltinESMExports();
+  for (const [id, held] of [
+    [fx.id, proof],
+    [competitor.launchId, other],
+  ] as const) {
+    const { last } = readOneLaunch(
+      new DispatchReceipts(fx.home).relationship(id, fx.catalog, undefined, false, { proof: () => held, shared }),
+    );
+    assert.equal(last?.proved, true);
+  }
+  for (const file of [path.dirname(fx.home), path.dirname(fx.cwd)])
+    assert.ok(shared.states.has(file), `${file} is not shared`);
+  for (const file of shared.states.keys()) assert.equal(calls.get(file), 1, file);
+  for (const file of [fx.cwd, fx.receipts.root, fx.home, fx.file]) assert.equal(calls.get(file), 4, file);
+  for (const id of [fx.id, competitor.launchId]) assert.equal(calls.get(path.join(fx.receipts.root, id)), 2, id);
+  assert.deepEqual(native.mock.calls, [[fx.cwd], [fx.cwd]]);
+});
+
+test('a saved verification gives a revision only when it was equal, unchanged and older than the write margin', () => {
+  const fx = proofFixture();
+  const cache = path.join(fx.home, 'cache', 'dispatch-relationships', `${fx.id}.json`);
+  const saved = () => {
+    assert.ok(fx.read().reference);
+    return fx.receipts.checkpointRelationships().has(fx.id);
+  };
+  assert.equal(saved(), false, 'the write gave a revision');
+  assert.equal(saved(), true);
+  const young = (fx.now - 1_000) / 1000;
+  fs.utimesSync(cache, young, young);
+  assert.equal(saved(), false, 'a young file gave a revision');
+  const old = young - 3600;
+  fs.utimesSync(cache, old, old);
+  const close = fs.closeSync;
+  let closes = 0;
+  // Another process replaces the times of the file just after each read.
+  const spy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+    close(fd);
+    closes++;
+    fs.utimesSync(cache, old - closes, old - closes);
+  });
+  syncBuiltinESMExports();
+  assert.equal(saved(), false, 'a file that changed during the read gave a revision');
+  spy.mockRestore();
+  syncBuiltinESMExports();
+  assert.equal(saved(), true);
+  fs.writeFileSync(cache, JSON.stringify('0'.repeat(64)));
+  assert.equal(saved(), false, 'a repaired file gave a revision');
+});
+
 test('receipt readers recheck early evidence after partial source reads', () => {
   const fx = relationshipFixture();
   const original = fs.readSync;
@@ -1610,6 +1945,28 @@ test('receipt readers recheck early evidence after partial source reads', () => 
   syncBuiltinESMExports();
   assert.deepEqual(drainRelationships(fx.receipts.relationships(fx.catalog)), []);
   assert.equal(changed, true);
+});
+
+test('a proof drops the link when two refusal markers trade places during its checks', () => {
+  const fx = proofFixture();
+  const proof = fx.link();
+  const outer = fx.entry('<id>.startup-refused.json');
+  const inner = fx.entry('<id>/startup-refused.json');
+  fs.writeFileSync(outer, '');
+  const stat = fs.lstatSync;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options: any) => {
+    const held = stat(file, options);
+    if (String(file) === inner && !held) {
+      fs.writeFileSync(inner, '');
+      fs.rmSync(outer);
+    }
+    return held;
+  }) as typeof fs.lstatSync);
+  syncBuiltinESMExports();
+  const step = fx.proved(proof);
+  assert.ok(fs.existsSync(inner));
+  assert.equal(step.proved, undefined);
+  assert.equal(step.reference, undefined);
 });
 
 test.each(

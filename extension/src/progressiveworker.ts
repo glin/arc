@@ -335,6 +335,8 @@ export interface DiscoveryCharges
   // Launches whose read reached the lookup of both catalog rows, and launches that stopped at a requester outside the catalog.
   receiptLaunchesRead?: number;
   receiptLaunchesRejectedAtRequester?: number;
+  // Launches that a proof of an earlier read settled. The scan read no file of them.
+  receiptLaunchesProved?: number;
   // The event-loop turns that the receipt scan took.
   receiptScanTurns?: number;
   // Each receipt scan that opened at the first store entry in the request, split by why the worker's previous scan closed.

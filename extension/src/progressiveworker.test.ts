@@ -126,6 +126,12 @@ function ageReceiptStore(fx: ReturnType<typeof receiptDispatchFixture>, now = Da
   for (const directory of [fx.receipts.root, path.join(fx.home, 'cache', 'dispatch-relationships')])
     if (fs.existsSync(directory)) fs.utimesSync(directory, time, time);
 }
+// Gives each launch anchor of a store another modification time, still older than the recent-write margin of a clock an
+// hour ahead. So no proof of an earlier read holds.
+function touchReceiptAnchors(fx: ReturnType<typeof receiptDispatchFixture>) {
+  for (const name of fs.readdirSync(fx.receipts.root))
+    if (/^[0-9a-f-]{36}\.json$/.test(name)) fs.utimesSync(path.join(fx.receipts.root, name), 1, 1);
+}
 // A frozen worker clock an hour after the real time of the call. Each store write of the test reads as older than the
 // recent-write margin, and a completed scan never ages past the full pass age bound.
 const quietReceiptClock = () => `Date.now=()=>${Date.now() + 3_600_000};`;
@@ -1777,7 +1783,8 @@ test('receipt scan replies follow the step allowance, restart after a parent cha
       relist?: (host: Record<string, any>) => void;
       cancelEverySecond?: boolean;
       cancelFirst?: boolean;
-      // Moves the worker clock past the full pass age bound at the first unsettled complete reply.
+      // Moves the worker clock past the full pass age bound at the first unsettled complete reply. Each launch then has
+      // an anchor with another modification time, so the scan reads it.
       ageAfterUnsettled?: boolean;
     } = {},
   ) => {
@@ -1821,7 +1828,10 @@ test('receipt scan replies follow the step allowance, restart after a parent cha
         if (reply.kind !== 'claude-children') continue;
         if (reply.membershipSettled) return { ...counts, charges: receiptCharges(counters) };
         counts.unsettled++;
-        if (options.ageAfterUnsettled) fs.writeFileSync(clock, String(start + 10 * 60_000 + 1));
+        if (options.ageAfterUnsettled) {
+          fs.writeFileSync(clock, String(start + 10 * 60_000 + 1));
+          touchReceiptAnchors(fx);
+        }
       }
       throw new Error('Receipt discovery never settled');
     } finally {
@@ -3769,6 +3779,391 @@ test.each([
   }
 });
 
+// Five linked launches of `fx.parent`, each to a transcript of its own, after enough full scans that each launch holds
+// a proof. The first full read of a link saves its verification, and the next one finds it equal. The clock then stands
+// past the age bound, so the next pass is a full scan.
+async function provedLaunches(harness: Awaited<ReturnType<typeof receiptWalkHarness>>) {
+  const { fx, host, settle, advance, pass } = harness;
+  const targets = Array.from({ length: 5 }, (_, index) =>
+    fx.write('claude', `${String(index).repeat(8)}-7777-2222-3333-444444444444`),
+  );
+  const launches = targets.map((target) => fx.launch(fx.parent, target).launchId);
+  host.claudeParents = [...fx.catalog, ...targets];
+  await settle();
+  advance();
+  await pass();
+  advance();
+  return { targets, launches };
+}
+const receiptWork = (discovery: ReturnType<PanelPerformanceCounters['snapshot']>['discovery']) => ({
+  opens: discovery.receiptScanOpens,
+  read: discovery.receiptLaunchesRead,
+  proved: discovery.receiptLaunchesProved,
+});
+
+// Each launch stats its saved verification once. It stats its ten store paths, transcript, working folder,
+// startup ancestor and store root twice.
+test('a full scan settles unchanged linked launches by their file stats and opens no receipt or transcript', async () => {
+  const calls: string[] = [];
+  const harness = await receiptWalkHarness(
+    (fx) => fileCallProbe(path.dirname(fx.home)),
+    undefined,
+    (message) => calls.push(message),
+  );
+  const { fx, worker, host, pass } = harness;
+  try {
+    const { targets, launches } = await provedLaunches(harness);
+    calls.length = 0;
+    const { value, discovery } = await receiptCounted(host, pass);
+    assert.deepEqual(receiptWork(discovery), { opens: 1, read: 0, proved: 5 });
+    assert.equal(discovery.receiptBytes, 0);
+    for (const target of targets) assert.equal(linkedParent(value, target.sessionId), fx.parent.sessionId);
+    const named = (call: string, part: string) => calls.filter((text) => text === `touched ${call} ${part}`).length;
+    assert.deepEqual(
+      calls.filter(
+        (text) =>
+          /^touched (?:openSync|readFileSync) /.test(text) &&
+          [
+            fx.receipts.root,
+            path.join(fx.home, 'cache', 'dispatch-relationships'),
+            ...targets.map(({ file }) => file),
+          ].some((file) => text.includes(file)),
+      ),
+      [],
+    );
+    for (const launchId of launches)
+      assert.equal(calls.filter((text) => text.startsWith('touched lstatSync ') && text.includes(launchId)).length, 21);
+    for (const { file } of targets) assert.equal(named('lstatSync', file), 2, file);
+    assert.equal(named('lstatSync', path.dirname(targets[0].file)), 10, 'the startup ancestor');
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a full scan reads only the changed and the new launch among proved ones and drops the link of a removed launch', async () => {
+  const harness = await receiptWalkHarness();
+  const { fx, worker, host, pass } = harness;
+  try {
+    const { targets, launches } = await provedLaunches(harness);
+    const accepted = path.join(fx.receipts.root, launches[0], 'accepted.json');
+    fs.writeFileSync(accepted, fs.readFileSync(accepted));
+    fs.rmSync(path.join(fx.receipts.root, launches[1]), { recursive: true });
+    fx.launch(fx.parent, fx.grandchild);
+    const { value, discovery } = await receiptCounted(host, pass);
+    assert.deepEqual(receiptWork(discovery), { opens: 1, read: 2, proved: 3 });
+    assert.deepEqual(
+      [...targets, fx.grandchild].map(({ sessionId }) => linkedParent(value, sessionId) === fx.parent.sessionId),
+      [true, false, true, true, true, true],
+    );
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+// A launch to the grandchild whose working folder is `work`, beside an unchanged launch to the child. `before` runs
+// before the full scan that gives the proofs. `linked` tells whether the full scan after `change` links the grandchild.
+// `later` then changes the evidence again, and an ordinary pass gives the link back.
+interface ProofFault {
+  name: string;
+  before?: (at: ProofFaultPlaces) => void;
+  change: (at: ProofFaultPlaces) => unknown;
+  linked: boolean;
+  // How many of the two launches the full scan settles by their proofs, 1 when absent.
+  proved?: number;
+  // What the full scan leaves behind.
+  after?: (at: ProofFaultPlaces) => unknown;
+  // True when the full scan leaves the launch owed, so the next full scan checks no proof of it.
+  owed?: true;
+  later?: (at: ProofFaultPlaces) => unknown;
+}
+interface ProofFaultPlaces {
+  launchId: string;
+  fx: ReturnType<typeof receiptDispatchFixture>;
+  host: Record<string, any>;
+  work: string;
+  held: string;
+  verification: string;
+  store: (name: string) => string;
+  pass: () => Promise<unknown>;
+}
+const otherLaunch = (file: string) => {
+  const content = JSON.parse(fs.readFileSync(file, 'utf8'));
+  content.launchId = 'dddddddd-1111-2222-3333-444444444444';
+  fs.writeFileSync(file, JSON.stringify(content));
+};
+const replaceFile = (file: string) => {
+  fs.writeFileSync(`${file}.new`, fs.readFileSync(file));
+  fs.renameSync(`${file}.new`, file);
+};
+const proofFaults: ProofFault[] = [
+  ...[
+    '<id>.json',
+    '<id>/receipt.json',
+    '<id>/accepted.json',
+    '<id>.accepted.json',
+    '<id>/startup.json',
+    '<id>.startup.json',
+  ].flatMap((name): ProofFault[] => [
+    { name: `a write in place of ${name}`, change: ({ store }) => otherLaunch(store(name)), linked: false },
+    ...(name === '<id>/startup.json'
+      ? []
+      : [
+          { name: `a deleted ${name}`, change: ({ store }: ProofFaultPlaces) => fs.rmSync(store(name)), linked: false },
+        ]),
+  ]),
+  { name: 'a replaced receipt', change: ({ store }) => replaceFile(store('<id>/receipt.json')), linked: false },
+  ...['<id>/startup-refused.json', '<id>.startup-refused.json', '<id>.startup-refused.accepting.json'].map(
+    (name): ProofFault => ({
+      name: `a new refusal marker ${name}`,
+      change: ({ store }) => fs.writeFileSync(store(name), '{}'),
+      linked: false,
+    }),
+  ),
+  {
+    name: 'a replaced launch folder',
+    change: ({ store, held }) => {
+      fs.renameSync(store('<id>'), held);
+      fs.mkdirSync(store('<id>'));
+      for (const name of fs.readdirSync(held)) fs.renameSync(path.join(held, name), path.join(store('<id>'), name));
+    },
+    linked: false,
+  },
+  { name: 'a removed working folder', change: ({ work }) => fs.rmSync(work, { recursive: true }), linked: true },
+  {
+    name: 'a working folder that returns as a link',
+    before: ({ work }) => fs.rmSync(work, { recursive: true }),
+    change: ({ work, held }) => {
+      fs.mkdirSync(held);
+      fs.symlinkSync(held, work, process.platform === 'win32' ? 'junction' : 'dir');
+    },
+    linked: false,
+  },
+  {
+    name: 'a rewritten transcript',
+    change: ({ fx }) =>
+      fs.writeFileSync(fx.grandchild.file, fs.readFileSync(fx.grandchild.file, 'utf8').replace('Review', 'Revise')),
+    linked: false,
+  },
+  { name: 'a grown transcript', change: ({ fx }) => growTranscript(fx.grandchild), linked: true },
+  {
+    name: 'a replaced startup ancestor',
+    change: ({ fx, held }) => {
+      const ancestor = path.dirname(fx.grandchild.file);
+      fs.renameSync(ancestor, held);
+      fs.mkdirSync(ancestor);
+      for (const name of fs.readdirSync(held)) fs.renameSync(path.join(held, name), path.join(ancestor, name));
+    },
+    linked: false,
+    proved: 0,
+  },
+  {
+    name: 'a saved verification that changed while the working folder is gone',
+    before: ({ work }) => fs.rmSync(work, { recursive: true }),
+    change: ({ verification }) => fs.writeFileSync(verification, JSON.stringify('0'.repeat(64))),
+    linked: false,
+  },
+  {
+    name: 'a saved verification that is deleted while the working folder is present',
+    change: ({ verification }) => fs.rmSync(verification),
+    linked: true,
+    after: ({ verification }) => assert.ok(fs.existsSync(verification), 'no read saved the verification again'),
+  },
+  {
+    name: 'a deleted key index',
+    change: ({ fx }) => fs.rmSync(path.join(fx.home, 'cache', 'dispatch-keys.json')),
+    linked: true,
+    proved: 2,
+    after: ({ fx, launchId }) => indexedReceiptKeys(fx.home, [launchId]),
+  },
+  {
+    // The full scan uses the current catalog spelling when the proof holds.
+    name: 'a row whose path changed only its spelling',
+    change: async ({ fx, host, pass }) => {
+      const { grandchild } = fx;
+      const file = `${path.dirname(grandchild.file)}${path.sep}.${path.sep}${path.basename(grandchild.file)}`;
+      host.claudeParents = [fx.parent, fx.child, { ...grandchild, file }];
+      await pass();
+    },
+    linked: true,
+    proved: 2,
+  },
+  {
+    name: 'a dispatched session without a row',
+    change: ({ fx, host }) => (host.claudeParents = [fx.parent, fx.child]),
+    linked: false,
+    proved: 2,
+    later: ({ fx, host }) => (host.claudeParents = fx.catalog),
+  },
+  {
+    // The witness keeps the launch owed, so an ordinary follow reads the restored binding.
+    name: 'a binding that is gone while its witness exists',
+    change: ({ store, held }) => fs.renameSync(store('<id>/startup.json'), held),
+    linked: false,
+    owed: true,
+    later: ({ store, held }) => fs.renameSync(held, store('<id>/startup.json')),
+  },
+];
+test.each(proofFaults.map((fault) => [fault.name, fault] as const))(
+  'a full scan sees %s of a proved launch',
+  async (_name, { before, change, linked, proved = 1, after, owed, later }) => {
+    const { fx, root, worker, host, settle, advance, pass } = await receiptWalkHarness();
+    try {
+      const work = path.join(root, 'work');
+      fs.mkdirSync(work);
+      fx.launch(fx.parent, fx.child);
+      const { launchId } = fx.launch(fx.parent, fx.grandchild, true, true, 0, work);
+      const places: ProofFaultPlaces = {
+        launchId,
+        fx,
+        host,
+        work,
+        held: path.join(root, 'held'),
+        verification: path.join(fx.home, 'cache', 'dispatch-relationships', `${launchId}.json`),
+        store: (name) => path.join(fx.receipts.root, name.replace('<id>', launchId)),
+        pass,
+      };
+      await settle();
+      before?.(places);
+      advance();
+      await pass();
+      advance();
+      const unchanged = await receiptCounted(host, pass);
+      assert.deepEqual(
+        receiptWork(unchanged.discovery),
+        { opens: 1, read: 0, proved: 2 },
+        'the launches hold no proof',
+      );
+      assert.equal(linkedParent(unchanged.value, fx.grandchild.sessionId), fx.parent.sessionId);
+      await change(places);
+      advance();
+      const { value, discovery } = await receiptCounted(host, pass);
+      assert.deepEqual([discovery.receiptScanOpens, discovery.receiptLaunchesProved], [1, proved]);
+      assert.equal(linkedParent(value, fx.grandchild.sessionId), linked ? fx.parent.sessionId : undefined);
+      assert.equal(linkedParent(value, fx.child.sessionId), proved ? fx.parent.sessionId : undefined);
+      await after?.(places);
+      if (owed) {
+        advance();
+        const again = await receiptCounted(host, pass);
+        assert.deepEqual([again.discovery.receiptScanOpens, again.discovery.receiptLaunchesProved], [1, 1]);
+      }
+      const sorted = (references: readonly unknown[]) =>
+        references.map((reference) => JSON.stringify(reference)).sort();
+      const fresh = await settledReceiptView(fx.home, host.claudeParents, [root]);
+      assert.deepEqual(sorted(value.references), fresh.view.references, 'a worker without proofs gives other links');
+      if (!later) return;
+      later(places);
+      assert.equal(linkedParent(await pass(), fx.grandchild.sessionId), fx.parent.sessionId);
+    } finally {
+      worker.stop();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+// The proof depends on no catalog row, so it outlives a full scan without the row.
+test.each(['requester', 'dispatched session'] as const)(
+  'a proved launch whose %s has no row in one full scan links again in the next epoch with no open',
+  async (missing) => {
+    const calls: string[] = [];
+    const { fx, worker, host, settle, advance, pass } = await receiptWalkHarness(
+      (fx) => fileCallProbe(fx.receipts.root),
+      undefined,
+      (message) => calls.push(message),
+    );
+    try {
+      fx.launch(fx.parent, fx.child);
+      await settle();
+      advance();
+      await pass();
+      advance();
+      host.claudeParents = fx.catalog.filter((row) => row !== (missing === 'requester' ? fx.parent : fx.child));
+      const without = await receiptCounted(host, pass);
+      assert.deepEqual(receiptWork(without.discovery), { opens: 1, read: 0, proved: 1 });
+      assert.equal(linkedParent(without.value, fx.child.sessionId), undefined);
+      host.claudeParents = fx.catalog;
+      calls.length = 0;
+      const back = await receiptCounted(host, pass);
+      assert.deepEqual(receiptWork(back.discovery), { opens: 0, read: 0, proved: 1 });
+      assert.equal(back.discovery.receiptScanReuseLaunches, 0, 'a proof counted as a read');
+      assert.equal(linkedParent(back.value, fx.child.sessionId), fx.parent.sessionId);
+      assert.deepEqual(
+        calls.filter((call) => call.startsWith('touched openSync ')),
+        [],
+      );
+    } finally {
+      worker.stop();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+test('a launch with a proved refusal links after its requester returns and the refusal disappears', async () => {
+  const { fx, worker, host, settle, advance, pass } = await receiptWalkHarness();
+  try {
+    const { launchId } = fx.launch(fx.parent, fx.child);
+    const refusal = path.join(fx.receipts.root, launchId, 'startup-refused.json');
+    fs.writeFileSync(refusal, '');
+    await settle();
+    advance();
+    host.claudeParents = fx.catalog.filter((row) => row !== fx.parent);
+    const without = await receiptCounted(host, pass);
+    assert.deepEqual(receiptWork(without.discovery), { opens: 1, read: 0, proved: 1 });
+    assert.equal(linkedParent(without.value, fx.child.sessionId), undefined);
+    fs.rmSync(refusal);
+    host.claudeParents = fx.catalog;
+    const back = await receiptCounted(host, pass);
+    assert.deepEqual(receiptWork(back.discovery), { opens: 0, read: 1, proved: 0 });
+    assert.equal(linkedParent(back.value, fx.child.sessionId), fx.parent.sessionId);
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+// Once the marker exists, the worker cancels its own request at the check of the receipt, after the check of the
+// anchor. The anchor then changes, and the next request resumes the scan inside the proof.
+test('a proof that a cancelled request paused reads its launch again', async () => {
+  const marker = path.join(tempDir('receipt-proof-cancel-'), 'cancel');
+  const cancel = new AbortController();
+  const requestStart = 'requests.set(message.id, controller);';
+  const turn = '++turnSteps >= RECEIPT_TURN_STEPS';
+  const { fx, worker, host, settle, advance, pass, cancelled } = await receiptWalkHarness(
+    (fx) =>
+      `const proofFs=require('node:fs'),proofPort=require('node:worker_threads').parentPort,proofStat=proofFs.lstatSync;let proofRequest;proofFs.lstatSync=function(file,...rest){if(String(file).startsWith(${JSON.stringify(fx.receipts.root)})&&String(file).endsWith('receipt.json')&&proofFs.existsSync(${JSON.stringify(marker)})){proofFs.rmSync(${JSON.stringify(marker)});proofPort.postMessage({repeatedCoverage:'proof-cancel'});proofPort.emit('message',{cancel:proofRequest});}return proofStat.call(this,file,...rest)};`,
+    (code) => {
+      for (const text of [requestStart, turn]) assert.equal(code.split(text).length, 2, `the source has no ${text}`);
+      return code
+        .replace(
+          requestStart,
+          `${requestStart}if (message.request.kind === 'claude-children') proofRequest = message.id;`,
+        )
+        .replace(turn, 'true');
+    },
+    (message) => {
+      if (message === 'proof-cancel') cancel.abort();
+    },
+  );
+  try {
+    const { launchId } = fx.launch(fx.parent, fx.child);
+    await settle();
+    advance();
+    await pass();
+    advance();
+    fs.writeFileSync(marker, '');
+    await cancelled(cancel);
+    assert.equal(fs.existsSync(marker), false, 'the scan reached no receipt');
+    otherLaunch(path.join(fx.receipts.root, `${launchId}.json`));
+    const { value, discovery } = await receiptCounted(host, pass);
+    assert.equal(linkedParent(value, fx.child.sessionId), undefined, 'the paused proof kept the link');
+    assert.equal(discovery.receiptLaunchesProved, 0);
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
 // The reply at 9 minutes reuses the scan that read the store at 0 minutes, so the age bound still counts from 0 minutes.
 test('an in-place receipt write reaches the reader at the age bound of a scan that a later reply reused', async () => {
   const { fx, worker, walk, settle, advance, pass } = await receiptWalkHarness();
@@ -4256,8 +4651,9 @@ test('a reused scan reads again a launch that stopped at the path checks', async
   }
 });
 
-// The pass that drops the requester reads both launches again, and each read stops at the requester. The pass that restores
-// the requester reads both again. Only the first reuse holds a stop, which is the stop of the second launch.
+// The pass that drops the requester settles both launches at the requester. It reads the first one, and the proof of
+// the second one holds. The pass that restores the requester reads both again. Only the first reuse holds a stop, which
+// is the stop of the second launch.
 test('a launch that stopped at its dispatched session links after its requester leaves the catalog and returns', async () => {
   const { fx, worker, host, absent, grown, stops } = await unlinkedLaunchHarness();
   try {
@@ -4268,7 +4664,7 @@ test('a launch that stopped at its dispatched session links after its requester 
     const back = await grown();
     assert.equal(back.parents.get(absent.sessionId)?.parent, fx.parent.sessionId);
     assert.equal(back.parents.get(fx.child.sessionId)?.parent, fx.parent.sessionId);
-    assert.deepEqual(stops(), { reread: 3, session: 1, file: 0, path: 0, opening: 0 });
+    assert.deepEqual(stops(), { reread: 2, session: 1, file: 0, path: 0, opening: 0 });
   } finally {
     worker.stop();
     vi.unstubAllEnvs();
@@ -4293,15 +4689,16 @@ test('a launch that stopped at its dispatched session links when a root change b
 });
 
 // The reply at 9 minutes reuses the scan that read the store at 0 minutes. So the age bound still counts from 0 minutes. The
-// scan at 11 minutes reads the launch that the reused scan skipped.
+// scan at 11 minutes reads the launch that the reused scan skipped, because the anchor of each launch moved.
 test('a launch that a reused scan skips is read again by the scan at the age bound', async () => {
-  const { worker, absent, grown, advance, stops, counters } = await unlinkedLaunchHarness();
+  const { fx, worker, absent, grown, advance, stops, counters } = await unlinkedLaunchHarness();
   try {
     advance(9 * 60_000);
     const reused = await grown();
     assert.equal(reused.read, 0);
     assert.deepEqual(stops(), { reread: 0, session: 1, file: 0, path: 0, opening: 0 });
     advance(2 * 60_000);
+    touchReceiptAnchors(fx);
     const full = await grown();
     assert.equal(full.read, 2, 'the scan at the age bound did not read both launches');
     assert.equal(full.parents.get(absent.sessionId), undefined);
@@ -21778,7 +22175,8 @@ test.skipIf(!zstdCompress)('two compressed names with one session ID give the re
 // The first epoch has no list, so the launch ends at its requester. The store directories are an hour old before the first
 // and the third epoch, so the store proves the revision of each scan that reads it. The second epoch reuses the completed
 // scan. Its link writes the relationship cache, so the second epoch proves no revision and the third epoch reads the launch
-// again. The fourth epoch reuses that scan with a list that drops the requester.
+// again. The fourth epoch reuses that scan with a list that drops the requester. The proof of the third
+// epoch settles the launch at its requester.
 test.skipIf(!zstdCompress)(
   'a launch rejected at its compressed requester joins it when the list arrives with the next epoch, and leaves when the list drops it',
   async () => {
@@ -21793,11 +22191,12 @@ test.skipIf(!zstdCompress)(
     );
     const epoch = async (sent: typeof listed | typeof request, generation: number) => {
       if (generation % 2) age();
-      const counts = { rejected: 0, reuses: 0, reused: 0 };
+      const counts = { rejected: 0, proved: 0, reuses: 0, reused: 0 };
       for (let pass = 0; pass < 100; pass++) {
         const result = await worker.run(sent, generation, new AbortController().signal);
         assert.ok(result && 'charges' in result.value && result.value.charges, result?.value.kind);
         counts.rejected += result.value.charges.receiptLaunchesRejectedAtRequester ?? 0;
+        counts.proved += result.value.charges.receiptLaunchesProved ?? 0;
         counts.reuses += result.value.charges.receiptScanReuses ?? 0;
         counts.reused += result.value.charges.receiptScanReuseLaunches ?? 0;
         if (result.value.kind === 'claude-children' && !result.value.continuation)
@@ -21807,22 +22206,22 @@ test.skipIf(!zstdCompress)(
     };
     try {
       assert.deepEqual(await epoch(request, 1), {
-        counts: { rejected: 1, reuses: 0, reused: 0 },
+        counts: { rejected: 1, proved: 0, reuses: 0, reused: 0 },
         parent: undefined,
         facts: 0,
       });
       assert.deepEqual(await epoch(listed, 2), {
-        counts: { rejected: 0, reuses: 1, reused: 1 },
+        counts: { rejected: 0, proved: 0, reuses: 1, reused: 1 },
         parent: fx.parent.sessionId,
         facts: 1,
       });
       assert.deepEqual(await epoch(listed, 3), {
-        counts: { rejected: 0, reuses: 1, reused: 1 },
+        counts: { rejected: 0, proved: 0, reuses: 1, reused: 1 },
         parent: fx.parent.sessionId,
         facts: 1,
       });
       assert.deepEqual(await epoch({ ...listed, compressed: [] }, 4), {
-        counts: { rejected: 1, reuses: 1, reused: 1 },
+        counts: { rejected: 0, proved: 1, reuses: 1, reused: 0 },
         parent: undefined,
         facts: 0,
       });
