@@ -1041,15 +1041,17 @@ export interface ComposerContext {
   name: string;
   // The command available to the Compact button in Context detail.
   compact: string;
-  // The Compact when idle switch, absent where Arc offers none.
-  idle?: IdleCompactSwitch;
+  // The Compact when idle button, absent where Arc offers none.
+  idle?: IdleCompactChoice;
 }
 
-export interface IdleCompactSwitch {
+export interface IdleCompactChoice {
   on: boolean;
   // The wait after the last model request, and the smallest context that Arc compacts.
   minutes: number;
   minimum: number;
+  // The reader's last press that the host handled, by its number. Absent before the first one.
+  press?: number;
 }
 
 type ComposerPromptEntry = PromptEntry | (Omit<PromptEntry, 'kind'> & { kind?: 'command' });
@@ -1099,8 +1101,8 @@ export interface ComposerState {
   // from the model's window rather than a fixed value.
   context: { used: number; max: number } | null;
   contextGeneration?: number;
-  // The figures of the Compact when idle switch. Null for a session that an agent runs.
-  idleCompact?: Omit<IdleCompactSwitch, 'on'> | null;
+  // The figures of the Compact when idle button. Null for a session that an agent runs.
+  idleCompact?: Omit<IdleCompactChoice, 'on'> | null;
   // The session's connected Remote Control and its checked link, kept in host memory only.
   // Absent or null while Remote Control is off, connecting, or unknown.
   remoteControl?: { url: string | null; reconnecting?: true } | null;

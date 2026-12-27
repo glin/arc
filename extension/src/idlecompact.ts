@@ -19,7 +19,7 @@ const IDLE_COMPACT: Record<AgentName, { minimum: number; waitMs: number }> = {
   codex: { minimum: 175_000, waitMs: CACHE_LIFETIME_MS['30m'] - IDLE_COMPACT_LEAD_MS },
 };
 
-// The figures that the switch names in its hint.
+// The figures that the Compact when idle button names in its hint.
 export function idleCompactTerms(agent: AgentName): { minutes: number; minimum: number } {
   const { minimum, waitMs } = IDLE_COMPACT[agent];
   return { minutes: Math.round(waitMs / MINUTE_MS), minimum };
@@ -118,7 +118,8 @@ export class IdleCompaction {
       else if (turn.attempt) {
         const { delivering } = turn.attempt;
         this.drop(turn);
-        // The switch ended this wait. An attempt that never started can still run after the reader turns it on again.
+        // Turning the choice off ended this wait. An attempt that never started can still run after the reader turns it
+        // on again.
         turn.spent = delivering;
       }
     }

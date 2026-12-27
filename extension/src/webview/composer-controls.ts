@@ -687,20 +687,26 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       contextShown = null;
     },
   });
-  const idleSwitch = (): ContextDetailView['idle'] => {
+  // The reader's last Compact when idle press, until the host answers it. States that the host sent before it saw the
+  // press still hold the older choice, and must not move the button back.
+  let idlePress: { session: string; press: number; on: boolean } | null = null;
+  const idleChoice = (): ContextDetailView['idle'] => {
     const idle = view?.context?.idle;
     if (!view || !idle) return undefined;
     const session = view.sessionId;
-    const { on, minutes, minimum } = idle;
+    const { minutes, minimum } = idle;
+    if (idlePress?.session === session && (idle.press ?? 0) >= idlePress.press) idlePress = null;
     return {
-      on,
+      on: idlePress?.session === session ? idlePress.on : idle.on,
       minutes,
       minimum,
       toggle(on: boolean) {
-        if (view?.sessionId === session && view.context?.idle) view.context.idle.on = on;
-        options.sendToHost({ type: 'compactWhenIdle', session, on });
+        // A clock keeps the presses of two panels in order.
+        const press = Math.max(Date.now(), (idlePress?.press ?? 0) + 1);
+        idlePress = { session, press, on };
+        options.sendToHost({ type: 'compactWhenIdle', session, on, press });
       },
-      // The popover redraws when the text of its list changes. The choice moves the switch without a redraw.
+      // The popover redraws when the text of its list changes. The choice changes the button without a redraw.
       toJSON: () => ({ minutes, minimum }),
     } as ContextDetailView['idle'];
   };
@@ -721,7 +727,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
         contextDetails.dismiss();
         options.sendToHost({ type: 'compact', session });
       },
-      idle: idleSwitch(),
+      idle: idleChoice(),
     },
   });
   options.contextDetails = {

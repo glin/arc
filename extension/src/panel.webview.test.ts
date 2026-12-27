@@ -32065,7 +32065,7 @@ test('active Context feedback explains its measurement boundary and preserves re
   }
 });
 
-test('the Compact when idle switch needs its terms, and its hint changes at the minimum context', () => {
+test('the Compact when idle button needs its terms, and its hint changes at the minimum context', () => {
   const document = {
     createElement(tag: string) {
       const node = fakeDocument.createElement(tag);
@@ -32086,13 +32086,14 @@ test('the Compact when idle switch needs its terms, and its hint changes at the 
       capacity: 1_000_000,
       detail: null,
       loading: false,
-      // The switch stays when the popover shows no Compact button.
+      // The button stays when the popover shows no Compact button.
       compact: false,
       run() {},
       ...(idle ? { idle: { on: false, minutes: 57, minimum: 150_000, toggle() {} } } : {}),
     };
     drawContextDetail(document, host, view);
-    return fakeFind(host as unknown as FakeElement, '.context-idle-switch');
+    const row = fakeFind(host as unknown as FakeElement, '.context-idle');
+    return row && fakeFind(row, 'button');
   };
   assert.equal(draw(200_000, false), null);
   const hint = (used: number) => draw(used, true)!.dataset.hintDetail;
@@ -47701,16 +47702,20 @@ test('the first edit of unsent input reports to the idle compaction, and content
   void session.dispose();
 });
 
-test('only a session that the reader runs gets the Compact when idle switch', async () => {
+test('only a session that the reader runs gets the Compact when idle button', async () => {
   const { provider, host, session, ports } = await idleClaudeBehindPanel();
   provider.composerRuntime = new Map([['source', { context: { tokens: 200_000, window: 1_000_000 } }]]);
+  provider.idleCompactPresses = new Map();
   provider.onCompactWhenIdle = vi.fn<(session: string, on: boolean) => void>();
   const shown = () => composerView(provider.stateFor('source'))?.context?.idle;
-  assert.deepEqual(shown(), { on: false, minutes: 57, minimum: 150_000 });
+  assert.deepEqual(shown(), { on: false, minutes: 57, minimum: 150_000, press: undefined });
   provider.picks = { source: { ...sessionSettings({}, 'source'), compactWhenIdle: true } };
   assert.equal(shown()?.on, true);
-  const choose = (on: boolean) => provider.onMessage({ type: 'compactWhenIdle', session: 'source', on }, host);
+  let press = 0;
+  const choose = (on: boolean) =>
+    provider.onMessage({ type: 'compactWhenIdle', session: 'source', on, press: ++press }, host);
   await choose(true);
+  assert.equal(shown()?.press, 1, 'the panel never learns that its press was handled');
   for (const change of [
     () => (provider.sessionRows[0].agentRun = true),
     () => (provider.sessionRows[0].agentRun = null),

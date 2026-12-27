@@ -489,7 +489,7 @@ export type PanelToHost =
   | { type: 'sendPrompt'; text: string; session: string; revision: number; attempt?: SubmittedPrompt }
   | { type: 'importPromptRecovery'; submittedPrompts: unknown; request?: string }
   | { type: 'compact'; session: string }
-  | { type: 'compactWhenIdle'; session: string; on: boolean }
+  | { type: 'compactWhenIdle'; session: string; on: boolean; press: number }
   | { type: 'cancelCompaction'; session: string; at: number }
   | { type: 'dismissLive'; session: string; kind: string }
   | { type: 'restoreLive'; session: string; kind: string }
@@ -1456,8 +1456,8 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
     case 'compact':
       return isString(m.session) ? { type: 'compact', session: m.session } : null;
     case 'compactWhenIdle':
-      return isString(m.session) && typeof m.on === 'boolean'
-        ? { type: 'compactWhenIdle', session: m.session, on: m.on }
+      return isString(m.session) && typeof m.on === 'boolean' && isFiniteNumber(m.press)
+        ? { type: 'compactWhenIdle', session: m.session, on: m.on, press: m.press }
         : null;
     case 'cancelCompaction':
       return isString(m.session) && isFiniteNumber(m.at)

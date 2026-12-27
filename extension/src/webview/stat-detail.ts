@@ -1326,7 +1326,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
         if (options.actionAnchor) place(node);
         return;
       }
-      if (options.selectionWithin?.(pop)) {
+      // A redraw takes the pressed button out of the page, and its click with it.
+      if (options.selectionWithin?.(pop) || pop.querySelector('button:active')) {
         drawDebt = { anchor: node, value };
         return;
       }
@@ -1556,6 +1557,16 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       hide(null, true, pinned || !!options.actionAnchor);
     });
   }
+  // The click follows the release, so the redraw that a press held back waits for both.
+  const drawAfterPress = () => {
+    if (!drawDebt) return;
+    view.setTimeout(() => {
+      if (!drawDebt || drawDebt.anchor !== anchor || pop.hidden || options.selectionWithin?.(pop)) return;
+      drawDebt = null;
+      show(anchor);
+    });
+  };
+  for (const end of ['keyup', 'pointerup', 'pointercancel']) options.events.document(end, drawAfterPress);
   options.events.document('selectionchange', () => {
     const currentAnchor = anchor;
     const debt = drawDebt;

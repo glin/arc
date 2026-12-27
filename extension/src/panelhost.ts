@@ -2900,6 +2900,8 @@ export class PanelProvider implements vscode.Disposable {
   public onUnsentEdit: ((session: string) => void) | null = null;
   // Saves and applies the reader's Compact when idle choice.
   public onCompactWhenIdle: ((session: string, on: boolean) => void) | null = null;
+  // The number of the last Compact when idle press that this window handled, by session.
+  private readonly idleCompactPresses = new Map<string, number>();
   // Whether a dispatch in this window runs the session.
   public dispatchedHere: ((session: string) => boolean) | null = null;
   // Whether Arc wrote input to the session's agent in this window without a confirmed outcome. Accepted reader
@@ -8274,7 +8276,9 @@ export class PanelProvider implements vscode.Disposable {
       // Draw context only when the accepted runtime includes a model window size.
       contextGeneration: this.contextGenerations?.get(row.id) ?? 0,
       context: runtime?.context?.window ? { used: runtime.context.tokens, max: runtime.context.window } : null,
-      idleCompact: this.offersIdleCompact?.(row) ? idleCompactTerms(row.agentKey) : null,
+      idleCompact: this.offersIdleCompact?.(row)
+        ? { ...idleCompactTerms(row.agentKey), press: this.idleCompactPresses?.get(row.id) }
+        : null,
       remoteControl: this.remoteControl?.get(row.id) ?? null,
       // The accepted runtime supplies estimated next-turn cost, retaining compaction precedence.
       nextTurn: runtime?.nextTurn ?? null,
@@ -25359,6 +25363,7 @@ export class PanelProvider implements vscode.Disposable {
           this.compact(msg.session);
         },
         compactWhenIdle: (msg) => {
+          this.idleCompactPresses.set(msg.session, msg.press);
           if (!msg.on || this.idleCompactOffered(msg.session)) this.onCompactWhenIdle?.(msg.session, msg.on);
         },
         cancelCompaction: (msg) => {

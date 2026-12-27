@@ -76,7 +76,7 @@ test('Stop, Escape and the live card cancel the same compaction without editing 
   }
 });
 
-test('Tab reaches the Compact when idle switch, and a saved choice leaves it focused in place', async (t) => {
+test('Tab reaches the Compact when idle button, and a saved choice leaves it focused in place', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('no browser installed');
@@ -93,19 +93,73 @@ test('Tab reaches the Compact when idle switch, and a saved choice leaves it foc
     const pop = page.locator('#composer-context-detail');
     await pop.locator('.context-bound button').focus();
     await page.keyboard.press('Tab');
-    const control = await pop.getByRole('switch', { name: 'Compact when idle' }).elementHandle();
+    const control = await pop.getByRole('button', { name: 'Compact when idle' }).elementHandle();
     const focused = () => control!.evaluate((node) => node === document.activeElement);
-    assert.equal(await focused(), true, 'Tab left the popover before the switch');
+    assert.equal(await focused(), true, 'Tab left the popover before the button');
     await page.keyboard.press('Space');
-    assert.equal(await control!.getAttribute('aria-checked'), 'true');
-    assert.deepEqual(await page.evaluate('window.__posted.filter(m => m.type === "compactWhenIdle")'), [
-      { type: 'compactWhenIdle', session: 's1', on: true },
-    ]);
+    assert.equal(await control!.getAttribute('aria-pressed'), 'true');
+    const sent = (await page.evaluate('window.__posted.filter(m => m.type === "compactWhenIdle")')) as {
+      press: number;
+    }[];
+    const [{ press }] = sent;
+    assert.deepEqual(sent, [{ type: 'compactWhenIdle', session: 's1', on: true, press }]);
     for (const on of [true, false]) {
-      context.idle = { on, minutes: 57, minimum: 150_000 };
+      context.idle = { on, press, minutes: 57, minimum: 150_000 };
       await post(page, payload);
-      assert.deepEqual([await focused(), await control!.getAttribute('aria-checked')], [true, String(on)]);
+      assert.deepEqual([await focused(), await control!.getAttribute('aria-pressed')], [true, String(on)]);
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a late saved state never moves the Compact when idle choice back', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no browser installed');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    await page.setContent(themed(pageHtml(), 'dark'));
+    const payload = renderPayload();
+    const { context } = (payload.usage as { composer: { context: Record<string, unknown> } }).composer;
+    // The host answers with the choice it saved and the last press that it handled.
+    const answer = (on: boolean, press?: number) => {
+      context.idle = { on, press, minutes: 57, minimum: 150_000 };
+      return post(page, payload);
+    };
+    await answer(false);
+    await page.locator('.cctx').focus();
+    const pop = page.locator('#composer-context-detail');
+    const control = pop.locator('.context-idle button');
+    const shown = () => control.getAttribute('aria-pressed');
+    await control.focus();
+    for (let press = 0; press < 3; press++) await page.keyboard.press('Space');
+    const sent = await page.evaluate(
+      () => (window as any).__posted.filter((m: { type: string }) => m.type === 'compactWhenIdle') as any[],
+    );
+    assert.deepEqual(
+      sent.map((message) => message.on),
+      [true, false, true],
+    );
+    assert.equal(await shown(), 'true');
+    await answer(false);
+    assert.equal(await shown(), 'true', 'a state from before the presses moved the choice');
+    await answer(true, sent[0].press);
+    await answer(false, sent[1].press);
+    assert.equal(await shown(), 'true', 'the answer to an earlier press moved the choice');
+    await answer(true, sent[2].press);
+    assert.equal(await shown(), 'true');
+    await answer(false, sent[2].press + 1);
+    assert.equal(await shown(), 'false', 'a later change from another panel did not show');
+
+    // A turn that runs changes the used context, which draws the popover again.
+    await page.keyboard.down('Space');
+    context.used = (context.used as number) + 1_000;
+    await answer(false, sent[2].press + 1);
+    await page.keyboard.up('Space');
+    assert.equal(await shown(), 'true', 'a redraw during the press lost it');
   } finally {
     await browser.close();
   }

@@ -11,7 +11,7 @@ export interface ContextDetailView {
   loading: boolean;
   compact: boolean;
   run(): void;
-  // The Compact when idle switch, absent where Arc offers none.
+  // The Compact when idle button, absent where Arc offers none.
   idle?: {
     on: boolean;
     minutes: number;
@@ -20,10 +20,10 @@ export interface ContextDetailView {
   };
 }
 
-// Moves the switch of a drawn popover to the current choice. A change of the choice alone redraws nothing, so the focus
-// and the hint stay on the switch.
+// Shows the current choice on the button of a drawn popover. A change of the choice alone redraws nothing, so the focus
+// and the hint stay on the button.
 export function showIdleChoice(host: ParentNode, value: ContextDetailView | undefined): void {
-  if (value?.idle) host.querySelector('.context-idle-switch')?.setAttribute('aria-checked', String(value.idle.on));
+  if (value?.idle) host.querySelector('.context-idle button')?.setAttribute('aria-pressed', String(value.idle.on));
 }
 
 const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
@@ -239,10 +239,9 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
   host.append(bound);
   const { idle } = value;
   if (idle) {
-    const row = el('div', 'context-idle');
-    const toggle = el('button', 'cpick context-idle-switch');
+    const row = el('div', 'railfiltermatch context-idle');
+    const toggle = el('button', 'railfilterlabel', 'Compact when idle');
     toggle.type = 'button';
-    toggle.setAttribute('role', 'switch');
     const hint = 'Compacts just before the prompt cache expires';
     const detail =
       used < idle.minimum
@@ -251,14 +250,10 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     toggle.dataset.hint = hint;
     toggle.dataset.hintDetail = detail;
     toggle.dataset.hintDescription = `${hint}. ${detail}`;
-    const track = el('span', 'context-idle-track');
-    track.setAttribute('aria-hidden', 'true');
-    track.append(el('i', ''));
-    toggle.append(el('span', 'context-idle-label', 'Compact when idle'), track);
     toggle.addEventListener('click', (event) => {
       event.stopPropagation();
-      const on = toggle.getAttribute('aria-checked') !== 'true';
-      toggle.setAttribute('aria-checked', String(on));
+      const on = toggle.getAttribute('aria-pressed') !== 'true';
+      toggle.setAttribute('aria-pressed', String(on));
       idle.toggle(on);
     });
     row.append(toggle);

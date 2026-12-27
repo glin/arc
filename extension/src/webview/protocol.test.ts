@@ -690,8 +690,8 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
   },
   { raw: { type: 'compact', session: 's1' }, parsed: { type: 'compact', session: 's1' } },
   {
-    raw: { type: 'compactWhenIdle', session: 's1', on: true },
-    parsed: { type: 'compactWhenIdle', session: 's1', on: true },
+    raw: { type: 'compactWhenIdle', session: 's1', on: true, press: 7 },
+    parsed: { type: 'compactWhenIdle', session: 's1', on: true, press: 7 },
   },
   {
     raw: { type: 'cancelCompaction', session: 's1', at: 123 },
