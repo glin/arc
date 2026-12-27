@@ -1,4 +1,5 @@
 import type { WireEvent, NativeEvent } from './agentwire';
+import { recordedAnswerText } from './codex';
 import type { DispatchLaunch, DispatchEvent } from './dispatchreceipts';
 import { DispatchReceipts } from './dispatchreceipts';
 import { payloadSha256, type SessionWriteParams } from './sessionwrites';
@@ -298,7 +299,8 @@ export class HostedDispatch {
         (assignment.prompt !== null &&
           (launchPromptMatches(saved.prompt, assignment.prompt) ||
             (saved.prompt !== '' && saved.prompt === cleanPrompt(assignment.prompt))))) &&
-      saved.text === text &&
+      (saved.text === text ||
+        (assignment.child.agent === 'codex' && saved.text !== '' && saved.text === recordedAnswerText(text))) &&
       (assignment.child.agent !== 'codex' || saved.promptId === assignment.nativeTurn) &&
       (assignment.child.agent === 'codex' ||
         (assignment.blocks.size > 0 &&

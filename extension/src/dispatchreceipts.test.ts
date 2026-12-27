@@ -2179,15 +2179,23 @@ function directoryLink(target: string, link: string) {
 function sessionSource(
   home: string,
   agent: 'claude' | 'codex',
-  text: string,
+  text: string | null,
   turnId: string,
   {
-    parts = [text],
+    parts = [text ?? ''],
     padding = false,
     prompt = 'review',
     sessionId = session,
     fileName = `${agent}.jsonl`,
-  }: { parts?: string[]; padding?: boolean; prompt?: string; sessionId?: string; fileName?: string } = {},
+    recordedAnswer = false,
+  }: {
+    parts?: string[];
+    padding?: boolean;
+    prompt?: string;
+    sessionId?: string;
+    fileName?: string;
+    recordedAnswer?: boolean;
+  } = {},
 ) {
   const at = '2026-01-01T00:00:00Z';
   const filler = padding ? [{ type: 'progress', padding: 'x'.repeat(600 * 1024) }] : [];
@@ -2213,15 +2221,24 @@ function sessionSource(
           { type: 'event_msg', timestamp: at, payload: { type: 'task_started', turn_id: turnId } },
           { type: 'event_msg', timestamp: at, payload: { type: 'user_message', message: prompt } },
           ...filler,
-          {
-            type: 'response_item',
-            timestamp: at,
-            payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
-          },
+          ...(text === null
+            ? []
+            : [
+                {
+                  type: 'response_item',
+                  timestamp: at,
+                  payload: {
+                    type: 'message',
+                    role: 'assistant',
+                    ...(recordedAnswer ? { phase: 'final_answer', id: 'response' } : {}),
+                    content: [{ type: 'output_text', text }],
+                  },
+                },
+              ]),
           {
             type: 'event_msg',
             timestamp: at,
-            payload: { type: 'task_complete', turn_id: turnId, last_agent_message: text },
+            payload: { type: 'task_complete', turn_id: turnId, last_agent_message: text ?? undefined },
           },
         ];
   const file = path.join(home, fileName);
@@ -3558,20 +3575,78 @@ test('startup error observation and subsequent child exit publish one unknown ev
 });
 
 test.each([
-  { prompt: 'review\n', savedPrompt: 'review\n', cleaned: 'review', availability: 'available' },
-  { prompt: '<note>review</note>', savedPrompt: '<note>review</note>', cleaned: 'review', availability: 'available' },
-  { prompt: 'review\n  this', savedPrompt: 'review\n  this', cleaned: 'review\nthis', availability: 'available' },
-  { prompt: 'review  this', savedPrompt: 'review  this', cleaned: 'review this', availability: 'available' },
-  { prompt: 'review\n', savedPrompt: 'revise\n', cleaned: 'revise', availability: 'pending' },
-])('hosted prompt agreement with saved $cleaned is $availability', ({ prompt, savedPrompt, cleaned, availability }) => {
-  for (const agent of ['claude', 'codex'] as const) {
+  {
+    name: 'accepts a prompt with a trailing newline',
+    prompt: 'review\n',
+    savedPrompt: 'review\n',
+    cleaned: 'review',
+    availability: 'available',
+  },
+  {
+    name: 'accepts a prompt wrapped in a tag',
+    prompt: '<note>review</note>',
+    savedPrompt: '<note>review</note>',
+    cleaned: 'review',
+    availability: 'available',
+  },
+  {
+    name: 'accepts a prompt with an indented line',
+    prompt: 'review\n  this',
+    savedPrompt: 'review\n  this',
+    cleaned: 'review\nthis',
+    availability: 'available',
+  },
+  {
+    name: 'accepts a prompt with a double space',
+    prompt: 'review  this',
+    savedPrompt: 'review  this',
+    cleaned: 'review this',
+    availability: 'available',
+  },
+  {
+    name: 'keeps a different saved prompt pending',
+    prompt: 'review\n',
+    savedPrompt: 'revise\n',
+    cleaned: 'revise',
+    availability: 'pending',
+  },
+  {
+    name: 'accepts a matching trimmed Codex answer',
+    prompt: 'review',
+    savedPrompt: 'review',
+    cleaned: 'review',
+    availability: 'available',
+    answer: { live: 'Done\n', recorded: 'Done\n', saved: 'Done' },
+  },
+  {
+    name: 'keeps a different trimmed Codex answer pending',
+    prompt: 'review',
+    savedPrompt: 'review',
+    cleaned: 'review',
+    availability: 'pending',
+    answer: { live: 'Done\n', recorded: 'Gone\n', saved: 'Gone' },
+  },
+  {
+    name: 'keeps a whitespace-only Codex answer pending when saved text is absent',
+    prompt: 'review',
+    savedPrompt: 'review',
+    cleaned: 'review',
+    availability: 'pending',
+    answer: { live: '\n', recorded: null, saved: '' },
+  },
+])('hosted dispatch $name', ({ prompt, savedPrompt, cleaned, availability, answer }) => {
+  const agents = answer ? (['codex'] as const) : (['claude', 'codex'] as const);
+  for (const agent of agents) {
     const { receipts, launch, home } = fixture('manual', null, prompt);
-    const { source } = sessionSource(home, agent, 'Final', turn, { prompt: savedPrompt });
+    const { source } = sessionSource(home, agent, answer ? answer.recorded : 'Final', turn, {
+      prompt: savedPrompt,
+      recordedAnswer: answer !== undefined,
+    });
     const evidence = vi.fn<() => SavedDispatchResponse | null>(() =>
       savedDispatchResponse(source, agent === 'claude' ? '1' : turn),
     );
     const { host, child } = hosted(receipts, launch.launchId, evidence, { agent, prompt });
-    host.observe(child, { kind: 'text', text: 'Final', sourceId: 'response' }, 1);
+    host.observe(child, { kind: 'text', text: answer?.live ?? 'Final', sourceId: 'response' }, 1);
     host.observe(
       child,
       {
@@ -3580,8 +3655,14 @@ test.each([
       },
       1,
     );
-    assert.equal(evidence.mock.results[0]?.value?.prompt, cleaned, agent);
-    assert.equal(receipts.latest(launch.launchId)?.availability, availability, agent);
+    const saved = evidence.mock.results[0]?.value;
+    const event = receipts.latest(launch.launchId);
+    assert.equal(saved?.prompt, cleaned, agent);
+    if (answer) assert.equal(saved?.text, answer.saved, agent);
+    assert.equal(event?.availability, availability, agent);
+    if (answer && availability === 'available') {
+      assert.deepEqual(fs.readFileSync(event!.report!.path), Buffer.from('Done\n'));
+    }
   }
 });
 

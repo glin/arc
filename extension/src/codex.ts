@@ -5039,6 +5039,11 @@ function blocksText(value: unknown): string {
     .join('\n');
 }
 
+// The form in which the reducer keeps a recorded answer, unless it captures literal session text.
+export function recordedAnswerText(raw: string): string {
+  return raw.trim();
+}
+
 // Read assistant messages from completed nested items or direct response items.
 // `phase` distinguishes Activity commentary from final answers.
 function parsedMessageItem(
@@ -5055,7 +5060,7 @@ function parsedMessageItem(
     return null;
   }
   const raw = blocksText(item.content) || str(item.message) || '';
-  const text = captureSessionText ? raw : raw.trim();
+  const text = captureSessionText ? raw : recordedAnswerText(raw);
   return text.trim() ? { sourceId: str(item.id), phase: str(item.phase), text } : null;
 }
 
