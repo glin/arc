@@ -16053,10 +16053,11 @@ export class PanelProvider implements vscode.Disposable {
   // The sessions that a selection computes, or null when the selection computes every listed session. A selection
   // extends the last computation of every listed session while the state that the computation read stands. The scope
   // holds the switched sessions, the sessions drawn as shown, the running group, the sessions whose facts changed, and
-  // the rows whose age wording or cache mark moved. It also holds each session that a switched session dispatched. A
-  // moved running set adds the sessions of the old and of the new set. Moved dispatch facts add each session whose
-  // person answer differs. Revoked agent-run evidence and a moved stop record end the scope, because each can change the
-  // row or outcome of a session outside it.
+  // the rows whose age wording or cache mark moved. It also holds each session that a switched session dispatched, and
+  // each session with an applied stop or with a stop that waits for its process to end. A moved running set adds the
+  // sessions of the old and of the new set. Moved dispatch facts add each session whose person answer differs. Only a
+  // session with a listed row joins. Revoked agent-run evidence and a moved stop record end the scope, because each can
+  // change the row or outcome of a session outside it.
   private selectionScope(switched: ReadonlySet<string>, now: number): Set<string> | null {
     const basis = this.selectionBasis;
     const catalog = this.authoritativeCatalog;
@@ -16115,12 +16116,15 @@ export class PanelProvider implements vscode.Disposable {
     }
     for (const id of [...(this.railOrder ?? []).slice(0, groups.running), ...basis.shown])
       if (rows.has(id)) scope.add(id);
+    // A transcript can grow and a process can end with no move of `stopsRevision`. The outcome read sees either change
+    // only in a session that it visits.
+    const keys = [...this.appliedStops.keys(), ...this.stopsAwaitingExit.keys()];
     // A key that leaves and returns holds a later start time, so the scope takes both sets and not their difference.
-    if (basis.running !== this.running)
-      for (const key of [...basis.running, ...this.running]) {
-        const id = key.slice(key.indexOf(':') + 1);
-        if (rows.has(id)) scope.add(id);
-      }
+    if (basis.running !== this.running) keys.push(...basis.running, ...this.running);
+    for (const key of keys) {
+      const id = key.slice(key.indexOf(':') + 1);
+      if (rows.has(id)) scope.add(id);
+    }
     if (basis.figures !== this.dispatchFiguresRevision)
       for (const id of new Set([...basis.dispatchFacts.keys(), ...this.dispatchFacts.keys()])) {
         const read = basis.dispatchFacts.get(id);

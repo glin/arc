@@ -32734,8 +32734,8 @@ test(
       }
       compare('long run catalog');
       let fullSelections = 0;
-      // Each selection adds two instants, and the host drops the list at 256 more instants than listed sessions. So
-      // this run reaches a complete selection from any start.
+      // A selection adds an instant for each row that it builds again, and none for an unchanged row. The host drops
+      // the list at 256 more instants than listed sessions. So this run reaches a complete selection.
       for (let run = 0; run < 130; run++) {
         const pick = { session: target(), other: target(), panel: random(2), codex: random(990) };
         outcomeInputs = 0;
@@ -33230,9 +33230,16 @@ test('a selection after the page saves its state computes the same number of row
         },
       );
       provider.saved = normalizePanelState({ prompted: ['switch-3'], agentRuns: ['switch-4'] });
+      // The width of each state that reached the storage, in order. The storage finishes no write before `store` runs.
+      const written: number[] = [];
       let store!: () => void;
       const stored = new Promise<void>((resolve) => (store = resolve));
-      provider.memento = { update: () => stored };
+      provider.memento = {
+        update: (_key: string, state: PanelState) => {
+          written.push(state.railWidth);
+          return stored;
+        },
+      };
       const { host } = openSwitchPanel(provider);
       await provider.refresh(true);
       const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
@@ -33251,14 +33258,19 @@ test('a selection after the page saves its state computes the same number of row
       };
       await select('switch-1');
       await select('switch-2');
+      // An earlier save holds the queue, so the later save makes its first assignment alone. A save makes its second
+      // assignment immediately before its write.
       const opened = provider.saved;
-      const saving = provider.saveState({ ...opened, showing: 'switch-2' });
-      const assigned = provider.saved;
-      assert.notEqual(assigned, opened, 'the save kept the state object');
+      const width = opened.railWidth;
+      const saving = [provider.saveState({ ...opened, showing: 'switch-2' })];
+      await vi.waitFor(() => assert.deepEqual(written, [width]));
+      saving.push(provider.saveState({ ...opened, showing: 'switch-2', railWidth: width + 1 }));
+      assert.equal(provider.saved.railWidth, width + 1, 'the later save assigned no state');
       await select('switch-3');
+      assert.deepEqual(written, [width], 'the selection ran after the second assignment of the later save');
       store();
-      await saving;
-      assert.notEqual(provider.saved.prompted, assigned.prompted, 'the save kept the list of prompted sessions');
+      await Promise.all(saving);
+      assert.deepEqual(written, [width, width + 1], 'the later save wrote no state');
       await select('switch-1');
       computed.push(rows);
     }
@@ -33359,6 +33371,66 @@ test('a selected card keeps the status of its dispatched sessions that no panel 
       [parent.sessionId, 'switch-1'],
       'the selection posted the row of another session',
     );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test.each([
+  ['clears an applied stop after the transcript of the session grew', true],
+  ['applies a waiting stop after the process of the session ended', false],
+] as const)('a selection between two other sessions %s', async (_name, exitConfirmed) => {
+  const now = new Date(2026, 0, 15, 18, 0).getTime();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const provider = switchHarness(6);
+    const source = provider.partial[4];
+    const title = provider.titles.get(source.file);
+    // An open turn whose last record is a day old keeps the session outside the running group.
+    const quiet = now - 86_400_000;
+    const outcome = { ...title.outcome, startedAt: quiet, endedAt: quiet, finished: false };
+    provider.titles.set(source.file, { ...title, outcome });
+    let ended = false;
+    const store = new StoppedTurnStore(tempDir('Selection-Stops-'), Date.now, () => ended, {
+      ...path,
+      isAbsolute: () => true,
+    });
+    provider.stoppedTurns = store;
+    provider.repositoryScope = {
+      snapshot: () => ({ ready: true, revision: 1, roots: provider.repositoryScopeRoots }),
+    };
+    const revision = provider.revisionOf(source);
+    const saved = store.save({
+      agent: source.agent,
+      session: source.sessionId,
+      file: source.file,
+      revision,
+      stoppedAt: now,
+      pid: 7,
+      exitConfirmed,
+    });
+    assert.ok(saved, 'the store saved no stop');
+    const { host } = openSwitchPanel(provider);
+    await provider.refresh(true);
+    const stop = () => provider.sessionOutcomes.get(source.sessionId).processEndedAt;
+    assert.equal(stop(), exitConfirmed ? now : undefined, 'the refresh read another stop');
+    assert.equal(provider.stopsAwaitingExit.size, exitConfirmed ? 0 : 1);
+    provider.show('switch-1', host);
+    await provider.lastRefresh;
+    provider.saved = normalizePanelState(provider.saved);
+    if (exitConfirmed) {
+      const revisionOf = provider.revisionOf.bind(provider);
+      provider.revisionOf = (one: any) =>
+        one.file === source.file ? { ...revision, size: revision.size + 1 } : revisionOf(one);
+    } else ended = true;
+    const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
+    provider.show('switch-2', host);
+    await provider.lastRefresh;
+    assert.deepEqual(
+      recordWork.mock.calls.filter(([name]) => String(name).startsWith('selectionScope:')),
+      [['selectionScope:kept']],
+    );
+    assert.equal(stop(), exitConfirmed ? undefined : now, 'the selection kept the former stop answer of the session');
   } finally {
     clock.mockRestore();
   }
