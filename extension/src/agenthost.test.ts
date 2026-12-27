@@ -3811,7 +3811,11 @@ test.each(['none', 'later', 'expired', 'idle', 'failed'] as const)(
       alias: null,
     });
     let saved: SavedDispatchResponse | null = null;
-    const dispatch = new HostedDispatch(receipts, () => saved);
+    const dispatch = new HostedDispatch(
+      receipts,
+      () => saved,
+      () => null,
+    );
     const { host, children, events } = fakeHost(undefined, () => clock, {
       onEvent: ({ key, event, turnId, dispatchTurnId }) => {
         const child = host.get(key);
@@ -17765,7 +17769,11 @@ async function launched(prompt: string) {
     completion: 'wait',
     alias: null,
   });
-  const dispatch = new HostedDispatch(receipts, () => null);
+  const dispatch = new HostedDispatch(
+    receipts,
+    () => null,
+    () => null,
+  );
   const { host, children } = fakeHost(undefined, () => 1000, {
     onEvent: ({ key, event, turnId, dispatchTurnId }) => {
       const child = host.get(key);

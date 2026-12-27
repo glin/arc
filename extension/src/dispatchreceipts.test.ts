@@ -16,7 +16,7 @@ import { HostedDispatch, type SavedDispatchResponse } from './dispatchhost';
 import { payloadSha256 } from './sessionwrites';
 import { openReadWindow, closeReadWindow } from './readmeter';
 import type { NativeEvent } from './agentwire';
-import { savedDispatchResponse, SESSION_READ_LIMITS } from './sessionreads';
+import { savedDispatchResponse, savedDispatchRevision, SESSION_READ_LIMITS } from './sessionreads';
 import { revisionOf, type SessionFile } from './transcript';
 import { ClaudeWire } from './claudewire';
 import { comparableKeyPath, writtenKeyPath } from './repositorykey';
@@ -2148,9 +2148,16 @@ function hosted(
     exited = false,
     submitted = true,
     prompt = null,
-  }: { agent?: 'claude' | 'codex'; exited?: boolean; submitted?: boolean; prompt?: string | null } = {},
+    revision = () => null,
+  }: {
+    agent?: 'claude' | 'codex';
+    exited?: boolean;
+    submitted?: boolean;
+    prompt?: string | null;
+    revision?: ConstructorParameters<typeof HostedDispatch>[2];
+  } = {},
 ) {
-  const host = new HostedDispatch(receipts, evidence);
+  const host = new HostedDispatch(receipts, evidence, revision);
   const child = { key: 'worker', agent, state: () => ({ sessionId: session, exited }) };
   host.register(id, child, prompt);
   if (submitted) host.submitted(id, 1);
@@ -3101,7 +3108,11 @@ test('native successful completion waits for matching saved root evidence', () =
 test('native failure, input requests and unknown process exit remain distinct', () => {
   for (const mode of ['failed', 'needs-input', 'exit']) {
     const { receipts, launch } = fixture();
-    const host = new HostedDispatch(receipts, () => savedResponse('Failure', { finished: false, failed: true }));
+    const host = new HostedDispatch(
+      receipts,
+      () => savedResponse('Failure', { finished: false, failed: true }),
+      () => null,
+    );
     const child = {
       key: mode,
       agent: 'codex',
@@ -3580,6 +3591,218 @@ test('an empty saved prompt does not match a launch with only tags and whitespac
   const { host, child } = hosted(receipts, launch.launchId, () => savedResponse('Final', { prompt: '' }), { prompt });
   host.observe(child, { kind: 'text', text: 'Final', sourceId: 'response' }, 1);
   host.observe(child, { kind: 'native', event: ending }, 1);
+  assert.equal(receipts.latest(launch.launchId)?.availability, 'pending');
+});
+
+test('ended mismatches across 33 saved sessions survive an unavailable catalog', () => {
+  const { receipts, launch, home } = fixture();
+  const sources = new Map<string, SessionFile>();
+  const ended = new Set<string>();
+  let ready = true;
+  const sourceFor = (provider: string, sessionId: string) => {
+    const source = sources.get(sessionId);
+    return ready && source?.agent === provider ? source : null;
+  };
+  const host = new HostedDispatch(
+    receipts,
+    (provider, sessionId, nativeTurn) => {
+      const saved = savedDispatchResponse(sourceFor(provider, sessionId), nativeTurn);
+      if (saved?.finished && saved.text === 'Saved') ended.add(sessionId);
+      return saved;
+    },
+    (provider, sessionId) => savedDispatchRevision(sourceFor(provider, sessionId)),
+  );
+  for (let index = 0; index < 33; index++) {
+    const sessionId = `${index.toString(16).padStart(8, '0')}-1111-2222-3333-444444444444`;
+    const turnId = `root-${index}`;
+    const { launchId } = index === 0 ? launch : receipts.reserve(launch);
+    const { rows, source, encoded } = sessionSource(home, 'codex', 'Saved', turnId, {
+      padding: true,
+      sessionId,
+      fileName: `${sessionId}.jsonl`,
+    });
+    sources.set(sessionId, source);
+    const child = { key: sessionId, agent: 'codex', state: () => ({ sessionId, exited: true }) };
+    host.register(launchId, child, null);
+    host.submitted(launchId, 1);
+    host.observe(child, { kind: 'text', text: 'Observed', sourceId: 'response' }, 1);
+    host.observe(child, { kind: 'native', event: { ...ending, sessionId, turnId } }, 1);
+    const readCallBudget = Math.ceil(Buffer.byteLength(encoded) / SESSION_READ_LIMITS.bytes) + rows.length + 1;
+    for (let attempt = 0; attempt < readCallBudget && !ended.has(sessionId); attempt++) host.exited(child);
+    assert.ok(ended.has(sessionId), sessionId);
+    assert.equal(receipts.latest(launchId)?.availability, 'pending');
+  }
+
+  const opening = vi.spyOn(fs, 'openSync');
+  syncBuiltinESMExports();
+  host.reconcileAll();
+  assert.equal(opening.mock.calls.length, 0);
+  ready = false;
+  host.reconcileAll();
+  assert.ok(opening.mock.calls.length > 0);
+  ready = true;
+  opening.mockClear();
+  host.reconcileAll();
+  assert.equal(opening.mock.calls.length, 0);
+});
+
+test('a changed saved file, response block or outcome rechecks a hosted mismatch', async () => {
+  const { receipts, launch, home } = fixture('wait');
+  const { source } = sessionSource(home, 'claude', 'Final', '1');
+  const saved = vi.fn<() => SavedDispatchResponse | null>(() => savedDispatchResponse(source, '1'));
+  const bind = vi.spyOn(receipts, 'bind');
+  const { host, child } = hosted(receipts, launch.launchId, saved, {
+    agent: 'claude',
+    revision: () => savedDispatchRevision(source),
+  });
+  const outcome = { status: 'error' as const, text: '', costUsd: null, turns: null, deniedTools: [] };
+  host.observe(child, { kind: 'text', text: 'Draft', sourceId: 'another' }, 1);
+  host.observe(
+    child,
+    { kind: 'native', event: { ...ending, provider: 'claude', turnId: null, generation: 1, success: false } },
+    1,
+  );
+  host.observe(child, { kind: 'turnEnd', outcome }, 1);
+  assert.equal(receipts.latest(launch.launchId)?.availability, 'pending');
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const signal = new AbortController();
+  const waited = host.wait(launch.launchId, 1000, signal.signal);
+  try {
+    for (const [change, apply, availability] of [
+      [
+        'file revision',
+        () => {
+          const interrupted = {
+            type: 'user',
+            uuid: 'interruption',
+            timestamp: '2026-01-01T00:00:01Z',
+            message: { role: 'user', content: '[Request interrupted by user]' },
+          };
+          fs.appendFileSync(source.file, JSON.stringify(interrupted) + '\n');
+          Object.assign(source, revisionOf(fs.statSync(source.file, { bigint: true })));
+        },
+        'pending',
+      ],
+      ['block text', () => host.observe(child, { kind: 'text', text: 'Final', sourceId: 'another' }, 1), 'pending'],
+      ['block ID', () => host.observe(child, { kind: 'text', text: 'Final', sourceId: 'response' }, 1), 'pending'],
+      [
+        'outcome',
+        () => host.observe(child, { kind: 'turnEnd', outcome: { ...outcome, status: 'interrupted' } }, 1),
+        'available',
+      ],
+    ] as const) {
+      bind.mockClear();
+      saved.mockClear();
+      host.reconcileAll();
+      assert.equal(bind.mock.calls.length, 0, change);
+      assert.equal(saved.mock.calls.length, 0, change);
+      apply();
+      host.reconcileAll();
+      assert.equal(bind.mock.calls.length, 1, change);
+      assert.equal(saved.mock.calls.length, 1, change);
+      assert.equal(receipts.latest(launch.launchId)?.availability, availability, change);
+    }
+  } finally {
+    signal.abort();
+  }
+  const event = receipts.latest(launch.launchId)!;
+  assert.deepEqual(await waited, {
+    launchId: launch.launchId,
+    state: 'observed',
+    eventId: event.eventId,
+    outcome: 'interrupted',
+  });
+  assert.equal(fs.readFileSync(event.report!.path, 'utf8'), 'Final');
+});
+
+test('a different file at revision lookup does not hide a matching saved response', () => {
+  const { receipts, launch, home } = fixture();
+  const current = path.join(home, 'current');
+  const original = path.join(home, 'original');
+  const replacement = path.join(home, 'replacement');
+  fs.mkdirSync(current);
+  fs.mkdirSync(original);
+  const { source: originalFile } = sessionSource(original, 'codex', 'Saved', turn);
+  const { source: matchingFile } = sessionSource(current, 'codex', 'Final', turn);
+  const originalRow = { ...originalFile, file: matchingFile.file };
+  const matchingChangeTime = fs.statSync(matchingFile.file, { bigint: true }).ctimeNs;
+  let source = originalRow;
+  const { host, child } = hosted(receipts, launch.launchId, () => savedDispatchResponse(source, turn), {
+    revision: () => {
+      const revision = savedDispatchRevision(source);
+      if (source === originalRow) {
+        fs.renameSync(current, replacement);
+        fs.renameSync(original, current);
+      }
+      return revision;
+    },
+  });
+  host.observe(child, { kind: 'text', text: 'Final', sourceId: 'response' }, 1);
+  host.observe(child, { kind: 'native', event: ending }, 1);
+  assert.equal(receipts.latest(launch.launchId)?.availability, 'pending');
+
+  fs.renameSync(current, original);
+  fs.renameSync(replacement, current);
+  source = matchingFile;
+  assert.equal(fs.statSync(matchingFile.file, { bigint: true }).ctimeNs, matchingChangeTime);
+  host.reconcileAll();
+  assert.equal(receipts.latest(launch.launchId)?.availability, 'available');
+});
+
+test('a failed bind and a needs input publication each reopen a hosted mismatch', () => {
+  const { receipts, launch } = fixture();
+  let revision: string | null = 'revision';
+  const host = new HostedDispatch(
+    receipts,
+    () => savedResponse('Saved'),
+    () => revision,
+  );
+  const child = {
+    key: 'worker',
+    agent: 'codex',
+    dispatchRootActive: () => true,
+    state: () => ({ sessionId: session, exited: false }),
+  };
+  host.register(launch.launchId, child, null);
+  host.submitted(launch.launchId, 1);
+  host.observe(child, { kind: 'text', text: 'Observed' }, 1);
+  host.observe(child, { kind: 'native', event: ending }, 1);
+  assert.equal(receipts.latest(launch.launchId)?.availability, 'pending');
+
+  const bind = vi.spyOn(receipts, 'bind');
+  host.reconcileAll();
+  assert.equal(bind.mock.calls.length, 0);
+  bind.mockImplementationOnce(() => {
+    throw new Error('storage unavailable');
+  });
+  revision = null;
+  host.reconcileAll();
+  assert.equal(bind.mock.calls.length, 1);
+  revision = 'revision';
+  host.reconcileAll();
+  assert.equal(bind.mock.calls.length, 2);
+  host.reconcileAll();
+  assert.equal(bind.mock.calls.length, 2);
+
+  host.observe(
+    child,
+    {
+      kind: 'ask',
+      ask: {
+        kind: 'permission',
+        id: 'ask',
+        toolName: 'tool',
+        displayName: 'Tool',
+        description: '',
+        toolUseId: '',
+        input: {},
+      },
+    },
+    undefined,
+  );
+  assert.equal(receipts.latest(launch.launchId)?.outcome, 'needs-input');
+  host.reconcileAll();
   assert.equal(receipts.latest(launch.launchId)?.availability, 'pending');
 });
 

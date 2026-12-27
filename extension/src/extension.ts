@@ -3,7 +3,7 @@ import { LaunchPolicyStore } from './launchpolicystore';
 import { ApiErrorResumer } from './apierrorresume';
 import { DispatchReceipts } from './dispatchreceipts';
 import { HostedDispatch } from './dispatchhost';
-import { savedDispatchResponse } from './sessionreads';
+import { savedDispatchResponse, savedDispatchRevision } from './sessionreads';
 import { payloadSha256, requesterOf } from './sessionwrites';
 import { MEASUREMENT_ENVIRONMENT } from './identity';
 import { askIdleDefaults } from './agenthost';
@@ -537,8 +537,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // The commands event publishes the complete catalog. Skip the following state callback's redundant panel update.
   const commandStateChanges = new Set<string>();
-  const dispatch = new HostedDispatch(new DispatchReceipts(), (provider, session, turn) =>
-    savedDispatchResponse(panel.dispatchSource(provider, session), turn),
+  const dispatch = new HostedDispatch(
+    new DispatchReceipts(),
+    (provider, session, turn) => savedDispatchResponse(panel.dispatchSource(provider, session), turn),
+    (provider, session) => savedDispatchRevision(panel.dispatchSource(provider, session)),
   );
   panel.onReserveDispatch = (request, draft) =>
     dispatch.receipts.reserve({

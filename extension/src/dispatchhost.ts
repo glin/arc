@@ -36,6 +36,14 @@ interface Assignment {
     terminal: boolean;
   };
   outcome?: 'ok' | 'error' | 'interrupted';
+  // Ended saved evidence that disagrees, with every input that can change that answer.
+  settled?: {
+    source: string;
+    nativeTurn: string | null;
+    outcome: Assignment['outcome'];
+    ending: Assignment['ending'];
+    blocks: [string, string][];
+  };
 }
 
 // Observes the owning child. No operation starts, resumes, or replaces an agent.
@@ -49,6 +57,7 @@ export class HostedDispatch {
       session: string,
       nativeTurn: string | null,
     ) => SavedDispatchResponse | null,
+    private readonly revision: (provider: string, session: string) => string | null,
   ) {}
   register(launchId: string, child: DispatchChild, prompt: string | null): void {
     const launch = this.receipts.launch(launchId);
@@ -103,6 +112,7 @@ export class HostedDispatch {
         nativeTurnId: nativeTurn,
       });
     } catch {
+      assignment.settled = undefined;
       /* Retain the accepted identity for observation retry. */
     }
   }
@@ -232,12 +242,37 @@ export class HostedDispatch {
   }
   private reconcile(assignment: Assignment): void {
     const ending = assignment.ending!;
-    this.receipts.bind(assignment.launch.launchId, {
-      provider: assignment.child.agent as 'claude' | 'codex',
-      sessionId: assignment.session!,
-      submissionId: assignment.submission!,
-      nativeTurnId: assignment.nativeTurn,
-    });
+    let source: string | null = null;
+    try {
+      if (assignment.session) source = this.revision(assignment.child.agent, assignment.session);
+    } catch {
+      /* Continue the check without a source revision. */
+    }
+    const settled = assignment.settled;
+    if (settled && source !== null) {
+      if (
+        !assignment.pending &&
+        source === settled.source &&
+        assignment.nativeTurn === settled.nativeTurn &&
+        assignment.outcome === settled.outcome &&
+        ending === settled.ending &&
+        assignment.blocks.size === settled.blocks.length &&
+        [...assignment.blocks].every(([id, text], i) => id === settled.blocks[i][0] && text === settled.blocks[i][1])
+      )
+        return;
+      assignment.settled = undefined;
+    }
+    try {
+      this.receipts.bind(assignment.launch.launchId, {
+        provider: assignment.child.agent as 'claude' | 'codex',
+        sessionId: assignment.session!,
+        submissionId: assignment.submission!,
+        nativeTurnId: assignment.nativeTurn,
+      });
+    } catch (error) {
+      assignment.settled = undefined;
+      throw error;
+    }
     // Failed native endings wait for the shared outcome that distinguishes interruption.
     if (!ending.success && assignment.outcome === undefined) return;
     let saved: SavedDispatchResponse | null = null;
@@ -255,9 +290,10 @@ export class HostedDispatch {
       success: ending.success,
       evidenceSha256: payloadSha256(JSON.stringify(ending.evidence)),
     };
+    const ended = saved && (saved.finished || saved.failed || saved.interrupted);
     const consistent =
       saved &&
-      (saved.finished || saved.failed || saved.interrupted) &&
+      ended &&
       (payloadSha256(saved.prompt) === assignment.launch.promptSha256 ||
         (assignment.prompt !== null &&
           (launchPromptMatches(saved.prompt, assignment.prompt) ||
@@ -283,6 +319,18 @@ export class HostedDispatch {
       consistent ? text : null,
       !!consistent,
     );
+    if (source !== null && saved !== null) {
+      assignment.settled =
+        ended && !consistent && !assignment.pending
+          ? {
+              source,
+              nativeTurn: assignment.nativeTurn,
+              outcome: assignment.outcome,
+              ending,
+              blocks: [...assignment.blocks],
+            }
+          : undefined;
+    }
   }
   private publish(
     assignment: Assignment,
@@ -295,6 +343,7 @@ export class HostedDispatch {
       if (terminal) assignment.terminal = true;
       return;
     }
+    assignment.settled = undefined;
     assignment.pending = { input, text, terminal };
     let event: DispatchEvent;
     try {

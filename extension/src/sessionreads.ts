@@ -216,6 +216,20 @@ export function savedDispatchResponse(
     interrupted: turn.interrupted,
   };
 }
+
+// Names the exact file revision when it matches the catalog row.
+export function savedDispatchRevision(source: SessionFile | null): string | null {
+  if (!source) return null;
+  try {
+    const entry = fs.statSync(source.file, { bigint: true });
+    const snapshot = revisionOf(entry);
+    if (!supportedFileIdentity(snapshot) || !sameFileRevision(source, snapshot)) return null;
+    return JSON.stringify([source.file, exactFileRevision(entry, snapshot)]);
+  } catch {
+    return null;
+  }
+}
+
 export type SessionAttention = Extract<SessionStatus, 'input' | 'unread' | 'running'> | 'idle' | 'unknown';
 
 // A paged row names each field that its cap shortened or emptied.
@@ -356,7 +370,7 @@ export function sessionExitMatches(
 }
 
 // The same file identity, size and modification time.
-export function sameFileRevision(a: FileRevision, b: FileRevision): boolean {
+export function sameFileRevision(a: FileRevision | SessionFile, b: FileRevision): boolean {
   return a.size === b.size && a.mtimeMs === b.mtimeMs && a.dev === b.dev && a.ino === b.ino;
 }
 

@@ -1611,7 +1611,11 @@ test(
     await assert.rejects(requestWindow('start', start, channel.hostId, home), /must reload/);
     assert.equal(writes.mock.calls.length, 0);
     const receipts = new DispatchReceipts(home);
-    const host = new HostedDispatch(receipts, () => null);
+    const host = new HostedDispatch(
+      receipts,
+      () => null,
+      () => null,
+    );
     const launch = receipts.reserve({
       origin: 'b'.repeat(24),
       requester: null,
@@ -1770,7 +1774,11 @@ test(
   async () => {
     const { channel, home } = await fixture();
     const receipts = new DispatchReceipts(home);
-    const host = new HostedDispatch(receipts, () => null);
+    const host = new HostedDispatch(
+      receipts,
+      () => null,
+      () => null,
+    );
     const launch = receipts.reserve({
       origin: channel.hostId,
       requester: null,
