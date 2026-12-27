@@ -3,6 +3,8 @@ import { COMMENT_ACTIONS } from './comments.ts';
 // Names a turn whose requests ran at more than one speed.
 export const MIXED_SPEEDS = 'Mixed speeds';
 
+export const RECORD_ROW_NOUNS = { files: 'file', agents: 'subagent', dispatched: 'agent' } as const;
+
 // Shared panel control labels, accessible names and empty-state text.
 // Names that depend on card contents are assembled from the corresponding card data.
 export const CARD_ACTIONS = {
@@ -16,10 +18,6 @@ export const CARD_ACTIONS = {
   composerHeight: 'Prompt box height',
   composerHeightCollapsed: 'Prompt box height. Prompt box collapsed.',
   turnDiff: 'Open the changes',
-  // The Files expansion action names the remaining file count. Its collapse action names the next press.
-  filesMoreOne: 'more file',
-  filesMoreMany: 'more files',
-  filesLess: 'Show fewer files',
   openSubagentSession: "Open this subagent's session",
   openDispatchedSession: 'Open this dispatched session',
   dispatchedRecord: "This dispatched session's record",

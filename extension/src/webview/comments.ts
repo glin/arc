@@ -1,6 +1,7 @@
 import { keyText } from '../domain/keys.ts';
 import { actionable, editableTarget, panelFoot, panelTop, uncoveredBounds, visibleEndOf } from './dom.ts';
 import { reclipMessages } from './card.ts';
+import { agentLineQuote, agentRowLists, type AgentRowView } from './card-rows.ts';
 import { gripIcon } from './icons.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
@@ -67,14 +68,43 @@ interface OpenEditor extends CommentAnchor {
   selectedParts: CommentPart[];
   heading: boolean;
   uncountedStart?: number;
+  agentSelection?: AgentSelection;
 }
 
 type QuoteAnchor = Pick<TurnComment, 'part' | 'quote' | 'matchQuote' | 'offset'>;
-type QuoteBlock = { node: Element; part: CommentPart; quote: string; offset: number };
+type CountedBlock = { node: Element; foldedQuote?: string };
+type QuoteBlock = CountedBlock & { part: CommentPart; quote: string; offset: number };
+type AgentRowPosition = Pick<AgentRowView, 'sessionId' | 'description'> & { listId: string; index: number };
+const FILES_QUOTE_FIELD = '.agentfacts [data-metric="files"]';
+const SIGNED_FILE_COUNTS = '.add, .del';
+const AGENT_QUOTE_FIELDS = [
+  '.name',
+  '.model',
+  '.effort',
+  '.speed',
+  '.glyph',
+  '.railfor',
+  '.agentstate',
+  '.agentfacts',
+] as const;
+type AgentQuoteField = (typeof AGENT_QUOTE_FIELDS)[number] | `.agentfacts [data-metric="${string}"]`;
+type AgentQuoteStart =
+  | { field?: AgentQuoteField; from: number; text: string; filesLabel?: string }
+  | { field: typeof FILES_QUOTE_FIELD; from: number; fileCount: string }
+  | { field: '.model'; fromEnd: number };
+type AgentSelection = {
+  through: AgentRowPosition[];
+  start?: AgentRowPosition & { anchor?: AgentQuoteStart };
+  end?: AgentRowPosition & { field: AgentQuoteField; fileCount?: string };
+};
 
 type CommentDraft = { turnKey: string; words: string } & (
-  | ({ kind: 'new' } & Pick<OpenEditor, 'selectedText' | 'selectedParts' | 'heading' | 'uncountedStart'> & QuoteAnchor)
-  | { kind: 'edit'; id: string; dismissed: boolean }
+  | ({ kind: 'new'; waitForAgentRows?: boolean } & Pick<
+      OpenEditor,
+      'selectedText' | 'selectedParts' | 'heading' | 'uncountedStart' | 'agentSelection'
+    > &
+      QuoteAnchor)
+  | { kind: 'edit'; id: string; restore: 'when-visible' | 'on-return' | 'manual' }
 );
 type NewDraft = Extract<CommentDraft, { kind: 'new' }>;
 
@@ -178,6 +208,8 @@ export interface CommentRenderer {
   writeContext(node: HTMLElement, card: CommentCard, where: TurnMenuNode): void;
   renderAnnotations(body: HTMLElement, card: CommentCard): void;
   beforeCardDraw(node: HTMLElement): void;
+  beforeAgentRowsFold(list: HTMLElement, cap: number): void;
+  agentRowsChanged(list: HTMLElement): void;
   // The cut of a bounded message hid a mark or showed one again. `focused` held the focus before that.
   marksClipped(focused: Element | null): void;
   refreshSelection(): void;
@@ -312,6 +344,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const listeners = new Set<() => void>();
   const releaseListeners = new Set<() => void>();
   const cards = new WeakMap<HTMLElement, CommentCard>();
+  const foldedEditors = new WeakSet<Element>();
 
   const el = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -449,14 +482,24 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return block && card.contains(block) ? block : null;
   };
 
-  // Saving and drawing offsets count the same blocks in the card heading and body.
-  const countedBlocks = (card: Element): Element[] =>
-    Array.from(card.querySelectorAll(QUOTE_BLOCKS)).filter(
-      (node) => !node.closest('.notesec') && !outsideCommentMarks(node),
-    );
-
-  const partBlocks = (card: Element, part: CommentPart): Element[] =>
-    countedBlocks(card).filter((node) => partOfNode(node) === part);
+  // Saving and drawing offsets count the same blocks, including the undrawn ends of agent lists.
+  const FOLDED_AGENTS = '[data-folded-agent-rows]';
+  const countedBlocks = function* (card: Element): Generator<CountedBlock> {
+    const now = Date.now();
+    for (const node of card.querySelectorAll(`${QUOTE_BLOCKS}, ${FOLDED_AGENTS}`)) {
+      if (node.closest('.notesec') || outsideCommentMarks(node)) continue;
+      if (node.matches(FOLDED_AGENTS)) {
+        const list = node.parentElement && agentRowLists.get(node.parentElement);
+        if (list) {
+          for (let index = list.shown; index < list.agents.length; index++) {
+            yield { node, foldedQuote: agentLineQuote(list.agents[index], now) };
+          }
+        }
+      } else {
+        yield { node };
+      }
+    }
+  };
 
   // The length a whole block adds to the offsets after it. The clock rewrites a heading's age and duration.
   const countedLength = (block: Element, quote: string): number => {
@@ -478,7 +521,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       return undefined;
     }
     let total = 0;
-    for (const candidate of partBlocks(card, part)) {
+    for (const { node: candidate, foldedQuote } of countedBlocks(card)) {
+      if (partOfNode(candidate) !== part) continue;
       if (candidate === block) {
         try {
           return total + offsetInBlock(candidate, node, offset);
@@ -486,7 +530,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           return total;
         }
       }
-      total += countedLength(candidate, lineQuote(candidate));
+      total += countedLength(candidate, foldedQuote ?? lineQuote(candidate));
     }
     return undefined;
   };
@@ -1541,6 +1585,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     placeQuoteHost(found.rect);
   };
 
+  const editorIsEmpty = () => quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea')?.value.trim() === '';
+
   const shutEditor = () => {
     const painted = editor?.painted;
     editor = null;
@@ -1601,19 +1647,19 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return undefined;
   };
 
-  const parkEdits = (reason: 'switch' | 'dismiss' | 'finish', finishedId?: string) => {
+  const parkEdits = (reason: 'switch' | 'dismiss' | 'finish' | 'fold', finishedId?: string) => {
     const leaving: CommentDraft[] = [];
-    // Dismissing a list keeps its edits closed until the reader edits them again or returns to this view.
+    // A batch fold keeps changed words for the Edit action even after a session switch.
+    const restore = reason === 'fold' ? 'manual' : reason === 'dismiss' ? 'on-return' : 'when-visible';
     for (const [area, { id, turnKey, note }] of openEdits) {
       if (id !== finishedId && (reason === 'switch' || area.value !== note)) {
-        leaving.push({ kind: 'edit', turnKey, id, words: area.value, dismissed: reason === 'dismiss' });
+        leaving.push({ kind: 'edit', turnKey, id, words: area.value, restore });
       }
     }
     if (leaving.length) drafts.set(showing, [...leaving, ...(drafts.get(showing) ?? [])]);
   };
 
-  const switchView = (next: string | null) => {
-    parkEdits('switch');
+  const parkEditor = (folded = false) => {
     const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
     if (editor && area) {
       const {
@@ -1626,6 +1672,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         selectedParts,
         heading,
         uncountedStart,
+        agentSelection,
       } = editor;
       const draft: CommentDraft = {
         kind: 'new',
@@ -1639,12 +1686,19 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         selectedParts,
         heading,
         uncountedStart,
+        agentSelection,
+        waitForAgentRows: folded,
       };
       drafts.set(showing, [draft, ...(drafts.get(showing) ?? [])]);
     }
+  };
+
+  const switchView = (next: string | null) => {
+    parkEdits('switch');
+    parkEditor();
     showing = next;
     for (const draft of drafts.get(showing) ?? []) {
-      if (draft.kind === 'edit') draft.dismissed = false;
+      if (draft.kind === 'edit' && draft.restore === 'on-return') draft.restore = 'when-visible';
     }
     for (const host of draftObservers.keys()) stopWatchingDraft(host);
     menuArm = null;
@@ -1692,6 +1746,141 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     change(move);
   };
 
+  const agentRowPosition = (
+    list: Element,
+    index: number,
+    { sessionId, description }: AgentRowView,
+  ): AgentRowPosition => ({ listId: list.id, index, sessionId, description });
+
+  const findAgentList = (host: Element, listId: string) => host.querySelector(`#${CSS.escape(listId)}`);
+
+  const agentRowIndex = (agents: readonly AgentRowView[], { index, sessionId, description }: AgentRowPosition) => {
+    if (!sessionId) {
+      const agent = agents[index];
+      return agent && agent.sessionId === sessionId && agent.description === description ? index : undefined;
+    }
+
+    // Even the former position is ambiguous when more than one row links to the child.
+    let match: number | undefined;
+    for (let at = 0; at < agents.length; at++) {
+      if (agents[at].sessionId !== sessionId) continue;
+      if (match !== undefined) return undefined;
+      match = at;
+    }
+    return match;
+  };
+
+  const shownAgentRow = (host: Element, position: AgentRowPosition): Element | undefined => {
+    const list = findAgentList(host, position.listId);
+    if (!list) return undefined;
+    const record = agentRowLists.get(list);
+    if (!record) return undefined;
+    const index = agentRowIndex(record.agents, position);
+    return index !== undefined && index < record.shown ? list.children[index] : undefined;
+  };
+
+  const quotedOffset = (root: Element, node: Node, offset: number): number => {
+    const before = contentRange(root);
+    before.setEnd(node, offset);
+    return quotedText(before).length;
+  };
+
+  const quotedPoint = (root: Element, from: number) => {
+    if (from < 0) return undefined;
+    const walker = quotedNodes(root);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (from < node.length) return { node, from };
+      from -= node.length;
+    }
+    return undefined;
+  };
+
+  const agentFieldAt = (row: Element, node: Node): AgentQuoteField | undefined => {
+    const metric = node.parentElement?.closest('.agentfacts [data-metric]')?.getAttribute('data-metric');
+    return metric
+      ? `.agentfacts [data-metric="${CSS.escape(metric)}"]`
+      : AGENT_QUOTE_FIELDS.find((field) => row.querySelector(field)?.contains(node));
+  };
+
+  const agentFieldText = (field: Element): string => {
+    const range = contentRange(field);
+    // The state word and its nested duration have separate anchors.
+    const elapsed = field.matches('.agentstate') ? field.querySelector('.railfor') : null;
+    if (elapsed) range.setEndBefore(elapsed);
+    return quotedText(range);
+  };
+
+  const agentFilesLabel = (field: Element): string => {
+    const range = contentRange(field);
+    const counts = field.querySelector(SIGNED_FILE_COUNTS)?.parentElement;
+    if (counts) range.setEndBefore(counts);
+    return quotedText(range).trimEnd();
+  };
+
+  const agentQuoteStart = (row: Element, from: number, length: number): AgentQuoteStart | undefined => {
+    const point = quotedPoint(row, from);
+    if (!point) return undefined;
+    const field = agentFieldAt(row, point.node);
+    if (field === FILES_QUOTE_FIELD) {
+      const count = point.node.parentElement?.closest(SIGNED_FILE_COUNTS);
+      if (count?.textContent) {
+        return { field, from: quotedOffset(count, point.node, point.from), fileCount: count.textContent };
+      }
+    }
+    const root = field ? row.querySelector(field)! : row;
+    const offset = quotedOffset(root, point.node, point.from);
+    const text = agentFieldText(root);
+    const fromEnd = text.length - offset;
+    // A selection that continues past the model starts in its suffix, even when the prefix grows.
+    if (field === '.model' && length > fromEnd) return { field, fromEnd };
+    const filesLabel = field === FILES_QUOTE_FIELD ? agentFilesLabel(root) : undefined;
+    return { field, from: offset, text, filesLabel };
+  };
+
+  const signedFileCount = (node: Node) => node.parentElement?.closest(SIGNED_FILE_COUNTS)?.textContent;
+
+  // Capture the quoted positions before painting splits the text nodes.
+  const agentSelectionOf = (host: Element, range: Range, text: string): AgentSelection | undefined => {
+    const through: AgentRowPosition[] = [];
+    let start: AgentSelection['start'];
+    let end: AgentSelection['end'];
+    const { startContainer, startOffset, endContainer, endOffset } = range;
+    for (const marker of host.querySelectorAll(FOLDED_AGENTS)) {
+      const list = marker.parentElement!;
+      if (!range.intersectsNode(list)) continue;
+      const record = agentRowLists.get(list);
+      if (!record) continue;
+      let last = -1;
+      for (let index = 0; index < record.shown; index++) {
+        const row = list.children[index];
+        if (!range.intersectsNode(row)) continue;
+        last = index;
+        if (row.contains(startContainer)) {
+          const from = quotedOffset(row, startContainer, startOffset) + text.length - text.trimStart().length;
+          start = {
+            ...agentRowPosition(list, index, record.agents[index]),
+            anchor: agentQuoteStart(row, from, text.trim().length),
+          };
+        }
+        if (row.contains(endContainer)) {
+          const lastChar = quotedOffset(row, endContainer, endOffset) - (text.length - text.trimEnd().length) - 1;
+          const point = quotedPoint(row, lastChar);
+          const field = point && agentFieldAt(row, point.node);
+          if (point && field) {
+            end = {
+              ...agentRowPosition(list, index, record.agents[index]),
+              field,
+              fileCount: field === FILES_QUOTE_FIELD ? signedFileCount(point.node) : undefined,
+            };
+          }
+        }
+      }
+      if (last >= 0) through.push(agentRowPosition(list, last, record.agents[last]));
+    }
+    return through.length ? { through, start, end } : undefined;
+  };
+
   const openEditor = (anchor: CommentAnchor, words = '', back = document.activeElement, focus = true) => {
     if (options.readOnly || editor) {
       return;
@@ -1716,6 +1905,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       uncountedStart,
       selectedText: selectedText.trim(),
       selectedParts: anchor.range ? selectionParts(anchor.range) : [],
+      agentSelection: painted && anchor.range ? agentSelectionOf(painted, anchor.range, selectedText) : undefined,
     };
     if (painted && anchor.range) {
       editor.painted = painted;
@@ -2068,18 +2258,21 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
 
   const quoteBlocks = (host: Element, body: Element) => {
     const blocks = new Map<Element, QuoteBlock>();
+    const ordered: QuoteBlock[] = [];
     const offsets = new Map<CommentPart, number>();
-    for (const node of countedBlocks(host)) {
+    for (const { node, foldedQuote } of countedBlocks(host)) {
       const part = partOfNode(node);
-      const quote = lineQuote(node);
+      const quote = foldedQuote ?? lineQuote(node);
       const offset = offsets.get(part) ?? 0;
       offsets.set(part, offset + countedLength(node, quote));
-      blocks.set(node, { node, part, quote, offset });
+      const block = { node, foldedQuote, part, quote, offset };
+      ordered.push(block);
+      if (foldedQuote === undefined) blocks.set(node, block);
     }
     const placementFor = (scope: Element) => {
       const sides = new Map<CommentPart, QuoteBlock[]>();
       const lead = new Map<CommentPart, number>();
-      for (const block of blocks.values()) {
+      for (const block of ordered) {
         const { node, part, quote, offset } = block;
         if (!scope.contains(node)) {
           lead.set(part, offset + countedLength(node, quote));
@@ -2144,7 +2337,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         note.offset ?? null,
         note.note,
       ]),
-      countedBlocks(host).map((node) => [partOfNode(node), body.contains(node), node.textContent || '']),
+      Array.from(countedBlocks(host), ({ node, foldedQuote }) => [
+        partOfNode(node),
+        body.contains(node),
+        node.textContent || '',
+        foldedQuote,
+      ]),
       Array.from(body.querySelectorAll(PROMPT_LEAD_LABEL)).map((node) => node.textContent || ''),
     ]);
 
@@ -2211,7 +2409,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     };
   };
 
-  const exactDraftRanges = (scope: Element, blocks: Map<Element, QuoteBlock>, draft: NewDraft) => {
+  const exactDraftRanges = (
+    scope: Element,
+    blocks: Map<Element, QuoteBlock>,
+    draft: NewDraft,
+    originalRow?: Element,
+  ) => {
     const { selectedText, selectedParts, heading } = draft;
     if (!selectedText) return {};
     const readers = new Map<QuoteBlock, ReturnType<typeof offsetsInBlock>>();
@@ -2246,7 +2449,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (!read) readers.set(block, (read = offsetsInBlock(block)));
         position = read(node, from - start);
       }
-      const original = position === draft.offset && (position !== undefined || from === draft.uncountedStart);
+      const original =
+        position === draft.offset &&
+        (position !== undefined || from === draft.uncountedStart) &&
+        (!originalRow || originalRow.contains(node));
       const gap = position === undefined ? Infinity : Math.abs(position - (draft.offset ?? 0));
       if (!original && nearest && gap >= distance) continue;
       const range = rangeFrom(scope, node, from - start, selectedText);
@@ -2258,6 +2464,50 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       distance = gap;
     }
     return { nearest };
+  };
+
+  // The local reveal can restore a draft inside the linked name button.
+  const rangeInAgentRow = (scope: Element, row: Element, anchor: AgentQuoteStart, selection: string) => {
+    const field = anchor.field ? row.querySelector(anchor.field) : row;
+    if (!field) return undefined;
+    const root =
+      'fileCount' in anchor
+        ? Array.from(field.querySelectorAll(SIGNED_FILE_COUNTS)).find((count) => count.textContent === anchor.fileCount)
+        : field;
+    if (!root) return undefined;
+    const text = agentFieldText(root);
+    const from = 'fromEnd' in anchor ? text.length - anchor.fromEnd : anchor.from;
+    const to = from + selection.length;
+    if (
+      'text' in anchor &&
+      text !== anchor.text &&
+      (anchor.filesLabel === undefined || to > anchor.filesLabel.length || agentFilesLabel(field) !== anchor.filesLabel)
+    ) {
+      return undefined;
+    }
+    const point = quotedPoint(root, from);
+    return point ? rangeFrom(scope, point.node, point.from, selection) : undefined;
+  };
+
+  const coversAgentRows = (scope: Element, range: Range | undefined, { through }: AgentSelection) =>
+    through.every((position) => {
+      const row = shownAgentRow(scope, position);
+      return row && range?.intersectsNode(row);
+    });
+
+  const rangeInAgentSelection = (scope: Element, selection: AgentSelection, text: string): Range | undefined => {
+    const { start, end } = selection;
+    const row = start && shownAgentRow(scope, start);
+    if (!row || !start?.anchor) return undefined;
+    const range = rangeInAgentRow(scope, row, start.anchor, text);
+    if (!range || !coversAgentRows(scope, range, selection)) return undefined;
+    if (end) {
+      const endRow = shownAgentRow(scope, end);
+      const node = range.endContainer;
+      if (!endRow?.contains(node) || agentFieldAt(endRow, node) !== end.field) return undefined;
+      if (end.field === FILES_QUOTE_FIELD && signedFileCount(node) !== end.fileCount) return undefined;
+    }
+    return range;
   };
 
   // The controls that show the whole of each text whose cut hides a part of the range.
@@ -2279,29 +2529,59 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (!host.isConnected || host.closest('[hidden]') || noteBeingWritten() || markOpen?.pinned) return;
     const pending = drafts.get(showing);
     const card = cards.get(host);
-    const body = host.querySelector('.body');
+    const body = host.querySelector<HTMLElement>('.body');
     if (!pending || !card || !body) return;
-    const focus = !editableTarget(document.activeElement);
+    const focus = !editableTarget(document.activeElement) && !document.activeElement?.matches('[data-agent-more]');
     let waiting = false;
     let placement: ReturnType<typeof quoteBlocks> | undefined;
     for (const draft of pending) {
-      if (draft.turnKey !== card.key || (draft.kind === 'edit' && draft.dismissed)) continue;
+      if (draft.turnKey !== card.key || (draft.kind === 'edit' && draft.restore !== 'when-visible')) continue;
       waiting = true;
       if (draft.kind === 'new') {
         const scope = draft.heading ? host : body;
         if (draft.quote) placement ??= quoteBlocks(host, body);
-        const { original, nearest } = placement && draft.quote ? exactDraftRanges(scope, placement.blocks, draft) : {};
-        let range = original;
+        const selected = draft.agentSelection?.through;
+        if (
+          selected?.some((position) => {
+            const list = findAgentList(scope, position.listId);
+            const record = list && agentRowLists.get(list);
+            if (!record) return false;
+            const index = agentRowIndex(record.agents, position) ?? position.index;
+            return record.shown <= index && index < record.agents.length;
+          })
+        ) {
+          continue;
+        }
+        const start = draft.agentSelection?.start;
+        let range: Range | undefined;
+        if (draft.waitForAgentRows && draft.agentSelection?.start) {
+          range = rangeInAgentSelection(scope, draft.agentSelection, draft.selectedText);
+          if (!range) continue;
+        }
         let part = draft.part;
         if (!range && placement && draft.quote) {
+          // An approximate match in the folded rows cannot displace an exact selection on its original visible row.
           const block = placement.locate(draft, draft.heading);
-          if (block) {
+          const foldedMatch = block?.foldedQuote !== undefined;
+          const row = foldedMatch && start ? shownAgentRow(scope, start) : undefined;
+          if (foldedMatch && !row) continue;
+          const { original, nearest } = exactDraftRanges(scope, placement.blocks, draft, row);
+          range = original;
+          if (!range && foldedMatch) continue;
+          if (!range && block) {
             range = rangeAt(scope, block, draft);
             if (range) part = block.part;
           }
           range ??= nearest;
         }
         if (!range && draft.quote) continue;
+        if (
+          draft.waitForAgentRows &&
+          draft.agentSelection &&
+          !start &&
+          !coversAgentRows(scope, range, draft.agentSelection)
+        )
+          continue;
         const hiding = range ? showsHidden(host, range) : [];
         if (hiding.length) {
           // Show the whole text first. The observer below then opens the editor on words that show.
@@ -2311,10 +2591,10 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         const back = host.querySelector<HTMLElement>('.head');
         const rect = (range ?? back ?? host).getBoundingClientRect();
         const startBlock = range?.startContainer.parentElement?.closest(QUOTE_BLOCKS);
-        const block = startBlock ? placement?.blocks.get(startBlock) : undefined;
+        const anchorBlock = startBlock ? placement?.blocks.get(startBlock) : undefined;
         const offset = range
-          ? block && block.part === part
-            ? block.offset + offsetInBlock(block.node, range.startContainer, range.startOffset)
+          ? anchorBlock && anchorBlock.part === part
+            ? anchorBlock.offset + offsetInBlock(anchorBlock.node, range.startContainer, range.startOffset)
             : undefined
           : draft.offset;
         openEditor(
@@ -2325,9 +2605,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         );
         forgetDraft(showing, draft);
       } else {
-        const mark = markAt({ host, ids: [draft.id], top: null });
+        const place = { host, ids: [draft.id], top: null };
+        const mark = markAt(place);
         const note = notesOn(card).find(({ id }) => id === draft.id);
-        if (!mark || !note || !mark.getClientRects().length) continue;
+        if (!mark || !note) continue;
+        if (!mark.getClientRects().length) continue;
         if (markHidden(mark)) {
           // The draft shows the whole message that holds its comment. `marksClipped` then opens the list.
           // Stop here, because an older draft that opens first would keep this one closed.
@@ -2357,7 +2639,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     queueMicrotask(() => {
       if (noteBeingWritten()) return;
       for (const draft of drafts.get(showing) ?? []) {
-        if (draft.kind === 'edit' && draft.dismissed) continue;
+        if (draft.kind === 'edit' && draft.restore !== 'when-visible') continue;
         const host = options.list.querySelector<HTMLElement>(`[data-key="${CSS.escape(draft.turnKey)}"]`);
         if (host) restoreDraft(host);
         if (noteBeingWritten()) break;
@@ -2401,7 +2683,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const away: TurnComment[] = [];
     for (const note of mine) {
       const found = locate(note);
-      if (!found) {
+      if (!found || found.foldedQuote !== undefined) {
         away.push(note);
         continue;
       }
@@ -2499,9 +2781,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       emptyPress = null;
       selecting = true;
       const at = event.target instanceof Element ? event.target : null;
-      if (editor && event.button === 0 && at && !at.closest('.quotefloat')) {
-        const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
-        if (area?.value.trim() === '') emptyPress = { editor };
+      if (editor && event.button === 0 && at && !at.closest('.quotefloat') && editorIsEmpty()) {
+        emptyPress = { editor };
       }
       if (
         markOpen?.pinned &&
@@ -2535,8 +2816,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     setTimeout(() => {
       if (press && emptyPress === press) {
         emptyPress = null;
-        const area = quoteSlot?.querySelector<HTMLTextAreaElement>('.notearea');
-        if (press.editor === editor && area?.value.trim() === '') closeEditor(false);
+        if (press.editor === editor && editorIsEmpty()) closeEditor(false);
       }
       refreshSelection();
     }, 0);
@@ -2692,6 +2972,35 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         const host = cardHostOf(body);
         if (host) queueMicrotask(() => restoreDraft(host));
       }
+    },
+    beforeAgentRowsFold(list, cap) {
+      const selected = editor?.agentSelection?.through.find((source) => source.listId === list.id);
+      if (selected && selected.index >= cap) {
+        // The click folds the rows before the mouseup timer can dismiss an empty box.
+        if (emptyPress?.editor !== editor || !editorIsEmpty()) parkEditor(true);
+        shutEditor();
+        foldedEditors.add(list);
+      }
+      const row = markOpen?.mark.closest('.agentrow');
+      if (row?.parentElement === list) {
+        const index = Array.from(list.children).indexOf(row);
+        if (index >= cap) {
+          parkEdits('fold');
+          shutMarkFloat(false, false);
+          foldedEditors.add(list);
+        }
+      }
+    },
+    agentRowsChanged(list) {
+      const host = cardHostOf(list);
+      const body = list.closest<HTMLElement>('.body');
+      const card = host && cards.get(host);
+      if (!host || !body || !card) return;
+      if (selectionWithin(host)) heldSweeps.add(body);
+      else renderAnnotations(body, card);
+      if (foldedEditors.delete(list)) release();
+      retryDrafts();
+      refreshSelection();
     },
     // Save the list's location and focus before replacing the card. Annotation rendering restores pinned lists after the draw.
     beforeCardDraw(node) {

@@ -30,17 +30,18 @@ import { syncShownLines } from './timeline-renderer.ts';
 import {
   AgentRow,
   agentFigureRecord,
-  cappedFileRows,
+  agentLineQuote,
+  cappedRows,
   CommitGroups,
   CommitRow,
   commitRowTitle,
   DetailRowList,
   detailRowsFor,
   FileRow,
-  filesMoreAccessibleName,
-  filesMoreButton,
-  filesMoreLabel,
-  FILES_SECTION_CAP,
+  rowsMoreAccessibleName,
+  rowsMoreButton,
+  rowsMoreLabel,
+  RECORD_ROWS_CAP,
   renderDetailRows,
   type AgentRowView,
   type CommitRowView,
@@ -549,90 +550,90 @@ test('an open card puts agent work and commits before files', () => {
 });
 
 test('the Files section cap hides rows past its count and gives every row back once expanded', () => {
-  const files = Array.from({ length: FILES_SECTION_CAP + 5 }, (_, index) => ({ path: `src/f${index}.ts` }));
-  const collapsed = cappedFileRows(files, FILES_SECTION_CAP, false);
-  assert.deepEqual(collapsed.shown, files.slice(0, FILES_SECTION_CAP));
+  const files = Array.from({ length: RECORD_ROWS_CAP + 5 }, (_, index) => ({ path: `src/f${index}.ts` }));
+  const collapsed = cappedRows(files, RECORD_ROWS_CAP, false);
+  assert.deepEqual(collapsed.shown, files.slice(0, RECORD_ROWS_CAP));
   assert.equal(collapsed.capped, true);
   assert.equal(collapsed.hiddenCount, 5);
   // Expanded lists retain the collapsed list's cap status and hidden count.
-  assert.deepEqual(cappedFileRows(files, FILES_SECTION_CAP, true), { shown: files, capped: true, hiddenCount: 5 });
+  assert.deepEqual(cappedRows(files, RECORD_ROWS_CAP, true), { shown: files, capped: true, hiddenCount: 5 });
   const underCap = files.slice(0, 3);
-  assert.deepEqual(cappedFileRows(underCap, FILES_SECTION_CAP, false), {
+  assert.deepEqual(cappedRows(underCap, RECORD_ROWS_CAP, false), {
     shown: underCap,
     capped: false,
     hiddenCount: 0,
   });
-  assert.deepEqual(cappedFileRows(files, undefined, false), { shown: files, capped: false, hiddenCount: 0 });
+  assert.deepEqual(cappedRows(files, undefined, false), { shown: files, capped: false, hiddenCount: 0 });
   // Uncapped and short lists return the original array.
-  assert.equal(cappedFileRows(files, undefined, false).shown, files);
-  assert.equal(cappedFileRows(underCap, FILES_SECTION_CAP, false).shown, underCap);
+  assert.equal(cappedRows(files, undefined, false).shown, files);
+  assert.equal(cappedRows(underCap, RECORD_ROWS_CAP, false).shown, underCap);
 });
 
 test('the Files section cap sits exactly at the boundary: cap rows draw uncapped, cap + 1 draws one hidden', () => {
-  const atCap = Array.from({ length: FILES_SECTION_CAP }, (_, index) => ({ path: `src/f${index}.ts` }));
-  const atCapResult = cappedFileRows(atCap, FILES_SECTION_CAP, false);
+  const atCap = Array.from({ length: RECORD_ROWS_CAP }, (_, index) => ({ path: `src/f${index}.ts` }));
+  const atCapResult = cappedRows(atCap, RECORD_ROWS_CAP, false);
   assert.deepEqual(atCapResult, { shown: atCap, capped: false, hiddenCount: 0 });
   const overByOne = [...atCap, { path: 'src/one-more.ts' }];
-  const overResult = cappedFileRows(overByOne, FILES_SECTION_CAP, false);
+  const overResult = cappedRows(overByOne, RECORD_ROWS_CAP, false);
   assert.deepEqual(overResult.shown, atCap);
   assert.equal(overResult.capped, true);
   assert.equal(overResult.hiddenCount, 1);
 });
 
 test('the Files section cap stays at or under the fifty-row ceiling', () => {
-  assert.ok(FILES_SECTION_CAP <= 50, "the Files section cap must not exceed the owner's fifty-row bound");
+  assert.ok(RECORD_ROWS_CAP <= 50, "the Files section cap must not exceed the owner's fifty-row bound");
 });
 
 test('the Files section button names the hidden count, in singular and plural, and swaps to fewer once expanded', () => {
-  assert.equal(filesMoreLabel(1, false), 'Show 1 more file');
-  assert.equal(filesMoreLabel(37, false), 'Show 37 more files');
-  assert.equal(filesMoreLabel(37, true), CARD_ACTIONS.filesLess);
+  assert.equal(rowsMoreLabel(1, false, 'file'), 'Show 1 more file');
+  assert.equal(rowsMoreLabel(37, false, 'file'), 'Show 37 more files');
+  assert.equal(rowsMoreLabel(37, true, 'file'), 'Show fewer files');
 });
 
 test('the Files section button vnode carries the shared expander class, a toggle label, aria-expanded, and aria-controls', () => {
-  const collapsedButton = filesMoreButton('k', 5, false, false, 5, () => {}, 'rows-k') as {
+  const collapsedButton = rowsMoreButton('k', 5, false, false, 5, () => {}, 'rows-k', 'files') as {
     key: unknown;
     props: { class: string; children: string; [key: string]: unknown };
   };
   assert.equal(collapsedButton.props.class, 'more');
   assert.equal(collapsedButton.props['aria-expanded'], 'false');
   assert.equal(collapsedButton.props['aria-controls'], 'rows-k');
-  assert.equal(collapsedButton.props.children, filesMoreLabel(5, false));
-  const expandedButton = filesMoreButton('k', 5, true, true, 0, () => {}, 'rows-k') as {
+  assert.equal(collapsedButton.props.children, rowsMoreLabel(5, false, 'file'));
+  const expandedButton = rowsMoreButton('k', 5, true, true, 0, () => {}, 'rows-k', 'files') as {
     key: unknown;
     props: { class: string; children: string; [key: string]: unknown };
   };
   assert.equal(expandedButton.props['aria-expanded'], 'true');
-  assert.equal(expandedButton.props.children, filesMoreLabel(5, true));
+  assert.equal(expandedButton.props.children, rowsMoreLabel(5, true, 'file'));
 });
 
 test('the Files section button reports aria-expanded from how much of the list is on screen, not from whether the label says fewer', () => {
   // A partly revealed list reports expansion before its label offers to collapse.
-  const midBatch = filesMoreButton('k', 20, false, true, 2_460, () => {}, 'rows-k') as {
+  const midBatch = rowsMoreButton('k', 20, false, true, 2_460, () => {}, 'rows-k', 'files') as {
     props: { [key: string]: unknown };
   };
   assert.equal(midBatch.props['aria-expanded'], 'true');
-  assert.equal(midBatch.props.children, filesMoreLabel(20, false));
-  const firstBatch = filesMoreButton('k', 20, false, false, 2_480, () => {}, 'rows-k') as {
+  assert.equal(midBatch.props.children, rowsMoreLabel(20, false, 'file'));
+  const firstBatch = rowsMoreButton('k', 20, false, false, 2_480, () => {}, 'rows-k', 'files') as {
     props: { [key: string]: unknown };
   };
   assert.equal(firstBatch.props['aria-expanded'], 'false');
 });
 
 test('the Files section button carries a stable key, so it never moves when its keyed siblings do', () => {
-  const button = filesMoreButton('k', 5, false, false, 5, () => {}, 'rows-k') as { key: unknown };
+  const button = rowsMoreButton('k', 5, false, false, 5, () => {}, 'rows-k', 'files') as { key: unknown };
   assert.equal(button.key, 'more');
 });
 
 test("the Files section button's accessible name adds the count still hidden, and drops it once nothing is", () => {
-  assert.equal(filesMoreAccessibleName('Show 20 more files', 2_480), 'Show 20 more files, 2480 files hidden');
-  assert.equal(filesMoreAccessibleName('Show 1 more file', 1), 'Show 1 more file, 1 file hidden');
-  assert.equal(filesMoreAccessibleName('Show fewer files', 0), 'Show fewer files');
-  const collapsedButton = filesMoreButton('k', 20, false, false, 2_480, () => {}, 'rows-k') as {
+  assert.equal(rowsMoreAccessibleName('Show 20 more files', 2_480, 'file'), 'Show 20 more files, 2480 files hidden');
+  assert.equal(rowsMoreAccessibleName('Show 1 more file', 1, 'file'), 'Show 1 more file, 1 file hidden');
+  assert.equal(rowsMoreAccessibleName('Show fewer files', 0, 'file'), 'Show fewer files');
+  const collapsedButton = rowsMoreButton('k', 20, false, false, 2_480, () => {}, 'rows-k', 'files') as {
     props: { [key: string]: unknown };
   };
   assert.equal(collapsedButton.props['aria-label'], 'Show 20 more files, 2480 files hidden');
-  const expandedButton = filesMoreButton('k', 20, true, true, 0, () => {}, 'rows-k') as {
+  const expandedButton = rowsMoreButton('k', 20, true, true, 0, () => {}, 'rows-k', 'files') as {
     props: { [key: string]: unknown };
   };
   assert.equal(expandedButton.props['aria-label'], undefined, 'a fully revealed list should add no hidden count');
@@ -640,17 +641,17 @@ test("the Files section button's accessible name adds the count still hidden, an
 
 test("the Files section button's aria-controls is stable for one card, unique across two, and resolves to the rows element even with an id-unsafe card key", async () => {
   await withFakeDocument(async (doc) => {
-    const files = Array.from({ length: FILES_SECTION_CAP + 3 }, (_, index) => fileRowFixture(index));
+    const files = Array.from({ length: RECORD_ROWS_CAP + 3 }, (_, index) => fileRowFixture(index));
     const first: DetailRows = { kind: 'files', key: 'a b:c', files, turnDiff: false };
     const second: DetailRows = { kind: 'files', key: 'card-b', files, turnDiff: false };
     const firstContainer = doc.createElement('div');
     const secondContainer = doc.createElement('div');
     render(
-      h(DetailRowList, { rows: first, post: () => {}, cap: FILES_SECTION_CAP }),
+      h(DetailRowList, { rows: first, post: () => {}, cap: RECORD_ROWS_CAP }),
       firstContainer as unknown as Element,
     );
     render(
-      h(DetailRowList, { rows: second, post: () => {}, cap: FILES_SECTION_CAP }),
+      h(DetailRowList, { rows: second, post: () => {}, cap: RECORD_ROWS_CAP }),
       secondContainer as unknown as Element,
     );
     const firstToggle = firstContainer.find(`files-more:${first.key}`);
@@ -662,13 +663,13 @@ test("the Files section button's aria-controls is stable for one card, unique ac
     assert.ok(firstControls, 'the first toggle carried no aria-controls');
     assert.ok(secondControls, 'the second toggle carried no aria-controls');
     assert.notEqual(firstControls, secondControls, 'two cards drew the same aria-controls id');
-    assert.equal(firstContainer.findById(firstControls)?.countButtons(), FILES_SECTION_CAP);
-    assert.equal(secondContainer.findById(secondControls)?.countButtons(), FILES_SECTION_CAP);
+    assert.equal(firstContainer.findById(firstControls)?.countButtons(), RECORD_ROWS_CAP);
+    assert.equal(secondContainer.findById(secondControls)?.countButtons(), RECORD_ROWS_CAP);
   });
 });
 
 test('the card body Files section passes the shared cap to its row list', () => {
-  const files = Array.from({ length: FILES_SECTION_CAP + 3 }, (_, index) => ({
+  const files = Array.from({ length: RECORD_ROWS_CAP + 3 }, (_, index) => ({
     path: `src/f${index}.ts`,
     name: `f${index}.ts`,
   })) as unknown as FileRowView[];
@@ -677,11 +678,11 @@ test('the card body Files section passes the shared cap to its row list', () => 
     props: { title: string; children: { props: { cap?: number } } };
   }>;
   const filesSection = sections.find((section) => section.props.title === 'Files')!;
-  assert.equal(filesSection.props.children.props.cap, FILES_SECTION_CAP);
+  assert.equal(filesSection.props.children.props.cap, RECORD_ROWS_CAP);
 });
 
 test('the Files chip popover draws every file with no cap, proven through the same renderDetailRows the popover calls', async () => {
-  const files = Array.from({ length: FILES_SECTION_CAP + 3 }, (_, index) => fileRowFixture(index));
+  const files = Array.from({ length: RECORD_ROWS_CAP + 3 }, (_, index) => fileRowFixture(index));
   const rows: DetailRows = { kind: 'files', key: 'k', files, turnDiff: false };
   await withFakeDocument((doc) => {
     const host = doc.createElement('div');
@@ -700,25 +701,25 @@ test('one press on the Files show-more toggle never mounts every row of a turn w
   const rows: DetailRows = { kind: 'files', key: 'card-thousands', files, turnDiff: false };
   await withFakeDocument(async (doc) => {
     const container = doc.createElement('div');
-    render(h(DetailRowList, { rows, post: () => {}, cap: FILES_SECTION_CAP }), container as unknown as Element);
+    render(h(DetailRowList, { rows, post: () => {}, cap: RECORD_ROWS_CAP }), container as unknown as Element);
     const toggle = container.find(`files-more:${rows.key}`);
     assert.ok(toggle, 'the toggle was not drawn for a Files section past its cap');
     await act(() => toggle?.press());
     assert.equal(
       container.countButtons(),
-      FILES_SECTION_CAP * 2 + 1,
+      RECORD_ROWS_CAP * 2 + 1,
       'a single press mounted more than the next bounded batch',
     );
   });
 });
 
 test('two presses fired before Preact re-renders each still add their own batch, because the press handler updates off the count Preact holds rather than the one the render that drew it closed over', async () => {
-  const total = FILES_SECTION_CAP * 3 + 5;
+  const total = RECORD_ROWS_CAP * 3 + 5;
   const files = Array.from({ length: total }, (_, index) => fileRowFixture(index));
   const rows: DetailRows = { kind: 'files', key: 'card-double-press', files, turnDiff: false };
   await withFakeDocument(async (doc) => {
     const container = doc.createElement('div');
-    render(h(DetailRowList, { rows, post: () => {}, cap: FILES_SECTION_CAP }), container as unknown as Element);
+    render(h(DetailRowList, { rows, post: () => {}, cap: RECORD_ROWS_CAP }), container as unknown as Element);
     const toggle = container.find(`files-more:${rows.key}`);
     assert.ok(toggle, 'the toggle was not drawn for a Files section past its cap');
     // Both presses use the first render's handler before Preact applies either state update.
@@ -728,7 +729,7 @@ test('two presses fired before Preact re-renders each still add their own batch,
     });
     assert.equal(
       container.countButtons(),
-      FILES_SECTION_CAP * 3 + 1,
+      RECORD_ROWS_CAP * 3 + 1,
       'two presses in one batch did not add two batches of rows',
     );
   });
@@ -759,26 +760,26 @@ test('the fake DOM clears focus when a removed subtree holds the focused node, n
 });
 
 test('a press on the Files show-more toggle stays on the toggle, walks the list a batch at a time, names its aria-controls target, and keeps its label and accessible name true at every stage', async () => {
-  const total = FILES_SECTION_CAP * 2 + 3;
+  const total = RECORD_ROWS_CAP * 2 + 3;
   const files = Array.from({ length: total }, (_, index) => fileRowFixture(index));
   const rows: DetailRows = { kind: 'files', key: 'card-press', files, turnDiff: false };
   await withFakeDocument(async (doc) => {
     const container = doc.createElement('div');
-    render(h(DetailRowList, { rows, post: () => {}, cap: FILES_SECTION_CAP }), container as unknown as Element);
+    render(h(DetailRowList, { rows, post: () => {}, cap: RECORD_ROWS_CAP }), container as unknown as Element);
     const toggle = container.find(`files-more:${rows.key}`);
     assert.ok(toggle, 'the toggle was not drawn for a Files section past its cap');
     const controlsId = toggle?.attributes.get('aria-controls');
     assert.ok(controlsId, 'the toggle carried no aria-controls');
     const rowsHost = container.findById(controlsId);
     assert.ok(rowsHost, "the toggle's aria-controls named no element in the drawn tree");
-    assert.equal(rowsHost?.countButtons(), FILES_SECTION_CAP, 'the first batch did not stop at the cap');
+    assert.equal(rowsHost?.countButtons(), RECORD_ROWS_CAP, 'the first batch did not stop at the cap');
     const toggleLabel = () => (toggle?.firstChild as unknown as FakeText | null)?.data;
     // The initial label names the next batch. The accessible name includes all hidden files.
-    assert.equal(toggleLabel(), filesMoreLabel(FILES_SECTION_CAP, false));
+    assert.equal(toggleLabel(), rowsMoreLabel(RECORD_ROWS_CAP, false, 'file'));
     assert.equal(toggle?.attributes.get('aria-expanded'), 'false');
     assert.equal(
       toggle?.attributes.get('aria-label'),
-      `Show ${FILES_SECTION_CAP} more files, ${total - FILES_SECTION_CAP} files hidden`,
+      `Show ${RECORD_ROWS_CAP} more files, ${total - RECORD_ROWS_CAP} files hidden`,
     );
 
     toggle?.focus();
@@ -786,14 +787,14 @@ test('a press on the Files show-more toggle stays on the toggle, walks the list 
     // The intermediate batch reports expansion while its label still offers more files.
     assert.equal(container.find(`files-more:${rows.key}`), toggle, 'the toggle unmounted after the first press');
     assert.equal(doc.activeElement, toggle, 'focus left the toggle after the first press');
-    assert.equal(rowsHost?.countButtons(), FILES_SECTION_CAP * 2, 'the second batch did not add one more cap of rows');
+    assert.equal(rowsHost?.countButtons(), RECORD_ROWS_CAP * 2, 'the second batch did not add one more cap of rows');
     assert.equal(
       toggle?.attributes.get('aria-expanded'),
       'true',
       'a batch past the first must report aria-expanded true',
     );
-    const remainingAfterFirstPress = total - FILES_SECTION_CAP * 2;
-    assert.equal(toggleLabel(), filesMoreLabel(remainingAfterFirstPress, false));
+    const remainingAfterFirstPress = total - RECORD_ROWS_CAP * 2;
+    assert.equal(toggleLabel(), rowsMoreLabel(remainingAfterFirstPress, false, 'file'));
     assert.equal(
       toggle?.attributes.get('aria-label'),
       `Show ${remainingAfterFirstPress} more files, ${remainingAfterFirstPress} files hidden`,
@@ -809,25 +810,25 @@ test('a press on the Files show-more toggle stays on the toggle, walks the list 
     assert.equal(doc.activeElement, toggle, 'focus left the toggle after the batch that fully revealed the list');
     assert.equal(rowsHost?.countButtons(), total, 'the list never finished revealing every row');
     assert.equal(toggle?.attributes.get('aria-expanded'), 'true');
-    assert.equal(toggleLabel(), CARD_ACTIONS.filesLess);
+    assert.equal(toggleLabel(), 'Show fewer files');
     assert.equal(toggle?.attributes.get('aria-label'), undefined, 'a fully revealed list should add no hidden count');
 
     await act(() => toggle?.press());
     // Collapse returns to the first batch, the label, aria-expanded, and the accessible name.
     assert.equal(container.find(`files-more:${rows.key}`), toggle, 'the toggle unmounted after it collapsed the list');
     assert.equal(doc.activeElement, toggle, 'focus left the toggle after it collapsed the list');
-    assert.equal(rowsHost?.countButtons(), FILES_SECTION_CAP, 'collapsing did not return to the first batch');
+    assert.equal(rowsHost?.countButtons(), RECORD_ROWS_CAP, 'collapsing did not return to the first batch');
     assert.equal(toggle?.attributes.get('aria-expanded'), 'false');
-    assert.equal(toggleLabel(), filesMoreLabel(FILES_SECTION_CAP, false));
+    assert.equal(toggleLabel(), rowsMoreLabel(RECORD_ROWS_CAP, false, 'file'));
     assert.equal(
       toggle?.attributes.get('aria-label'),
-      `Show ${FILES_SECTION_CAP} more files, ${total - FILES_SECTION_CAP} files hidden`,
+      `Show ${RECORD_ROWS_CAP} more files, ${total - RECORD_ROWS_CAP} files hidden`,
     );
   });
 });
 
 test('a fully revealed Files list stays fully revealed when a redraw grows it, and a list that falls to or under the cap resets so a later regrowth starts at the first batch', async () => {
-  const cap = FILES_SECTION_CAP;
+  const cap = RECORD_ROWS_CAP;
   await withFakeDocument(async (doc) => {
     const container = doc.createElement('div');
     const filesOf = (count: number) => Array.from({ length: count }, (_, index) => fileRowFixture(index));
@@ -1668,6 +1669,112 @@ test('a subagent row preserves compound text separators', () => {
     drawnText(h(AgentRow, { cardKey: 'k', agent, post: () => {} })),
     `${CARD_GLYPHS.done} Open Review child session, opus-5 high reasoning effort $0.31 3 files +18 −4 finished`,
   );
+});
+
+test('the folded agent line quote has the same text as the rendered row', async () => {
+  const now = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await withFakeDocument((doc) => {
+      const sample = recordCard('').agents![0];
+      const host = doc.createElement('div');
+      const quoteText = (node: FakeNode): string => {
+        if (node instanceof FakeText) return node.data.replace(/\s+/g, ' ');
+        if (!(node instanceof FakeElement) || node.tagName === 'button' || node.hasAttribute('data-comment-metadata')) {
+          return '';
+        }
+        return node.children.map(quoteText).join('');
+      };
+      const cases: Partial<AgentRowView>[] = [
+        {},
+        { sessionId: 'linked', state: 'running', stateWord: 'running ', since: now - 95_000 },
+        { sessionId: 'linked', model: '', effort: '', speed: 'Fast', figures: [] },
+        { model: '', effort: 'medium', state: 'open', stateWord: 'waiting' },
+      ];
+      for (const over of cases) {
+        const agent: AgentRowView = {
+          ...sample,
+          description: 'Review  two\nfiles',
+          model: 'Codex  6',
+          effort: 'high',
+          speed: 'Mixed speeds',
+          figures: [
+            { metric: 'cost', compactLabel: '$1.75', warnings: ['low-cache'] },
+            { metric: 'files', compactLabel: '3 files', added: 12, removed: 1 },
+          ],
+          ...over,
+        };
+        render(h(AgentRow, { agent, cardKey: 'card', post: () => {} }), host as unknown as Element);
+        assert.equal(agentLineQuote(agent, now), quoteText(host).trim());
+      }
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('interactive agent sections use independent Files batches and keep their source order and totals', async () => {
+  await withFakeDocument(async (doc) => {
+    const sample = recordCard('').agents![0];
+    const agents = Array.from({ length: 2_000 }, (_, index) => ({
+      ...sample,
+      description: `Subagent ${index + 1}`,
+      sessionId: index ? `child-${index + 1}` : null,
+    }));
+    const dispatched = agents.slice(0, 41).map((agent) => ({ ...agent, kind: 'dispatch' as const }));
+    const card = headCard({ agents, dispatched });
+    const host = doc.createElement('div');
+    const post = () => {};
+    const draw = (next: CardView) =>
+      act(() => render(h(Fragment, {}, recordSections(next, { post } as never)), host as unknown as Element));
+    await draw(card);
+    const native = host.find(`agents-more:${card.key}`)!;
+    const dispatch = host.find(`dispatched-more:${card.key}`)!;
+    const nativeRows = host.findById(native.getAttribute('aria-controls')!)!;
+    const dispatchRows = host.findById(dispatch.getAttribute('aria-controls')!)!;
+    assert.notEqual(nativeRows, dispatchRows);
+    assert.equal(native.getAttribute('aria-label'), 'Show 20 more subagents, 1980 subagents hidden');
+    assert.equal(dispatch.getAttribute('aria-label'), 'Show 20 more agents, 21 agents hidden');
+    assert.equal(dispatch.getAttribute('aria-expanded'), 'false');
+    assert.equal(nativeRows.querySelectorAll('.agentrow').length, 20);
+    assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 20);
+    await act(() => native.press());
+    assert.equal(nativeRows.querySelectorAll('.agentrow').length, 40);
+    assert.equal(native.getAttribute('aria-expanded'), 'true');
+    assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 20);
+    await act(() => native.press());
+    assert.deepEqual(nativeRows.querySelectorAll('.name').map(fakeText), [
+      'Subagent 1,',
+      ...agents.slice(1, 60).map((agent) => `Open ${agent.description} session,`),
+    ]);
+    dispatch.focus();
+    await act(() => dispatch.press());
+    assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 40);
+    assert.equal(dispatch.getAttribute('aria-expanded'), 'true');
+    assert.equal(dispatch.getAttribute('aria-label'), 'Show 1 more agent, 1 agent hidden');
+    await act(() => dispatch.press());
+    assert.equal(fakeText(dispatch), 'Show fewer agents');
+    assert.equal(doc.activeElement, dispatch);
+    assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 41);
+    await draw({ ...card, dispatched: [...dispatched, { ...dispatched[0], description: 'New arrival' }] });
+    assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 42);
+    assert.equal(host.find(`dispatched-more:${card.key}`), dispatch);
+    assert.match(fakeText(host.find(`record:dispatched:${card.key}`)!), /Dispatched 42/);
+    await act(() => dispatch.press());
+    assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 20);
+    assert.equal(dispatch.getAttribute('aria-expanded'), 'false');
+    assert.equal(doc.activeElement, dispatch);
+    assert.equal(nativeRows.querySelectorAll('.agentrow').length, 60);
+    await draw({ ...card, dispatched: dispatched.slice(0, 20) });
+    assert.equal(host.find(`dispatched-more:${card.key}`), null);
+    await draw(card);
+    assert.equal(fakeText(host.find(`dispatched-more:${card.key}`)!), 'Show 20 more agents');
+
+    renderDetailRows(host as unknown as HTMLElement, detailRowsFor(card, 'dispatched'), post);
+    assert.equal(host.querySelectorAll('.agentrow').length, 41);
+    assert.equal(host.querySelectorAll('.more').length, 0);
+    assert.equal(host.querySelectorAll('.agentrow')[0].parentNode, host);
+  });
 });
 
 function walkStop(tabIndex = 0): HTMLElement {

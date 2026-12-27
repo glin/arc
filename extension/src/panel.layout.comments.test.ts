@@ -4251,12 +4251,14 @@ async function longCommentedPage(
   quotes: string[],
   height = 520,
   width = 700,
+  beforeCards?: (page: Page) => Promise<void>,
 ) {
   const page = await browser.newPage();
   const failures: string[] = [];
   page.on('pageerror', (e) => failures.push(String(e)));
   await page.setViewportSize({ width, height });
   await page.setContent(themed(pageHtml()));
+  if (beforeCards) await beforeCards(page);
   const comments = await tintedCard(page, quotes, FILLER);
   await page.evaluate(WATCH);
   await page.evaluate(SETTLED);
@@ -5515,7 +5517,11 @@ test('the corner of a comment box sets a height that typing keeps and Home reset
     return;
   }
   try {
-    const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 900, 900);
+    const { page, failures } = await longCommentedPage(browser, [OUTER, WIDE], 900, 900, async (page) => {
+      // Mount Back to the top on resize before a timeline render appends its comment surfaces.
+      await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+      await page.locator('.totop').waitFor({ state: 'attached' });
+    });
     const lines = (count: number) => Array.from({ length: count }, (_, n) => `Line ${n + 1}`).join('\n');
     const read = (host: string) =>
       page.evaluate((selector) => {
@@ -5630,8 +5636,13 @@ test('the corner of a comment box sets a height that typing keeps and Home reset
       );
     };
     const tabToTop = async () => {
-      await toTop.focus();
-      await page.keyboard.press('Shift+Tab');
+      await page.locator('[data-control="usage"]').focus();
+      await page.keyboard.press('Tab');
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.getAttribute('data-control')),
+        'usage:read',
+        'Tab from the usage bar did not reach Read again',
+      );
       await page.keyboard.press('Tab');
       await focusedToTop();
     };
@@ -5672,8 +5683,7 @@ test('the corner of a comment box sets a height that typing keeps and Home reset
       { meets: [true, true], hits: [true, true] },
       'something covers or cuts off the corner or Save of the list',
     );
-    await toTop.press('ArrowLeft');
-    await focusedToTop();
+    await tabToTop();
     assert.deepEqual(failures, [], 'the panel threw while the corner moved');
   } finally {
     await browser.close();

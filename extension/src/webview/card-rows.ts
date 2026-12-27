@@ -3,7 +3,7 @@
 
 import { opensBeside } from '../domain/keys.ts';
 import { Fragment, h, render, type ComponentChild } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   ARRIVAL_WORD,
   arrivalSpoken,
@@ -19,13 +19,15 @@ import {
   type CommitGrouping,
   type CommitGroupView,
 } from '../view/card-presentation.ts';
-import { CARD_ACTIONS, MIXED_SPEEDS } from '../view/card-words.ts';
+import { CARD_ACTIONS, MIXED_SPEEDS, RECORD_ROW_NOUNS } from '../view/card-words.ts';
+import { diffHalves } from '../view/stat-detail.ts';
 import { runningFor } from '../view/rail.ts';
 import { inlineText } from './inline-text.ts';
 import { DiffPair, hasDiff, StaticStatChip } from './stat-chip.ts';
 import type { CardIcon, CardView } from './payload-contracts.ts';
 import type { PanelToHost } from './protocol.ts';
-import type { StatDetailList, StatDetailRenderer } from './stat-detail.ts';
+import { STAT_WARNING_SIGN, type StatDetailList, type StatDetailRenderer } from './stat-detail.ts';
+import type { CommentRenderer } from './comments.ts';
 
 export type FileRowView = NonNullable<CardView['files']>[number];
 export type AgentRowView = NonNullable<CardView['agents']>[number];
@@ -194,48 +196,38 @@ export function TurnDiffAction({ cardKey, post }: { cardKey: string; post: RowPo
   );
 }
 
-// Card-body file lists reveal bounded batches to avoid nested scrolling and unbounded draws.
-// File popovers already scroll and use no cap.
-export const FILES_SECTION_CAP = 20;
+// Card-body lists reveal rows in batches. Their popovers already scroll.
+export const RECORD_ROWS_CAP = 20;
 
 // Return the visible rows and the collapsed list's hidden count.
 // Expanded lists keep `capped` and `hiddenCount` so the collapse button remains available.
 // Uncapped and fully visible lists retain the original array.
-export function cappedFileRows<T>(
-  files: readonly T[],
+export function cappedRows<T>(
+  rows: readonly T[],
   cap: number | undefined,
   expanded: boolean,
 ): { shown: readonly T[]; capped: boolean; hiddenCount: number } {
-  if (!cap || files.length <= cap) {
-    return { shown: files, capped: false, hiddenCount: 0 };
+  if (!cap || rows.length <= cap) {
+    return { shown: rows, capped: false, hiddenCount: 0 };
   }
-  const hiddenCount = files.length - cap;
+  const hiddenCount = rows.length - cap;
   if (expanded) {
-    return { shown: files, capped: true, hiddenCount };
+    return { shown: rows, capped: true, hiddenCount };
   }
-  return { shown: files.slice(0, cap), capped: true, hiddenCount };
+  return { shown: rows.slice(0, cap), capped: true, hiddenCount };
 }
 
-// The toggle names its next action. Collapsed labels distinguish one file from several.
-export function filesMoreLabel(hiddenCount: number, expanded: boolean): string {
-  if (expanded) {
-    return CARD_ACTIONS.filesLess;
-  }
-  return `Show ${hiddenCount} ${hiddenCount === 1 ? CARD_ACTIONS.filesMoreOne : CARD_ACTIONS.filesMoreMany}`;
+type BatchKind = keyof typeof RECORD_ROW_NOUNS;
+
+export function rowsMoreLabel(hiddenCount: number, expanded: boolean, noun: string): string {
+  return expanded ? `Show fewer ${noun}s` : `Show ${hiddenCount} more ${noun}${hiddenCount === 1 ? '' : 's'}`;
 }
 
-// Add the total hidden count to the next-batch label. Omit it when no files remain hidden.
-export function filesMoreAccessibleName(label: string, hiddenTotal: number): string {
-  if (hiddenTotal <= 0) {
-    return label;
-  }
-  return `${label}, ${hiddenTotal} ${hiddenTotal === 1 ? 'file' : 'files'} hidden`;
+export function rowsMoreAccessibleName(label: string, hiddenTotal: number, noun: string): string {
+  return hiddenTotal <= 0 ? label : `${label}, ${hiddenTotal} ${noun}${hiddenTotal === 1 ? '' : 's'} hidden`;
 }
 
-// Build the Files section toggle. The hiddenCount parameter names the next batch while the list is partly revealed.
-// The labelExpanded flag selects the collapse label. The ariaExpanded flag reports any batch beyond the first.
-// The hiddenTotal parameter names all remaining hidden files. The controlsId parameter identifies the row container.
-export function filesMoreButton(
+export function rowsMoreButton(
   cardKey: string,
   hiddenCount: number,
   labelExpanded: boolean,
@@ -243,9 +235,10 @@ export function filesMoreButton(
   hiddenTotal: number,
   onToggle: () => void,
   controlsId: string,
+  kind: BatchKind,
 ): ComponentChild {
-  const label = filesMoreLabel(hiddenCount, labelExpanded);
-  const name = filesMoreAccessibleName(label, hiddenTotal);
+  const label = rowsMoreLabel(hiddenCount, labelExpanded, RECORD_ROW_NOUNS[kind]);
+  const name = rowsMoreAccessibleName(label, hiddenTotal, RECORD_ROW_NOUNS[kind]);
   return h(
     'button',
     {
@@ -254,7 +247,8 @@ export function filesMoreButton(
       'aria-expanded': String(ariaExpanded),
       ...(name !== label ? { 'aria-label': name } : {}),
       'aria-controls': controlsId,
-      'data-control': `files-more:${cardKey}`,
+      'data-control': `${kind}-more:${cardKey}`,
+      ...(kind !== 'files' ? { 'data-unquoted': '', 'data-agent-more': '' } : {}),
       onClick(event: MouseEvent) {
         stop(event);
         onToggle();
@@ -264,78 +258,102 @@ export function filesMoreButton(
   );
 }
 
-// Identify the file-row container with the shared card-part ID format.
-function filesRowsId(cardKey: string): string {
-  return cardPartId(cardKey, 'files-rows');
-}
+// The marker after the mounted rows lets comments count the undrawn suffix in DOM order.
+export const agentRowLists = new WeakMap<Element, { agents: readonly AgentRowView[]; shown: number }>();
 
-// Reveal one turn's file rows in batches of `cap`.
-// Keep the toggle mounted throughout expansion so keyboard focus stays on it.
-// Preact retains the component's expansion state across card redraws.
-function FilesRows({ rows, post, cap }: { rows: Extract<DetailRows, { kind: 'files' }>; post: RowPost; cap?: number }) {
+function BatchRows<Row>({
+  kind,
+  cardKey,
+  rows,
+  cap,
+  draw,
+  agents,
+  comments,
+}: {
+  kind: BatchKind;
+  cardKey: string;
+  rows: readonly Row[];
+  cap?: number;
+  draw(row: Row, index: number): ComponentChild;
+  agents?: readonly AgentRowView[];
+  comments?: CommentRenderer;
+}) {
   const [revealedBatches, setRevealedBatches] = useState(1);
-  // Keep fully revealed lists expanded when live updates add files.
-  // Collapse and shrinking to the cap clear this state.
+  // Keep fully revealed lists open when live updates add rows. Shrinking to the cap clears this state.
   const [stickyExpanded, setStickyExpanded] = useState(false);
-  const total = rows.files.length;
+  const total = rows.length;
   const revealedCount = cap ? cap * revealedBatches : total;
   const atOrUnderCap = !cap || total <= cap;
   const naturallyFullyRevealed = !cap || revealedCount >= total;
   const fullyRevealed = stickyExpanded || naturallyFullyRevealed;
-  // Report expansion as soon as a second batch appears, even when later batches remain hidden.
-  const ariaExpanded = revealedBatches > 1;
-  // A list at the cap must not re-enable the sticky state that the reset effect clears.
+  const host = useRef<HTMLDivElement>(null);
+  const pressed = useRef(false);
   useEffect(() => {
     if (!atOrUnderCap && naturallyFullyRevealed && !stickyExpanded) {
       setStickyExpanded(true);
     }
   }, [atOrUnderCap, naturallyFullyRevealed, stickyExpanded]);
-  // Reset short lists so later growth starts with the first batch.
   useEffect(() => {
     if (atOrUnderCap) {
       setRevealedBatches(1);
       setStickyExpanded(false);
     }
   }, [atOrUnderCap]);
-  // Fully revealed lists retain the original cap and collapse toggle.
-  // Partly revealed lists use the current batch boundary as their cap.
   const { shown, capped, hiddenCount } = fullyRevealed
-    ? cappedFileRows(rows.files, cap, true)
-    : cappedFileRows(rows.files, revealedCount, false);
-  // The visible label promises one batch. `hiddenCount` supplies the accessible name's total.
+    ? cappedRows(rows, cap, true)
+    : cappedRows(rows, revealedCount, false);
   const nextBatch = cap ? Math.min(cap, total - revealedCount) : 0;
-  const rowsId = filesRowsId(rows.key);
-  const fileRows = shown.map((file) =>
-    h(FileRow, {
-      cardKey: rows.key,
-      file,
-      post,
-      sourceSessionId: rows.sourceSessionId,
-      key: file.path,
-    }),
-  );
-  // Uncapped popovers keep file rows as direct children.
-  // Capped card sections wrap them in the container named by the toggle's `aria-controls`.
+  const rowsId = cardPartId(cardKey, `${kind}-rows`);
+  useLayoutEffect(() => {
+    if (!host.current || !agents) return;
+    agentRowLists.set(host.current, { agents, shown: shown.length });
+    if (pressed.current) {
+      pressed.current = false;
+      comments?.agentRowsChanged(host.current);
+    }
+  });
+  const drawn = shown.map(draw);
   return h(Fragment, {}, [
-    cap === undefined ? fileRows : h('div', { id: rowsId }, fileRows),
+    cap === undefined
+      ? drawn
+      : h('div', { id: rowsId, ref: host }, [
+          drawn,
+          agents ? h('span', { key: 'folded', hidden: true, 'data-folded-agent-rows': '' }) : null,
+        ]),
     capped
-      ? filesMoreButton(
-          rows.key,
-          fullyRevealed ? hiddenCount : nextBatch,
+      ? rowsMoreButton(
+          cardKey,
+          nextBatch,
           fullyRevealed,
-          ariaExpanded,
+          revealedBatches > 1,
           fullyRevealed ? 0 : hiddenCount,
           () => {
+            if (agents && comments) pressed.current = true;
             if (fullyRevealed) {
+              if (host.current && agents && cap) comments?.beforeAgentRowsFold(host.current, cap);
               setRevealedBatches(1);
               setStickyExpanded(false);
-              return;
+            } else {
+              setRevealedBatches((batches) => batches + 1);
             }
-            setRevealedBatches((batches) => batches + 1);
           },
           rowsId,
+          kind,
         )
       : null,
+  ]);
+}
+
+function FilesRows({ rows, post, cap }: { rows: Extract<DetailRows, { kind: 'files' }>; post: RowPost; cap?: number }) {
+  return h(Fragment, {}, [
+    h(BatchRows<FileRowView>, {
+      kind: 'files',
+      cardKey: rows.key,
+      rows: rows.files,
+      cap,
+      draw: (file) =>
+        h(FileRow, { cardKey: rows.key, file, post, sourceSessionId: rows.sourceSessionId, key: file.path }),
+    }),
     rows.turnDiff === false ? null : h(TurnDiffAction, { cardKey: rows.key, post, key: 'diff' }),
   ]);
 }
@@ -437,6 +455,43 @@ export function agentFigureRecord(
   return () => record;
 }
 
+const EFFORT_WORDS = ' reasoning effort';
+const UNAVAILABLE_SESSION = ', session unavailable';
+const FINISHED = 'finished';
+
+function agentGlyph(agent: AgentRowView): string {
+  return CARD_GLYPHS[agent.state === 'open' ? 'running' : agent.state];
+}
+
+function agentElapsed(agent: AgentRowView, now: number): string | null {
+  return agent.state === 'running' && agent.since !== null ? runningFor(agent.since, now) : null;
+}
+
+// Match the row's line quote. Generated speed and the linked name button contribute no text.
+export function agentLineQuote(agent: AgentRowView, now: number): string {
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+  const model = [agent.model && flat(agent.model), agent.effort && flat(agent.effort) + EFFORT_WORDS]
+    .filter(Boolean)
+    .join(' ');
+  const name = agent.sessionId ? '' : flat(agent.description) + ',';
+  const modelRun = agent.model || agent.effort || agent.speed ? ' ' + model : '';
+  // The DOM separator before a removed speed span remains in the quote.
+  const speedGap = agent.speed && (agent.model || agent.effort) ? ' ' : '';
+  const heading = name + modelRun + speedGap;
+  const facts = agent.figures.map((figure) => {
+    const diff = diffHalves(figure.added, figure.removed)
+      .map((half) => half.text)
+      .join(' ');
+    const value = [figure.compactLabel && flat(figure.compactLabel), diff].filter(Boolean).join(' ');
+    return (figure.warnings?.length ? STAT_WARNING_SIGN : '') + value;
+  });
+  const elapsed = agentElapsed(agent, now);
+  if (elapsed !== null) facts.push(flat(agent.stateWord) + elapsed);
+  else if (agent.stateWord || agent.state === 'done') facts.push(flat(agent.stateWord) || FINISHED);
+  if (!agent.sessionId) facts.push(UNAVAILABLE_SESSION);
+  return `${agentGlyph(agent)} ${heading} ${facts.join(' ')}`.trim();
+}
+
 // A subagent row opens its session from the name and its records from individual figures.
 // Running rows tick their duration. Open rows show their state without a live duration.
 // Finished rows name their state for screen readers. `data-state` separates child and card status.
@@ -456,15 +511,12 @@ export function AgentRow({
   figureDetails?: StatDetailRenderer;
 }) {
   const link = agent.sessionId;
+  const elapsed = agentElapsed(agent, Date.now());
   const word =
-    agent.state === 'running' && agent.since !== null
+    elapsed !== null
       ? h('span', { class: 'agentstate' }, [
           agent.stateWord,
-          h(
-            'span',
-            { class: 'railfor', 'data-running-since': String(agent.since) },
-            runningFor(agent.since, Date.now()),
-          ),
+          h('span', { class: 'railfor', 'data-running-since': String(agent.since) }, elapsed),
         ])
       : agent.stateWord
         ? h('span', { class: 'agentstate' }, agent.stateWord)
@@ -495,10 +547,10 @@ export function AgentRow({
   if (word) {
     line.push(word);
   } else if (agent.state === 'done') {
-    line.push(h('span', { class: 'sr-only' }, 'finished'));
+    line.push(h('span', { class: 'sr-only' }, FINISHED));
   }
   if (!link) {
-    line.push(h('span', { class: 'sr-only' }, ', session unavailable'));
+    line.push(h('span', { class: 'sr-only' }, UNAVAILABLE_SESSION));
   }
   const record = agent.hintDetail ? { 'data-hint-detail': agent.hintDetail, 'data-hint-lines': '' } : {};
   // A linked name carries the run detail. Without that link, the row itself takes its focus stop.
@@ -547,11 +599,7 @@ export function AgentRow({
       ...(rowStop ? { tabIndex: 0 } : {}),
     },
     [
-      h(
-        'span',
-        { class: 'glyph', 'aria-hidden': 'true' },
-        CARD_GLYPHS[agent.state === 'open' ? 'running' : agent.state],
-      ),
+      h('span', { class: 'glyph', 'aria-hidden': 'true' }, agentGlyph(agent)),
       ' ',
       h(
         'span',
@@ -587,10 +635,7 @@ export function AgentRow({
                 inlineText([
                   agent.model ? h('span', { class: 'model' }, agent.model) : null,
                   agent.effort
-                    ? h('span', { class: 'effort' }, [
-                        agent.effort,
-                        h('span', { class: 'sr-only' }, ' reasoning effort'),
-                      ])
+                    ? h('span', { class: 'effort' }, [agent.effort, h('span', { class: 'sr-only' }, EFFORT_WORDS)])
                     : null,
                   agent.speed
                     ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, [
@@ -806,32 +851,38 @@ export function DetailRowList({
   post,
   figureDetails,
   cap,
+  comments,
 }: {
   rows: DetailRows;
   post: RowPost;
   figureDetails?: StatDetailRenderer;
-  // Honoured only when `rows.kind` is `files`. Every other row kind draws every row it holds.
   cap?: number;
+  comments?: CommentRenderer;
 }) {
   if (rows.kind === 'files') {
     return h(FilesRows, { rows, post, cap });
   }
   if (rows.kind === 'agents' || rows.kind === 'dispatched') {
-    return h(
-      Fragment,
-      {},
-      rows.agents.map((agent, index) =>
-        h(AgentRow, {
-          cardKey: rows.key,
-          agent,
-          post,
-          files: agent.files ?? (rows.kind === 'dispatched' ? [] : rows.files),
-          commits: agent.commits ?? (rows.kind === 'dispatched' ? [] : rows.commits),
-          figureDetails,
-          key: `${rows.key}:${agent.sessionId ?? agent.description}:${index}`,
-        }),
-      ),
-    );
+    const draw = (agent: AgentRowView, index: number) =>
+      h(AgentRow, {
+        cardKey: rows.key,
+        agent,
+        post,
+        files: agent.files ?? (rows.kind === 'dispatched' ? [] : rows.files),
+        commits: agent.commits ?? (rows.kind === 'dispatched' ? [] : rows.commits),
+        figureDetails,
+        key: `${rows.key}:${agent.sessionId ?? agent.description}:${index}`,
+      });
+    if (cap === undefined) return h(Fragment, {}, rows.agents.map(draw));
+    return h(BatchRows<AgentRowView>, {
+      kind: rows.kind,
+      cardKey: rows.key,
+      rows: rows.agents,
+      agents: rows.agents,
+      cap,
+      draw,
+      comments,
+    });
   }
   return h(CommitRowList, { rows, post });
 }

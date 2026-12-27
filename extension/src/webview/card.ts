@@ -41,7 +41,7 @@ import {
   commitRowTitle,
   DetailRowList,
   detailRowsFor,
-  FILES_SECTION_CAP,
+  RECORD_ROWS_CAP,
   singleCommitGroup,
   writtenCommitRows,
 } from './card-rows.ts';
@@ -549,6 +549,7 @@ function PromptLead({ card, expanded, options }: { card: CardView; expanded: boo
 // draw, under a heading with the count.
 export function recordSections(card: CardView, options: CardRenderOptions): ComponentChildren[] {
   const sections: ComponentChildren[] = [];
+  const agentCap = options.readOnly ? undefined : RECORD_ROWS_CAP;
   if (card.agents?.length) {
     sections.push(
       h(
@@ -571,6 +572,8 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
           },
           post: options.post,
           figureDetails: options.figureDetails,
+          cap: agentCap,
+          comments: options.comments,
         }),
       ),
     );
@@ -591,6 +594,8 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
           rows: { kind: 'dispatched', key: card.key, agents: card.dispatched, files: [], commits: [] },
           post: options.post,
           figureDetails: options.figureDetails,
+          cap: agentCap,
+          comments: options.comments,
         }),
       ),
     );
@@ -641,7 +646,7 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
         h(DetailRowList, {
           rows: { kind: 'files', key: card.key, files: card.files },
           post: options.post,
-          cap: FILES_SECTION_CAP,
+          cap: RECORD_ROWS_CAP,
         }),
       ),
     );

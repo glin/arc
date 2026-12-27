@@ -46,6 +46,6 @@ A visible panel in the focused window can start a Codex read when it shows a rea
 
 ## Refresh contracts
 
-The usage popover ignores null focus destinations and redundant focus entry. Preact can remove the focused refresh button during rendering. Redrawing in that focusout handler can retain stale busy content. Outside presses clear both hovered and pinned state.
+Moving focus from the usage bar into its popover keeps the popover open. The usage popover ignores null focus destinations and redundant focus entry. Preact can remove the focused refresh button during rendering. Redrawing in that focusout handler can retain stale busy content. Outside presses clear both hovered and pinned state.
 
 Arc announces newly observed refresh outcomes once. Reopening the popover does not announce completed refreshes again.

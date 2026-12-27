@@ -129,7 +129,7 @@ The extension host colors the exact command that an Activity step row opens to, 
 
 File totals retain counted lines alongside unknown-count evidence. The footer explains each cause and whether counts are unknown or partial. Keep visible and spoken figures consistent. [`diffHalves`](../extension/src/view/stat-detail.ts) and [`webview/stat-chip.ts`](../extension/src/webview/stat-chip.ts) own zero-half rendering.
 
-`FilesRows` in [`webview/card-rows.ts`](../extension/src/webview/card-rows.ts) owns file batching and expansion. Keep capped card sections and uncapped popovers on the same row component. The expansion button stays mounted to retain focus.
+`BatchRows` in [`webview/card-rows.ts`](../extension/src/webview/card-rows.ts) owns batching and expansion. When the interactive turn card draws the Files, Subagents, or Dispatched section, it initially shows up to twenty rows from that section. A list with more than twenty rows has a button that adds up to twenty per press in the recorded order. After the last batch, the list stays open as it grows, and the same button returns it to its first twenty rows. The corresponding chip popovers show every row. Keep capped card sections and uncapped popovers on the same row component. The expansion button stays mounted to retain focus.
 
 `groupCommitRows` groups commits by branch within repository. The wire array remains flat. Host headings carry branch facts. The browser supplies times through `writeCardClock`. It also rewrites the copies of a commit's details and time in the native titles and the maker link hint, which the [hint rule](panel-accessibility.md#hints) places.
 

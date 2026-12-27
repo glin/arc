@@ -97,6 +97,9 @@ describe('portable saved-session site', () => {
               },
             ],
           }),
+          ...Array.from({ length: 20 }, (_, index) =>
+            subagent({ id: `saved-agent-${index + 1}`, description: `Saved agent ${index + 1}` }),
+          ),
         ],
       });
       const captured = projectTurn(original, 'root-21', { cwd: '/project' }, [], 'root', new Map());
@@ -110,6 +113,9 @@ describe('portable saved-session site', () => {
       await page.goto(pathToFileURL(path.join(output, 'index.html')).href);
       const card = page.locator('article[data-key="root-21"]');
       await card.locator('.head').click();
+      await card.locator('.recordagents .agentrow').nth(21).waitFor();
+      expect(await card.locator('.recordagents .agentrow').count()).toBe(22);
+      expect(await card.locator('.recordagents .more').count()).toBe(0);
       expect(await page.locator('[data-control^="railcount:"]').count()).toBe(0);
       expect(await card.locator('.actrow.step').count()).toBe(0);
       await card.locator('.actviewaction').click();
@@ -130,7 +136,7 @@ describe('portable saved-session site', () => {
       await page.locator('.chippop:not([hidden])').waitFor();
       expect(await page.locator('.chippop [data-control^="file:"], .chippop [data-control^="diff:"]').count()).toBe(0);
       await page.keyboard.press('Escape');
-      const childCost = card.locator('.agentrow [data-metric="cost"]');
+      const childCost = card.locator('.agentrow [data-metric="cost"]').first();
       await childCost.focus();
       await page.keyboard.press('Enter');
       await page.locator('.chippop:not([hidden])').waitFor();

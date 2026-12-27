@@ -450,8 +450,10 @@ function ControlsView(props: {
               onFocus() {
                 props.setUsageHovered(true);
               },
-              onBlur() {
-                props.setUsageHovered(false);
+              onBlur(event: FocusEvent) {
+                if (!props.usagePopover.contains(event.relatedTarget as Node | null)) {
+                  props.setUsageHovered(false);
+                }
               },
               onClick() {
                 props.setUsagePinned(!props.usagePinned);

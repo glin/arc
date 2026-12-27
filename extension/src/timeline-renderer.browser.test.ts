@@ -257,6 +257,7 @@ import {
   cacheWriteWarningPayload,
   waitWarningPayload,
   compactionSummaryPayload,
+  FIXTURE_CLOCK,
   LONG_TURN_INDEX,
   nextTurnPayload,
   NOW,
@@ -6175,6 +6176,837 @@ function savedDraftComment(card: Payload['cards'][number], id: string, part: str
     at: 2,
   };
 }
+
+function agentDisclosureCard(card: Payload['cards'][number]) {
+  const agent = {
+    description: 'Inspect the child record',
+    sessionId: null as string | null,
+    model: 'Model repeated on rows twenty and twenty-one',
+    effort: 'high',
+    state: 'done',
+    stateWord: '',
+    since: null,
+    hintDetail: '',
+    figures: [],
+  };
+  const agents = Array.from({ length: 21 }, (_, index) => ({
+    ...agent,
+    description: `Native child ${index + 1}`,
+    model: index >= 19 ? agent.model : `Model ${index + 1}`,
+  }));
+  return {
+    ...card,
+    summaryHtml: '<p>Earlier response words.</p>',
+    agents,
+    dispatched: Array.from({ length: 21 }, (_, index) => ({
+      ...agent,
+      kind: 'dispatch',
+      description: `Dispatched child ${index + 1}`,
+      model: `Dispatch model ${index + 1}`,
+      sessionId: `dispatch-${index + 1}`,
+    })),
+  };
+}
+
+test(
+  'agent disclosure keeps saved offsets, protects a folded duplicate, and reaches the revealed child',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('A browser is required');
+      return;
+    }
+    const page = await browser.newPage();
+    try {
+      await page.setContent(themed(pageHtml()));
+      const { payload } = twoSessionViews();
+      const card = agentDisclosureCard(payload.cards[0]);
+      payload.cards = [card];
+      Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+      await post(page, payload);
+      await page.locator('.turn .head').click();
+      const nativeRows = page.locator('.recordagents .agentrow');
+      const toggle = page.locator('.recordagents .more');
+      const lateRow = '.recordagents .agentrow:nth-child(21)';
+      const laterLine = '.recorddispatched .agentrow:first-child .model';
+      const write = async (selector: string, words: string) => {
+        await page.locator(selector).scrollIntoViewIfNeeded();
+        await page.locator(selector).evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          getSelection()!.removeAllRanges();
+          getSelection()!.addRange(range);
+          document.dispatchEvent(new Event('selectionchange'));
+        });
+        await page.locator('.quotebar button').click();
+        const area = page.locator('.quoteslot .notearea');
+        await area.fill(words);
+        await area.press('Enter');
+        const saved = await page.evaluate<{ offset?: number }>(
+          `window.__posted.findLast(message => message.type === 'note' && message.note?.note?.note === ${JSON.stringify(words)})?.note?.note`,
+        );
+        assert.equal(typeof saved?.offset, 'number', `No saved offset for ${words}`);
+        return saved;
+      };
+
+      const first = await write(laterLine, 'Saved with the earlier list folded.');
+      await toggle.press('Enter');
+      await page.locator(lateRow).waitFor();
+      assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+      const second = await write(laterLine, 'Saved with the earlier list fully visible.');
+      assert.equal(first.offset, second.offset);
+      await write(`${lateRow} .model`, 'This note belongs to the second identical model.');
+      const lateMark = page.locator(`${lateRow} .linemark`);
+      await lateMark.waitFor();
+      assert.equal(await nativeRows.nth(19).locator('.linemark').count(), 0);
+      await lateMark.click();
+      await page.locator('.markfloat [data-control^="noteedit:"]').click();
+      const edit = page.locator('.markfloat .notearea');
+      await edit.fill('Unsaved edit on the later duplicate.');
+      await toggle.press('Space');
+      await page.locator('.offlinemark').waitFor();
+      await edit.waitFor({ state: 'hidden' });
+      assert.equal(await nativeRows.nth(19).locator('.linemark').count(), 0);
+
+      // Only an undrawn model changes. Its previous copy on row twenty now owns the saved quote.
+      const different = {
+        ...card,
+        agents: [...card.agents.slice(0, 20), { ...card.agents[20], model: 'Unique hidden model' }],
+      };
+      await post(page, { type: 'activity', session: card.sessionId, card: different });
+      await nativeRows.nth(19).locator('.linemark').waitFor();
+      assert.equal(await edit.isVisible(), false);
+      await post(page, { type: 'activity', session: card.sessionId, card });
+      await page.locator('.offlinemark').waitFor();
+      assert.equal(await nativeRows.nth(19).locator('.linemark').count(), 0);
+      await toggle.press('Enter');
+      await lateMark.waitFor();
+      assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+      assert.equal(await edit.isVisible(), false, 'The disclosure does not open a saved edit.');
+      await lateMark.click();
+      await page.locator('.markfloat [data-control^="noteedit:"]').click();
+      assert.equal(await edit.inputValue(), 'Unsaved edit on the later duplicate.');
+      await page.locator('.markfloat .notecancel').click();
+      await lateMark.click();
+      await page.locator('.markfloat [data-control^="noteedit:"]').click();
+      assert.equal(await edit.inputValue(), 'This note belongs to the second identical model.');
+      await edit.press('Escape');
+
+      const child = page.locator('[data-control="session:' + card.key + ':dispatch-21"]');
+      const dispatchToggle = page.locator('.recorddispatched .more');
+      await dispatchToggle.press('Enter');
+      assert.equal(await dispatchToggle.evaluate((node) => document.activeElement === node), true);
+      await child.press('Enter');
+      assert.deepEqual(await page.evaluate(`window.__posted.findLast(message => message.type === 'showSession')`), {
+        type: 'showSession',
+        session: 'dispatch-21',
+      });
+
+      const cost = { metric: 'cost', compactLabel: '$5.20' };
+      const repeated = { ...card.dispatched[20], model: 'Repeated dispatch model', figures: [cost] };
+      const expanded = {
+        ...card,
+        dispatched: Array.from({ length: 23 }, (_, index) => {
+          const number = String(index + 1).padStart(2, '0');
+          return { ...repeated, description: `Run ${number}`, sessionId: `dispatch-${number}` };
+        }),
+      };
+      const target = '.recorddispatched .agentrow:has(.namelink[data-control$=":dispatch-22"])';
+      await post(page, { type: 'activity', session: card.sessionId, card: expanded });
+      await page.locator(target).waitFor();
+      await write(`${target} .model`, 'Saved on the second-to-last dispatched agent.');
+      const mark = page.locator(`${target} .linemark`);
+      await mark.click();
+      await page.locator('.markfloat [data-control^="noteedit:"]').click();
+      await edit.fill('Unsaved edit on the moved child.');
+      await dispatchToggle.press('Enter');
+      await edit.waitFor({ state: 'hidden' });
+      await post(page, {
+        type: 'activity',
+        session: card.sessionId,
+        card: {
+          ...expanded,
+          dispatched: expanded.dispatched
+            .slice(1)
+            .map((agent) =>
+              agent.sessionId === 'dispatch-22' ? { ...agent, figures: [{ ...cost, compactLabel: '$5.21' }] } : agent,
+            ),
+        },
+      });
+      await page.locator('.recorddispatched .agentrow:first-child .namelink[data-control$=":dispatch-02"]').waitFor();
+      assert.equal(await edit.isVisible(), false, 'The original child is still folded.');
+      await dispatchToggle.press('Enter');
+      const otherRow = page.locator(
+        '.recorddispatched .agentrow:nth-child(22):has(.namelink[data-control$=":dispatch-23"])',
+      );
+      const otherMark = otherRow.locator('.linemark');
+      await otherRow.waitFor();
+      await page.locator(`${target} [data-metric="cost"]`).filter({ hasText: '$5.21' }).waitFor();
+      assert.equal(await dispatchToggle.evaluate((node) => document.activeElement === node), true);
+      assert.equal(await edit.isVisible(), false, 'The moved child does not open a saved editor.');
+      await otherMark.waitFor();
+      assert.equal(await otherRow.locator('.model .cmark').textContent(), repeated.model);
+      assert.equal(await mark.count(), 0, 'The ordinary saved match stays on the row named by the saved offset.');
+      await otherMark.click();
+      await page.locator('.markfloat [data-control^="noteedit:"]').click();
+      assert.equal(await edit.inputValue(), 'Unsaved edit on the moved child.');
+      assert.equal(await otherMark.getAttribute('aria-expanded'), 'true');
+      assert.equal(await mark.count(), 0, 'Editing uses the ordinary mark.');
+      await edit.press('Escape');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test('agent disclosure keeps untinted and whole-line edits available through Edit', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload, second } = twoSessionViews();
+    const base = agentDisclosureCard(payload.cards[0]);
+    const child = {
+      ...base.dispatched[20],
+      description: 'Check Sonnet 5.5 on views',
+      model: 'Sonnet 5.5',
+      speed: 'Fast',
+      stateWord: 'finished',
+      figures: [{ metric: 'cost', compactLabel: '$0.06' }],
+    };
+    const card = { ...base, dispatched: [...base.dispatched.slice(0, 20), child] };
+    payload.cards = [card];
+    Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+    await post(page, payload);
+    await page.locator('.turn .head').click();
+    const toggle = page.locator('.recorddispatched .more');
+    const row = '.recorddispatched .agentrow:nth-child(21)';
+    const mark = page.locator(`${row} .linemark`);
+    const tint = page.locator(`${row} .cmark`);
+    const edit = page.locator('.markfloat .notearea');
+    const editButton = page.locator('.markfloat [data-control^="noteedit:"]');
+    const area = page.locator('.quoteslot .notearea');
+    const offline = page.locator('.offlinemark');
+
+    await toggle.press('Enter');
+    await page.locator(`${row} .namelink`).scrollIntoViewIfNeeded();
+    await page.locator(`${row} .namelink`).evaluate((link) => {
+      const text = Array.from(link.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!;
+      const range = document.createRange();
+      range.setStart(text, 'Check '.length);
+      range.setEnd(text, 'Check Sonnet 5.5'.length);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await page.locator('.quotebar button').click();
+    await area.fill('Review the linked name.');
+    await area.press('Enter');
+    await mark.click();
+    await editButton.click();
+    assert.equal(await tint.count(), 0, 'The repeated model does not take the linked-name tint.');
+    await edit.fill('  Unsaved words for the linked name.  ');
+    await toggle.press('Enter');
+    await offline.waitFor();
+    await toggle.press('Enter');
+    await mark.waitFor();
+    assert.equal(await edit.isVisible(), false);
+    assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+    assert.equal(await tint.count(), 0);
+    await mark.click();
+    await editButton.click();
+    assert.equal(await edit.inputValue(), '  Unsaved words for the linked name.  ');
+    await edit.press('Escape');
+    await mark.click();
+    await page.locator('.markfloat [data-control^="notedel:"]').click();
+    await mark.waitFor({ state: 'detached' });
+
+    // Use the native Add a Comment route without a selection to save the ordinary line quote.
+    await page.locator(`${row} .model`).click({ button: 'right' });
+    await post(page, { type: 'openComment', key: card.key });
+    const quote = (await page.locator('.quoteslot .notesaid').textContent()) ?? '';
+    assert.match(quote, /Sonnet 5\.5.*\$0\.06.*finished/);
+    assert.doesNotMatch(quote, /Fast/);
+    await area.fill('Review this completed run.');
+    await area.press('Enter');
+    payload.comments = await page.evaluate(
+      `[window.__posted.findLast(message => message.type === 'note' && message.note?.op === 'write').note.note]`,
+    );
+    await mark.click();
+    const wholeLineTint = await tint.allTextContents();
+    await editButton.click();
+    await edit.fill('Unsaved words about the completed run.');
+    await toggle.press('Enter');
+    await offline.waitFor();
+    await toggle.press('Enter');
+    await mark.waitFor();
+    assert.equal(await edit.isVisible(), false);
+    assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+    assert.deepEqual(await tint.allTextContents(), wholeLineTint);
+    await mark.click();
+    await editButton.click();
+    assert.equal(await edit.inputValue(), 'Unsaved words about the completed run.');
+    await toggle.press('Enter');
+    await offline.waitFor();
+
+    const changed = {
+      ...card,
+      dispatched: [...base.dispatched.slice(0, 20), { ...child, description: 'Run a new check', model: 'New model' }],
+    };
+    await post(page, { ...payload, cards: [second], showing: 's2' });
+    await page.locator(`[data-key=${JSON.stringify(second.key)}]`).waitFor();
+    assert.equal(await edit.isVisible(), false);
+    await post(page, { ...payload, cards: [changed] });
+    await offline.waitFor();
+    assert.equal(await edit.isVisible(), false, 'Returning to a session keeps the folded edit closed.');
+    await toggle.press('Enter');
+    await page.locator(`${row} .model`).filter({ hasText: 'New model' }).waitFor();
+    assert.equal(await mark.count(), 0);
+    assert.equal(await edit.isVisible(), false);
+    assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+    await offline.scrollIntoViewIfNeeded();
+    await offline.press('Enter');
+    await editButton.press('Enter');
+    assert.equal(await edit.inputValue(), 'Unsaved words about the completed run.');
+    await edit.press('Enter');
+    const saved = await page.evaluate<{ id: string; note: string }>(
+      `window.__posted.findLast(message => message.type === 'note' && message.note?.op === 'write')?.note.note`,
+    );
+    assert.equal(saved.id, (payload.comments[0] as { id: string }).id);
+    assert.equal(saved.note, 'Unsaved words about the completed run.');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('agent disclosure preserves a new draft on an unchanged signed line count', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload } = twoSessionViews();
+    const base = agentDisclosureCard(payload.cards[0]);
+    const child = base.dispatched[20];
+    const cardWithCounts = (added: number, removed: number) => ({
+      ...base,
+      dispatched: [
+        ...base.dispatched.slice(0, 20),
+        { ...child, figures: [{ metric: 'files', compactLabel: '3 files', added, removed }] },
+      ],
+    });
+    payload.cards = [cardWithCounts(12, 12)];
+    Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+    await post(page, payload);
+    await page.locator('.turn .head').click();
+
+    const toggle = page.locator('.recorddispatched .more');
+    const row = '.recorddispatched .agentrow:nth-child(21)';
+    const model = `${row} .model`;
+    const files = `${row} [data-metric="files"]`;
+    const additions = `${files} .add`;
+    const area = page.locator('.quoteslot .notearea');
+    const update = (added: number, removed: number) =>
+      post(page, { type: 'activity', session: base.sessionId, card: cardWithCounts(added, removed) });
+    await toggle.press('Enter');
+    await page.locator(model).scrollIntoViewIfNeeded();
+    await selectCommentText(page, model, additions, 0);
+    await area.fill('Check this addition count.');
+    await toggle.press('Enter');
+    await area.waitFor({ state: 'hidden' });
+    await update(123, 12);
+    await toggle.press('Enter');
+    await page.locator(additions).filter({ hasText: '+123' }).waitFor();
+    assert.equal(await area.isVisible(), false, 'A prefix of a different amount cannot take the draft.');
+    assert.equal(await page.locator(`${additions} .csel`).count(), 0);
+    await update(12, 13);
+    await area.waitFor();
+    assert.equal(await area.inputValue(), 'Check this addition count.');
+    assert.equal(await page.locator(`${additions} .csel`).textContent(), '+12');
+    await area.press('Escape');
+
+    for (const { side, from, selection, added, removed } of [
+      { side: '.add', from: 0, selection: '+12', added: 12, removed: 123 },
+      { side: '.del', from: 1, selection: '12', added: 123, removed: 12 },
+    ]) {
+      const count = `${files} ${side}`;
+      const words = `Review this selection of ${selection}.`;
+      await update(12, 12);
+      await page.locator(files).filter({ hasText: '3 files +12 −12' }).waitFor();
+      await page.locator(count).scrollIntoViewIfNeeded();
+      await selectCommentText(page, count, count, from);
+      await area.fill(words);
+      await toggle.press('Enter');
+      await page.locator(row).waitFor({ state: 'detached' });
+      await area.waitFor({ state: 'hidden' });
+      await update(added, removed);
+      await toggle.press('Enter');
+      await page
+        .locator(files)
+        .filter({ hasText: `3 files +${added} −${removed}` })
+        .waitFor();
+      await area.waitFor();
+      assert.equal(await area.inputValue(), words);
+      assert.deepEqual(await page.locator(`${files} .csel`).allTextContents(), [selection]);
+      assert.equal(await page.locator(`${count} .csel`).textContent(), selection);
+      assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+      await area.press('Escape');
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test(
+  'agent disclosure preserves a linked-name draft and a cross-row selection while folded',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('A browser is required');
+      return;
+    }
+    const page = await browser.newPage();
+    try {
+      await page.clock.setFixedTime(FIXTURE_CLOCK);
+      await page.setContent(themed(pageHtml()));
+      const { payload, second } = twoSessionViews();
+      const card = agentDisclosureCard(payload.cards[0]);
+      card.agents[20].description = 'Check high load';
+      card.agents[19].description = card.agents[20].description;
+      card.agents[20].sessionId = 'linked-child';
+      payload.cards = [card];
+      Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+      await post(page, payload);
+      await page.locator('.turn .head').click();
+      const list = '.recordagents';
+      const earlier = `${list} .agentrow:nth-child(20)`;
+      const last = `${list} .agentrow:nth-child(21)`;
+      const toggle = page.locator(`${list} .more`);
+      const area = page.locator('.quoteslot .notearea');
+      await toggle.press('Enter');
+      await page.locator(last).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await selectCommentText(page, `${last} .model`);
+      assert.equal(await area.inputValue(), '');
+      await toggle.click();
+      await page.locator(last).waitFor({ state: 'detached' });
+      await area.waitFor({ state: 'hidden' });
+      await toggle.click();
+      await page.locator(last).waitFor();
+      assert.equal(await area.isVisible(), false, 'The empty comment box stays closed after a mouse fold and reveal');
+
+      await page.locator(`${last} .namelink`).evaluate((link) => {
+        const text = Array.from(link.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await page.locator('.quotebar button').click();
+      const quote = page.locator('.quoteslot .notesaid');
+      await area.fill('Leave this draft on the linked name.');
+      await toggle.press('Enter');
+      await area.waitFor({ state: 'hidden' });
+      await page.locator(last).waitFor({ state: 'detached' });
+      const refreshed = {
+        ...card,
+        agents: [{ ...card.agents[0], model: 'Updated first model' }, ...card.agents.slice(1)],
+      };
+      await post(page, { type: 'activity', session: card.sessionId, card: refreshed });
+      await page.locator(`${list} .agentrow:first-child .model`).filter({ hasText: 'Updated first model' }).waitFor();
+      const linkedName = page.locator(
+        `${last} .namelink[data-control=${JSON.stringify(`session:${card.key}:linked-child`)}]`,
+      );
+      const checkLinkedDraft = async () => {
+        await area.waitFor();
+        assert.equal(await area.inputValue(), 'Leave this draft on the linked name.');
+        assert.equal(await linkedName.locator('.csel').textContent({ timeout: 5_000 }), card.agents[20].description);
+        assert.equal(await page.locator(`${earlier} .csel`).count(), 0);
+        assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+      };
+      await toggle.press('Enter');
+      await checkLinkedDraft();
+
+      await toggle.click();
+      await area.waitFor({ state: 'hidden' });
+      await page.locator(last).waitFor({ state: 'detached' });
+      await post(page, {
+        type: 'activity',
+        session: card.sessionId,
+        card: { ...refreshed, agents: refreshed.agents.slice(0, 20) },
+      });
+      await toggle.waitFor({ state: 'detached' });
+      assert.equal(await area.isVisible(), false);
+      const replaced = {
+        ...refreshed,
+        agents: [...refreshed.agents.slice(0, 20), { ...card.agents[20], sessionId: 'another-child' }],
+      };
+      await post(page, { type: 'activity', session: card.sessionId, card: replaced });
+      await toggle.press('Enter');
+      await page.locator(`${last} .namelink[data-control$=":another-child"]`).waitFor();
+      assert.equal(await area.isVisible(), false);
+      await toggle.click();
+      await page.locator(last).waitFor({ state: 'detached' });
+
+      await post(page, { ...payload, cards: [second], showing: 's2' });
+      await page.locator(`[data-key=${JSON.stringify(second.key)}]`).waitFor();
+      await post(page, { ...payload, cards: [refreshed] });
+      await page.locator(`${earlier} .name:not(.namelink)`).waitFor();
+      assert.equal(await page.locator(`${earlier} .name`).textContent(), `${card.agents[20].description},`);
+      assert.equal(await page.locator(last).count(), 0);
+      assert.equal(await area.isVisible(), false);
+      await toggle.press('Enter');
+      await checkLinkedDraft();
+      await area.press('Escape');
+
+      await selectCommentText(
+        page,
+        `${list} .agentrow:nth-child(20) .model`,
+        '.recorddispatched .agentrow:first-child .effort',
+        0,
+      );
+      const selected = await quote.textContent();
+      assert.match(selected ?? '', /Dispatch model 1 high/);
+      assert.doesNotMatch(selected ?? '', /Show fewer|more subagents/);
+      await area.fill('Leave this draft across the two lists.');
+      await toggle.press('Enter');
+      await area.waitFor({ state: 'hidden' });
+      await toggle.press('Enter');
+      await area.waitFor();
+      assert.equal(await area.inputValue(), 'Leave this draft across the two lists.');
+      assert.equal(await quote.textContent(), selected);
+      await area.press('Escape');
+
+      let live = refreshed;
+      for (const change of ['longer-model', 'model-and-effort', 'matching-model-offset']) {
+        const fromModel = change === 'model-and-effort';
+        const current = live.agents[20];
+        const modelTail = 'twenty-one';
+        const words = fromModel ? 'Keep the model and effort draft.' : 'Keep the effort draft.';
+        const selectedText = fromModel ? `${modelTail} ${current.effort}` : current.effort;
+        await page.locator(last).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+        if (fromModel) {
+          await selectCommentText(
+            page,
+            `${last} .model`,
+            `${last} .effort`,
+            current.model.length - modelTail.length,
+            current.effort.length,
+          );
+        } else {
+          await selectCommentText(page, `${last} .effort`);
+        }
+        assert.equal(await quote.textContent(), selectedText);
+        await area.fill(words);
+        await toggle.click();
+        await area.waitFor({ state: 'hidden' });
+        await page.locator(last).waitFor({ state: 'detached' });
+        const firstModel = `Live update ${change}`;
+        const model =
+          change === 'matching-model-offset'
+            ? `${current.model} ${current.effort} updated`
+            : `${fromModel ? `${selectedText} ` : ''}Recorded prefix ${current.model}`;
+        live = {
+          ...live,
+          agents: [{ ...live.agents[0], model: firstModel }, ...live.agents.slice(1, 20), { ...current, model }],
+        };
+        await post(page, { type: 'activity', session: card.sessionId, card: live });
+        await page.locator(`${list} .agentrow:first-child .model`).filter({ hasText: firstModel }).waitFor();
+        assert.equal(await area.isVisible(), false);
+        await toggle.click();
+        await linkedName.waitFor();
+        await area.waitFor({ timeout: 5_000 });
+        assert.equal(await area.inputValue(), words);
+        assert.equal(await quote.textContent(), selectedText);
+        assert.equal(await page.locator('.agentrow:has(.csel)').count(), 1);
+        assert.equal((await page.locator(`${last} .csel`).allTextContents()).join(''), selectedText);
+        assert.equal(await page.locator(`${last} .name .csel`).count(), 0, change);
+        assert.deepEqual(
+          await page.locator(`${last} .model .csel`).allTextContents(),
+          fromModel ? [modelTail] : [],
+          change,
+        );
+        assert.deepEqual(await page.locator(`${last} .effort .csel`).allTextContents(), [current.effort], change);
+        assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+        await area.press('Escape');
+      }
+
+      const withVisibleLink = {
+        ...card,
+        agents: [
+          ...card.agents.slice(0, 19),
+          {
+            ...card.agents[19],
+            description: 'Review the original records and compare the edits against each requirement',
+            sessionId: 'visible-child',
+          },
+          card.agents[20],
+        ],
+      };
+      await toggle.click();
+      await page.locator(last).waitFor({ state: 'detached' });
+      await post(page, { type: 'activity', session: card.sessionId, card: withVisibleLink });
+      await page.locator(`${earlier} .namelink`).waitFor();
+      await page.locator(`${earlier} .model`).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await selectCommentText(page, `${earlier} .model`);
+      await area.fill('Keep the visible model draft.');
+      await post(page, { ...payload, cards: [second], showing: 's2' });
+      await area.waitFor({ state: 'hidden' });
+      await post(page, { ...payload, cards: [withVisibleLink] });
+      await area.waitFor({ timeout: 5_000 });
+      assert.equal(await page.locator(last).count(), 0);
+      assert.equal(await area.inputValue(), 'Keep the visible model draft.');
+      assert.equal(await page.locator(`${earlier} .model .csel`).textContent(), card.agents[20].model);
+      await area.press('Escape');
+
+      // Model text can grow before a visible cross-field quote. The ordinary exact search still restores it.
+      const selector = '.recorddispatched .agentrow:first-child';
+      await page.locator(selector).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await selectCommentText(page, `${selector} .model`, `${selector} .effort`, 'Dispatch '.length, 'high'.length);
+      await area.fill('Keep the original visible words.');
+      await post(page, { ...payload, cards: [second], showing: 's2' });
+      await area.waitFor({ state: 'hidden' });
+      const updated = {
+        ...card,
+        dispatched: [{ ...card.dispatched[0], model: 'Recorded prefix Dispatch model 1' }, ...card.dispatched.slice(1)],
+      };
+      await post(page, { ...payload, cards: [updated] });
+      await area.waitFor();
+      assert.equal(await area.inputValue(), 'Keep the original visible words.');
+      assert.equal(
+        await page
+          .locator(`${selector} .csel`)
+          .allTextContents()
+          .then((parts) => parts.join('')),
+        'model 1 high',
+      );
+      await area.press('Escape');
+
+      const figure = `${last} [data-metric="files"]`;
+      const review = { metric: 'files', compactLabel: '3 files', added: 18, removed: 4 };
+      const updateFigure = async (figure: {
+        metric: string;
+        compactLabel: string;
+        added?: number;
+        removed?: number;
+      }) => {
+        await post(page, {
+          type: 'activity',
+          session: card.sessionId,
+          card: { ...card, agents: [...card.agents.slice(0, 20), { ...card.agents[20], figures: [figure] }] },
+        });
+      };
+      await updateFigure(review);
+      await toggle.click();
+      await page.locator(figure).scrollIntoViewIfNeeded();
+      await selectCommentText(page, figure, figure, 0, '3 files'.length);
+      assert.equal(await quote.textContent(), '3 files');
+      await area.fill('Review those three files.');
+      await toggle.click();
+      await area.waitFor({ state: 'hidden' });
+      await updateFigure({ ...review, compactLabel: '13 files' });
+      await toggle.click();
+      await page.locator(figure).filter({ hasText: '13 files' }).waitFor();
+      assert.equal(await area.isVisible(), false, 'The same words shifted by one character cannot take the draft.');
+      await toggle.click();
+      await updateFigure({ ...review, added: 21 });
+      await toggle.click();
+      await page.locator(figure).filter({ hasText: '3 files +21' }).waitFor();
+      await area.waitFor({ timeout: 5_000 });
+      assert.equal(await area.inputValue(), 'Review those three files.');
+      assert.deepEqual(await page.locator(`${figure} .csel`).allTextContents(), ['3 files']);
+      assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+      await area.press('Escape');
+
+      const mismatches = [];
+      for (const { current, changed, changedText, field, selection, from } of [
+        {
+          current: { ...review, added: 0, removed: 12 },
+          changed: { ...review, added: 12, removed: 0 },
+          changedText: '3 files +12',
+          field: '.del',
+          selection: '12',
+          from: 1,
+        },
+        {
+          current: { ...review, added: 1 },
+          changed: { ...review, added: 1234 },
+          changedText: '3 files +1234 −4',
+          field: '.add',
+          selection: '1',
+          from: 1,
+        },
+        {
+          current: { metric: 'duration', compactLabel: '2h 8m' },
+          changed: { metric: 'duration', compactLabel: '2h 9m' },
+          changedText: '2h 9m',
+          field: '',
+          selection: '2h',
+          from: 0,
+        },
+      ]) {
+        const metric = `${last} [data-metric="${current.metric}"]`;
+        const selectedField = field ? `${metric} ${field}` : metric;
+        await updateFigure(current);
+        await page.locator(selectedField).scrollIntoViewIfNeeded();
+        await selectCommentText(page, selectedField, selectedField, from, from + selection.length);
+        assert.equal(await quote.textContent(), selection);
+        await area.fill(`Review ${selection} on this child.`);
+        await toggle.press('Enter');
+        await page.locator(last).waitFor({ state: 'detached' });
+        await area.waitFor({ state: 'hidden' });
+        await updateFigure(changed);
+        await toggle.press('Enter');
+        await page.locator(metric).filter({ hasText: changedText }).waitFor();
+        if (await area.isVisible()) {
+          mismatches.push(changedText);
+        } else {
+          await updateFigure(current);
+          await area.waitFor({ timeout: 5_000 });
+          assert.equal(await area.inputValue(), `Review ${selection} on this child.`);
+          assert.deepEqual(await page.locator(`${selectedField} .csel`).allTextContents(), [selection]);
+        }
+        await area.press('Escape');
+      }
+      assert.deepEqual(mismatches, [], 'Changed line totals and durations cannot take the draft.');
+
+      await toggle.click();
+      await page.locator(last).waitFor({ state: 'detached' });
+
+      const running = {
+        ...card.agents[20],
+        description: 'Check running load at $1.87 after 2m',
+        state: 'running',
+        stateWord: 'running',
+        since: FIXTURE_CLOCK - 59_000,
+      };
+      const cost = { metric: 'cost', compactLabel: '$1.87' };
+      const elapsed = page.locator(`${last} .railfor`);
+      const showRunning = async (label: string, figures: (typeof cost)[]) => {
+        await post(page, {
+          type: 'activity',
+          session: card.sessionId,
+          card: {
+            ...card,
+            agents: [{ ...card.agents[0], model: label }, ...card.agents.slice(1, 20), { ...running, figures }],
+          },
+        });
+        await page.locator(`${list} .agentrow:first-child .model`).filter({ hasText: label }).waitFor();
+      };
+      await showRunning('Running without recorded cost', []);
+      await toggle.click();
+      for (const { field, selection, before, after, advance, recordCost } of [
+        { field: '.agentstate', selection: 'running', before: '', after: '1m', advance: 2_000 },
+        { field: '.agentstate', selection: 'running', before: '1m', after: '1m', advance: 2_000, recordCost: true },
+        { field: '[data-metric="cost"]', selection: '$1.87', before: '1m', after: '2m', advance: 62_000 },
+        { field: '.railfor', selection: '2m', before: '2m', after: '3m', advance: 122_000 },
+      ]) {
+        assert.equal((await elapsed.textContent())?.trim(), before);
+        await page.locator(last).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+        await selectCommentText(page, `${last} ${field}`);
+        const words = `Check ${selection} on this child.`;
+        assert.equal(await quote.textContent(), selection);
+        await area.fill(words);
+        await toggle.click();
+        await page.locator(last).waitFor({ state: 'detached' });
+        await area.waitFor({ state: 'hidden' });
+        await page.clock.setFixedTime(FIXTURE_CLOCK + advance);
+        if (recordCost) await showRunning('Running with recorded cost', [cost]);
+        await toggle.click();
+        await elapsed.filter({ hasText: ` ${after}` }).waitFor();
+        assert.equal((await elapsed.textContent())?.trim(), after);
+        assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+        if (field === '.railfor') {
+          assert.equal(await area.isVisible(), false);
+          assert.equal(await page.locator('.agentrow .csel').count(), 0);
+        } else {
+          await area.waitFor({ timeout: 5_000 });
+          assert.equal(await area.inputValue(), words);
+          assert.equal(await quote.textContent(), selection);
+          assert.deepEqual(await page.locator('.agentrow .csel').allTextContents(), [selection]);
+          assert.deepEqual(await page.locator(`${last} ${field} .csel`).allTextContents(), [selection]);
+          await area.press('Escape');
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
+test('agent disclosure recovers a folded draft on a moved linked child', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const { payload } = twoSessionViews();
+    const card = agentDisclosureCard(payload.cards[0]);
+    const child = { ...card.agents[20], sessionId: 'moved-child' };
+    card.agents.push(child, { ...child, sessionId: 'other-child' });
+    payload.cards = [card];
+    Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+    await post(page, payload);
+    await page.locator('.turn .head').click();
+    const toggle = page.locator('.recordagents .more');
+    const moved = '.recordagents .agentrow:nth-child(21):has(.namelink[data-control$=":moved-child"])';
+    const area = page.locator('.quoteslot .notearea');
+    await toggle.press('Enter');
+    const selector = '.recordagents .agentrow:nth-child(22) .model';
+    await page.locator(selector).scrollIntoViewIfNeeded();
+    await selectCommentText(page, selector);
+    await area.fill('This draft belongs to the linked child.');
+    await toggle.press('Enter');
+    await area.waitFor({ state: 'hidden' });
+    await page.locator(selector).waitFor({ state: 'detached' });
+
+    const shifted = card.agents.slice(1);
+    await post(page, {
+      type: 'activity',
+      session: card.sessionId,
+      card: { ...card, agents: [...shifted.slice(0, 18), child, child, shifted[19]] },
+    });
+    const sameId = page.locator('.recordagents .namelink[data-control$=":moved-child"]');
+    await sameId.nth(1).waitFor();
+    assert.equal(await area.isVisible(), false, 'Two rows with the same link cannot take the draft.');
+
+    await post(page, {
+      type: 'activity',
+      session: card.sessionId,
+      card: { ...card, agents: [...shifted.slice(0, -1), child] },
+    });
+    await sameId.first().waitFor({ state: 'detached' });
+    assert.equal(await area.isVisible(), false, 'The linked child is still folded.');
+    await toggle.press('Enter');
+    await sameId.nth(1).waitFor();
+    assert.equal(await area.isVisible(), false, 'A duplicate at the former slot cannot take the draft.');
+
+    await post(page, { type: 'activity', session: card.sessionId, card: { ...card, agents: shifted } });
+    await sameId.nth(1).waitFor({ state: 'detached' });
+    await page.locator(moved).waitFor();
+    await area.waitFor({ timeout: 5_000 });
+    assert.equal(await area.inputValue(), 'This draft belongs to the linked child.');
+    assert.deepEqual(await page.locator('.recordagents .csel').allTextContents(), [child.model]);
+    assert.equal(await page.locator(`${moved} .model .csel`).textContent(), child.model);
+    assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
+  } finally {
+    await browser.close();
+  }
+});
 
 test('returning to a draft unfolds the later prompt it quotes', async (t) => {
   const browser = await browserOrNone();
