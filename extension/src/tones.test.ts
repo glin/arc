@@ -1001,7 +1001,7 @@ test('the comment placeholder meets contrast in Modern, High Contrast and One Da
     };
     const { r, g, b } = parseColor(themeColor('editorWidget-foreground'));
     const ink = `rgba(${r},${g},${b},0.78)`;
-    const ratio = contrastOn(ink, themeColor('editorWidget-background'));
+    const ratio = contrastOn(ink, themeColor('input-background'));
     assert.ok(ratio >= 4.5, `${theme} draws the placeholder at ${ratio.toFixed(2)}:1`);
   }
 });

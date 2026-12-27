@@ -712,7 +712,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const surfaceWidth = (): number =>
     drawnCommentWidth(commentWidth, textSize(), Math.max(0, panelWidth() - 2 * SURFACE_EDGE));
 
-  // The height a surface needs for everything but its text field.
+  // The height outside the textarea, including the form padding and field border.
   const aroundField = (host: HTMLElement, area: HTMLTextAreaElement): number => {
     const head = host.querySelector<HTMLElement>('.floathead');
     const form = area.closest<HTMLElement>('.noteedit')!;
@@ -1469,8 +1469,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return quoteFloat;
   };
 
-  // The comment box moves from the grip in its text and from the space beside its buttons. An edit in the comment list has
-  // neither, because the list moves from its heading.
+  // The comment box moves from the grip in its field and the space beside its buttons. The comment list moves from its
+  // heading.
   const noteEditor = (
     session: string,
     text: string,
@@ -1488,7 +1488,14 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     area.rows = COMMENT_LINES;
     area.value = text;
     area.placeholder = COMMENT_ACTIONS.editorHint;
-    form.append(label, area);
+    const field = el('div', 'notefield');
+    field.appendChild(area);
+    form.append(label, field);
+    form.addEventListener('mousedown', (event) => {
+      if (event.button !== 0 || (event.target !== form && event.target !== field)) return;
+      event.preventDefault();
+      area.focus({ preventScroll: true });
+    });
     options.attachSlash(area);
     options.attachLineClipboard(area);
     const cancel = el('button', 'launchback notecancel', COMMENT_ACTIONS.cancel);
@@ -1513,7 +1520,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     acts.append(cancel, save);
     if (moves) {
       const grip = surfaceGrip(COMMENT_ACTIONS.moveBox);
-      form.appendChild(grip);
+      field.appendChild(grip);
       dragMoves(grip);
       dragMoves(acts);
     }

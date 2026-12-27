@@ -110,9 +110,11 @@ Tab and Shift+Tab let focus leave at either end. Ignore a null focus destination
 
 Focus the selected available control on opening. Otherwise, focus another usable control or the named dialog with `tabindex="-1"`. Preserve the focused element through updates. If an update removes it, focus a remaining control or the dialog. Move focus only while the popover still owns it.
 
-A popover that holds only a text field and its buttons is one frame without a visible heading. The field has no border or ground of its own, its accessible name says what it is for, and the frame shows the focus line while the field has the focus.
+A popover that holds only a text field and its buttons has no visible heading. The field has its own background and border inside the outer frame, and its accessible name says what it is for. The field border shows the focus line while the text has focus. The buttons stand below the field inside the outer frame.
 
-A popover the reader can move shows a grip. A popover with a heading has the grip at the end of the heading, and the heading drags it. A popover that is one text field has the grip inset at the top right of the text, and the grip and the empty part of the button row drag it. The arrow keys move the popover from the grip.
+Aim for at least 3:1 contrast against the panel for the outline of a floating surface for writing over panel text. Use `--vscode-contrastBorder` or fall back to mixing 60% of `--vscode-foreground` with transparent in sRGB. The mix can fall below 3:1 in themes with low text contrast. Menus and other popovers use the quiet border. The prompt box stays fixed in the panel with its inset style.
+
+A popover the reader can move shows a grip. A popover with a heading has the grip at the end of the heading, and the heading drags it. A popover with a text field and no heading has its grip in the top right corner of the field, level with the first line of text. The grip and the empty part of the button row drag it. The arrow keys move the popover from the grip.
 
 A popover the reader can resize has one resize control, at the bottom right corner of its outer frame. It changes the width, and the height of a field for longer text. Shift and the arrow keys on the grip change both from the keyboard. A field for longer text in a popover grows with its text to a limit and then scrolls. The corner and the keys set its height past that limit.
 

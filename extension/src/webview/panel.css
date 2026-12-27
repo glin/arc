@@ -733,24 +733,16 @@ button.railtermmore:hover {
   border-radius: 3px;
   opacity: 0.8;
 }
-/* The comment box and the comment list, floating. Each carries the ground, the edge and the lift of
-   `.pop`, because nothing behind it is going to move out of its way. Neither uses that class,
-   because its layer and its height bound belong to a menu. The script sets the width of both.
-   The box is one frame: its text has no edge of its own, so the frame draws the focus line. An
-   edited comment in the list draws it round that comment. */
+/* The comment box and the comment list share a ground, a shadow and a stronger outline for
+   writing over panel text. The script sets their width and height limits. */
 .quoteslot,
 .markfloat {
   box-sizing: border-box;
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
-  border: 1px solid var(--vscode-widget-border, var(--edge));
+  border: 1px solid var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 60%, transparent));
   border-radius: 4px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
-}
-.quoteslot:has(.notearea:focus-visible),
-.marknote:has(.notearea:focus-visible) {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: -1px;
 }
 /* Scrolls only in a panel too short for one line of text over the buttons. */
 .quoteslot {
@@ -790,16 +782,17 @@ button.railtermmore:hover {
   touch-action: none;
 }
 .quoteslot .notegrip {
-  --grip-unit: var(--t-body);
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: calc(var(--field-frame) / 2 + 0.5lh);
+  right: 2px;
+  transform: translateY(-50%);
+  outline-offset: 0;
 }
 .notegrip:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
 }
 .gripicon {
-  --size: calc(1.333 * var(--grip-unit, 1em));
+  --size: 1.333em;
   display: block;
   width: var(--size);
   height: var(--size);
@@ -2144,12 +2137,11 @@ button.sessionparent:focus-visible .sessionparenttitle {
 .marknote > .notetext {
   padding: 5px 10px 0;
 }
-.marknote .launchactions {
+.marknote > .launchactions {
   padding: 6px 10px 8px;
 }
-.marknote:last-child .launchactions,
-.quoteslot .launchactions {
-  padding: 6px 10px 10px;
+.marknote:last-child > .launchactions {
+  padding-bottom: 10px;
 }
 .marknote + .marknote > .notetext {
   padding-top: 8px;
@@ -2982,7 +2974,30 @@ button.railtermremove:hover {
   initial-value: 0px;
 }
 .noteedit {
+  --field-inset: 10px;
+  padding: 8px var(--field-inset) 0;
+}
+.quoteslot .noteedit {
+  padding-top: 10px;
+}
+.noteedit .launchactions {
+  /* Count the field's bottom border in the space before the buttons. */
+  padding-top: 7px;
+  margin-inline: calc(-1 * var(--field-inset));
+}
+.marknote:not(:last-child) > .noteedit .launchactions {
+  padding-bottom: 8px;
+}
+.notefield {
+  --field-frame: 12px;
   position: relative;
+  font-size: var(--t-body);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--edge));
+  border-radius: 2px;
+}
+.notefield:has(.notearea:focus) {
+  border-color: var(--vscode-focusBorder);
 }
 /* The field starts at three lines and grows with its text to twelve. The script lowers the start
    to two lines when that keeps the commented words in view, and bounds the height by half the
@@ -2990,11 +3005,10 @@ button.railtermremove:hover {
    takes the place of the twelve lines and of the half panel. */
 .notearea {
   --field-line: 1lh;
-  --field-frame: 10px;
   display: block;
   width: 100%;
   box-sizing: border-box;
-  padding: 0 10px 2px;
+  padding: 0 8px;
   field-sizing: content;
   min-height: min(
     calc(var(--field-lines, 3) * 1lh + var(--field-frame)),
@@ -3007,11 +3021,10 @@ button.railtermremove:hover {
   resize: none;
   overscroll-behavior: contain;
   font: inherit;
-  font-size: 0.92em;
   color: var(--vscode-input-foreground);
   background: none;
   border: 0 solid transparent;
-  border-top-width: 8px;
+  border-block-width: calc(var(--field-frame) / 2);
 }
 .notearea::placeholder {
   color: color-mix(in srgb, var(--vscode-editorWidget-foreground, var(--vscode-foreground)) 78%, transparent);
@@ -3019,8 +3032,7 @@ button.railtermremove:hover {
 .notearea:focus-visible {
   outline: none;
 }
-/* The space above the text and the space of the grip are borders of the field. A border keeps out
-   scrolled text and a scrollbar, and a press on it still writes. */
+/* Transparent borders keep scrolled text inside its vertical inset and clear of the grip. */
 .quoteslot .notearea {
   padding-right: 0.2em;
   border-right-width: 2.2em;
@@ -3029,6 +3041,9 @@ button.railtermremove:hover {
 @media (forced-colors: active) {
   .notearea {
     border-color: Canvas;
+  }
+  .notefield:has(.notearea:focus) {
+    border-color: Highlight;
   }
 }
 .corigin {

@@ -5583,6 +5583,7 @@ test('the corner of a comment box sets a height that typing keeps and Home reset
       assert.ok(seen.field < large.field, 'the box did not shrink with the panel');
       assert.equal(seen.save, true, 'the smaller panel hides Save');
     });
+    await page.locator('.quotefloat .notesave').click({ trial: true });
     await page.setViewportSize({ width: 900, height: 900 });
     await reaches('.quotefloat', (seen) => stands(seen, large, 'the box did not get its size back'));
 

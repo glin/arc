@@ -1169,6 +1169,8 @@ test('collapsed prompt box suppresses completion and settings across redraws', {
     const commentField = page.locator('.quoteslot .notearea');
     await commentField.fill('/');
     assert.equal(await page.locator('#slashpop').isVisible(), true, 'collapse suppressed visible comment completion');
+    await page.locator('.quoteslot .noteedit').click({ position: { x: 5, y: 20 } });
+    await page.locator('#slashpop').waitFor({ state: 'visible' });
     await post(page, payload);
     assert.equal(await page.locator('#slashpop').isVisible(), true, 'a payload suppressed visible comment completion');
     await commentField.press('Escape');
@@ -1870,9 +1872,10 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
       assert.deepEqual(await posted(), [{ type: 'stopTurn', session: runningSession }]);
       await page.evaluate(`window.__posted = []`);
       if (agent === 'claude') await assertComposingEscapeKeepsText(commentField, 'Half of a comment.');
-      await commentField.press('Escape');
+      await page.locator('.quoteslot .noteedit').click({ position: { x: 5, y: 20 } });
+      await page.keyboard.press('Escape');
+      assert.deepEqual(await posted(), [], `${agent} Escape after pressing beside the comment field stopped the turn`);
       await page.locator('.noteedit').waitFor({ state: 'detached' });
-      assert.deepEqual(await posted(), [], `${agent} Escape inside the comment editor stopped the turn`);
       await page.evaluate(`window.__posted = []`);
       await page.locator('#composer [data-control="send"]').click();
       await page.waitForFunction(`window.__posted.some((message) => message.type === 'sendPrompt')`);

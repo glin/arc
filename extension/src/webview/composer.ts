@@ -1497,11 +1497,16 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
     if (event.target !== prompt) {
       clearHostActivation();
     }
+    const commentInset =
+      event.button === 0 &&
+      slashBox !== prompt &&
+      (event.target === slashBox.parentElement || event.target === slashBox.form);
     if (
       !slashPopover.hidden &&
       !slashPopover.contains(event.target as Node) &&
       event.target !== prompt &&
-      event.target !== slashBox
+      event.target !== slashBox &&
+      !commentInset
     ) {
       slashShut = true;
       drawSlash();
