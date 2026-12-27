@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import * as zlib from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { tempDir } from './temproot.ts';
 import {
   compressedEntryVersions,
@@ -132,6 +133,10 @@ function touchReceiptAnchors(fx: ReturnType<typeof receiptDispatchFixture>) {
   for (const name of fs.readdirSync(fx.receipts.root))
     if (/^[0-9a-f-]{36}\.json$/.test(name)) fs.utimesSync(path.join(fx.receipts.root, name), 1, 1);
 }
+// Worker code that fails each open of the saved launch proofs, so the worker starts without proofs.
+const withoutSavedProofs =
+  `{const savedFs=require('node:fs'),savedOpen=savedFs.openSync;savedFs.openSync=function(file,...rest){` +
+  `if(String(file).includes('dispatch-proofs'))throw new Error('no saved proofs');return savedOpen.call(this,file,...rest)};}`;
 // A frozen worker clock an hour after the real time of the call. Each store write of the test reads as older than the
 // recent-write margin, and a completed scan never ages past the full pass age bound.
 const quietReceiptClock = () => `Date.now=()=>${Date.now() + 3_600_000};`;
@@ -866,6 +871,34 @@ async function indexedReceiptKeys(home: string, launchIds: readonly string[]) {
     { timeout: 10_000, interval: 10 },
   );
 }
+// The files of saved launch proofs of an Arc home, with the launches that each one holds.
+function savedProofFiles(home: string) {
+  const folder = path.join(home, 'cache', 'dispatch-proofs');
+  return (fs.existsSync(folder) ? fs.readdirSync(folder) : [])
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => {
+      const file = path.join(folder, name);
+      const value = JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[1]) as Record<string, any>;
+      return { file, value, launches: Object.keys(value.launches).sort() };
+    });
+}
+// Waits until a file of saved proofs holds exactly the named launches. The worker writes it after its complete reply.
+const savedProofsOf = (home: string, launchIds: readonly string[]) =>
+  vi.waitFor(
+    () => {
+      const saved = savedProofFiles(home).find(({ launches }) => isDeepStrictEqual(launches, [...launchIds].sort()));
+      assert.ok(saved, 'no file holds the proofs');
+      return saved;
+    },
+    { timeout: 10_000, interval: 10 },
+  );
+// Changes the content of a file of saved proofs and gives it the digest of the new content.
+function forgeSavedProofs(file: string, change: (value: Record<string, any>) => void) {
+  const value = JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[1]) as Record<string, any>;
+  change(value);
+  const line = JSON.stringify(value);
+  fs.writeFileSync(file, `${createHash('sha256').update(line).digest('hex')}\n${line}`);
+}
 // A path in the form that the key index holds on this host.
 const keyForm = (file: string) => {
   const real = fs.realpathSync.native(file);
@@ -877,15 +910,16 @@ const fileCallProbe = (id: string) =>
 
 // What a settled reply of a fresh worker shows a reader of the session list: the links, the child rows, the dispatched figures
 // and whether the reply settles and proves the store. `indexed` names the launches whose keys the worker writes before it
-// stops. With `indexing`, the worker stops only after the indexing of the reply reached its end. With `firstSettled`, the view
-// shows the first complete reply with settled membership. `code` runs before the worker source, and `heard` receives what it
-// posts.
+// stops, and `saved` names the launches whose proofs it saves. With `indexing`, the worker stops only after the
+// indexing of the reply reached its end. With `firstSettled`, the view shows the first complete reply with settled
+// membership. `code` runs before the worker source, and `heard` receives what it posts.
 async function settledReceiptView(
   home: string,
   catalog: import('./transcript').SessionFile[],
   roots: string[],
   options: {
     indexed?: string[];
+    saved?: string[];
     indexing?: true;
     firstSettled?: true;
     code?: string;
@@ -900,6 +934,7 @@ async function settledReceiptView(
   try {
     const { result, counts } = await settledReceiptReply(worker, catalog, roots, 1, options.firstSettled);
     if (options.indexed) await indexedReceiptKeys(home, options.indexed);
+    if (options.saved) await savedProofsOf(home, options.saved);
     // A continuation of the settled reply can already count the indexing.
     if (options.indexing) await indexingEnd(worker, catalog, roots, 1, 1 - counts.receiptKeyIndexings);
     const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).sort();
@@ -936,6 +971,8 @@ async function settledReceiptReply(
     receiptLaunchesSkippedByScope: 0,
     receiptScanReuses: 0,
     receiptKeyIndexings: 0,
+    receiptLaunchesProved: 0,
+    receiptProofsRestored: 0,
   };
   let result: ProgressiveResult | null = null;
   for (let pass = 0; pass < 100; pass++) {
@@ -1117,9 +1154,13 @@ test('a reply that asks for more spend work keeps the link of an unknown launch,
   }
 });
 
+// The first worker reads both launches. The catalog lacks the session of the launch in `b`, so that read gives a proof.
 test('once the key index holds two repositories, a scan of one makes no file call on the launch of the other', async () => {
   const two = twoRepositoryReceipts('receipt-keys-two-');
-  await settledReceiptView(two.fx.home, two.catalog, [two.a], { indexed: [two.launchA, two.launchB] });
+  await settledReceiptView(two.fx.home, [two.fx.parent, two.inA], [two.a], {
+    indexed: [two.launchA, two.launchB],
+    saved: [two.launchB],
+  });
   const touched: string[] = [];
   const { result, counts } = await settledReceiptView(two.fx.home, two.catalog, [two.a], {
     code: fileCallProbe(two.launchB),
@@ -1127,9 +1168,31 @@ test('once the key index holds two repositories, a scan of one makes no file cal
       if (message.startsWith('touched ')) touched.push(message);
     },
   });
+  assert.equal(counts.receiptProofsRestored, 1);
   assert.deepEqual(touched, []);
   assert.deepEqual(receiptParents(result.references), [[two.inA.sessionId, two.fx.parent.sessionId]]);
   assert.equal(counts.receiptLaunchesSkippedByScope, 1);
+});
+
+// The two windows open two worktrees of one repository, and only the second one lists the dispatched session.
+test('a window takes the proofs of another worktree and reads a launch whose session only its own catalog holds', async () => {
+  const root = tempDir('receipt-proofs-worktree-');
+  const fx = receiptDispatchFixture(root, 'claude', 'codex');
+  const [main, one, two] = ['main', 'one', 'two'].map((name) => path.join(root, name));
+  for (const name of ['one', 'two']) {
+    fs.mkdirSync(path.join(main, '.git', 'worktrees', name), { recursive: true });
+    fs.writeFileSync(path.join(main, '.git', 'worktrees', name, 'commondir'), '../..\n');
+    fs.mkdirSync(path.join(root, name));
+    fs.writeFileSync(path.join(root, name, '.git'), `gitdir: ../main/.git/worktrees/${name}\n`);
+  }
+  const { launchId } = fx.launch(fx.parent, fx.child, true, true, 0, main);
+  ageReceiptStore(fx);
+  const first = await settledReceiptView(fx.home, [fx.parent], [one], { saved: [launchId] });
+  assert.deepEqual(receiptParents(first.result.references), []);
+  const second = await settledReceiptView(fx.home, fx.catalog, [two]);
+  assert.equal(second.counts.receiptProofsRestored, 1);
+  assert.deepEqual([second.counts.receiptLaunchesProved, second.counts.receiptLaunchesRead], [0, 1]);
+  assert.deepEqual(receiptParents(second.result.references), [[fx.child.sessionId, fx.parent.sessionId]]);
 });
 
 test('a window that opened only a linked worktree reads the launches of its main checkout and its sibling worktree', async () => {
@@ -1767,6 +1830,7 @@ test('receipt scan replies follow the step allowance, restart after a parent cha
   const workerSource = (uncapped: boolean) =>
     `process.env.ARC_HOME=${JSON.stringify(fx.home)};performance.now = () => 0;` +
     `Date.now = () => Number(require('node:fs').readFileSync(${JSON.stringify(clock)}, 'utf8'));` +
+    withoutSavedProofs +
     "const receiptStepPort = require('node:worker_threads').parentPort;" +
     source
       .replace(cap, `receiptSteps >= ${uncapped ? 'Infinity' : steps}`)
@@ -3014,11 +3078,14 @@ async function receiptDiscoveryHost(
 // after the real time and moves only at `advance`, by default past the full pass age bound. The worker reads it from a file.
 // So each real write reads as quiet. `age` moves the store directories to a time no other call used, so a later write still
 // moves their modification time. `young` moves the store root's modification time a minute past the clock. `once` sends one
-// request. `transform` edits the worker source, and `coverage` receives the worker's coverage messages.
+// request. `transform` edits the worker source, and `coverage` receives the worker's coverage messages. `saved` waits
+// until each save of the launch proofs that a reply started has ended. `restart` then stops the worker, and the next
+// request starts a new one.
 async function receiptWalkHarness(
   prefix = (_fx: ReturnType<typeof receiptDispatchFixture>) => '',
   transform = (code: string) => code,
   coverage?: (message: string) => void,
+  probeSaves = false,
 ) {
   let now = Date.now() + 3_600_000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -3033,11 +3100,43 @@ async function receiptWalkHarness(
   const fx = receiptDispatchFixture(root, 'claude', 'claude');
   fs.mkdirSync(fx.receipts.root, { recursive: true });
   vi.stubEnv('ARC_HOME', fx.home);
+  let probed = source;
+  if (probeSaves) {
+    const save = 'setImmediate(saveReceiptProofs);';
+    assert.equal(source.split(save).length, 3, 'the source starts the save of the proofs in other places');
+    const tellSave = (state: string) =>
+      `require('node:worker_threads').parentPort.postMessage({repeatedCoverage:'proof-save-${state}'});`;
+    const post =
+      /^[ \t]*[\w.]+\?\.postMessage\(\{ \.\.\.message, postedAt: performance\.timeOrigin \+ performance\.now\(\) \}\);/m;
+    assert.equal(source.split(post).length, 2);
+    // The harness receives the save count before the reply that schedules it.
+    probed = source
+      .replaceAll(save, `{${tellSave('started')}setImmediate(()=>{saveReceiptProofs();${tellSave('ended')}});}`)
+      .replace(
+        post,
+        (call) =>
+          `if(message.result?.value?.kind==='claude-children'&&message.result.value.complete)queueMicrotask(()=>{${call}});else ${call}`,
+      );
+  }
+  const saves = { started: 0, ended: 0 };
   const worker = new ProgressiveWorker(
-    `process.env.ARC_HOME=${JSON.stringify(fx.home)};` + workerClock + prefix(fx) + transform(source),
+    `process.env.ARC_HOME=${JSON.stringify(fx.home)};` + workerClock + prefix(fx) + transform(probed),
     undefined,
-    coverage,
+    (message) => {
+      if (message === 'proof-save-started') saves.started++;
+      else if (message === 'proof-save-ended') saves.ended++;
+      else coverage?.(message);
+    },
   );
+  const saved = async () => {
+    assert.ok(probeSaves, 'the harness does not observe saves');
+    await vi.waitFor(() => assert.equal(saves.ended, saves.started), { timeout: 10_000, interval: 5 });
+    return saves.ended;
+  };
+  const restart = async () => {
+    await saved();
+    worker.stop();
+  };
   const { host, replies } = await receiptDiscoveryHost(worker, [root], fx.catalog);
   Object.assign(host, {
     sourceEnumerations: { claude: { status: 'complete' }, codex: { status: 'complete' } },
@@ -3118,6 +3217,8 @@ async function receiptWalkHarness(
     young,
     settle,
     advance,
+    saved,
+    restart,
     charged,
     checks: () => checks,
     launchesRead: () => launchesRead,
@@ -3780,9 +3881,14 @@ test.each([
 });
 
 // Five linked launches of `fx.parent`, each to a transcript of its own, after enough full scans that each launch holds
-// a proof. The first full read of a link saves its verification, and the next one finds it equal. The clock then stands
-// past the age bound, so the next pass is a full scan.
-async function provedLaunches(harness: Awaited<ReturnType<typeof receiptWalkHarness>>) {
+// a proof. The first full read of a link saves its verification, and the next one finds it equal. The clock then moves
+// past the age bound or the worker restarts, so the next pass is a full scan.
+const fullScanStarts = ['advance', 'restart'] as const;
+type FullScanStart = (typeof fullScanStarts)[number];
+async function provedLaunches(
+  harness: Awaited<ReturnType<typeof receiptWalkHarness>>,
+  start: FullScanStart = 'advance',
+) {
   const { fx, host, settle, advance, pass } = harness;
   const targets = Array.from({ length: 5 }, (_, index) =>
     fx.write('claude', `${String(index).repeat(8)}-7777-2222-3333-444444444444`),
@@ -3792,7 +3898,7 @@ async function provedLaunches(harness: Awaited<ReturnType<typeof receiptWalkHarn
   await settle();
   advance();
   await pass();
-  advance();
+  await harness[start]();
   return { targets, launches };
 }
 const receiptWork = (discovery: ReturnType<PanelPerformanceCounters['snapshot']>['discovery']) => ({
@@ -3803,46 +3909,57 @@ const receiptWork = (discovery: ReturnType<PanelPerformanceCounters['snapshot']>
 
 // Each launch stats its saved verification once. It stats its ten store paths, transcript, working folder,
 // startup ancestor and store root twice.
-test('a full scan settles unchanged linked launches by their file stats and opens no receipt or transcript', async () => {
-  const calls: string[] = [];
-  const harness = await receiptWalkHarness(
-    (fx) => fileCallProbe(path.dirname(fx.home)),
-    undefined,
-    (message) => calls.push(message),
-  );
-  const { fx, worker, host, pass } = harness;
-  try {
-    const { targets, launches } = await provedLaunches(harness);
-    calls.length = 0;
-    const { value, discovery } = await receiptCounted(host, pass);
-    assert.deepEqual(receiptWork(discovery), { opens: 1, read: 0, proved: 5 });
-    assert.equal(discovery.receiptBytes, 0);
-    for (const target of targets) assert.equal(linkedParent(value, target.sessionId), fx.parent.sessionId);
-    const named = (call: string, part: string) => calls.filter((text) => text === `touched ${call} ${part}`).length;
-    assert.deepEqual(
-      calls.filter(
-        (text) =>
-          /^touched (?:openSync|readFileSync) /.test(text) &&
-          [
-            fx.receipts.root,
-            path.join(fx.home, 'cache', 'dispatch-relationships'),
-            ...targets.map(({ file }) => file),
-          ].some((file) => text.includes(file)),
-      ),
-      [],
+test.each(fullScanStarts)(
+  'a full scan after %s settles unchanged linked launches by their file stats and opens no receipt or transcript',
+  async (start) => {
+    const calls: string[] = [];
+    const harness = await receiptWalkHarness(
+      (fx) => fileCallProbe(path.dirname(fx.home)),
+      undefined,
+      (message) => calls.push(message),
+      start === 'restart',
     );
-    for (const launchId of launches)
-      assert.equal(calls.filter((text) => text.startsWith('touched lstatSync ') && text.includes(launchId)).length, 21);
-    for (const { file } of targets) assert.equal(named('lstatSync', file), 2, file);
-    assert.equal(named('lstatSync', path.dirname(targets[0].file)), 10, 'the startup ancestor');
-  } finally {
-    worker.stop();
-    vi.unstubAllEnvs();
-  }
-});
+    const { fx, worker, host, pass } = harness;
+    try {
+      const { targets, launches } = await provedLaunches(harness, start);
+      calls.length = 0;
+      const { value, discovery } = await receiptCounted(host, pass);
+      assert.deepEqual(receiptWork(discovery), { opens: 1, read: 0, proved: 5 });
+      assert.deepEqual(
+        [discovery.receiptProofsRestored, discovery.receiptScanOpensNewWorker],
+        start === 'restart' ? [5, 1] : [0, 0],
+      );
+      assert.equal(discovery.receiptBytes, 0);
+      for (const target of targets) assert.equal(linkedParent(value, target.sessionId), fx.parent.sessionId);
+      const named = (call: string, part: string) => calls.filter((text) => text === `touched ${call} ${part}`).length;
+      assert.deepEqual(
+        calls.filter(
+          (text) =>
+            /^touched (?:openSync|readFileSync) /.test(text) &&
+            [
+              fx.receipts.root,
+              path.join(fx.home, 'cache', 'dispatch-relationships'),
+              ...targets.map(({ file }) => file),
+            ].some((file) => text.includes(file)),
+        ),
+        [],
+      );
+      for (const launchId of launches)
+        assert.equal(
+          calls.filter((text) => text.startsWith('touched lstatSync ') && text.includes(launchId)).length,
+          21,
+        );
+      for (const { file } of targets) assert.equal(named('lstatSync', file), 2, file);
+      assert.equal(named('lstatSync', path.dirname(targets[0].file)), 10, 'the startup ancestor');
+    } finally {
+      worker.stop();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 test('a full scan reads only the changed and the new launch among proved ones and drops the link of a removed launch', async () => {
-  const harness = await receiptWalkHarness();
+  const harness = await receiptWalkHarness(undefined, undefined, undefined, true);
   const { fx, worker, host, pass } = harness;
   try {
     const { targets, launches } = await provedLaunches(harness);
@@ -3856,6 +3973,10 @@ test('a full scan reads only the changed and the new launch among proved ones an
       [...targets, fx.grandchild].map(({ sessionId }) => linkedParent(value, sessionId) === fx.parent.sessionId),
       [true, false, true, true, true, true],
     );
+    await harness.saved();
+    const [held] = savedProofFiles(fx.home);
+    // The reads of the changed and the new launch save a verification, so neither has a proof yet.
+    assert.deepEqual(held.launches, launches.slice(2).sort());
   } finally {
     worker.stop();
     vi.unstubAllEnvs();
@@ -4005,10 +4126,11 @@ const proofFaults: ProofFault[] = [
     later: ({ store, held }) => fs.renameSync(held, store('<id>/startup.json')),
   },
 ];
-test.each(proofFaults.map((fault) => [fault.name, fault] as const))(
-  'a full scan sees %s of a proved launch',
-  async (_name, { before, change, linked, proved = 1, after, owed, later }) => {
-    const { fx, root, worker, host, settle, advance, pass } = await receiptWalkHarness();
+test.each(fullScanStarts.flatMap((start) => proofFaults.map((fault) => [start, fault.name, fault] as const)))(
+  'a full scan after %s sees %s of a proved launch',
+  async (start, _name, { before, change, linked, proved = 1, after, owed, later }) => {
+    const harness = await receiptWalkHarness(undefined, undefined, undefined, start === 'restart');
+    const { fx, root, worker, host, settle, advance, pass } = harness;
     try {
       const work = path.join(root, 'work');
       fs.mkdirSync(work);
@@ -4036,8 +4158,9 @@ test.each(proofFaults.map((fault) => [fault.name, fault] as const))(
         'the launches hold no proof',
       );
       assert.equal(linkedParent(unchanged.value, fx.grandchild.sessionId), fx.parent.sessionId);
+      if (start === 'restart') await harness.saved();
       await change(places);
-      advance();
+      await harness[start]();
       const { value, discovery } = await receiptCounted(host, pass);
       assert.deepEqual([discovery.receiptScanOpens, discovery.receiptLaunchesProved], [1, proved]);
       assert.equal(linkedParent(value, fx.grandchild.sessionId), linked ? fx.parent.sessionId : undefined);
@@ -4050,7 +4173,7 @@ test.each(proofFaults.map((fault) => [fault.name, fault] as const))(
       }
       const sorted = (references: readonly unknown[]) =>
         references.map((reference) => JSON.stringify(reference)).sort();
-      const fresh = await settledReceiptView(fx.home, host.claudeParents, [root]);
+      const fresh = await settledReceiptView(fx.home, host.claudeParents, [root], { code: withoutSavedProofs });
       assert.deepEqual(sorted(value.references), fresh.view.references, 'a worker without proofs gives other links');
       if (!later) return;
       later(places);
@@ -4061,6 +4184,172 @@ test.each(proofFaults.map((fault) => [fault.name, fault] as const))(
     }
   },
 );
+
+// Each row changes the file of the saved proofs while no worker runs. `change` receives its content, and the file then
+// gets the right digest.
+test.each<[string, { damage?: (text: string) => string; change?: (value: Record<string, any>, root: string) => void }]>(
+  [
+    ['a cut file', { damage: (text) => text.slice(0, -40) }],
+    [
+      'a changed digit in a proof',
+      { damage: (text) => text.replace(/"saved":"\d/, (at) => at.slice(0, -1) + (at.endsWith('1') ? 2 : 1)) },
+    ],
+    ['another version', { change: (value) => value.version++ }],
+    ['another platform', { change: (value) => (value.platform = 'other') }],
+    ['another store', { change: (value) => (value.store = '1:2') }],
+    [
+      'another spelling of the store path',
+      {
+        change: (value, root) => {
+          const { savedAt } = value;
+          delete value.savedAt;
+          value.root = `${root}${path.sep}.`;
+          value.savedAt = savedAt;
+        },
+      },
+    ],
+    ['another home folder', { change: (value) => (value.home += 'x') }],
+    ['another temporary folder', { change: (value) => (value.temp += 'x') }],
+    ['a later save time', { change: (value) => value.savedAt++ }],
+  ],
+)('a new worker reads every launch when the saved proofs have %s', async (_name, { damage, change }) => {
+  const harness = await receiptWalkHarness(undefined, undefined, undefined, true);
+  const { fx, worker, host, pass } = harness;
+  try {
+    const { targets } = await provedLaunches(harness, 'restart');
+    const [{ file, launches }] = savedProofFiles(fx.home);
+    assert.equal(launches.length, 5);
+    if (change) {
+      // The file with the present clock as its save time is good, so only the change makes it bad.
+      forgeSavedProofs(file, (value) => {
+        value.savedAt = Date.now();
+        change(value, fx.receipts.root);
+      });
+    } else {
+      const text = fs.readFileSync(file, 'utf8');
+      assert.notEqual(damage!(text), text);
+      fs.writeFileSync(file, damage!(text));
+    }
+    const { value, discovery } = await receiptCounted(host, pass);
+    assert.deepEqual([receiptWork(discovery), discovery.receiptProofsRestored], [{ opens: 1, read: 5, proved: 0 }, 0]);
+    for (const target of targets) assert.equal(linkedParent(value, target.sessionId), fx.parent.sessionId);
+    // The full scan replaces the file.
+    await harness.restart();
+    assert.deepEqual(receiptWork((await receiptCounted(host, pass)).discovery), { opens: 1, read: 0, proved: 5 });
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a failed save of the proofs makes one rename attempt and waits for the next full scan', async () => {
+  const marker = path.join(tempDir('receipt-proof-save-'), 'refuse');
+  let attempts = 0;
+  const harness = await receiptWalkHarness(
+    () =>
+      `const saveFs=require('node:fs'),savePort=require('node:worker_threads').parentPort,saveRename=saveFs.renameSync;saveFs.renameSync=function(from,to){if(String(to).includes('dispatch-proofs')){savePort.postMessage({repeatedCoverage:'proof-rename'});if(saveFs.existsSync(${JSON.stringify(marker)}))throw Object.assign(new Error('refused'),{code:'EPERM'});}return saveRename.call(this,from,to)};`,
+    undefined,
+    (message) => {
+      if (message === 'proof-rename') attempts++;
+    },
+    true,
+  );
+  const { fx, worker, host, pass, saved, restart, advance } = harness;
+  try {
+    fs.writeFileSync(marker, '');
+    const { targets } = await provedLaunches(harness);
+    const saves = await saved();
+    assert.ok(saves > 0, 'no reply started a save');
+    assert.equal(attempts, saves);
+    assert.deepEqual(savedProofFiles(fx.home), []);
+    const failed = await receiptCounted(host, pass);
+    for (const target of targets) assert.equal(linkedParent(failed.value, target.sessionId), fx.parent.sessionId);
+    const failedSaves = await saved();
+    fs.rmSync(marker);
+    const reused = await receiptCounted(host, pass);
+    assert.deepEqual(receiptWork(reused.discovery), { opens: 0, read: 0, proved: 0 });
+    assert.equal(await saved(), failedSaves);
+    assert.deepEqual(savedProofFiles(fx.home), []);
+    advance();
+    const retried = await receiptCounted(host, pass);
+    assert.deepEqual(receiptWork(retried.discovery), { opens: 1, read: 0, proved: 5 });
+    await restart();
+    assert.equal(savedProofFiles(fx.home)[0]?.launches.length, 5);
+    assert.equal((await receiptCounted(host, pass)).discovery.receiptProofsRestored, 5);
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+test('a full scan of an unchanged store keeps the saved file without building proof text', async () => {
+  let builds = 0;
+  const harness = await receiptWalkHarness(
+    () =>
+      `const proofStringify=JSON.stringify,proofPort=require('node:worker_threads').parentPort;JSON.stringify=function(value,...args){if(value?.launches&&value?.text&&value?.store)proofPort.postMessage({repeatedCoverage:'proof-text'});return proofStringify.call(this,value,...args)};`,
+    undefined,
+    (message) => {
+      if (message === 'proof-text') builds++;
+    },
+    true,
+  );
+  const { fx, worker, pass, saved } = harness;
+  try {
+    await provedLaunches(harness);
+    await saved();
+    const revision = () => {
+      const { ino, mtimeNs } = fs.statSync(savedProofFiles(fx.home)[0].file, { bigint: true });
+      return `${ino}:${mtimeNs}`;
+    };
+    const before = revision();
+    const built = builds;
+    assert.ok(built > 0, 'the worker built no proof text');
+    for (const start of fullScanStarts) {
+      await harness[start]();
+      const saves = await saved();
+      await pass();
+      assert.ok((await saved()) > saves, 'the full scan started no save');
+      assert.equal(revision(), before, start);
+      assert.equal(builds, built, start);
+    }
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+// A window read counts as running while the marker exists.
+test('a save of the proofs waits while a window read runs', async () => {
+  const marker = path.join(tempDir('receipt-proof-window-'), 'reading');
+  const entry = 'function saveReceiptProofs() {';
+  let tried = false;
+  const harness = await receiptWalkHarness(
+    undefined,
+    (code) => {
+      assert.equal(code.split(entry).length, 2, `the source has no ${entry}`);
+      return code.replace(
+        entry,
+        `${entry}if(require('node:fs').existsSync(${JSON.stringify(marker)})){windowReads.set(-1,{report:{during:{received:{},finished:{},discoveryProgress:0,repeatedCoverage:0}}});require('node:worker_threads').parentPort.postMessage({repeatedCoverage:'proof-save-waits'});}else windowReads.delete(-1);`,
+      );
+    },
+    (message) => {
+      if (message === 'proof-save-waits') tried = true;
+    },
+  );
+  const { fx, worker, pass } = harness;
+  try {
+    fx.launch(fx.parent, fx.child);
+    fs.writeFileSync(marker, '');
+    await pass();
+    await vi.waitFor(() => assert.ok(tried), { timeout: 10_000, interval: 5 });
+    assert.deepEqual(savedProofFiles(fx.home), []);
+    fs.rmSync(marker);
+    await vi.waitFor(() => assert.equal(savedProofFiles(fx.home).length, 1), { timeout: 10_000, interval: 5 });
+  } finally {
+    worker.stop();
+    vi.unstubAllEnvs();
+  }
+});
 
 // The proof depends on no catalog row, so it outlives a full scan without the row.
 test.each(['requester', 'dispatched session'] as const)(

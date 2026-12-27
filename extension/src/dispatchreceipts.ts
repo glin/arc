@@ -15,7 +15,7 @@ import type { LaunchPolicy } from './launchpolicy';
 import { canonicalToolPath } from './toolownership';
 import { meterRead } from './readmeter';
 import { isCompressedRollout } from './compressedrollouts';
-import { validKeyPath } from './repositorykey';
+import { comparableKeyPath, repositoryKeyRoot, validKeyPath } from './repositorykey';
 import type { ClaudeDispatchSessionReference, SessionFile } from './transcript';
 
 export const DISPATCH_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -350,6 +350,33 @@ export interface DispatchLaunchProof {
 }
 // The parts of a dispatch reference that the receipt alone gives.
 type DispatchReceiptLink = Pick<ClaudeDispatchSessionReference, 'name' | 'owned' | 'reservedAt'>;
+// The proofs of a store as their file holds them. `text` holds each path, each absent name and each folder state one
+// time. The other parts hold positions in it. A NUL in a text stands for the launch ID, so the launches share their
+// paths in the store.
+interface SavedLaunchProofs {
+  text: string[];
+  launches: Record<string, SavedLaunchProof>;
+}
+interface SavedLaunchProof {
+  states: Array<[path: number, state: number | string]>;
+  real?: number;
+  identities?: DispatchRelationshipIdentities;
+  requester?: DispatchRelationshipIdentities['requester'];
+  file?: number;
+  ancestor?: number;
+  startup?: [file: number, revision: string];
+  link?: DispatchReceiptLink;
+  absent?: number[];
+  keyed?: number | 'never';
+  cache?: true;
+  saved?: string;
+}
+// The file of the saved proofs that the worker last wrote or restored, and the digest of its text without the save
+// time.
+export interface DispatchProofSave {
+  file: string;
+  sum: string;
+}
 // The folder states that the proofs of one discovery request share, by path. The owner of the scan raises `run` and
 // clears `states` at the start of each request, so no proof uses a state from before a pause.
 export interface DispatchSharedStates {
@@ -391,7 +418,10 @@ export interface DispatchStatedSessions {
 // The version of the key index file. It changes whenever a rule of `repositoryKeyRoot` or the entry format changes, so a
 // reader drops a file whose entries follow other rules.
 const KEY_INDEX_VERSION = 1;
-const KEY_INDEX_BYTES = 64 * 1024 * 1024;
+const RECEIPT_CACHE_BYTES = 64 * 1024 * 1024;
+// An unchanged file of saved proofs gets a new time once it is this old, so a window in use keeps its file.
+const LAUNCH_PROOF_REFRESH_MS = 24 * 60 * 60_000;
+const LAUNCH_PROOF_FILE_AGE_MS = 30 * LAUNCH_PROOF_REFRESH_MS;
 // The names in the store root by launch ID, sorted and joined, with a slash after a directory name. `complete` is true after
 // the listing read the last entry.
 export interface DispatchRootNames {
@@ -516,6 +546,122 @@ const dispatchReference = (
 });
 const emptyRelationshipStep = (): DispatchRelationshipStep => ({ entries: 0, bytes: 0, checks: 0 });
 
+// Gives the position of a text in `texts`, and appends a text that the list lacks.
+function textPositions(texts: string[]): (text: string) => number {
+  const positions = new Map<string, number>();
+  return (text) => {
+    let at = positions.get(text);
+    if (at === undefined) {
+      at = texts.length;
+      texts.push(text);
+      positions.set(text, at);
+    }
+    return at;
+  };
+}
+// The saved form of proofs, in the order of the launch IDs. Equal proofs give an equal form.
+function savedLaunchProofs(proofs: ReadonlyMap<string, DispatchLaunchProof>): SavedLaunchProofs {
+  const text: string[] = [];
+  const position = textPositions(text);
+  const launches: SavedLaunchProofs['launches'] = {};
+  for (const id of [...proofs.keys()].sort()) {
+    const proof = proofs.get(id)!;
+    const at = (value: string) => position(value.replaceAll(id, '\0'));
+    launches[id] = {
+      states: proof.states.map(([file, state]) => [at(file), state.endsWith(':directory') ? position(state) : state]),
+      ...(proof.real !== undefined ? { real: at(proof.real) } : {}),
+      ...(proof.identities ? { identities: proof.identities } : {}),
+      ...(proof.requester ? { requester: proof.requester } : {}),
+      ...(proof.file !== undefined ? { file: at(proof.file) } : {}),
+      ...(proof.ancestor !== undefined ? { ancestor: at(proof.ancestor) } : {}),
+      ...(proof.startup ? { startup: [at(proof.startup.file), proof.startup.revision] } : {}),
+      ...(proof.link ? { link: proof.link } : {}),
+      ...(proof.absent ? { absent: proof.absent.map(at) } : {}),
+      ...(proof.keyed ? { keyed: proof.keyed === 'never' ? proof.keyed : at(proof.keyed.cwd) } : {}),
+      ...(proof.cache ? { cache: proof.cache } : {}),
+      ...(proof.saved !== undefined ? { saved: proof.saved } : {}),
+    };
+  }
+  return { text, launches };
+}
+const FILE_REVISION = /^-?\d+:-?\d+:\d+:-?\d+:-?\d+$/;
+const FOLDER_REVISION = /^-?\d+:-?\d+:directory$/;
+// The proof of one launch from its saved form. Throws for a form that `savedLaunchProofs` gives for no usable proof.
+function restoredLaunchProof(
+  id: string,
+  saved: SavedLaunchProof,
+  text: readonly string[],
+  platform: NodeJS.Platform,
+): DispatchLaunchProof {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const valid = (condition: unknown) => {
+    if (!condition) throw new Error('The saved launch proof is invalid.');
+  };
+  const named = (at: number) => text[at].replaceAll('\0', id);
+  const located = (at: number) => {
+    const file = named(at);
+    valid(paths.isAbsolute(file));
+    return file;
+  };
+  const revision = (value: string) => {
+    valid(typeof value === 'string' && FILE_REVISION.test(value));
+    return value;
+  };
+  const session = (value: DispatchRelationshipIdentities['requester']) =>
+    valid(['claude', 'codex'].includes(value.agent) && DISPATCH_ID.test(value.sessionId));
+  const { identities, requester, link, real, file, ancestor, startup, keyed } = saved;
+  valid(Array.isArray(saved.states) && saved.states.length);
+  if (identities) {
+    session(identities.requester);
+    if (identities.child) session(identities.child);
+  }
+  if (requester !== undefined) {
+    valid(!identities);
+    session(requester);
+  }
+  valid(!identities?.child === (file === undefined));
+  if (link)
+    valid(
+      identities?.child &&
+        startup &&
+        ancestor !== undefined &&
+        (link.name === null || typeof link.name === 'string') &&
+        typeof link.owned === 'boolean' &&
+        (link.reservedAt === undefined || Number.isSafeInteger(link.reservedAt)),
+    );
+  // A link whose working folder was present holds only with the folder and the revision of its saved verification.
+  if (real !== undefined) valid(link && typeof keyed === 'number' && saved.saved !== undefined);
+  return {
+    states: saved.states.map(([at, state]) => {
+      const value = typeof state === 'number' ? text[state] : state;
+      if (value !== '-' && !FOLDER_REVISION.test(value)) revision(value);
+      return [located(at), value];
+    }),
+    ...(real !== undefined ? { real: located(real) } : {}),
+    ...(identities ? { identities } : {}),
+    ...(requester ? { requester } : {}),
+    ...(file !== undefined ? { file: located(file) } : {}),
+    ...(ancestor !== undefined ? { ancestor: located(ancestor) } : {}),
+    ...(startup ? { startup: { file: located(startup[0]), revision: revision(startup[1]) } } : {}),
+    ...(link
+      ? {
+          link: {
+            name: link.name,
+            owned: link.owned,
+            ...(link.reservedAt !== undefined ? { reservedAt: link.reservedAt } : {}),
+          },
+        }
+      : {}),
+    ...(saved.absent ? { absent: saved.absent.map(named) } : {}),
+    ...(keyed !== undefined ? { keyed: keyed === 'never' ? keyed : { cwd: located(keyed) } } : {}),
+    ...(saved.cache ? { cache: true } : {}),
+    ...(saved.saved !== undefined ? { saved: revision(saved.saved) } : {}),
+  };
+}
+
+// The version of the saved launch proofs. Raise it with each change of what `RelationshipReader` or `readRelationship`
+// checks, and with each change of the format, so a reader drops each proof of another rule.
+const RECEIPT_PROOF_VERSION = 1;
 // Each next call grants one filesystem operation. Zero grants preserve its position.
 class RelationshipReader {
   progress = emptyRelationshipStep();
@@ -765,7 +911,7 @@ export class DispatchReceipts {
     if (!store) return keys;
     let value: unknown;
     try {
-      value = JSON.parse(read(this.keyIndexFile(), KEY_INDEX_BYTES, true));
+      value = JSON.parse(read(this.keyIndexFile(), RECEIPT_CACHE_BYTES, true));
     } catch {
       return keys;
     }
@@ -837,16 +983,7 @@ export class DispatchReceipts {
     )
       return this.storeIdentity() === store ? { launches: merged, added, written: false } : null;
     const roots: string[] = [];
-    const positions = new Map<string, number>();
-    const position = (root: string) => {
-      let at = positions.get(root);
-      if (at === undefined) {
-        at = roots.length;
-        roots.push(root);
-        positions.set(root, at);
-      }
-      return at;
-    };
+    const position = textPositions(roots);
     const launches: Record<string, [number, number, number] | -1> = {};
     for (const id of [...merged.keys()].sort()) {
       const key = merged.get(id)!;
@@ -875,6 +1012,138 @@ export class DispatchReceipts {
       throw error;
     }
     return { launches: merged, added, written: true };
+  }
+  // The file of the saved proofs for the repositories of `roots`. Every worktree of a repository gives the same file.
+  private launchProofFile(roots: readonly string[]): string {
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    const present = roots.filter((root) => fs.existsSync(root));
+    const keys = (present.length ? present : roots).map(
+      (root) => repositoryKeyRoot(root, this.platform) ?? comparableKeyPath(root, this.platform),
+    );
+    const name = payloadSha256(JSON.stringify([this.platform, ...[...new Set(keys)].sort()])).slice(0, 32);
+    return paths.join(paths.dirname(this.root), 'cache', 'dispatch-proofs', `${name}.json`);
+  }
+  // The proofs that a worker saved for the repositories of `roots`, with the state of that save. The first line of the
+  // file is the digest of the second one. The header must match the version, platform, store identity and exact store
+  // path, home folder and temporary folder. A damaged file or a future save time gives no proofs.
+  readLaunchProofs(
+    roots: readonly string[],
+    store = this.storeIdentity(),
+  ): { launches: Map<string, DispatchLaunchProof>; save: DispatchProofSave | null } {
+    const launches = new Map<string, DispatchLaunchProof>();
+    const none = { launches, save: null };
+    if (!store) return none;
+    try {
+      const file = this.launchProofFile(roots);
+      const content = read(file, RECEIPT_CACHE_BYTES, true);
+      const end = content.indexOf('\n');
+      const line = content.slice(end + 1);
+      if (content.slice(0, end) !== payloadSha256(line)) return none;
+      const value = JSON.parse(line) as SavedLaunchProofs & Record<string, unknown>;
+      const { savedAt, text } = value;
+      const time = `,"savedAt":${savedAt}}`;
+      if (
+        value.version !== RECEIPT_PROOF_VERSION ||
+        value.platform !== this.platform ||
+        value.store !== store ||
+        value.root !== this.root ||
+        value.home !== os.homedir() ||
+        value.temp !== os.tmpdir() ||
+        !((savedAt as number) <= Date.now()) ||
+        !line.endsWith(time) ||
+        !Array.isArray(text) ||
+        !value.launches ||
+        typeof value.launches !== 'object'
+      )
+        return none;
+      for (const [id, saved] of Object.entries(value.launches)) {
+        if (!DISPATCH_ID.test(id)) continue;
+        try {
+          launches.set(id, restoredLaunchProof(id, saved, text, this.platform));
+        } catch {
+          // Other proofs from the file still apply.
+        }
+      }
+      return { launches, save: { file, sum: payloadSha256(`${line.slice(0, -time.length)}}`) } };
+    } catch {
+      return none;
+    }
+  }
+  // Renews an old file of saved proofs. False means the held save has no regular file for these roots.
+  renewLaunchProofs(roots: readonly string[], held: DispatchProofSave | null, store = this.storeIdentity()): boolean {
+    if (!store || this.storeIdentity() !== store) throw new ReplacementRefused();
+    if (!held || held.file !== this.launchProofFile(roots)) return false;
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    try {
+      safePath(paths.dirname(held.file), this.platform);
+      const stat = fs.lstatSync(held.file, { throwIfNoEntry: false });
+      if (!stat?.isFile()) return false;
+      const now = Date.now();
+      if (stat.mtimeMs < now - LAUNCH_PROOF_REFRESH_MS) fs.lutimesSync(held.file, now / 1000, now / 1000);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+      throw error;
+    }
+  }
+  // The call renews an equal file or makes one rename attempt. A file over the size limit keeps the held save.
+  // A refused write or a replaced store throws.
+  writeLaunchProofs(
+    roots: readonly string[],
+    proofs: ReadonlyMap<string, DispatchLaunchProof>,
+    held: DispatchProofSave | null,
+    store = this.storeIdentity(),
+  ): DispatchProofSave | null {
+    if (!store || this.storeIdentity() !== store) throw new ReplacementRefused();
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    const file = this.launchProofFile(roots);
+    const body = JSON.stringify({
+      version: RECEIPT_PROOF_VERSION,
+      platform: this.platform,
+      store,
+      root: this.root,
+      home: os.homedir(),
+      temp: os.tmpdir(),
+      ...savedLaunchProofs(proofs),
+    });
+    const save = { file, sum: payloadSha256(body) };
+    if (held?.sum === save.sum && this.renewLaunchProofs(roots, held, store)) return held;
+    const line = `${body.slice(0, -1)},"savedAt":${Date.now()}}`;
+    const header = `${payloadSha256(line)}\n`;
+    if (Buffer.byteLength(line) + header.length > RECEIPT_CACHE_BYTES) return held;
+    this.createCacheFolder(paths.dirname(file));
+    writeFileAtomically(
+      file,
+      header + line,
+      retryingReplace({ windowMs: 0 }),
+      0o600,
+      true,
+      undefined,
+      false,
+      () => this.storeIdentity() === store,
+    );
+    const expired = Date.now() - LAUNCH_PROOF_FILE_AGE_MS;
+    try {
+      for (const name of fs.readdirSync(paths.dirname(file))) {
+        const other = paths.join(paths.dirname(file), name);
+        const stat = fs.lstatSync(other);
+        if (other !== file && stat.isFile() && stat.mtimeMs < expired) fs.unlinkSync(other);
+      }
+    } catch {
+      // Cleanup ends at the first error.
+    }
+    return save;
+  }
+  // Creates a folder of the cache that is absent. No part of its path is a link.
+  private createCacheFolder(folder: string): void {
+    const paths = this.platform === 'win32' ? path.win32 : path.posix;
+    const home = paths.dirname(this.root);
+    safePath(home);
+    for (const directory of [paths.join(home, 'cache'), folder]) {
+      if (!fs.existsSync(directory)) fs.mkdirSync(directory, { mode: 0o700 });
+      safePath(directory);
+    }
   }
   // Reads the sessions that a launch names without verifying its records. A verified link always names these sessions,
   // because a record that fails verification gives no link. The producer writes each record once. Null stands for a launch
@@ -934,12 +1203,7 @@ export class DispatchReceipts {
           } catch {
             // Publication requires a fresh equality check under the launch write lock.
           }
-          const home = paths.dirname(this.root);
-          safePath(home);
-          for (const directory of [paths.join(home, 'cache'), paths.dirname(file)]) {
-            if (!fs.existsSync(directory)) fs.mkdirSync(directory, { mode: 0o700 });
-            safePath(directory);
-          }
+          this.createCacheFolder(paths.dirname(file));
           writeFileAtomically(file, JSON.stringify(digest), this.replace, 0o600, false);
         });
       } catch {

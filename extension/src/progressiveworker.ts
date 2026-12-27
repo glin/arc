@@ -337,6 +337,8 @@ export interface DiscoveryCharges
   receiptLaunchesRejectedAtRequester?: number;
   // Launches that a proof of an earlier read settled. The scan read no file of them.
   receiptLaunchesProved?: number;
+  // Launches whose proof a new worker took from the saved file, before any check of them.
+  receiptProofsRestored?: number;
   // The event-loop turns that the receipt scan took.
   receiptScanTurns?: number;
   // Each receipt scan that opened at the first store entry in the request, split by why the worker's previous scan closed.

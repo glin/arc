@@ -148,6 +148,7 @@ import {
   type DispatchLaunchKey,
   type DispatchLaunchProof,
   type DispatchLaunchProofs,
+  type DispatchProofSave,
   type DispatchRelationshipStop,
   type DispatchRootNames,
   type DispatchSharedStates,
@@ -401,19 +402,58 @@ function receiptListing(store: DispatchReceipts): ReceiptListing {
 // merge used.
 let receiptKeys: { store: string; launches: Map<string, DispatchLaunchKey>; reconciled: number } | null = null;
 // The proof of the last applied read of each launch, by launch ID, for one store identity. A proof depends on no scan,
-// so a closed scan keeps it, and so does a launch that leaves the scope. An owed launch has none.
-let receiptProofs: { store: string; launches: Map<string, DispatchLaunchProof> } | null = null;
+// so a closed scan keeps it, and so does a launch that leaves the scope. An owed launch has none. `save` is the state
+// of the saved file at the last save or restore, and `due` tells that the proofs can differ from it.
+let receiptProofs: {
+  store: string;
+  launches: Map<string, DispatchLaunchProof>;
+  save: DispatchProofSave | null;
+  due: boolean;
+} | null = null;
 // The folder states that the proofs of the current discovery request share.
 const receiptProofStates: DispatchSharedStates = { run: 0, states: new Map() };
-function heldReceiptProofs(scan: ReceiptScan): Map<string, DispatchLaunchProof> | undefined {
-  return receiptProofs?.store === scan.storeIdentity ? receiptProofs.launches : undefined;
+function heldReceiptProofs(scan: ReceiptScan): typeof receiptProofs {
+  return receiptProofs?.store === scan.storeIdentity ? receiptProofs : null;
+}
+// Holds `proof` for a launch, or no proof without one. A change makes a save due.
+function setReceiptProof(scan: ReceiptScan, launchId: string, proof?: DispatchLaunchProof): void {
+  const held = heldReceiptProofs(scan);
+  if (!held || held.launches.get(launchId) === proof) return;
+  if (proof) held.launches.set(launchId, proof);
+  else held.launches.delete(launchId);
+  held.due = true;
+}
+// The completed scan whose store and repositories the waiting save names, or null when no save waits.
+let receiptProofSave: ReceiptScan | null = null;
+// A complete reply from a full scan schedules a save. A window read delays it.
+// A failed save stays due until the next complete full scan.
+function saveReceiptProofs(): void {
+  if (windowReads.size > 0) {
+    setImmediate(saveReceiptProofs);
+    return;
+  }
+  const scan = receiptProofSave!;
+  receiptProofSave = null;
+  const held = heldReceiptProofs(scan);
+  if (!held?.store) return;
+  try {
+    const roots: string[] = JSON.parse(scan.scopeRoots);
+    if (!held.due && scan.store.renewLaunchProofs(roots, held.save, held.store)) return;
+    held.due = true;
+    held.save = scan.store.writeLaunchProofs(roots, held.launches, held.save, held.store);
+    held.due = false;
+  } catch {
+    held.due = true;
+  }
 }
 // The proofs that a scan checks before it reads a launch. A launch that owes a read, or whose last read threw on a
 // present file, is read.
 const receiptScanProofs = (current: () => ReceiptScan): DispatchLaunchProofs => ({
   proof: (launchId) => {
     const scan = current();
-    return scan.owed.has(launchId) || scan.unread.has(launchId) ? undefined : heldReceiptProofs(scan)?.get(launchId);
+    return scan.owed.has(launchId) || scan.unread.has(launchId)
+      ? undefined
+      : heldReceiptProofs(scan)?.launches.get(launchId);
   },
   shared: receiptProofStates,
 });
@@ -701,6 +741,7 @@ interface HeldReceiptCounts {
     receiptLaunchesRead: number;
     receiptLaunchesRejectedAtRequester: number;
     receiptLaunchesProved: number;
+    receiptProofsRestored: number;
     receiptScanTurns: number;
     receiptScanReuseLaunches: number;
     receiptScanReuseLaunchesUnlinked: number;
@@ -723,6 +764,7 @@ function heldReceiptCountsFor(scope: string): HeldReceiptCounts {
         receiptLaunchesRead: 0,
         receiptLaunchesRejectedAtRequester: 0,
         receiptLaunchesProved: 0,
+        receiptProofsRestored: 0,
         receiptScanTurns: 0,
         receiptScanReuseLaunches: 0,
         receiptScanReuseLaunchesUnlinked: 0,
@@ -2190,7 +2232,11 @@ async function execute(
         const storeIdentity = store.storeIdentity();
         receiptScanOpenings++;
         receiptKeys = { store: storeIdentity, launches: store.readKeyIndex(storeIdentity), reconciled: 0 };
-        if (receiptProofs?.store !== storeIdentity) receiptProofs = { store: storeIdentity, launches: new Map() };
+        if (receiptProofs?.store !== storeIdentity) {
+          const restored = store.readLaunchProofs(epoch.repositoryRoots, storeIdentity);
+          receiptProofs = { store: storeIdentity, ...restored, due: false };
+          heldReceiptCountsFor(scope).work.receiptProofsRestored += restored.launches.size;
+        }
         const scan: ReceiptScan = {
           storeIdentity,
           storeRevision: joinedStoreRevision(revisions),
@@ -2408,8 +2454,6 @@ async function execute(
         if (step.value.startup) activeReceipts.startups.set(launchId, step.value.startup);
         if (step.value.stop) activeReceipts.stops.set(launchId, step.value.stop);
         else activeReceipts.stops.delete(launchId);
-        if (step.value.proof) heldReceiptProofs(activeReceipts)?.set(launchId, step.value.proof);
-        else heldReceiptProofs(activeReceipts)?.delete(launchId);
         if (step.value.proved) charges.receiptLaunchesProved!++;
         else if (identities?.child) charges.receiptLaunchesRead!++;
         else if (identities) charges.receiptLaunchesRejectedAtRequester!++;
@@ -2420,17 +2464,20 @@ async function execute(
           ]);
         else activeReceipts.launches.delete(launchId);
       }
-      if (step.value.reference && !left && !superseded) {
-        activeReceipts.references.set(launchId ?? `step-${activeReceipts.references.size}`, step.value.reference);
-        if (!step.value.proved) {
-          const saved = activeReceipts.store.checkpointRelationships();
-          const proof = step.value.proof;
-          // The proof of a link whose working folder is present needs the revision of its saved verification.
-          if (launchId !== undefined && proof?.real !== undefined) {
-            if (saved.has(launchId)) proof.saved = saved.get(launchId);
-            else heldReceiptProofs(activeReceipts)?.delete(launchId);
+      if (!left && !superseded) {
+        let proof = step.value.proof;
+        if (step.value.reference) {
+          activeReceipts.references.set(launchId ?? `step-${activeReceipts.references.size}`, step.value.reference);
+          if (!step.value.proved) {
+            const saved = activeReceipts.store.checkpointRelationships();
+            // A link with a present working folder needs the revision of its saved verification.
+            if (launchId !== undefined && proof?.real !== undefined) {
+              proof.saved = saved.get(launchId);
+              if (proof.saved === undefined) proof = undefined;
+            }
           }
         }
+        if (launchId !== undefined) setReceiptProof(activeReceipts, launchId, proof);
       }
       // A refusal of a launch counts only while the launch is in the scope. A refusal of the store listing always counts.
       const refusal = left || superseded ? undefined : step.value.refusal;
@@ -2497,13 +2544,13 @@ async function execute(
       const listed = activeReceipts.absent.get(launchId)?.some((name) => names.includes(name));
       if (!proven || activeReceipts.unread.has(launchId) || listed) {
         activeReceipts.owed.add(launchId);
-        heldReceiptProofs(activeReceipts)?.delete(launchId);
+        setReceiptProof(activeReceipts, launchId);
       } else activeReceipts.owed.delete(launchId);
     }
     if (!follow && activeReceipts.rootListing.complete)
-      for (const launchId of heldReceiptProofs(activeReceipts)?.keys() ?? [])
+      for (const launchId of heldReceiptProofs(activeReceipts)?.launches.keys() ?? [])
         if (!activeReceipts.rootNames.get(launchId)?.split('\0').includes(`${launchId}/`))
-          heldReceiptProofs(activeReceipts)!.delete(launchId);
+          setReceiptProof(activeReceipts, launchId);
     // An owed launch whose read threw withholds nothing once two reads take the same stats of its published entries, and the
     // newest of them is older than the age bound.
     // The full scan at the age bound reads a later write in place. Each follow still reads the launch again.
@@ -2969,6 +3016,7 @@ function emptyDiscoveryCharges(): DiscoveryCharges {
     receiptLaunchesRead: 0,
     receiptLaunchesRejectedAtRequester: 0,
     receiptLaunchesProved: 0,
+    receiptProofsRestored: 0,
     receiptScanTurns: 0,
     receiptScanOpens: 0,
     receiptScanOpensNewWorker: 0,
@@ -3767,8 +3815,13 @@ async function handleMessage(message: {
           id: message.id,
           result: { generation: message.generation, revision: null, value, workerMemory: workerMemory() },
         });
-        if (value.kind === 'claude-children' && value.complete && keptReceiptScan)
+        if (value.kind === 'claude-children' && value.complete && keptReceiptScan) {
           compressedProofs.noteReply(keptReceiptScan.stops);
+          if (!keptReceiptScan.follow && heldReceiptProofs(keptReceiptScan)?.store) {
+            if (!receiptProofSave) setImmediate(saveReceiptProofs);
+            receiptProofSave = keptReceiptScan;
+          }
+        }
       }
       return;
     }

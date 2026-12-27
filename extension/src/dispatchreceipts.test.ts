@@ -1927,6 +1927,171 @@ test('a saved verification gives a revision only when it was equal, unchanged an
   assert.equal(saved(), false, 'a repaired file gave a revision');
 });
 
+// The proofs of five launch IDs, one of each kind: a link, a link whose working folder is gone, a missing binding, a
+// stop at the requester and a stop at the dispatched session.
+function savedProofFixture() {
+  const fx = proofFixture();
+  const link = fx.link();
+  fs.rmdirSync(fx.cwd);
+  const gone = fx.read(fx.catalog, new DispatchReceipts(fx.home)).proof!;
+  assert.equal(gone.cache, true);
+  const [requester, session] = [fx.read([]).proof!, fx.read(fx.catalog.slice(0, 1)).proof!];
+  fs.rmSync(fx.entry('<id>/accepted.json'));
+  const missing = fx.read().proof!;
+  // Each proof names the paths of its own launch.
+  const proofs = new Map(
+    [link, gone, missing, requester, session].map((proof, index): [string, DispatchLaunchProof] => {
+      const id = `${String(index).repeat(8)}-9999-2222-3333-444444444444`;
+      return [id, JSON.parse(JSON.stringify(proof).replaceAll(fx.id, id))];
+    }),
+  );
+  const roots = [path.join(fx.home, 'repository')];
+  fs.mkdirSync(path.join(roots[0], '.git'), { recursive: true });
+  const write = (held: Parameters<DispatchReceipts['writeLaunchProofs']>[2] = null, launches = proofs) => {
+    const save = fx.receipts.writeLaunchProofs(roots, launches, held);
+    assert.ok(save);
+    return save;
+  };
+  const restore = (of = roots) => new DispatchReceipts(fx.home).readLaunchProofs(of);
+  const content = (file: string) =>
+    JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[1]) as { text: string[]; launches: Record<string, any> };
+  // Changes the content of the file and gives it the digest of the new content.
+  const forge = (file: string, change: (value: ReturnType<typeof content>) => void) => {
+    const value = content(file);
+    change(value);
+    const line = JSON.stringify(value);
+    fs.writeFileSync(file, `${payloadSha256(line)}\n${line}`);
+  };
+  return { ...fx, proofs, roots, write, restore, content, forge };
+}
+
+test('saved launch proofs come back equal, share their paths and give the state of their save', () => {
+  const fx = savedProofFixture();
+  const save = fx.write();
+  const restored = fx.restore();
+  assert.deepEqual([...restored.launches], [...fx.proofs]);
+  assert.deepEqual(restored.save, save);
+  const { text } = fx.content(save.file);
+  assert.equal(new Set(text).size, text.length, 'a text stands twice');
+  for (const id of fx.proofs.keys()) assert.ok(!text.some((value) => value.includes(id)), 'a text holds a launch ID');
+  // The order of the reads does not change the text.
+  assert.deepEqual(fx.write(null, new Map([...fx.proofs].reverse())), save);
+});
+
+test('every worktree of a repository takes the same saved proofs, in any order of the roots', () => {
+  const fx = savedProofFixture();
+  const [main, other] = [fx.roots[0], path.join(fx.home, 'other')];
+  fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+  const worktree = path.join(fx.home, 'worktree');
+  fs.mkdirSync(path.join(main, '.git', 'worktrees', 'one'), { recursive: true });
+  fs.writeFileSync(path.join(main, '.git', 'worktrees', 'one', 'commondir'), '../..\n');
+  fs.mkdirSync(worktree);
+  fs.writeFileSync(path.join(worktree, '.git'), 'gitdir: ../repository/.git/worktrees/one\n');
+  const { file } = fx.write();
+  for (const roots of [[worktree], [worktree, main]]) assert.equal(fx.restore(roots).save?.file, file);
+  for (const roots of [[other], [main, other]]) assert.equal(fx.restore(roots).save, null);
+  const both = fx.receipts.writeLaunchProofs([main, other], fx.proofs, null);
+  assert.ok(both);
+  assert.notEqual(both.file, file);
+  assert.equal(fx.restore([other, worktree]).save?.file, both.file);
+  fs.rmSync(path.join(worktree, '.git'));
+  fs.rmdirSync(worktree);
+  assert.equal(fx.restore([other, worktree, main]).save?.file, both.file);
+});
+
+test.each<[string, number, (saved: Record<string, any>, text: string[]) => void, boolean?]>([
+  ['no state', 0, (saved) => (saved.states = [])],
+  ['a state that is no revision', 0, (saved) => (saved.states[0][1] = '1:2:3')],
+  ['a position outside the texts', 0, (saved, text) => (saved.states[0][0] = text.length)],
+  ['a relative path', 0, (saved, text) => (saved.states[0][0] = text.push('arc') - 1)],
+  ['an unknown provider', 0, (saved) => (saved.identities.child.agent = 'other')],
+  ['a session that is no ID', 0, (saved) => (saved.identities.requester.sessionId = 'other')],
+  ['an invalid requester on a negative proof', 2, (saved) => (saved.requester.sessionId = 'other')],
+  ['no startup file', 4, (saved) => delete saved.file],
+  ['a link without its startup revision', 1, (saved) => delete saved.startup],
+  ['a link without its owner', 1, (saved) => delete saved.link.owned],
+  ['an extra field in its link', 0, (saved) => (saved.link.file = 'other'), true],
+  ['a real path without a working folder', 0, (saved) => delete saved.keyed],
+  ['a real path without a saved verification', 0, (saved) => delete saved.saved],
+])('saved proofs keep only valid entries and known fields with %s', (_name, index, change, keep) => {
+  const fx = savedProofFixture();
+  const { file } = fx.write();
+  const id = [...fx.proofs.keys()][index];
+  fx.forge(file, ({ launches, text }) => change(launches[id], text));
+  assert.deepEqual(
+    [...fx.restore().launches],
+    [...fx.proofs].filter(([other]) => keep || other !== id),
+  );
+});
+
+test('saved proofs use a 64 MiB limit for reading and writing', () => {
+  const fx = savedProofFixture();
+  const limit = 64 * 1024 * 1024;
+  const held = fx.write();
+  const byteLength = Buffer.byteLength;
+  let measured = limit + 1;
+  const sizes = vi
+    .spyOn(Buffer, 'byteLength')
+    .mockImplementation((value, encoding) =>
+      typeof value === 'string' && value.startsWith('{"version":') && value.includes('"savedAt":')
+        ? measured - 65
+        : byteLength(value, encoding),
+    );
+  const changed = new Map([...fx.proofs].slice(1));
+  assert.deepEqual(fx.write(held, changed), held);
+  measured = limit;
+  assert.notDeepEqual(fx.write(held, changed), held);
+  sizes.mockRestore();
+  assert.equal(fx.restore().launches.size, 4);
+  fs.truncateSync(held.file, limit + 1);
+  const read = vi.spyOn(fs, 'readSync');
+  syncBuiltinESMExports();
+  assert.equal(fx.restore().launches.size, 0);
+  assert.equal(read.mock.calls.length, 0);
+});
+
+test('an equal save renews an old file and a write removes expired regular files', () => {
+  const fx = savedProofFixture();
+  const day = 24 * 60 * 60_000;
+  const save = fx.write();
+  const aged = (file: string, age: number) => fs.utimesSync(file, (fx.now - age) / 1000, (fx.now - age) / 1000);
+  const state = () => {
+    const { ino, mtimeMs } = fs.statSync(save.file);
+    return { ino, age: Math.round(fx.now - mtimeMs) };
+  };
+  aged(save.file, day - 1000);
+  const { ino } = state();
+  assert.deepEqual(fx.write(save), save);
+  assert.deepEqual(state(), { ino, age: day - 1000 });
+  const [old, recent] = ['old', 'recent'].map((name) => path.join(path.dirname(save.file), `${name}.json`));
+  const folder = path.join(path.dirname(save.file), 'folder');
+  fs.mkdirSync(folder);
+  aged(folder, 30 * day + 1000);
+  for (const file of [old, recent]) fs.writeFileSync(file, '');
+  aged(old, 30 * day + 1000);
+  aged(recent, 30 * day - 1000);
+  aged(save.file, day + 1000);
+  assert.deepEqual(fx.write(save), save);
+  assert.deepEqual(state(), { ino, age: 0 });
+  assert.ok(fs.existsSync(old), 'a save that wrote nothing deleted a file');
+  fx.write(save, new Map([...fx.proofs].slice(1)));
+  assert.deepEqual([fs.existsSync(old), fs.existsSync(recent)], [false, true]);
+  assert.ok(fs.existsSync(folder));
+  assert.equal(fx.restore().launches.size, 4);
+  // A file that is gone is written again.
+  fs.rmSync(save.file);
+  fx.write(save);
+  assert.equal(fx.restore().launches.size, 5);
+});
+
+test('proofs of a replaced store are neither saved nor restored', () => {
+  const fx = savedProofFixture();
+  assert.throws(() => fx.receipts.writeLaunchProofs(fx.roots, fx.proofs, null, '1:2'));
+  assert.equal(fs.existsSync(path.join(fx.home, 'cache', 'dispatch-proofs')), false);
+  fx.write();
+  assert.equal(fx.receipts.readLaunchProofs(fx.roots, '1:2').launches.size, 0);
+});
+
 test('receipt readers recheck early evidence after partial source reads', () => {
   const fx = relationshipFixture();
   const original = fs.readSync;
