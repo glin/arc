@@ -1,0 +1,32 @@
+{
+  "schema": "arc-portable-review-case-v1",
+  "id": "portable-031",
+  "revision": 1,
+  "family": "codex-context-measurement",
+  "split": "holdout",
+  "kind": "clean",
+  "source_mode": "fixed",
+  "title": "Context figure for a saved Codex rollout",
+  "provenance": {
+    "classification": "adapted",
+    "base": "ee15c2884239478c1129f25788604817fa61dea9",
+    "candidate": "dd28641a69c3f61c82c2efa525cad5ef9d3ea2a8",
+    "correction": "4e16ad9ed5066e2440b3af4ddca52ea6d93d18c8",
+    "reference": "extension/src/codexcontext.ts and extension/src/codex.test.ts",
+    "limitations": "The fixture ports selected rollout types and measurement behavior from the context reader. It starts with a bounded snapshot and excludes file revisions, fork ancestry, and attribution from review. Commit 4e16ad9ed contains a later equivalent fix on a separate line of history."
+  },
+  "inputs": [
+    {
+      "path": "src/codexcontext.mjs",
+      "sha256": "0c50b5ae331441781ef62beb19d42df80746bd6070bf75698fd50b631d7cf077"
+    },
+    {
+      "path": "src/context-source.mjs",
+      "sha256": "05d4191a37789e8934e9a0fe25295377ddd1d9c72df128c26b54bcbe8c0a3231"
+    }
+  ],
+  "prompt_sha256": "79834d1c3527c5a1d573cf7fcfe426bc77292ea8bec858d8948a5517028b53df",
+  "diff_sha256": "606aa4fe511b0136728f41eab5878fe04314856723ffd066fb18fc0f8f15b4ae",
+  "keys": [],
+  "audit": "The reader accepts request and compaction measurements for the selected session. A configuration update and a repeated count withhold the estimate until a fresh count arrives."
+}

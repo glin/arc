@@ -1,0 +1,5 @@
+Review the proposed context figure for one saved Codex session. The input is a complete, bounded rollout snapshot with a matching session, a fixed model, and supported message, reasoning, configuration, compaction, and usage records. Messages carry valid text. The history under review includes nonempty user text that the reader can attribute. Compaction records carry a valid window number, replacement history, and model settings.
+
+The figure must reflect current input and withhold stale measurements. Within a context window, consecutive equal usage signatures are duplicate notifications. All other supported counts are fresh. Review only availability and the reported token total. The category breakdown uses illustrative attribution and is outside this review.
+
+Review the attached diff and source files for concrete correctness defects. Give each finding a file path, failure scenario, and severity.

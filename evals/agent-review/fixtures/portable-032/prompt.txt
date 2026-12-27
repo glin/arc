@@ -1,0 +1,7 @@
+Review the proposed pinning of the total and optional Open the changes action in long files popovers. The layout uses measured viewport and part heights, a row count, and a fixed row height. The list has 10 pixels of padding at each end. The optional action has an 8-pixel gap by default. Pin the parts only when the list overflows and at least two whole rows fit between the pinned parts. The action paints over the gap above it. Without the action, the viewport bottom is the lower edge for row visibility.
+
+Focus events give a valid file index or null when focus leaves the files. Scroll events give a vertical offset, including fractional offsets. A scroll event can follow focus without new scroll intent. A focused file row must stay fully visible during keyboard navigation while the parts are pinned.
+
+The latest intent governs scrolling. A wheel event, pointerdown, or scroll key signals independent scrolling. Scroll keys are Up, Down, Page Up, Page Down, Home, End, and Space. Other keys leave the intent unchanged. Independent scrolling must remain possible until focus moves to a file again. Leaving the files ends the requirement to keep a row visible.
+
+Review the attached diff and source files for concrete correctness defects. Give each finding a file path, failure scenario, and severity.

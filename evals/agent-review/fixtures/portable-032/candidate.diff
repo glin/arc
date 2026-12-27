@@ -1,0 +1,37 @@
+diff --git a/src/file-list-layout.mjs b/src/file-list-layout.mjs
+--- a/src/file-list-layout.mjs
++++ b/src/file-list-layout.mjs
+@@ -5,12 +5,14 @@
+   const actionStart = totalBottom + rowCount * rowHeight + (actionHeight ? actionGap : 0);
+   const contentHeight = actionStart + actionHeight + padding;
+   const maxScroll = Math.max(0, contentHeight - viewportHeight);
++  const actionClearance = actionHeight ? actionHeight + actionGap + padding : 0;
++  const pinned = maxScroll > 0 && viewportHeight - totalBottom - actionClearance >= 2 * rowHeight;
+
+   return {
+     viewportHeight,
+     maxScroll,
+-    pinned: false,
+-    scrollPadding: { top: 0, bottom: 0 },
++    pinned,
++    scrollPadding: { top: pinned ? totalBottom : 0, bottom: pinned ? actionClearance : 0 },
+     fileBox(index, scrollTop) {
+       const top = totalBottom + index * rowHeight - scrollTop;
+       return { top, bottom: top + rowHeight, height: rowHeight };
+@@ -18,9 +20,13 @@
+     pinnedBoxes(scrollTop) {
+       const actionTop = actionStart - scrollTop;
+       return {
+-        totalBottom: totalBottom - scrollTop,
+-        actionTop: actionHeight ? actionTop : null,
+-        actionPaintInset: 0,
++        totalBottom: pinned ? totalBottom : totalBottom - scrollTop,
++        actionTop: actionHeight
++          ? pinned
++            ? Math.min(actionTop, viewportHeight - actionHeight - padding)
++            : actionTop
++          : null,
++        actionPaintInset: pinned && actionHeight ? -actionGap : 0,
+       };
+     },
+   };

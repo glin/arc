@@ -1,0 +1,81 @@
+diff --git a/src/file-list-layout.mjs b/src/file-list-layout.mjs
+--- a/src/file-list-layout.mjs
++++ b/src/file-list-layout.mjs
+@@ -5,12 +5,14 @@
+   const actionStart = totalBottom + rowCount * rowHeight + (actionHeight ? actionGap : 0);
+   const contentHeight = actionStart + actionHeight + padding;
+   const maxScroll = Math.max(0, contentHeight - viewportHeight);
++  const actionClearance = actionHeight ? actionHeight + actionGap + padding : 0;
++  const pinned = maxScroll > 0 && viewportHeight - totalBottom - actionClearance >= 2 * rowHeight;
+
+   return {
+     viewportHeight,
+     maxScroll,
+-    pinned: false,
+-    scrollPadding: { top: 0, bottom: 0 },
++    pinned,
++    scrollPadding: { top: pinned ? totalBottom : 0, bottom: pinned ? actionClearance : 0 },
+     fileBox(index, scrollTop) {
+       const top = totalBottom + index * rowHeight - scrollTop;
+       return { top, bottom: top + rowHeight, height: rowHeight };
+@@ -18,9 +20,13 @@
+     pinnedBoxes(scrollTop) {
+       const actionTop = actionStart - scrollTop;
+       return {
+-        totalBottom: totalBottom - scrollTop,
+-        actionTop: actionHeight ? actionTop : null,
+-        actionPaintInset: 0,
++        totalBottom: pinned ? totalBottom : totalBottom - scrollTop,
++        actionTop: actionHeight
++          ? pinned
++            ? Math.min(actionTop, viewportHeight - actionHeight - padding)
++            : actionTop
++          : null,
++        actionPaintInset: pinned && actionHeight ? -actionGap : 0,
+       };
+     },
+   };
+diff --git a/src/stat-detail.mjs b/src/stat-detail.mjs
+--- a/src/stat-detail.mjs
++++ b/src/stat-detail.mjs
+@@ -1,9 +1,12 @@
+ import { fileListLayout } from './file-list-layout.mjs';
++
++const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
+ export function createFilesPopover(options) {
+   const layout = fileListLayout(options);
+   let scrollTop = 0;
+   let focusedFile = null;
++  let keepFileVisible = false;
+
+   const scrollTo = (offset) => {
+     scrollTop = Math.max(0, Math.min(layout.maxScroll, offset));
+@@ -20,12 +23,27 @@
+       if (event.type === 'focus') {
+         // Each focus change reports the active file index, or null when focus leaves the files.
+         focusedFile = event.row;
++        keepFileVisible = focusedFile !== null;
+         if (focusedFile !== null) {
+           const { top, bottom } = layout.scrollPadding;
+           revealFile(top, layout.viewportHeight - bottom);
+         }
+       } else if (event.type === 'scroll') {
+         scrollTo(event.top);
++        if (!layout.pinned || !keepFileVisible) return;
++        const boxes = layout.pinnedBoxes(scrollTop);
++        const top = Math.max(0, boxes.totalBottom);
++        const bottom =
++          boxes.actionTop === null
++            ? layout.viewportHeight
++            : Math.min(layout.viewportHeight, boxes.actionTop + boxes.actionPaintInset);
++        revealFile(top, bottom);
++      } else if (
++        event.type === 'wheel' ||
++        event.type === 'pointerdown' ||
++        (event.type === 'keydown' && scrollKeys.has(event.key))
++      ) {
++        keepFileVisible = false;
+       }
+     },
+     state() {

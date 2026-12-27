@@ -1,0 +1,40 @@
+{
+  "schema": "arc-portable-review-case-v1",
+  "id": "portable-032",
+  "revision": 1,
+  "family": "files-popover-focus",
+  "split": "holdout",
+  "kind": "bug",
+  "source_mode": "fixed",
+  "title": "Pinned parts in a files popover",
+  "provenance": {
+    "classification": "adapted",
+    "base": "25055dacf37380ae3118ce79166d2dabe1e07eaf",
+    "candidate": "53694299365c49bba4b4edff25714e31e809e511",
+    "correction": "6f18ff4b2be9cc08ecf0190b254db9ea8260437e",
+    "reference": "extension/src/webview/stat-detail.ts, extension/src/webview/panel.css, and extension/src/panel.layout.test.ts",
+    "limitations": "The fixture models focus, scroll intent, and scroll offsets with measured vertical boxes. It excludes rendering, capability checks, and popover redraws."
+  },
+  "inputs": [
+    {
+      "path": "src/file-list-layout.mjs",
+      "sha256": "9d31dff2492a58b0134295a480832b1f1c46abd662f8107233a3cbd39d638966"
+    },
+    {
+      "path": "src/stat-detail.mjs",
+      "sha256": "e605b9e9787534129f673deab73757530f5739fe79ffe0f44ca8740c4c24c5fd"
+    }
+  ],
+  "prompt_sha256": "fc31e183bd8222a6d5f08e0b0149f0eac0944bb1df962e9efec62bce3752b7b2",
+  "diff_sha256": "383469c34c11d5b1f4b5c79f8a263718c7822c90711f496770944ec45d275e17",
+  "keys": [
+    {
+      "id": "late-scroll-covers-focused-file",
+      "severity": "medium",
+      "summary": "A scroll after keyboard focus moves can leave the active file under the total or action.",
+      "scenario": "Move focus to another file in a long list. After focus places the row between the pinned parts, a later scroll puts it behind one of them. The reader cannot see the focused row.",
+      "paths": ["src/file-list-layout.mjs", "src/stat-detail.mjs"]
+    }
+  ],
+  "audit": "The event model checks both pinned edges, including the painted space above the action after Shift. It also checks independent scrolling, the optional action, and a short viewport."
+}
