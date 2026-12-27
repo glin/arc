@@ -522,6 +522,9 @@ export class CodexWire {
   private readonly runningRootTurns = new Set<string>();
   // Native compaction ownership does not require an attributable request generation.
   private readonly runningCompactionTurns = new Set<string>();
+  // The commands of this thread that run in their own process and have not completed. Such a command can outlive its
+  // turn, and Codex then reports its completion under the ID of that turn. Any other command ends with its turn.
+  private readonly runningCommands = new Set<string>();
   // Completed items retain root-ending attribution without blocking later ordinary work.
   private readonly activeCompactionItems = new Map<string, Set<string>>();
   private endedRootTurns = 0;
@@ -592,6 +595,10 @@ export class CodexWire {
       this.runningCompactionTurns.size > 0 ||
       (this.shared && this.runningRootTurns.size > 0)
     );
+  }
+
+  commandRunning(): boolean {
+    return this.runningCommands.size > 0;
   }
 
   // True while a settled caller's compaction can still start or finish its native turn.
@@ -1161,6 +1168,7 @@ export class CodexWire {
   // The pending operation keeps the session busy until completion.
   // Only deferred delivery passes beforeWrite, so its presence marks the request's receipt as deferred.
   async compact(beforeWrite?: () => void, reader?: ReaderCompaction): Promise<CompactionOutcome | void> {
+    const admission = reader;
     if (!this.compactionCancelQualified) reader = undefined;
     reader?.enableCancel?.();
     if (reader?.signal.aborted) return 'canceled';
@@ -1177,6 +1185,9 @@ export class CodexWire {
     if (this.hasOpenTurns()) {
       throw new Error('the session already has a turn running');
     }
+    // Everything from here to the request runs synchronously. A withdrawn command leaves the receipts unchanged.
+    admission?.beforeWrite?.();
+    if (admission?.signal.aborted) return 'canceled';
     const deferred = beforeWrite !== undefined;
     if (this.unanswered.length >= UNANSWERED_COMPACTIONS) {
       if (deferred) throw new Error('the agent has not answered earlier compaction requests');
@@ -2153,6 +2164,7 @@ export class CodexWire {
       this.undecidedTurns.clear();
       this.runningCompactionTurns.clear();
       this.activeCompactionItems.clear();
+      this.runningCommands.clear();
     }
     // An answer to a question asked on another thread must never reach this one. A cleared
     // session starts a new thread, so its open questions close with it.
@@ -2916,6 +2928,9 @@ export class CodexWire {
     if (!sessionId || sessionId !== this.thread || !turnId || !item || !toolId) return;
     const base = { provider: 'codex' as const, sessionId, turnId, generation: null, evidence: params };
     if (item.type === 'commandExecution' && str(item.command)) {
+      if (completed) this.runningCommands.delete(toolId);
+      else if (item.source === 'unifiedExecStartup' && typeof item.processId === 'string')
+        this.runningCommands.add(toolId);
       if (completed)
         this.emit({
           kind: 'native',

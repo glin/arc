@@ -101,7 +101,7 @@ function harness(lifetimeMs = HOUR, readFacts?: KeepalivePorts['facts']) {
 }
 
 test.each([
-  { name: 'visible panel', visible: true },
+  { name: 'visible panel', visible: true, revision: true },
   { name: 'hidden panel and earlier cached window', earlierCache: true },
   { name: 'current retained page', visible: true, retained: 'current' },
   { name: 'earlier retained page', visible: true, retained: 'earlier' },
@@ -214,6 +214,10 @@ test.each([
   assert.equal(started.status, 'running');
   assert.equal(started.nextAt, new Date(due).toISOString());
   assert.equal(run.mock.calls.length, 0);
+  const facts = scenario.revision
+    ? (panel.keepaliveFacts(session.sessionId, new AbortController().signal) as KeepaliveFacts)
+    : null;
+  if (facts) assert.equal(panel.keepaliveFactsCurrent(session.sessionId, facts.revision!), true);
 
   if (scenario.retained) {
     history.set(session.sessionId, {
@@ -241,6 +245,9 @@ test.each([
   assert.deepEqual(state.delivered, unpaid ? [] : [due]);
   assert.equal(run.mock.calls.length, scenario.compressed ? 0 : scenario.append ? 2 : 1);
   assert.deepEqual(hidden.mock.calls, scenario.compressed ? [] : [[!scenario.visible]]);
+  if (!facts) return;
+  appendFileSync(file, '\n');
+  assert.equal(panel.keepaliveFactsCurrent(session.sessionId, facts.revision!), false);
 });
 
 test('a one-hour loop and a 30-minute loop tick five minutes before the cold boundary', async () => {

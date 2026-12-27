@@ -3,7 +3,7 @@ import { formatCacheSpan, formatRelative } from '../view/time.ts';
 import { cacheHitText, diffHalves, type CacheHitDetail } from '../view/stat-detail.ts';
 import { ARRIVAL_WORD, NO_BREAK_SPACE } from '../view/card-presentation.ts';
 import type { DetailRows } from './card-rows.ts';
-import { drawContextDetail, type ContextDetailView } from './context-detail.ts';
+import { drawContextDetail, showIdleChoice, type ContextDetailView } from './context-detail.ts';
 import { FLOAT_EDGE, FLOAT_GAP } from './dom.ts';
 import { appendNameText, inlineText } from './inline-text.ts';
 
@@ -519,7 +519,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     return row;
   };
   // Arrow keys reach label actions, record-row buttons, the Context action, and the worktree link.
-  const POP_PRESSES = '.chippopnamelink, .chippoprows button, .context-bound button, .sessionworktreelink';
+  const POP_PRESSES =
+    '.chippopnamelink, .chippoprows button, .context-bound button, .context-idle button, .sessionworktreelink';
   // The Tab walk holds presses, row figure stops, rows without links, the cost tabs, the View more
   // expander, the Context disclosures and the notes disclosure. The arrow keys walk presses alone.
   const POP_TAB_STOPS = `${POP_PRESSES}, .chippoprows [tabindex="0"], .poptabs [tabindex="0"], .costmore summary, .context-messages summary, .chippopnotes summary`;
@@ -1009,6 +1010,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       '.sessionworktreelink',
       '.poptabs [tabindex="0"]',
       '.context-bound button',
+      '.context-idle button',
       '.context-messages summary',
       '.chippopnotes summary',
       '.costmore summary',
@@ -1320,6 +1322,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       const value = resolve(detail, detailList);
       if (drawnPrint === value.print) {
         drawDebt = null;
+        showIdleChoice(pop, value.detailList?.context);
         if (options.actionAnchor) place(node);
         return;
       }

@@ -114,6 +114,14 @@ export type CommentOp =
   | { op: 'delete'; id: string }
   | { op: 'clear'; sessionId: string };
 
+// The session whose comments the operation changes, or null when it names none.
+export function commentOpSession(held: readonly TurnComment[], op: unknown): string | null {
+  const move = (op && typeof op === 'object' ? op : {}) as CommentOp;
+  if (move.op === 'write') return normalizeComment(move.note)?.sessionId ?? null;
+  if (move.op === 'delete') return held.find((comment) => comment.id === move.id)?.sessionId ?? null;
+  return move.op === 'clear' && typeof move.sessionId === 'string' ? move.sessionId : null;
+}
+
 export function applyComment(held: readonly TurnComment[], op: unknown): TurnComment[] {
   if (!op || typeof op !== 'object') {
     return [...held];

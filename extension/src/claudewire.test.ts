@@ -428,6 +428,18 @@ test('Claude native evidence retains root envelopes, successful tool settlement 
   wire.close('finished');
 });
 
+test('Claude withholds an idle compaction that its write check withdraws', async () => {
+  const writes: string[] = [];
+  const controller = new AbortController();
+  const wire = new ClaudeWire({ send: (line) => writes.push(line), emit() {}, sessionId: SESSION });
+  const reader = { signal: controller.signal, ending() {}, unknown() {}, beforeWrite: () => controller.abort() };
+  wire.receive(
+    JSON.stringify({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: SESSION }),
+  );
+  assert.equal(await wire.compactForReader(reader, () => assert.fail('compaction was written')), 'canceled');
+  assert.deepEqual([writes, wire.idleEvidence()], [[], true]);
+});
+
 test.each(['before write', 'before status', 'compacting', 'after end'] as const)(
   'Claude handles a compaction cancel pressed %s',
   async (when) => {

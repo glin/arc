@@ -399,6 +399,10 @@ export interface SessionState {
   backgroundPending?: boolean;
   // Claude's list of open background tasks names a subagent or a workflow.
   backgroundAgents?: boolean;
+  // Claude scheduled a wake that has not started a turn yet.
+  scheduledWake?: boolean;
+  // Codex started a command that has not ended. It can outlive its turn.
+  commandRunning?: boolean;
   // The process id of the child that writes the transcript. A wrapper launch reports none.
   pid?: number;
   // The launched command starts another process that writes the transcript, or Arc cannot tell which program it names.
@@ -467,6 +471,8 @@ export interface Driver {
   hasOpenTurns?(): boolean;
   // Codex keeps a receipt for each compaction request that got no answer until its late turn ends.
   compactionUnresolved?(): boolean;
+  // Whether a command that can outlive its turn still runs.
+  commandRunning?(): boolean;
   // Whether an ask stays open when its turn ends. Most asks hold a request the agent stops
   // waiting on when the turn ends. A Codex async question holds none, and the reader can
   // answer it later.
@@ -973,6 +979,7 @@ export function codexPlan(
         close: (reason) => wire.close(reason),
         hasOpenTurns: () => wire.hasOpenTurns(),
         compactionUnresolved: () => wire.compactionUnresolved(),
+        commandRunning: () => wire.commandRunning(),
         outlivesTurn: (id) => wire.outlivesTurn(id),
         requestTurnRuns: (id) => wire.requestTurnRuns(id),
         admitsThread: (threadId) => wire.admitsThread(threadId),
@@ -1267,6 +1274,9 @@ const AGENT_HOST_TIMER: AgentHostTimer = {
 // How long an emptied background task list holds its child when no state report or turn end follows.
 const TASK_LIST_RELEASE_MS = 5_000;
 
+// Claude caps the delay of a scheduled wake at one hour.
+const MAX_WAKE_DELAY_SECONDS = 3_600;
+
 // How often Arc asks again for MCP status that is still settling, and for how long. A settling
 // read measures its window from the child's opening exchange, a pending refresh from its first answer.
 const MCP_SETTLE_DELAY_MS = 250;
@@ -1476,6 +1486,14 @@ export class AgentSession {
   private taskList: 'none' | 'open' | 'emptied' = 'none';
   private taskListTimer: unknown;
   private listsSubagent = false;
+
+  // The earliest time that Claude can fire the wake it last accepted. It stays until a turn starts at or after that
+  // time, until another accepted call replaces or cancels it, or until the process exits.
+  private scheduledWake: number | null = null;
+
+  private releaseFiredWake(): void {
+    if (this.scheduledWake !== null && this.now() >= this.scheduledWake) this.scheduledWake = null;
+  }
 
   private holdsBackground(): boolean {
     return this.taskList !== 'none' || [...this.background.values()].some((work) => work.pending);
@@ -1742,6 +1760,8 @@ export class AgentSession {
       ...(this.unansweredTurnIds.length ? { unansweredTurnIds: this.unansweredTurnIds } : {}),
       ...(this.holdsBackground() ? { backgroundPending: true } : {}),
       ...(this.listsSubagent ? { backgroundAgents: true } : {}),
+      ...(this.scheduledWake !== null && !this.exited ? { scheduledWake: true } : {}),
+      ...(this.driver.commandRunning?.() && !this.exited ? { commandRunning: true } : {}),
       ...(this.wrapper ? { wrapper: true } : this.child?.pid !== undefined ? { pid: this.child.pid } : {}),
     };
   }
@@ -2073,7 +2093,8 @@ export class AgentSession {
           else await this.driver.compact();
         },
         this.compactionWords,
-        true,
+        // A compaction that Arc starts for an idle session is not a reader command, so the diagnostic stays.
+        !reader.beforeWrite,
         true,
       );
       return outcome;
@@ -2533,6 +2554,7 @@ export class AgentSession {
     )
       return undefined;
     this.resultSeen = false;
+    this.releaseFiredWake();
     this.agentTurn = { id: ++sessionTurnSequence };
     this.agentTurnIds.add(this.agentTurn.id);
     if (this.agentTurnIds.size > 64) this.agentTurnIds.delete(this.agentTurnIds.values().next().value!);
@@ -2734,6 +2756,16 @@ export class AgentSession {
       this.observeTaskList(event.count, event.subagent);
       return;
     }
+    if (event.kind === 'scheduledWake') {
+      const { delaySeconds, scheduledFor = Infinity } = event;
+      // The delay counted from a late result ends after the wake. Claude rounds `scheduledFor` up to a minute and can
+      // fire when the delay ends. The earlier of the two times covers both.
+      this.scheduledWake =
+        delaySeconds === null
+          ? null
+          : Math.min(scheduledFor, this.now() + Math.min(MAX_WAKE_DELAY_SECONDS, Math.max(0, delaySeconds)) * 1000);
+      return;
+    }
     if (event.kind === 'sessionState') {
       if (this.driver.hasOpenTurns) return;
       const released = this.releaseTaskList();
@@ -2744,6 +2776,7 @@ export class AgentSession {
         }
         this.agentRunning = true;
         this.busy = true;
+        this.releaseFiredWake();
         this.changed(released);
         return;
       }

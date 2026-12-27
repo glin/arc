@@ -76,6 +76,41 @@ test('Stop, Escape and the live card cancel the same compaction without editing 
   }
 });
 
+test('Tab reaches the Compact when idle switch, and a saved choice leaves it focused in place', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('no browser installed');
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    await page.setContent(themed(pageHtml(), 'dark'));
+    const payload = renderPayload();
+    const { context } = (payload.usage as { composer: { context: Record<string, unknown> } }).composer;
+    context.idle = { on: false, minutes: 57, minimum: 150_000 };
+    await post(page, payload);
+    await page.locator('.cctx').focus();
+    const pop = page.locator('#composer-context-detail');
+    await pop.locator('.context-bound button').focus();
+    await page.keyboard.press('Tab');
+    const control = await pop.getByRole('switch', { name: 'Compact when idle' }).elementHandle();
+    const focused = () => control!.evaluate((node) => node === document.activeElement);
+    assert.equal(await focused(), true, 'Tab left the popover before the switch');
+    await page.keyboard.press('Space');
+    assert.equal(await control!.getAttribute('aria-checked'), 'true');
+    assert.deepEqual(await page.evaluate('window.__posted.filter(m => m.type === "compactWhenIdle")'), [
+      { type: 'compactWhenIdle', session: 's1', on: true },
+    ]);
+    for (const on of [true, false]) {
+      context.idle = { on, minutes: 57, minimum: 150_000 };
+      await post(page, payload);
+      assert.deepEqual([await focused(), await control!.getAttribute('aria-checked')], [true, String(on)]);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test(
   'Messages disclosure keeps native keyboard behavior, focus and expansion through context updates',
   { timeout: 60_000 },

@@ -628,6 +628,8 @@ export class ClaudeWire {
   private nativeGeneration = 0;
   private readerCompaction: PendingCompaction | null = null;
   private readonly backgroundCommands = new Map<string, { generation: number; taskId?: string }>();
+  // The input of each root `ScheduleWakeup` call that has no result yet, by tool ID.
+  private readonly wakeCalls = new Map<string, Json | null>();
   private closed = false;
   private readonly sessionSkills: WireOptions['sessionSkills'];
   private firstSkillFrame = false;
@@ -1070,11 +1072,15 @@ export class ClaudeWire {
       aborted: false,
     };
     this.readerCompaction = pending;
+    const reported = this.reportedState;
     try {
       await this.prompt(
         text.trimStart().replace(/^\/compact(?=\s|$)/i, '/compact'),
         undefined,
-        () => reader.signal.throwIfAborted(),
+        () => {
+          reader.beforeWrite?.();
+          reader.signal.throwIfAborted();
+        },
         () => {
           reader.signal.throwIfAborted();
           pending.phase = 'submitted';
@@ -1088,7 +1094,11 @@ export class ClaudeWire {
       );
       return await finished;
     } catch (error) {
-      if (pending.phase === 'writing' && reader.signal.aborted) return 'canceled';
+      if (pending.phase === 'writing' && reader.signal.aborted) {
+        // Nothing reached Claude, so its last report still holds.
+        this.reportedState ??= reported;
+        return 'canceled';
+      }
       throw error;
     } finally {
       clearTimeout(pending.deadline);
@@ -1692,12 +1702,27 @@ export class ClaudeWire {
           toolId
         )
           this.emit({ kind: 'native', event: { ...base, kind: 'launch', toolId, agentId: null } });
+        if (tool?.type === 'tool_use' && tool.name === 'ScheduleWakeup' && toolId) this.wakeCalls.set(toolId, input);
       }
     }
     if (message.type === 'user' && message.parent_tool_use_id === null) {
       for (const block of arr(obj(message.message)?.content)) {
         const tool = obj(block);
         const toolId = str(tool?.tool_use_id);
+        const wake = tool?.type === 'tool_result' && toolId ? this.wakeCalls.get(toolId) : undefined;
+        if (wake !== undefined) {
+          this.wakeCalls.delete(toolId!);
+          // `stop` cancels the outstanding wake. A result time of zero means that Claude scheduled none.
+          const none = wake?.stop === true || backgroundResult?.scheduledFor === 0;
+          const delay = typeof wake?.delaySeconds === 'number' ? wake.delaySeconds : 0;
+          const at = backgroundResult?.scheduledFor;
+          if (tool?.is_error !== true)
+            this.emit({
+              kind: 'scheduledWake',
+              delaySeconds: none ? null : delay,
+              ...(typeof at === 'number' ? { scheduledFor: at } : {}),
+            });
+        }
         if (tool?.type === 'tool_result' && toolId && backgroundResult?.status === 'async_launched')
           this.emit({
             kind: 'native',
@@ -1795,6 +1820,7 @@ export class ClaudeWire {
   close(reason: string): void {
     this.readerCompaction?.finish('unknown');
     this.backgroundCommands.clear();
+    this.wakeCalls.clear();
     this.contextRequests.clear();
     this.endReplayWait(reason);
     this.receipts.clear();

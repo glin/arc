@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+import type { AgentName } from './agenthost';
+import type { CompactionOutcome, ReaderCompaction } from './agentwire';
+import { IdleCompaction, idleCompactHostPorts, idleCompactTerms } from './idlecompact';
+import type { KeepaliveFactsResult } from './keepalive';
+import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const START = Date.UTC(2026, 11, 27, 12);
+const SESSION = 's1';
+
+// One window with one live child, a controlled clock, and the real host ports. `write` holds the provider write open
+// the way Codex does while it waits for its skills.
+function harness(agent: AgentName = 'claude') {
+  const lifetimeMs = agent === 'claude' ? HOUR : 30 * MINUTE;
+  const timers: { at: number; run: () => void; live: boolean }[] = [];
+  const state = {
+    now: START,
+    on: true,
+    busy: false,
+    admit: null as string | null,
+    keeping: false,
+    reserved: false,
+    offered: true,
+    unsent: false,
+    background: false as boolean | null,
+    sole: true,
+    child: { backgroundPending: false, backgroundAgents: false, scheduledWake: false, commandRunning: false },
+    waiting: false,
+    // Whether the transcript is still the one that the facts came from.
+    unchanged: true,
+    // How long the last checks before the write take.
+    checkMs: 0,
+    childKey: 'child' as string | null,
+    lifetimeMs,
+    contextTokens: 200_000 as number | null,
+    // The time of the last request, when it is not the end of the last turn.
+    requestAt: null as number | null,
+    refusal: false,
+    reads: 0,
+    compacted: [] as number[],
+    withdrawn: 0,
+    outcome: 'completed' as CompactionOutcome | Error,
+    write: null as Promise<void> | null,
+  };
+  let endedAt = START;
+  const child = {
+    key: 'child',
+    agent,
+    state: () => state.child,
+    async compactForReader(reader: ReaderCompaction) {
+      if (state.write) await state.write;
+      reader.beforeWrite?.();
+      if (reader.signal.aborted) return 'canceled' as const;
+      state.compacted.push(state.now);
+      if (state.outcome instanceof Error) throw state.outcome;
+      return state.outcome;
+    },
+  };
+  const other = { ...child, key: 'other' };
+  const facts = (): KeepaliveFactsResult => {
+    state.reads++;
+    const lastRequestAt = state.requestAt ?? endedAt;
+    if (state.refusal) return { lastRequestAt, refusal: 'No cache.' };
+    return {
+      lastRequestAt,
+      contextTokens: state.contextTokens,
+      coldAt: lastRequestAt + state.lifetimeMs - CONSERVATIVE_CACHE_BOUNDARY_MS,
+      lifetimeMs: state.lifetimeMs,
+      revision: { size: 1, mtimeMs: 1, dev: 1, ino: 1 },
+      warm: 0.1,
+      cold: 1,
+      inputRate: 5,
+      outputRate: 25,
+    };
+  };
+  const idle = new IdleCompaction(
+    idleCompactHostPorts(
+      {
+        on: () => state.on,
+        child: () => (state.childKey === null ? null : state.childKey === child.key ? child : other),
+        waiting: () => (state.waiting ? 'Waiting.' : null),
+        keeping: () => state.keeping,
+        reserve: () => (state.reserved ? null : () => {}),
+        withActivity: async (key, work) => (key === child.key ? work(child) : null),
+        sole: async () => state.sole,
+        panel: {
+          idleCompactOffered: () => state.offered,
+          hasUnsentInput: () => state.unsent,
+          guardedTargetFacts: () => ({ background: state.background }),
+          keepaliveFactsCurrent: () => state.unchanged,
+          compactWhenIdle: async (_session, check, deliver) => {
+            const stop = new AbortController();
+            await deliver({
+              signal: stop.signal,
+              ending() {},
+              unknown() {},
+              beforeWrite: () => {
+                if (check() === null) return;
+                state.withdrawn++;
+                stop.abort();
+              },
+            });
+            state.busy = false;
+          },
+          flushAgentQueue() {},
+        },
+      },
+      {
+        now: () => state.now,
+        schedule: (delayMs, run) => {
+          const timer = { at: state.now + delayMs, run, live: true };
+          timers.push(timer);
+          return () => (timer.live = false);
+        },
+        facts,
+        busy: () => state.busy,
+        admit: () => {
+          state.now += state.checkMs;
+          return state.admit;
+        },
+      },
+    ),
+  );
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const report = (busy: boolean, exited = false) => {
+    state.busy = busy;
+    idle.onStateChange({ key: 'child', agent, sessionId: SESSION, busy, exited });
+  };
+  return {
+    idle,
+    state,
+    settle,
+    report,
+    live: () => timers.filter((one) => one.live).length,
+    // Runs one turn of the given length, which ends at the clock's time.
+    turn: (ms = MINUTE) => {
+      report(true);
+      state.now += ms;
+      endedAt = state.now;
+      report(false);
+    },
+    advance: async (ms: number) => {
+      const end = state.now + ms;
+      for (;;) {
+        const next = timers.filter((one) => one.live && one.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        state.now = Math.max(state.now, next.at);
+        next.live = false;
+        next.run();
+        await settle();
+      }
+      state.now = end;
+    },
+    // The machine sleeps, so the clock jumps and every timer fires late.
+    sleep: async (ms: number) => {
+      state.now += ms;
+      for (const timer of timers.filter((one) => one.live)) {
+        timer.live = false;
+        timer.run();
+      }
+      await settle();
+    },
+  };
+}
+
+test.each([
+  ['claude', 57],
+  ['codex', 27],
+] as const)('an idle %s session compacts once, %i minutes after its last request', async (agent, minutes) => {
+  const h = harness(agent);
+  assert.equal(idleCompactTerms(agent).minutes, minutes);
+  h.turn();
+  const ended = h.state.now;
+  await h.advance(5 * HOUR);
+  assert.deepEqual(h.state.compacted, [ended + minutes * MINUTE]);
+  h.turn();
+  await h.advance(5 * HOUR);
+  assert.equal(h.state.compacted.length, 2, 'a later turn did not arm a new attempt');
+  if (agent !== 'codex') return;
+  h.turn();
+  h.state.child.commandRunning = true;
+  await h.advance(5 * HOUR);
+  assert.equal(h.state.compacted.length, 2, 'a command that outlives its turn did not hold the attempt');
+});
+
+test('a long turn waits ten idle minutes, and its own request sets the time', async () => {
+  const h = harness();
+  h.turn(50 * MINUTE);
+  const ended = h.state.now;
+  h.state.requestAt = ended - 45 * MINUTE;
+  await h.advance(HOUR);
+  assert.deepEqual(h.state.compacted, [ended + 12 * MINUTE]);
+  h.turn(50 * MINUTE);
+  const again = h.state.now;
+  h.state.requestAt = again - 48 * MINUTE;
+  await h.advance(HOUR);
+  assert.deepEqual(h.state.compacted.slice(1), [again + 10 * MINUTE]);
+  h.turn(50 * MINUTE);
+  h.state.requestAt = h.state.now - 49 * MINUTE;
+  await h.advance(HOUR);
+  assert.equal(h.state.compacted.length, 2, 'the rest after the turn passed the cold boundary');
+  // Background work that ends between the first cache read and the due time holds nothing.
+  h.turn(50 * MINUTE);
+  const last = h.state.now;
+  h.state.requestAt = last;
+  h.state.child.backgroundPending = true;
+  await h.advance(20 * MINUTE);
+  h.state.child.backgroundPending = false;
+  await h.advance(HOUR);
+  assert.deepEqual(h.state.compacted.slice(2), [last + 57 * MINUTE]);
+});
+
+// Each change comes after the turn ends and before the attempt is due.
+test.each<[string, (h: ReturnType<typeof harness>) => void]>([
+  ['the choice is off', (h) => (h.state.on = false)],
+  ['the cache lasts five minutes', (h) => (h.state.lifetimeMs = 5 * MINUTE)],
+  ['the context size is unknown', (h) => (h.state.contextTokens = null)],
+  ['the context is under the minimum', (h) => (h.state.contextTokens = 149_999)],
+  ['the session has no usable cache', (h) => (h.state.refusal = true)],
+  ['another process made a later request', (h) => (h.state.requestAt = h.state.now + 6_000)],
+  ['the last request is older than the turn', (h) => (h.state.requestAt = h.state.now - 2 * MINUTE)],
+  ['another process can write to the session', (h) => (h.state.sole = false)],
+  ['another delivery holds the session', (h) => (h.state.reserved = true)],
+  ['the window cannot confirm an earlier delivery', (h) => (h.state.admit = 'Blocked.')],
+  ['a turn, a question, or queued input is open', (h) => (h.state.busy = true)],
+  ['the draft has content', (h) => (h.state.unsent = true)],
+  ['an agent runs the session', (h) => (h.state.offered = false)],
+  ['a keepalive loop runs', (h) => (h.state.keeping = true)],
+  ['the child has background work', (h) => (h.state.child.backgroundPending = true)],
+  ['the session list shows background work', (h) => (h.state.background = true)],
+  ['Claude scheduled a wake', (h) => (h.state.child.scheduledWake = true)],
+  ['the process closed', (h) => ((h.state.childKey = null), h.report(false, true))],
+  ['another process of this window holds the session', (h) => (h.state.childKey = 'other')],
+])('an idle session stays as it is when %s', async (_name, change) => {
+  const h = harness();
+  h.turn();
+  change(h);
+  await h.advance(58 * MINUTE);
+  assert.deepEqual(h.state.compacted, []);
+  // The block ends while the cache is still warm. The dropped attempt stays dropped.
+  Object.assign(h.state, harness().state, { now: h.state.now, on: true });
+  await h.advance(5 * HOUR);
+  assert.deepEqual(h.state.compacted, []);
+  assert.equal(h.live(), 0);
+});
+
+test('Codex compacts from 175,000 tokens and Claude from 150,000', async () => {
+  for (const [agent, tokens, compacts] of [
+    ['claude', 150_000, 1],
+    ['codex', 174_999, 0],
+    ['codex', 175_000, 1],
+  ] as const) {
+    const h = harness(agent);
+    h.state.contextTokens = tokens;
+    h.turn();
+    await h.advance(HOUR);
+    assert.equal(h.state.compacted.length, compacts, `${agent} at ${tokens}`);
+  }
+});
+
+test('reader input ends the attempt until another turn ends', async () => {
+  const h = harness();
+  h.turn();
+  await h.advance(30 * MINUTE);
+  h.idle.onReaderInput('another session');
+  assert.equal(h.live(), 1);
+  h.idle.onReaderInput(SESSION);
+  assert.equal(h.live(), 0);
+  // The reader turns the choice off and on again. The canceled attempt stays canceled.
+  h.state.on = false;
+  h.idle.onChoice(SESSION);
+  h.state.on = true;
+  h.idle.onChoice(SESSION);
+  await h.advance(HOUR);
+  assert.deepEqual(h.state.compacted, []);
+  h.turn();
+  await h.advance(HOUR);
+  assert.equal(h.state.compacted.length, 1);
+});
+
+test('the choice arms the last turn that ended and cancels at once', async () => {
+  const h = harness();
+  h.state.on = false;
+  h.turn();
+  const ended = h.state.now;
+  await h.advance(20 * MINUTE);
+  assert.deepEqual([h.live(), h.state.reads], [0, 0], 'a session with the choice off had a timer or a read');
+  h.state.on = true;
+  h.idle.onChoice(SESSION);
+  assert.equal(h.live(), 1);
+  h.state.on = false;
+  h.idle.onChoice(SESSION);
+  assert.equal(h.live(), 0);
+  h.state.on = true;
+  h.idle.onChoice(SESSION);
+  await h.advance(HOUR);
+  assert.deepEqual(h.state.compacted, [ended + 57 * MINUTE]);
+});
+
+test('the choice arms nothing for a session whose turn this window did not see', async () => {
+  const h = harness();
+  h.report(false);
+  h.idle.onChoice(SESSION);
+  await h.advance(HOUR);
+  assert.deepEqual([h.live(), h.state.compacted], [0, []]);
+});
+
+test('a turn that starts takes over from the attempt of the last one', async () => {
+  const h = harness();
+  h.turn();
+  await h.advance(50 * MINUTE);
+  h.report(true);
+  assert.equal(h.live(), 0);
+  await h.advance(10 * MINUTE);
+  h.report(false);
+  assert.deepEqual([h.live(), h.state.compacted], [1, []]);
+});
+
+test('a computer that slept past the cold boundary compacts nothing on wake', async () => {
+  const h = harness();
+  h.turn();
+  await h.advance(20 * MINUTE);
+  await h.sleep(40 * MINUTE);
+  assert.deepEqual([h.state.compacted, h.live()], [[], 0]);
+});
+
+test.each<[string, (h: ReturnType<typeof harness>) => void]>([
+  ['a prompt arrives', (h) => h.idle.onReaderInput(SESSION)],
+  ['the choice turns off', (h) => ((h.state.on = false), h.idle.onChoice(SESSION))],
+  ['the draft gets content', (h) => (h.state.unsent = true)],
+  ['the window cannot confirm a delivery', (h) => (h.state.admit = 'Blocked.')],
+  ['the cache goes cold', (h) => (h.state.now += 2 * MINUTE)],
+  ['the cache goes cold during the last checks', (h) => (h.state.checkMs = 2 * MINUTE)],
+  ['another writer adds to the transcript', (h) => (h.state.unchanged = false)],
+  ['a question opens', (h) => (h.state.waiting = true)],
+])('the provider write is withheld when %s after the reservation', async (_name, change) => {
+  const h = harness('codex');
+  let release!: () => void;
+  h.state.write = new Promise((resolve) => (release = resolve));
+  h.turn();
+  await h.advance(27 * MINUTE);
+  // The command turn makes the child busy before the write.
+  h.report(true);
+  change(h);
+  release();
+  await h.settle();
+  assert.deepEqual([h.state.compacted, h.state.withdrawn], [[], 1]);
+  h.report(false);
+  await h.advance(HOUR);
+  assert.deepEqual(h.state.compacted, [], 'a later idle report compacted the session');
+});
+
+test('the compaction itself arms no other attempt', async () => {
+  const h = harness();
+  let release!: () => void;
+  h.state.write = new Promise((resolve) => (release = resolve));
+  h.turn();
+  await h.advance(57 * MINUTE);
+  h.report(true);
+  release();
+  h.report(false);
+  await h.settle();
+  assert.deepEqual([h.state.compacted.length, h.live()], [1, 0]);
+});

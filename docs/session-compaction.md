@@ -22,6 +22,29 @@ The trace ID of a reader request starts with a fixed prefix from [`codexcompacti
 
 The canceled card stays until the next turn or five idle minutes. A refused or unanswered interrupt shows an unknown outcome on the card. Arc sends the interrupt once.
 
+## Compaction of an idle session
+
+**Compact when idle** in the Context popover is a saved choice for one session, off by default. While it is on, Arc compacts the session once, shortly before its prompt cache expires, if the reader is still away. [`idlecompact.ts`](../extension/src/idlecompact.ts) owns the timer and both agents use the same decisions. The choice is a field of the session settings, beside the model and the effort. It survives a reload, a restart, a compaction, and a rename. A fork and the session that `/clear` opens inherit it with the other settings.
+
+An attempt starts from a turn that this window saw end. The cache facts are those of the [keepalive loop](window-channel.md#keepalive), and their last request must fall inside that turn. The attempt is due three minutes before the provider's expiry, which is 57 minutes after the last Claude request and 27 minutes after the last Codex request. It is never due in the first ten minutes after the turn. Turning the choice on arms the last turn that ended. A reload arms nothing. An armed session holds one timer, and a session with the choice off holds none and reads nothing.
+
+Reader input ends the attempt until another turn ends. An edit of the draft, its files, or its comments counts, even when the reader takes the edit back. The first input in a comment field counts before the comment is saved. Opening, selecting, or reading the session is not input and ends nothing. Turning the choice off ends the wait at once.
+
+Arc drops an attempt that is blocked when it is due, and does not try again in that wait. Work that ends before the due time blocks nothing. These conditions block it:
+
+- The context is unknown or under the minimum, which is 150,000 tokens for Claude and 175,000 for Codex.
+- The cache lasts five minutes, is already cold, or belongs to another request. A computer that slept past the cold boundary compacts nothing on wake.
+- A turn, a question, queued input, unsent input, a requested self-compaction, or another delivery is open.
+- The session has background work, a keepalive loop, or an accepted `ScheduleWakeup` call that has not started its turn. A `stop: true` call ends that wait. A failed call changes nothing.
+- A Codex command still runs after its turn. Codex reports the completion of such a command under the ID of that turn, and the block ends with that report, a change of thread, or the process.
+- An earlier delivery has an unknown outcome, or the transcript changed after the cache read.
+- Another process can write to a Claude session. Arc reads the [Claude process list](data-sources.md) once for each due attempt. The list must hold exactly the process that Arc started. An unreadable or empty list blocks the attempt. A launch command that is a wrapper hides the process ID, so its sessions never compact this way.
+- The process that ran the turn has closed. Arc never reopens it.
+
+A dispatched session and an [agent run](glossary.md) have no switch and never compact this way.
+
+Arc repeats the check synchronously at the provider write, after Codex has waited for its skills. It does not read the process list again. A failed check withdraws the command and its card. After the write, the compaction behaves as a reader compaction. New prompts wait in the queue with their files, and the running card offers [Cancel](#canceling-a-reader-compaction) where the agent supports it. It is not reader input. It keeps the unknown-delivery block and the unread state. An attempt withdrawn before the write also keeps the last diagnostic of the process. A failure shows on the card and raises no notification.
+
 ## Recorded Codex compactions
 
 Codex rollout compaction usage comes only from `latest_token_usage_record.usage`, with optional model and billing route from the following `thread_settings_applied`. Never derive it from cumulative counters. Codex records no trigger. Non-replayed ordinary work before the boundary indicates automatic compaction. A completed dedicated turn without ordinary work indicates manual compaction. Work recorded only after the boundary leaves the trigger unknown. Open turns and missing starts stay unknown. Billing records and context size supply no trigger evidence.

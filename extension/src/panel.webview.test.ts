@@ -2771,6 +2771,7 @@ import {
 } from './turnfixtures';
 import { readCodexContext } from './codexcontext';
 import { normalizeContext, unavailableContext } from './domain/context-detail';
+import { idleCompactHostPorts } from './idlecompact';
 import { drawContextDetail } from './webview/context-detail';
 
 import { onTestFinished, afterAll, beforeAll, test, vi } from 'vitest';
@@ -21933,7 +21934,7 @@ test('agent-default sessions leave permission overrides out of resume and fork p
     'persistSessionSettings',
     'publishPicks',
     'forkSequence',
-    'const settingBook = () => ({}); const sessionSettings = () => ({}); const policies = { read: () => undefined, readSaved: () => undefined }; const savePolicy = async () => {};' +
+    'const settingBook = () => ({}); const sessionSettings = () => ({ compactWhenIdle: true }); const policies = { read: () => undefined, readSaved: () => undefined }; const savePolicy = async () => {};' +
       forkCode,
   )(
     forkModule,
@@ -21968,6 +21969,7 @@ test('agent-default sessions leave permission overrides out of resume and fork p
     false,
     'a Codex fork of a session with no stored pick stored a pick of the Codex default',
   );
+  assert.equal(storedSettings.compactWhenIdle, true, 'a Codex fork dropped the Compact when idle choice');
   book = withSessionSettings({}, 'source', { ...sessionSettings({}, 'source'), permissionMode: '' });
   await forkModule.exports.forkCodexSession('source', 'C:\\ws');
   assert.equal(storedSettings?.permissionMode, '', 'a Codex fork dropped the Codex default its source session chose');
@@ -31243,6 +31245,7 @@ test('keepalive refuses a Claude session whose selected speed is not the speed o
     const state = provider.stateForRow({ id: 'kept', label: 'Kept', agentKey: 'claude' });
     assert.equal(state.settings.confirmedModel, null);
     const facts = provider.keepaliveFactsFromRead(state, { sessionId: 'kept', file: 'kept.jsonl' }, {}, reducer.read());
+    if (!('refusal' in facts)) assert.equal(facts.contextTokens, 334_000);
     return 'refusal' in facts ? facts.refusal : null;
   };
   assert.match(String(refusalAfter(0, 'standard')), /^The selected speed differs from the last turn's speed/);
@@ -32038,6 +32041,41 @@ test('active Context feedback explains its measurement boundary and preserves re
     compact.listeners.click[0]({ stopPropagation() {} });
     assert.equal(compacted, true);
   }
+});
+
+test('the Compact when idle switch needs its terms, and its hint changes at the minimum context', () => {
+  const document = {
+    createElement(tag: string) {
+      const node = fakeDocument.createElement(tag);
+      node.append = (...parts: Array<FakeElement | string>) => {
+        for (const part of parts) {
+          const child = typeof part === 'string' ? fakeDocument.createTextNode(part) : part;
+          node.appendChild(child);
+          child.parentNode = node;
+        }
+      };
+      return node;
+    },
+  } as unknown as Document;
+  const draw = (used: number, idle: boolean) => {
+    const host = document.createElement('div');
+    const view = {
+      used,
+      capacity: 1_000_000,
+      detail: null,
+      loading: false,
+      // The switch stays when the popover shows no Compact button.
+      compact: false,
+      run() {},
+      ...(idle ? { idle: { on: false, minutes: 57, minimum: 150_000, toggle() {} } } : {}),
+    };
+    drawContextDetail(document, host, view);
+    return fakeFind(host as unknown as FakeElement, '.context-idle-switch');
+  };
+  assert.equal(draw(200_000, false), null);
+  const hint = (used: number) => draw(used, true)!.dataset.hintDetail;
+  assert.equal(hint(150_000), hint(200_000));
+  assert.notEqual(hint(149_999), hint(150_000));
 });
 
 test('compacting asks for a compaction, and never travels the prompt path', () => {
@@ -44255,11 +44293,15 @@ test('a lost page leaves one record with its heap, is not ready for any reader a
   assert.deepEqual(ready(), [0, [false], false]);
   const added: unknown[][] = [];
   f.provider.addUris = async (...args: unknown[]) => added.push(args);
+  f.provider.onUnsentEdit = (session: string) => added.push(['edit', session]);
   f.owner.addToComposer(['file:///added.txt']);
-  assert.deepEqual(added, []);
+  assert.deepEqual(added.splice(0), [['edit', 'source']]);
   await f.ready(next);
   assert.deepEqual(ready(), [1, [true], true]);
-  assert.deepEqual(added, [[next, 'source', ['file:///added.txt']]]);
+  assert.deepEqual(added, [
+    ['edit', 'source'],
+    [next, 'source', ['file:///added.txt']],
+  ]);
 
   await f.pulse();
   await f.answer(next, 50 * mib);
@@ -47469,6 +47511,198 @@ test('Cancel withdraws a waiting compaction while the queue save is held', async
     release();
   }
   await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', 'next']));
+});
+
+// A Claude session behind the panel, with an idle compaction through the window's own ports.
+async function idleClaudeBehindPanel() {
+  const held = await claudeBehindPanel(true);
+  const { provider, session } = held;
+  provider.sessionRows[0].agentRun = false;
+  Object.assign(provider, {
+    repositoryScope: { snapshot: () => ({ ready: true, roots: [], revision: 0 }) },
+    railStatuses: () => ({ statuses: new Map() }),
+    hidden: new Set(),
+    sessionOutcomes: new Map(),
+    liveOpenChildren: () => new Map(),
+    liveBackgroundCommands: () => new Map(),
+  });
+  const prompts: { text: string; assets: string[] }[] = [];
+  provider.onSendPrompt = async (
+    _agent: string,
+    _session: string,
+    _cwd: string,
+    prompt: { text: string; assets?: { name: string }[] },
+  ): Promise<PromptDelivery> => {
+    prompts.push({ text: prompt.text, assets: (prompt.assets ?? []).map((asset) => asset.name) });
+    await session.prompt(prompt.text);
+    return { delivered: true, reason: '', session: 'source' };
+  };
+  for (const port of ['onReaderDirected', 'onReaderInput', 'onReaderAction', 'onUnsentEdit'])
+    provider[port] = vi.fn<(session: string) => void>();
+  const ports = idleCompactHostPorts(
+    {
+      on: () => true,
+      child: () => session,
+      keeping: () => false,
+      reserve: () => () => {},
+      withActivity: async (_key, work) => work(session),
+      waiting: (id) => provider.idleCompactWaiting(id, {}),
+      sole: async () => true,
+      panel: provider as unknown as Parameters<typeof idleCompactHostPorts>[0]['panel'],
+    },
+    { now: Date.now, schedule: () => () => {}, facts: () => null, busy: () => false, admit: () => null },
+  );
+  const compact = (check: () => string | null = () => null) => ports.compact('source', session.key, check);
+  return { ...held, prompts, ports, compact };
+}
+
+test('a prompt with a file that arrives during an idle compaction is delivered once, after it', async () => {
+  const { provider, say, type, sentTexts, session, prompts, compact } = await idleClaudeBehindPanel();
+  const asset = {
+    id: '12345678-1234-4123-8123-123456789abc',
+    name: 'diagram.png',
+    mime: 'image/png',
+    size: 4,
+    digest: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+  };
+  provider.attachmentStorageDir = tempDir('idle-compaction-assets-');
+  fs.writeFileSync(path.join(provider.attachmentStorageDir, asset.id), 'test');
+  const compacting = compact();
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact']));
+  say({ type: 'system', subtype: 'status', status: 'compacting', session_id: 'source' });
+  assert.equal(provider.onReaderDirected.mock.calls.length, 0, 'the compaction cleared the unknown-delivery block');
+  assert.equal(provider.onReaderInput.mock.calls.length + provider.onReaderAction.mock.calls.length, 0);
+  assert.equal(composerView(provider.stateFor('source'))?.live[0].cancelCompaction, true);
+  provider.assets.source = [asset];
+  await type('next');
+  assert.deepEqual([sentTexts(), provider.queues.source.length], [['/compact'], 1]);
+  say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, session_id: 'source' });
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+  await compacting;
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact', 'next']));
+  assert.deepEqual(prompts, [{ text: 'next', assets: ['diagram.png'] }]);
+  assert.equal(provider.queues.source, undefined);
+  void session.dispose();
+});
+
+test('an idle compaction withdrawn at the write leaves no command and no card', async () => {
+  const { provider, type, sentTexts, session, compact } = await idleClaudeBehindPanel();
+  await compact(() => 'The reader came back.');
+  assert.deepEqual([sentTexts(), provider.live.source, session.state().busy], [[], undefined, false]);
+  await type('next');
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['next']));
+  void session.dispose();
+});
+
+test('the write check of an idle compaction refuses new work and not its own card', async () => {
+  const { provider, say, sentTexts, session, ports, compact } = await idleClaudeBehindPanel();
+  const check = () => ports.held('source', session.key);
+  for (const [add, remove] of [
+    [
+      () => provider.asks.push({ session: 'source', ask: { kind: 'question', id: 'q', questions: [] } }),
+      () => (provider.asks = []),
+    ],
+    [
+      () => (provider.liveBackgroundCommands = () => new Map([['source', 1]])),
+      () => (provider.liveBackgroundCommands = () => new Map()),
+    ],
+  ]) {
+    await compact(() => {
+      add();
+      return check();
+    });
+    remove();
+    assert.deepEqual([sentTexts(), provider.live.source], [[], undefined]);
+  }
+  const compacting = compact(check);
+  await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact']));
+  say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, session_id: 'source' });
+  say({ type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: 'source' });
+  await compacting;
+  void session.dispose();
+});
+
+test('a failed idle compaction shows its card and no notification', async () => {
+  const { provider, say, sentTexts, session, compact } = await idleClaudeBehindPanel();
+  const shown = vi.fn<(message: string) => void>();
+  const editorWindow = vscode.window as Record<string, unknown>;
+  editorWindow.showErrorMessage = shown;
+  try {
+    const compacting = compact();
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['/compact']));
+    const frame = { type: 'system', subtype: 'status', session_id: 'source' };
+    say({ ...frame, status: 'compacting' });
+    say({ ...frame, status: null, compact_result: 'failed', compact_error: 'Not enough messages to compact.' });
+    say({ type: 'result', is_error: false, num_turns: 0, local_command: 'compact', session_id: 'source' });
+    await compacting;
+    assert.equal(provider.live.source[0].failed, true);
+    assert.equal(shown.mock.calls.length, 0);
+  } finally {
+    delete editorWindow.showErrorMessage;
+    void session.dispose();
+  }
+});
+
+test('the first edit of unsent input reports to the idle compaction, and content holds it', async () => {
+  const { provider, host, session, ports } = await idleClaudeBehindPanel();
+  const edits = provider.onUnsentEdit;
+  const held = () => ports.held('source', session.key) !== null;
+  const draft = (text: string) => provider.onMessage({ type: 'draft', session: 'source', text, keep: text }, host);
+  await draft('');
+  assert.deepEqual([edits.mock.calls.length, held()], [0, false], 'a draft without an edit counted as reader input');
+  await draft('a');
+  assert.deepEqual([edits.mock.calls, held()], [[['source']], true]);
+  await draft('');
+  assert.deepEqual([edits.mock.calls.length, held()], [2, false]);
+  provider.assets.source = [{ id: 'one.png', name: 'one.png', mime: 'image/png', size: 4 }];
+  assert.equal(held(), true, 'an unsent file did not hold the compaction');
+  provider.assets = {};
+  const note = {
+    id: 'comment',
+    sessionId: 'source',
+    turnKey: 'source:1',
+    part: 'summary',
+    quote: '',
+    note: 'Look again',
+    headline: 'Work',
+    sessionTitle: 'Source',
+    turnAt: 1,
+    at: 2,
+  };
+  await provider.onMessage({ type: 'note', note: { op: 'write', note } }, host);
+  assert.deepEqual([edits.mock.calls.length, held()], [3, true]);
+  await provider.onMessage({ type: 'note', note: { op: 'delete', id: 'comment' } }, host);
+  assert.deepEqual([edits.mock.calls.length, held()], [4, false]);
+  await provider.onMessage({ type: 'noteEdit', session: 'source' }, host);
+  assert.equal(edits.mock.calls.length, 5, 'typing in a comment field did not count as an edit');
+  void session.dispose();
+});
+
+test('only a session that the reader runs gets the Compact when idle switch', async () => {
+  const { provider, host, session, ports } = await idleClaudeBehindPanel();
+  provider.composerRuntime = new Map([['source', { context: { tokens: 200_000, window: 1_000_000 } }]]);
+  provider.onCompactWhenIdle = vi.fn<(session: string, on: boolean) => void>();
+  const shown = () => composerView(provider.stateFor('source'))?.context?.idle;
+  assert.deepEqual(shown(), { on: false, minutes: 57, minimum: 150_000 });
+  provider.picks = { source: { ...sessionSettings({}, 'source'), compactWhenIdle: true } };
+  assert.equal(shown()?.on, true);
+  const choose = (on: boolean) => provider.onMessage({ type: 'compactWhenIdle', session: 'source', on }, host);
+  await choose(true);
+  for (const change of [
+    () => (provider.sessionRows[0].agentRun = true),
+    () => (provider.sessionRows[0].agentRun = null),
+    () => {
+      provider.sessionRows[0].agentRun = false;
+      provider.dispatchedHere = (id: string) => id === 'source';
+    },
+  ]) {
+    change();
+    assert.equal(shown(), undefined);
+    assert.notEqual(ports.held('source', session.key), null);
+    await choose(true);
+  }
+  assert.deepEqual(provider.onCompactWhenIdle.mock.calls, [['source', true]]);
+  void session.dispose();
 });
 
 test.each(['legacy result', 'idle with boundary', 'idle without result', 'cancel deadline', 'failure'] as const)(
@@ -52110,7 +52344,7 @@ test('queued browser saves preserve later host-owned labels, comments, and draft
   const first = f.provider.saveState({ ...f.provider.saved, railFilter: 'session:one' });
   const second = f.provider.saveState({ ...f.provider.saved, railFilter: 'session:two' });
   const labelsSaved = f.provider.changeSessionLabels('selected', ['new label']);
-  new Function('msg', 'applyComment', 'STATE_KEY', handlerBody(panelHostSource, 'note')).call(
+  new Function('msg', 'applyComment', 'commentOpSession', 'STATE_KEY', handlerBody(panelHostSource, 'note')).call(
     f.provider,
     {
       note: {
@@ -52130,6 +52364,7 @@ test('queued browser saves preserve later host-owned labels, comments, and draft
       },
     },
     applyComment,
+    () => null,
     'arc.panelState',
   );
   const draftsSaved = f.provider.writeDrafts();

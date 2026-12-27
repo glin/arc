@@ -350,6 +350,9 @@ export type WireEvent =
   // Claude's complete list of its open background tasks, sent at each change. `subagent` is true when it names a
   // subagent or a workflow.
   | { kind: 'backgroundTasks'; count: number; subagent: boolean }
+  // Claude accepted a root `ScheduleWakeup` call. A null delay means that the call left no wake outstanding.
+  // `scheduledFor` is the epoch time in milliseconds that Claude gave in the result.
+  | { kind: 'scheduledWake'; delaySeconds: number | null; scheduledFor?: number }
   | { kind: 'rateLimit'; limit: RateLimit | null; creditResetsAtSeconds: number | null }
   // Remote Control state on one child. The event carries no session link.
   // `reconnecting` says that Codex lost its connection and tries again by itself.
@@ -365,6 +368,9 @@ export interface ReaderCompaction {
   enableCancel?(): void;
   ending(): void;
   unknown(): void;
+  // Present for a compaction that Arc starts for an idle session. Each wire runs it synchronously at the provider
+  // write, and it aborts `signal` to withdraw the command.
+  beforeWrite?(): void;
 }
 
 // Unknown JSON objects read one field at a time by both wire adapters.

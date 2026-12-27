@@ -11,6 +11,19 @@ export interface ContextDetailView {
   loading: boolean;
   compact: boolean;
   run(): void;
+  // The Compact when idle switch, absent where Arc offers none.
+  idle?: {
+    on: boolean;
+    minutes: number;
+    minimum: number;
+    toggle(on: boolean): void;
+  };
+}
+
+// Moves the switch of a drawn popover to the current choice. A change of the choice alone redraws nothing, so the focus
+// and the hint stay on the switch.
+export function showIdleChoice(host: ParentNode, value: ContextDetailView | undefined): void {
+  if (value?.idle) host.querySelector('.context-idle-switch')?.setAttribute('aria-checked', String(value.idle.on));
 }
 
 const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
@@ -224,4 +237,32 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
   }
   bound.append(remainder);
   host.append(bound);
+  const { idle } = value;
+  if (idle) {
+    const row = el('div', 'context-idle');
+    const toggle = el('button', 'cpick context-idle-switch');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    const hint = 'Compacts just before the prompt cache expires';
+    const detail =
+      used < idle.minimum
+        ? `Waits until this session reaches ${formatTokens(idle.minimum)} tokens.`
+        : `${idle.minutes} minutes after the last reply, if you are still away.`;
+    toggle.dataset.hint = hint;
+    toggle.dataset.hintDetail = detail;
+    toggle.dataset.hintDescription = `${hint}. ${detail}`;
+    const track = el('span', 'context-idle-track');
+    track.setAttribute('aria-hidden', 'true');
+    track.append(el('i', ''));
+    toggle.append(el('span', 'context-idle-label', 'Compact when idle'), track);
+    toggle.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const on = toggle.getAttribute('aria-checked') !== 'true';
+      toggle.setAttribute('aria-checked', String(on));
+      idle.toggle(on);
+    });
+    row.append(toggle);
+    host.append(row);
+    showIdleChoice(host, value);
+  }
 }

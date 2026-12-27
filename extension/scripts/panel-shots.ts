@@ -16,6 +16,7 @@ import { codexContextRecords } from '../src/turnfixtures.ts';
 import type { Browser, Page } from 'playwright-core';
 import { startCodeHighlighting } from '../src/codehighlight.ts';
 import { composerView, sessionLauncherView, type LivePress } from '../src/composerview.ts';
+import { idleCompactTerms } from '../src/idlecompact.ts';
 import {
   CARD_ACTIONS,
   RAIL_WIDTH_DEFAULT,
@@ -59,6 +60,7 @@ import { toCard } from '../src/turncard.ts';
 export interface Shot {
   contextDetail?:
     | 'claude'
+    | 'claude-idle-on'
     | 'claude-near-limit'
     | 'claude-last-known'
     | 'claude-messages'
@@ -184,6 +186,7 @@ export const SHOTS: Shot[] = [
   ...(
     [
       'claude',
+      'claude-idle-on',
       'claude-near-limit',
       'claude-last-known',
       'claude-messages',
@@ -1809,7 +1812,8 @@ export async function shoot(
         : provider === 'codex'
           ? [110_000, 258_400]
           : [near ? 350_000 : 68_000, 1_000_000];
-    composer.context = { ...composer.context, used, capacity, generation: 1 };
+    const idle = { ...idleCompactTerms(provider), on: shot.contextDetail === 'claude-idle-on' };
+    composer.context = { ...composer.context, used, capacity, generation: 1, idle };
     await page.evaluate((message) => window.postMessage(message, '*'), payload);
     await page.evaluate(SETTLED);
     await page.locator('#prompt').focus();

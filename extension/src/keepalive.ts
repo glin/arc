@@ -15,6 +15,7 @@ import {
   type KeepaliveParams,
   type ReservingBinding,
 } from './sessionwrites';
+import type { FileRevision } from './transcript';
 import type { NextTurnBasis } from './turncard';
 
 // The prompt of every tick. A reader of the transcript can tell a tick from other input by this text.
@@ -34,6 +35,10 @@ const KEEPALIVE_FACTS_READ_MS = 60_000;
 // million tokens. `coldAt` is the instant the composer shows the cache as cold.
 export interface KeepaliveFacts {
   lastRequestAt: number;
+  // The context size that the Context control shows for the session, or null when it is unknown.
+  contextTokens?: number | null;
+  // The revision of the transcript that gave these facts.
+  revision?: FileRevision;
   coldAt: number;
   lifetimeMs: number;
   warm: number;
@@ -120,6 +125,37 @@ export interface KeepalivePorts {
   idleLimitMs(): number;
   // Writes the text unless `check` returns a reason at admission or at the input write.
   deliver(session: string, text: string, check: () => string | null): Promise<KeepaliveOutcome>;
+}
+
+// Reads the facts within a deadline. A failed, aborted, or late read gives null.
+export function readKeepaliveFacts(
+  ports: Pick<KeepalivePorts, 'facts' | 'schedule'>,
+  session: string,
+  reading: AbortController,
+): KeepaliveFactsResult | Promise<KeepaliveFactsResult> {
+  const { signal } = reading;
+  const cancel = ports.schedule(KEEPALIVE_FACTS_READ_MS, () => reading.abort());
+  let result: KeepaliveFactsResult | Promise<KeepaliveFactsResult>;
+  try {
+    result = ports.facts(session, signal);
+  } catch {
+    result = null;
+  }
+  if (!(result instanceof Promise)) {
+    cancel();
+    return result;
+  }
+  let abort!: () => void;
+  const interrupted = new Promise<null>((resolve) => {
+    abort = () => resolve(null);
+  });
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  return Promise.race([result.catch(() => null), interrupted]).then((facts) => {
+    cancel();
+    signal.removeEventListener('abort', abort);
+    return signal.aborted ? null : facts;
+  });
 }
 
 export type KeepaliveStopReason =
@@ -381,7 +417,7 @@ export class KeepaliveLoops {
     };
     const busyAtStart = this.ports.busy(session);
     const reading = new AbortController();
-    const result = this.readFacts(session, reading);
+    const result = readKeepaliveFacts(this.ports, session, reading);
     if (!(result instanceof Promise)) return this.finishStart(loop, result, busyAtStart, busyAtStart);
     const reply = result.then((facts) => {
       if (this.starting.get(session) !== starting) return this.refused(session, 'The keepalive start was interrupted.');
@@ -466,32 +502,6 @@ export class KeepaliveLoops {
     return false;
   }
 
-  private readFacts(session: string, reading: AbortController): KeepaliveFactsResult | Promise<KeepaliveFactsResult> {
-    const { signal } = reading;
-    const cancel = this.ports.schedule(KEEPALIVE_FACTS_READ_MS, () => reading.abort());
-    let result: KeepaliveFactsResult | Promise<KeepaliveFactsResult>;
-    try {
-      result = this.ports.facts(session, signal);
-    } catch {
-      result = null;
-    }
-    if (!(result instanceof Promise)) {
-      cancel();
-      return result;
-    }
-    let abort!: () => void;
-    const interrupted = new Promise<null>((resolve) => {
-      abort = () => resolve(null);
-    });
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    return Promise.race([result.catch(() => null), interrupted]).then((facts) => {
-      cancel();
-      signal.removeEventListener('abort', abort);
-      return signal.aborted ? null : facts;
-    });
-  }
-
   private async evaluate(loop: Loop): Promise<void> {
     if (this.loops.get(loop.session) !== loop || loop.delivering) return;
     const now = this.ports.now();
@@ -501,7 +511,7 @@ export class KeepaliveLoops {
     if (loop.factsWait) loop.factsWait.reads++;
 
     const reading = new AbortController();
-    const result = this.readFacts(loop.session, reading);
+    const result = readKeepaliveFacts(this.ports, loop.session, reading);
     let facts: KeepaliveFactsResult;
     if (result instanceof Promise) {
       loop.reading = reading;

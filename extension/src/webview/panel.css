@@ -7088,6 +7088,82 @@ button.railfilterlabel:focus-visible {
 .context-remaining-label {
   color: var(--vscode-foreground);
 }
+.context-idle {
+  margin-top: 0.3em;
+}
+/* The row is a quiet button, as Compact is. Its words start at the left text edge and its switch ends at the right one. */
+.context-idle-switch.cpick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+  box-sizing: border-box;
+  width: calc(100% + 0.76em + 2px);
+  max-width: none;
+  margin-inline: calc(-0.38em - 1px);
+  font-size: inherit;
+  text-align: start;
+}
+.context-idle-switch.cpick:hover {
+  border-color: var(--vscode-contrastActiveBorder, var(--edge));
+}
+.context-idle-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Off is a hollow track with the knob at the start. On is a filled track with the knob at the end. */
+.context-idle-track {
+  --context-idle-ink: color-mix(in srgb, var(--vscode-foreground) 60%, transparent);
+  flex: none;
+  position: relative;
+  top: 1px;
+  box-sizing: border-box;
+  width: 1.9em;
+  height: 1em;
+  padding: 2px;
+  border: 1px solid var(--vscode-contrastBorder, var(--context-idle-ink));
+  border-radius: 0.5em;
+}
+.context-idle-track i {
+  display: block;
+  height: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--context-idle-ink);
+  transition: transform 0.12s ease-out;
+}
+.context-idle-switch:hover .context-idle-track {
+  --context-idle-ink: var(--vscode-foreground);
+}
+.context-idle-switch[aria-checked='true'] .context-idle-track {
+  border-color: var(--vscode-foreground);
+  background: var(--vscode-foreground);
+}
+.context-idle-switch[aria-checked='true'] .context-idle-track i {
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  transform: translateX(0.9em);
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-idle-track i {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .context-idle-track {
+    border-color: ButtonText;
+  }
+  .context-idle-track i {
+    background: ButtonText;
+  }
+  .context-idle-switch[aria-checked='true'] .context-idle-track {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .context-idle-switch[aria-checked='true'] .context-idle-track i {
+    background: HighlightText;
+  }
+}
 .context-notes {
   margin: 0.7em 0;
   padding-left: 1.2em;

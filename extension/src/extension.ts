@@ -155,6 +155,7 @@ import {
 import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
 import { CompactHost, currentTokenChild, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
+import { IdleCompaction, idleCompactHostPorts } from './idlecompact';
 import { KeepaliveLoops, endKeepaliveOnReaderInput, keepaliveHostPorts, keepaliveRequest } from './keepalive';
 import {
   GuardedSends,
@@ -167,6 +168,7 @@ import {
   guardedPanelPorts,
   hostedBackgroundOf,
   recordGuardedStart,
+  soleClaudeWriter,
   soleLiveChild,
   runGuardedSend,
   type GuardedDelivery,
@@ -560,6 +562,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // One deferred self-compaction owner per window activation. It never opens a missing child.
   let compaction: CompactHost<AgentSession> | null = null;
   let keepalive: KeepaliveLoops | null = null;
+  let idleCompaction: IdleCompaction | null = null;
   const recoveryPrompts = new WeakMap<AgentPrompt, GuardedAttempt>();
   const recoveryFailure = () => {
     void vscode.window.showWarningMessage(
@@ -808,6 +811,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     onStateChange: (state) => {
       if (state.exited && state.sessionId) void panel.recoverUnavailableAgentMessages(state.sessionId, true);
       if (state.sessionId) keepalive?.onStateChange(state.sessionId);
+      idleCompaction?.onStateChange(state);
       // A pending command change returns early below, and an exit must end these cards either way.
       if (state.sessionId)
         for (const turnId of state.unansweredTurnIds ?? [])
@@ -2930,8 +2934,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       permissionMode: picked ?? '',
       source: 'custom',
     });
-    const tier = sessionSettings(settingBook(), sessionId).serviceTier;
+    const { serviceTier: tier, compactWhenIdle } = sessionSettings(settingBook(), sessionId);
     if (tier !== undefined) settings.serviceTier = tier;
+    if (compactWhenIdle) settings.compactWhenIdle = compactWhenIdle;
     // Leave a fork's permission unset when its source has no stored permission. An empty string explicitly selects the Codex default.
     if (picked === undefined) {
       delete settings.permissionMode;
@@ -3162,40 +3167,70 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     agentMessageBinding(guardedSends, child, host, activeWriterFailure, randomUUID, (live, turnId) =>
       compaction?.submitted(live, turnId, 'followup'),
     );
+  const claudeWriters: Parameters<typeof createMessageOpening>[2]['writers'] = (target, limitMs, signal) => {
+    const launch = launchFor('claude');
+    if (launch.problem) throw new Error(launch.problem);
+    return readClaudeWriters(launch, target.cwd, target.session, limitMs, undefined, processStarts, signal);
+  };
   const messageOpening = (panel.messageOpening = createMessageOpening(guardedSends, host, {
     key: existingHostKey,
     plan: existingSessionPlan,
     binding: messageBinding,
-    writers: (target, limitMs, signal) => {
-      const launch = launchFor('claude');
-      if (launch.problem) throw new Error(launch.problem);
-      return readClaudeWriters(launch, target.cwd, target.session, limitMs, undefined, processStarts, signal);
-    },
+    writers: claudeWriters,
   }));
-  const loops = new KeepaliveLoops(
-    keepaliveHostPorts(
-      {
-        child: (session) => {
-          const target = hostedChild(session);
-          return target.live === 'one' ? target.child : null;
-        },
-        binding: messageBinding,
-        dispatched: (session) => dispatch.hasSession(session),
-        reserved: (session) => guardedSends.reserved(session),
-        panel,
-        idleLimitMs: () => readSetting('agentIdleMinutes') * 60_000,
+  const soleChild = (session: string) => {
+    const target = hostedChild(session);
+    return target.live === 'one' ? target.child : null;
+  };
+  const keepalivePorts = keepaliveHostPorts(
+    {
+      child: soleChild,
+      binding: messageBinding,
+      dispatched: (session) => dispatch.hasSession(session),
+      reserved: (session) => guardedSends.reserved(session),
+      panel,
+      idleLimitMs: () => readSetting('agentIdleMinutes') * 60_000,
+    },
+    {
+      now: () => Date.now(),
+      schedule: (delayMs, run) => {
+        const timer = setTimeout(run, delayMs);
+        return () => clearTimeout(timer);
       },
-      {
-        now: () => Date.now(),
-        schedule: (delayMs, run) => {
-          const timer = setTimeout(run, delayMs);
-          return () => clearTimeout(timer);
-        },
-      },
-    ),
+    },
   );
+  const loops = new KeepaliveLoops(keepalivePorts);
   keepalive = loops;
   context.subscriptions.push({ dispose: () => loops.dispose() });
+  const idle = new IdleCompaction(
+    idleCompactHostPorts(
+      {
+        on: (session) => sessionSettings(settingBook(), session).compactWhenIdle === true,
+        child: soleChild,
+        waiting: (session, child) => panel.idleCompactWaiting(session, messageBinding(child)),
+        keeping: (session) => ['running', 'waiting'].includes(loops.status(session).status),
+        reserve: (session) => guardedSends.reserve(session),
+        withActivity: (key, work) => host.withActivity(key, work),
+        sole: async (child) => {
+          const { cwd, pid, sessionId } = child.state();
+          if (child.agent !== 'claude' || !sessionId) return true;
+          return soleClaudeWriter({ agent: 'claude', session: sessionId, cwd }, pid, claudeWriters);
+        },
+        panel,
+      },
+      keepalivePorts,
+    ),
+  );
+  idleCompaction = idle;
+  context.subscriptions.push({ dispose: () => idle.dispose() });
+  panel.dispatchedHere = (session) => dispatch.hasSession(session);
+  panel.onUnsentEdit = (session) => idle.onReaderInput(session);
+  panel.onCompactWhenIdle = (session, on) => {
+    const settings = sessionSettings(settingBook(), session);
+    void persistSessionSettings(session, { ...settings, compactWhenIdle: on || undefined }).catch(() => {});
+    panel.setPicks(settingBook());
+    idle.onChoice(session);
+  };
   // A loop that waits for a finished turn's cache facts checks again when the panel publishes them.
   const keepaliveRowsRefreshed = panel.onSessionRowsRefreshed;
   panel.onSessionRowsRefreshed = () => {
@@ -3208,8 +3243,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     loops.onFactsPublished();
   };
   // Reader input makes observations of the session it directs stale before the provider sees it, and ends its keepalive
-  // loop. The wrapper never clears the block an unknown delivery left. The panel host's `onReaderDirected` port does.
-  endKeepaliveOnReaderInput(panel, guardedSends, loops);
+  // loop and its idle compaction. The wrapper never clears the block an unknown delivery left. The panel host's
+  // `onReaderDirected` port does.
+  endKeepaliveOnReaderInput(panel, guardedSends, {
+    onReaderInput: (session) => {
+      loops.onReaderInput(session);
+      idle.onReaderInput(session);
+    },
+  });
   channel?.setKeepaliveHandler((params) => keepaliveRequest(loops, params));
   channel?.setRemoteControlHandler(({ sessionId }) =>
     panel.toggleRemoteControlForChannel(sessionId, {

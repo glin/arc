@@ -78,6 +78,8 @@ For Codex, the limit is 90% of the whole context window, or the reader's `model_
 
 Inspection starts no child or model turn. Invalidation affects only that session and rejects obsolete replies. An open Context popover keeps its last measured detail until a reply replaces it. A Codex reply that waits on pending tool calls or a new measurement never replaces a measured detail. [Context evidence](accounting.md#context-evidence) owns provider estimates and unavailable states.
 
+The foot of the popover holds Compact, Remaining, and the **Compact when idle** switch. Its hint gives the wait of the session's agent, or the smallest context that Arc compacts while the session is under it. A change of the choice moves the switch without a redraw. [Session compaction](session-compaction.md#compaction-of-an-idle-session) owns what the choice does.
+
 ## Project setup storage
 
 [`projectsetups.ts`](../extension/src/projectsetups.ts) serializes each host's project pins and recents together. Simultaneous windows can lose one same-project change. Arc reads other-window pins before a panel launch from a pin, a pin change, or a project refresh. Actions carry displayed project ownership. Recent-row pinning carries displayed values so shifted history cannot pin another setup.

@@ -4389,6 +4389,7 @@ test('saving, cancelling and adding a comment keep the reader place', { timeout:
     await page.locator(LINE_MARKS).first().click();
     await page.locator('.markfloat [data-control="noteedit:n1"]').click();
     await page.locator('.markfloat .notearea').fill('an edited comment');
+    await page.locator('.markfloat .notearea').press('Space');
     await page.locator('.markfloat .notearea').press('Enter');
     await page.evaluate(SETTLED);
     await page.evaluate(hostAnswer([{ ...comments[0], note: 'an edited comment' }, comments[1]]));
@@ -4454,6 +4455,10 @@ test('saving, cancelling and adding a comment keep the reader place', { timeout:
       ['an edited comment', 'a new comment'],
       'the new comment was not sent',
     );
+    const edits = await page.evaluate(() =>
+      (window as any).__posted.filter((m: any) => m.type === 'note' || m.type === 'noteEdit').map((m: any) => m.type),
+    );
+    assert.deepEqual(edits, ['noteEdit', 'note', 'noteEdit', 'note'], 'an edit did not report its first input once');
     assert.equal(
       wrote.scrollTop,
       start.scrollTop,

@@ -489,6 +489,7 @@ export type PanelToHost =
   | { type: 'sendPrompt'; text: string; session: string; revision: number; attempt?: SubmittedPrompt }
   | { type: 'importPromptRecovery'; submittedPrompts: unknown; request?: string }
   | { type: 'compact'; session: string }
+  | { type: 'compactWhenIdle'; session: string; on: boolean }
   | { type: 'cancelCompaction'; session: string; at: number }
   | { type: 'dismissLive'; session: string; kind: string }
   | { type: 'restoreLive'; session: string; kind: string }
@@ -505,6 +506,8 @@ export type PanelToHost =
     }
   | { type: 'copy'; text: string }
   | { type: 'note'; note: unknown }
+  // The first input of one comment edit. The panel saves the comment later, with `note`.
+  | { type: 'noteEdit'; session: string }
   | { type: 'armSelectedText'; session: string; key: string }
   | { type: 'selectedTextHandoff'; session: string; key: string; text: string; copyLabels: boolean }
   | { type: 'armLinkMenu'; token: string; destination: LinkDestination }
@@ -1448,6 +1451,10 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         : null;
     case 'compact':
       return isString(m.session) ? { type: 'compact', session: m.session } : null;
+    case 'compactWhenIdle':
+      return isString(m.session) && typeof m.on === 'boolean'
+        ? { type: 'compactWhenIdle', session: m.session, on: m.on }
+        : null;
     case 'cancelCompaction':
       return isString(m.session) && isFiniteNumber(m.at)
         ? { type: 'cancelCompaction', session: m.session, at: m.at }
@@ -1485,6 +1492,8 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       return isString(m.text) ? { type: 'copy', text: m.text } : null;
     case 'note':
       return { type: 'note', note: m.note };
+    case 'noteEdit':
+      return isString(m.session) ? { type: 'noteEdit', session: m.session } : null;
     case 'armSelectedText':
       return isString(m.session) && m.session.length > 0 && isString(m.key) && m.key.length > 0
         ? { type: 'armSelectedText', session: m.session, key: m.key }
@@ -1837,6 +1846,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.sendPrompt(message);
     case 'compact':
       return handlers.compact(message);
+    case 'compactWhenIdle':
+      return handlers.compactWhenIdle(message);
     case 'cancelCompaction':
       return handlers.cancelCompaction(message);
     case 'dismissLive':
@@ -1855,6 +1866,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.copy(message);
     case 'note':
       return handlers.note(message);
+    case 'noteEdit':
+      return handlers.noteEdit(message);
     case 'armSelectedText':
       return handlers.armSelectedText(message);
     case 'selectedTextHandoff':

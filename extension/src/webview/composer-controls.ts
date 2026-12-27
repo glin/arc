@@ -1,4 +1,5 @@
 import { createStatDetailRenderer, type StatDetailRenderer, type StatDetailList } from './stat-detail.ts';
+import type { ContextDetailView } from './context-detail.ts';
 import { contextUnavailableReason, type ContextDetail } from '../domain/context-detail.ts';
 import { placeFloat } from './dom.ts';
 import { ChoicePicker, initializeChoicePickers } from './choice-picker.ts';
@@ -684,6 +685,23 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       contextShown = null;
     },
   });
+  const idleSwitch = (): ContextDetailView['idle'] => {
+    const idle = view?.context?.idle;
+    if (!view || !idle) return undefined;
+    const session = view.sessionId;
+    const { on, minutes, minimum } = idle;
+    return {
+      on,
+      minutes,
+      minimum,
+      toggle(on: boolean) {
+        if (view?.sessionId === session && view.context?.idle) view.context.idle.on = on;
+        options.sendToHost({ type: 'compactWhenIdle', session, on });
+      },
+      // The popover redraws when the text of its list changes. The choice moves the switch without a redraw.
+      toJSON: () => ({ minutes, minimum }),
+    } as ContextDetailView['idle'];
+  };
   const contextList = (): StatDetailList => ({
     actions: true,
     entries: [],
@@ -701,6 +719,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
         contextDetails.dismiss();
         options.sendToHost({ type: 'compact', session });
       },
+      idle: idleSwitch(),
     },
   });
   options.contextDetails = {

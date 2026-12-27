@@ -1221,6 +1221,13 @@ test('Codex native evidence requires exact thread fields and separates command e
     /reader intervened/,
   );
   assert.equal(h.sent.length, before);
+  // A command can outlive its turn. Codex then completes it under the ID of that turn.
+  assert.equal(h.wire.commandRunning(), false);
+  send('item/started', { threadId: THREAD, turnId: 'later', item: { ...item, id: 'server' } });
+  send('turn/completed', { threadId: THREAD, turn: { id: 'later', status: 'completed' } });
+  assert.equal(h.wire.commandRunning(), true);
+  send('item/completed', { threadId: THREAD, turnId: 'later', item: { ...item, id: 'server', status: 'failed' } });
+  assert.equal(h.wire.commandRunning(), false);
   h.wire.close('finished');
 });
 
@@ -2044,6 +2051,57 @@ async function readerCodexCompaction(h: ReturnType<typeof harness>) {
   const interrupts = () => h.parsed().filter((message) => message.method === 'turn/interrupt');
   return { start, recordStart, say, begin, end, interrupts };
 }
+
+test('Codex runs the write check of an idle compaction after it waits for its skills', async () => {
+  const h = sessionSkillServer();
+  await h.wire.initialize();
+  await h.wire.commands();
+  await h.wire.startThread({ cwd: process.cwd() });
+  h.state.holdList = true;
+  h.wire.receive(JSON.stringify({ method: 'skills/changed', params: {} }));
+  const controller = new AbortController();
+  let returned = false;
+  const reader = {
+    signal: controller.signal,
+    ending() {},
+    unknown() {},
+    beforeWrite: () => {
+      if (returned) controller.abort();
+    },
+  };
+  const compacting = h.wire.compact(undefined, reader);
+  await vi.waitFor(() => assert.ok(h.held.length));
+  returned = true;
+  h.state.holdList = false;
+  for (const respond of h.held.splice(0)) respond();
+  assert.equal(await compacting, 'canceled');
+  assert.equal(
+    h.sent.some((message) => message.method === 'thread/compact/start'),
+    false,
+  );
+  h.wire.close('closed');
+});
+
+test.each(['0.166.0', '0.165.0'])(
+  'Codex %s withholds an idle compaction that its write check withdraws',
+  async (version) => {
+    const h = harness();
+    const initializing = h.wire.initialize();
+    reply(h, { userAgent: `arc/${version}` });
+    await initializing;
+    const opening = h.wire.startThread({ cwd: 'C:/ws' });
+    reply(h, { thread: { id: THREAD } });
+    await opening;
+    const requests = h.parsed().length;
+    const controller = new AbortController();
+    const reader = { signal: controller.signal, ending() {}, unknown() {}, beforeWrite: () => controller.abort() };
+    assert.equal(await h.wire.compact(undefined, reader), 'canceled');
+    assert.deepEqual(
+      [h.parsed().length, h.wire.hasOpenTurns(), h.wire.compactionUnresolved()],
+      [requests, false, false],
+    );
+  },
+);
 
 test.each([
   ['early press', 'canceled'],

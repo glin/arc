@@ -916,6 +916,18 @@ async function boundedClaudeWriterRead(
   }
 }
 
+// Whether the list of Claude processes holds exactly the session's own child. A wrapper hides the child's process ID,
+// so its session never passes.
+export async function soleClaudeWriter(
+  target: MessageTarget,
+  pid: number | undefined,
+  read: ReadClaudeWriters,
+): Promise<boolean> {
+  if (pid === undefined) return false;
+  const writers = await boundedClaudeWriterRead(read, target, CLAUDE_WRITER_LIMIT_MS);
+  return writers.kind === 'read' && writers.pids.length === 1 && writers.pids[0] === pid;
+}
+
 async function checkClaudeWriter(
   target: MessageTarget,
   pid: number | undefined,

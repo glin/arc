@@ -1428,6 +1428,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   // The comment box moves from the grip in its text and from the space beside its buttons. An edit in the comment list has
   // neither, because the list moves from its heading.
   const noteEditor = (
+    session: string,
     text: string,
     onSave: (words: string) => void,
     onCancel: () => void,
@@ -1477,6 +1478,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       event.preventDefault();
       onSave(area.value);
     });
+    area.addEventListener('input', () => options.post({ type: 'noteEdit', session }), { once: true });
     // Longer text can move a resized surface up again.
     area.addEventListener('input', () => {
       const surface = surfaceOf(area);
@@ -1723,6 +1725,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     quoteSlot!.replaceChildren();
     quoteSlot!.hidden = false;
     const form = noteEditor(
+      anchor.card.sessionId,
       words,
       (text) => {
         const current = editor;
@@ -1783,6 +1786,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     }
     holdMarkOpen();
     const form = noteEditor(
+      note.sessionId,
       takeEditDraft(note.id) ?? note.note,
       (text) => {
         const words = text.trim();

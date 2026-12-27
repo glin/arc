@@ -690,6 +690,10 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
   },
   { raw: { type: 'compact', session: 's1' }, parsed: { type: 'compact', session: 's1' } },
   {
+    raw: { type: 'compactWhenIdle', session: 's1', on: true },
+    parsed: { type: 'compactWhenIdle', session: 's1', on: true },
+  },
+  {
     raw: { type: 'cancelCompaction', session: 's1', at: 123 },
     parsed: { type: 'cancelCompaction', session: 's1', at: 123 },
   },
@@ -719,6 +723,7 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
     raw: { type: 'note', note: { op: 'write', note: { id: 'n1' } } },
     parsed: { type: 'note', note: { op: 'write', note: { id: 'n1' } } },
   },
+  { raw: { type: 'noteEdit', session: 's1' }, parsed: { type: 'noteEdit', session: 's1' } },
   {
     raw: { type: 'armSelectedText', session: 's1', key: 's1:1' },
     parsed: { type: 'armSelectedText', session: 's1', key: 's1:1' },
@@ -915,6 +920,7 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     importPromptRecovery: take('importPromptRecovery'),
     sendPrompt: take('sendPrompt'),
     compact: take('compact'),
+    compactWhenIdle: take('compactWhenIdle'),
     cancelCompaction: take('cancelCompaction'),
     dismissLive: take('dismissLive'),
     restoreLive: take('restoreLive'),
@@ -924,6 +930,7 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     acceptQueuedEdit: take('acceptQueuedEdit'),
     copy: take('copy'),
     note: take('note'),
+    noteEdit: take('noteEdit'),
     armSelectedText: take('armSelectedText'),
     selectedTextHandoff: take('selectedTextHandoff'),
     armLinkMenu: take('armLinkMenu'),

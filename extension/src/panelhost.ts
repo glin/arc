@@ -342,6 +342,7 @@ import {
   searchableSummary,
   emitTurnComments,
   applyComment,
+  commentOpSession,
   TurnComment,
   hasUnsentPrompt,
   unsentBySession,
@@ -540,6 +541,7 @@ import {
   LiveKind,
   LivePress,
   PromptDelivery,
+  type CompactionDelivery,
   NewSessionDraft,
   SessionProfile,
   newSessionDraft,
@@ -590,7 +592,6 @@ import {
   ModelChoice,
   PromptEntry,
   WireActivity,
-  type CompactionOutcome,
   type ReaderCompaction,
   type RemoteControlAim,
 } from './agentwire';
@@ -636,6 +637,7 @@ import {
 } from './domain/read.ts';
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
 import { keepaliveFactsOf, type KeepaliveFactsResult } from './keepalive';
+import { idleCompactTerms } from './idlecompact';
 import { RowDeltaSender, type RowLists } from './webview/row-deltas.ts';
 import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
 import {
@@ -1030,9 +1032,11 @@ function carrySpeed<T extends SpeedSelection>(value: T, current: SpeedSelection)
   };
 }
 
+// The session list facts that a prompt box state reads. An unsent draft has no `agentRun`.
+type PromptBoxRow = { id: string; label: string; agentKey: AgentKind; agentRun?: boolean | null };
+
 // Turns and compactions share the timeline. Both render their summary as Markdown.
 type RenderCard = (TurnCard | CompactionCard) & { summaryHtml: string };
-type CompactionDelivery = PromptDelivery & { outcome?: CompactionOutcome };
 
 // The host code that asked to publish dispatched turn card costs, named in the performance counters.
 type DispatchedCostsCaller =
@@ -2881,6 +2885,13 @@ export class PanelProvider implements vscode.Disposable {
   // Runs synchronously after the panel accepts directing reader input for a session, before it queues or delivers it.
   // It also clears the unknown-delivery block, so a rejected input never reaches it.
   public onReaderDirected: ((session: string) => void) | null = null;
+  // Runs when the reader edits the unsent input of a session: its draft, its files, or its comments. The first input in
+  // a comment field counts before the comment is saved.
+  public onUnsentEdit: ((session: string) => void) | null = null;
+  // Saves and applies the reader's Compact when idle choice.
+  public onCompactWhenIdle: ((session: string, on: boolean) => void) | null = null;
+  // Whether a dispatch in this window runs the session.
+  public dispatchedHere: ((session: string) => boolean) | null = null;
   // Whether Arc wrote input to the session's agent in this window without a confirmed outcome. Accepted reader
   // input clears this, so false does not prove that Arc confirmed every write.
   public unconfirmedDelivery: ((session: string) => boolean) | null = null;
@@ -8029,7 +8040,7 @@ export class PanelProvider implements vscode.Disposable {
     return this.membershipOf(session) === 'unknown' ? 'loading' : 'unavailable';
   }
 
-  private rowForSession(session: string): { id: string; label: string; agentKey: AgentKind } | null {
+  private rowForSession(session: string): PromptBoxRow | null {
     const recorded = this.sessionRows.find((row) => row.id === session);
     if (recorded) {
       return recorded;
@@ -8164,10 +8175,7 @@ export class PanelProvider implements vscode.Disposable {
     });
   }
 
-  private stateForRow(
-    row: { id: string; label: string; agentKey: AgentKind },
-    webview?: vscode.Webview,
-  ): ComposerState {
+  private stateForRow(row: PromptBoxRow, webview?: vscode.Webview): ComposerState {
     const runtime = this.composerRuntime?.get(row.id) ?? null;
     const pick = sessionSettings(this.picks, row.id);
     const newDraft = this.newDrafts[row.id] ?? null;
@@ -8247,6 +8255,7 @@ export class PanelProvider implements vscode.Disposable {
       // Draw context only when the accepted runtime includes a model window size.
       contextGeneration: this.contextGenerations?.get(row.id) ?? 0,
       context: runtime?.context?.window ? { used: runtime.context.tokens, max: runtime.context.window } : null,
+      idleCompact: this.offersIdleCompact?.(row) ? idleCompactTerms(row.agentKey) : null,
       remoteControl: this.remoteControl?.get(row.id) ?? null,
       // The accepted runtime supplies estimated next-turn cost, retaining compaction precedence.
       nextTurn: runtime?.nextTurn ?? null,
@@ -8258,6 +8267,44 @@ export class PanelProvider implements vscode.Disposable {
         : (this.automaticCompactions?.get(row.id) ?? null),
       asks: this.asks.filter((entry) => entry.session === row.id).map((entry) => entry.ask),
     };
+  }
+
+  // Whether the session can compact when idle. A dispatched session, an agent run, and a session that Arc has not
+  // classified cannot.
+  private offersIdleCompact(row: PromptBoxRow): boolean {
+    return row.agentRun === false && this.dispatchedHere?.(row.id) !== true;
+  }
+
+  public idleCompactOffered(session: string): boolean {
+    const row = this.rowForSession(session);
+    return row !== null && this.offersIdleCompact(row);
+  }
+
+  // The work that an idle compaction must not overtake: an open question, waiting or pending input, a requested
+  // self-compaction, or observed background work. The compaction's own card and running state do not count.
+  public idleCompactWaiting(session: string, binding: AgentMessageBinding): string | null {
+    const waiting = this.agentMessageWaiting(session, binding, undefined, false, this.readerCompactions?.has(session));
+    if (waiting) return waiting;
+    const now = Date.now();
+    const outcomes = new Map([[session, (this.selectionOutcomes ?? this.sessionOutcomes).get(session) ?? null]]);
+    const rows = (this.selectionStatusRows ?? this.sessionRows).filter((row) => row.id === session);
+    return this.liveOpenChildren(now, outcomes, rows).get(session)?.length ||
+      this.liveBackgroundCommands(now, outcomes, rows).get(session)
+      ? 'The session has background work.'
+      : null;
+  }
+
+  // Whether the prompt box of the session holds text, files, or comments that the reader has not sent.
+  public hasUnsentInput(session: string): boolean {
+    const state = this.stateFor(session);
+    return (
+      !state ||
+      hasUnsentPrompt(state.draft) ||
+      hasUnsentPrompt(state.onScreen) ||
+      (this.assets[session]?.length ?? 0) > 0 ||
+      this.staging.has(session) ||
+      commentsForActiveSubmission(state).length > 0
+    );
   }
 
   // What decides a Claude session's speed. A session without a panel row has no recorded model here.
@@ -10738,6 +10785,8 @@ export class PanelProvider implements vscode.Disposable {
     binding: AgentMessageBinding,
     questionId?: string,
     passRecoveredMessages = false,
+    // The caller's own compaction already has its card, which counts as one pending control.
+    ownCompaction = false,
   ): string | null {
     const state = this.stateFor(session);
     const facts = this.guardedTargetFacts(session);
@@ -10750,11 +10799,12 @@ export class PanelProvider implements vscode.Disposable {
       (press) => press.kind === 'prompt' && press.ran && press.started && !press.completed && !press.failed,
     ).length;
     const recoveryOnly = state.queued.length > 0 && !waitingEntries;
-    const queueDrain = Number(Boolean(questionId || recoveryOnly) && this.pendingQueueDrains.has(session));
+    const ownControls =
+      Number(ownCompaction) + Number(Boolean(questionId || recoveryOnly) && this.pendingQueueDrains.has(session));
     if (
       facts.pendingSubmissions > (questionId ? 0 : activePrompts) ||
-      facts.pendingControls > queueDrain ||
-      binding.pendingControl?.(queueDrain) ||
+      facts.pendingControls > ownControls ||
+      binding.pendingControl?.(ownControls) ||
       (questionId &&
         (this.queueHandoffInProgress(state) || state.queued.some((entry) => entry.delivery?.phase === 'recovery')))
     )
@@ -10859,7 +10909,18 @@ export class PanelProvider implements vscode.Disposable {
             ? "The selected speed differs from the last turn's speed, so the next request has no warm cache."
             : 'The model or effort changed after the last model request, so the next request has no warm cache.',
       };
-    return keepaliveFactsOf(prospective?.basis ?? null);
+    const facts = keepaliveFactsOf(prospective?.basis ?? null);
+    const context = runtime?.context;
+    return facts && !('refusal' in facts)
+      ? { ...facts, contextTokens: context?.window ? context.tokens : null, revision }
+      : facts;
+  }
+
+  // Whether the session's transcript is still at the revision that gave its cache facts.
+  public keepaliveFactsCurrent(session: string, revision: FileRevision): boolean {
+    const state = this.stateFor(session);
+    const source = state && this.dispatchSource(state.agent, session);
+    return !!source && sameProgressiveRevision(revision, this.revisionOf(source));
   }
 
   public async queueAgentMessage(
@@ -11331,7 +11392,7 @@ export class PanelProvider implements vscode.Disposable {
           return;
         }
         if (compaction) {
-          this.startCompaction(ready, attempted, false, text);
+          void this.startCompaction(ready, attempted, false, text);
         } else if (clearSubmission(state.agent, text)) {
           this.startClear(ready, attempted, text);
         } else {
@@ -11749,7 +11810,12 @@ export class PanelProvider implements vscode.Disposable {
     const host = this.hosts.find((open) => this.readyHosts.has(open) && open.visible());
     if (host) {
       this.flushPendingAdds(host);
+      return;
     }
+    // The editor tab is still opening. The add already counts as input to the session that it will show.
+    const opening = this.hosts.find((open) => open.webview === this.editorPanel?.webview);
+    const session = (opening && this.hostSessions.get(opening)) ?? this.showing;
+    if (session) this.onUnsentEdit?.(this.panelSession(session));
   }
 
   // Hand the held Add to Arc entries to a ready panel. A panel that is still opening takes them when it reports ready.
@@ -11757,6 +11823,7 @@ export class PanelProvider implements vscode.Disposable {
     const session = this.hostSessions.get(host) ?? this.showing;
     const uris = this.pendingAdds.splice(0);
     if (session && uris.length) {
+      this.onUnsentEdit?.(this.panelSession(session));
       void this.addUris(host, session, uris);
     }
   }
@@ -11768,6 +11835,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     this.typedRenames.delete(session);
+    if (text !== (this.boxText[session] ?? '') || keep !== (this.drafts[session] ?? '')) this.onUnsentEdit?.(session);
     const shown = hasUnsentPrompt(this.boxText[session] ?? '') !== hasUnsentPrompt(text);
     // Set displayed text after `holdDraft`, which initially writes both text copies.
     const railMoved = this.holdDraft(session, keep);
@@ -12303,7 +12371,7 @@ export class PanelProvider implements vscode.Disposable {
       } else {
         this.holdDraft(state.sessionId, '');
         this.answerOpenAsks(state.sessionId, compaction);
-        this.startCompaction(state, null, true, text);
+        void this.startCompaction(state, null, true, text);
       }
       return;
     }
@@ -12445,7 +12513,7 @@ export class PanelProvider implements vscode.Disposable {
     if (this.contextSource) this.invalidateContext(state.sessionId);
     // Recognize control commands before assembling ordinary prompt text and comments.
     if (readerCompactSubmission(state.agent, text) && !queued) {
-      this.startCompaction(state, queued, true, text);
+      void this.startCompaction(state, queued, true, text);
       return;
     }
     if (clearSubmission(state.agent, text) && !queued) {
@@ -12754,7 +12822,7 @@ export class PanelProvider implements vscode.Disposable {
       void this.post({ type: 'usage', usage: this.usagePayload() });
       return;
     }
-    this.startCompaction(state);
+    void this.startCompaction(state);
   }
 
   // Show a compaction the agent requested for its own session with the live card a reader-started compaction shows.
@@ -12844,15 +12912,33 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
+  // Compacts a session that the reader left idle. It is not reader input, so it keeps the unknown-delivery block and the
+  // unread state. After the provider write it behaves as a reader compaction. `check` runs at that write, and a reason
+  // from it withdraws the command and its card. `deliver` gives null when the armed child is gone.
+  public async compactWhenIdle(
+    session: string,
+    check: () => string | null,
+    deliver: (reader: ReaderCompaction) => Promise<CompactionDelivery | null>,
+  ): Promise<void> {
+    const state = this.stateFor(session);
+    if (!state || this.readerCompactions?.has(session)) return;
+    await this.startCompaction(state, null, false, undefined, { check, deliver });
+  }
+
   // `prompted` marks a compaction the reader typed in the Prompt box. It is recorded once the agent accepts it.
+  // `idle` marks a compaction that Arc starts for an idle session.
   private startCompaction(
     state: ComposerState,
     queued: QueuedSubmission | null = null,
     prompted = false,
     text = compactCommand(state.agent),
-  ): void {
+    idle?: {
+      check: () => string | null;
+      deliver: (reader: ReaderCompaction) => Promise<CompactionDelivery | null>;
+    },
+  ): Promise<void> {
     const session = state.sessionId;
-    this.onReaderDirected?.(session);
+    if (!idle) this.onReaderDirected?.(session);
     if (this.contextSource) this.invalidateContext(session);
     // Create an empty live compaction card before agent delivery.
     const pressed = this.noteLive(state, 'compact', '');
@@ -12862,7 +12948,15 @@ export class PanelProvider implements vscode.Disposable {
     const active = { at: pressed, controller, cancelable: state.agent === 'claude', ending: false };
     (this.readerCompactions ??= new Map()).set(session, active);
     this.updateReaderCompaction(session, pressed, active.cancelable ? 'running' : undefined);
+    let withdrawn = false;
     const reader: ReaderCompaction = {
+      ...(idle && {
+        beforeWrite: () => {
+          if (controller.signal.aborted || idle.check() === null) return;
+          withdrawn = true;
+          controller.abort();
+        },
+      }),
       signal: controller.signal,
       enableCancel: () => {
         if (active.cancelable || this.readerCompactions?.get(session) !== active) return;
@@ -12885,7 +12979,10 @@ export class PanelProvider implements vscode.Disposable {
       this.refreshFrom('compact');
       if (queued) await this.settleQueuedCompaction(session, queued, delivery);
       if (prompted && delivery.delivered) this.notePrompted(session);
-      if (delivery.outcome === 'canceled' || delivery.outcome === 'unknown') {
+      if (withdrawn) {
+        this.forgetLivePress(session, pressed);
+        void this.post({ type: 'usage', usage: this.usagePayload() });
+      } else if (delivery.outcome === 'canceled' || delivery.outcome === 'unknown') {
         this.updateReaderCompaction(session, pressed, delivery.outcome, Date.now());
       } else if (delivery.outcome === 'completed' || (queued && !delivery.delivered)) {
         this.forgetLivePress(session, pressed);
@@ -12895,11 +12992,20 @@ export class PanelProvider implements vscode.Disposable {
         this.livePressAnswered(session, pressed, delivery);
       }
     };
-    void Promise.resolve()
+    const canceled = { delivered: false, reason: '', outcome: 'canceled' as const };
+    const deliverIdle = async (): Promise<CompactionDelivery> => {
+      const answer = await idle!.deliver(reader);
+      if (answer) return answer;
+      withdrawn = true;
+      return canceled;
+    };
+    return Promise.resolve()
       .then(() =>
         reader.signal.aborted
-          ? { delivered: false, reason: '', outcome: 'canceled' as const }
-          : this.onCompact?.(state.agent, session, this.cwdForSession(state.agent, session), reader, text),
+          ? canceled
+          : idle
+            ? deliverIdle()
+            : this.onCompact?.(state.agent, session, this.cwdForSession(state.agent, session), reader, text),
       )
       .then(
         (answer) =>
@@ -25084,9 +25190,11 @@ export class PanelProvider implements vscode.Disposable {
           else void result.then(complete).catch(() => complete(false));
         },
         dropUris: async (msg) => {
+          this.onUnsentEdit?.(msg.session);
           await this.addUris(host, browserSession ?? msg.session, urisFromTransfer(msg.values), msg.types);
         },
         beginFileStaging: (msg) => {
+          this.onUnsentEdit?.(msg.session);
           try {
             this.openStagingOperation(browserSession ?? msg.session, msg.token, host);
           } catch (error) {
@@ -25107,6 +25215,7 @@ export class PanelProvider implements vscode.Disposable {
           this.setAttachmentNotice(msg.session, attachmentRefusal(msg.code, msg.name, msg.size, msg.rejected));
         },
         attachFiles: async (msg) => {
+          this.onUnsentEdit?.(msg.session);
           if (!Array.isArray(msg.files)) {
             this.setAttachmentNotice(msg.session, attachmentRefusal('read'));
             this.settleBrowserStagingOperation(browserSession ?? msg.session, msg.token, host);
@@ -25131,6 +25240,7 @@ export class PanelProvider implements vscode.Disposable {
           await this.stageFiles(browserSession ?? msg.session, inputs, msg.token, host);
         },
         removeFile: async (msg) => {
+          this.onUnsentEdit?.(msg.session);
           await this.removeFile(msg.session, msg.value);
         },
         importPromptRecovery: async (msg) => {
@@ -25151,6 +25261,9 @@ export class PanelProvider implements vscode.Disposable {
           this.acceptSubmission(msg.text, msg.session, msg.revision, browserSession ?? msg.session, host, msg.attempt),
         compact: (msg) => {
           this.compact(msg.session);
+        },
+        compactWhenIdle: (msg) => {
+          if (!msg.on || this.idleCompactOffered(msg.session)) this.onCompactWhenIdle?.(msg.session, msg.on);
         },
         cancelCompaction: (msg) => {
           this.cancelCompaction(msg.session, msg.at);
@@ -25184,8 +25297,13 @@ export class PanelProvider implements vscode.Disposable {
         copy: async (msg) => {
           await this.copyText(msg.text);
         },
+        noteEdit: (msg) => {
+          this.onUnsentEdit?.(msg.session);
+        },
         // Apply one comment change to provider state and broadcast the resulting list, preserving peer-host edits.
         note: (msg) => {
+          const edited = commentOpSession(this.saved.comments, msg.note);
+          if (edited) this.onUnsentEdit?.(edited);
           this.saved.comments = applyComment(this.saved.comments, msg.note);
           void this.persistHostState().catch(() => {});
           void this.post({ type: 'notes', comments: this.saved.comments });

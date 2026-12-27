@@ -24,6 +24,7 @@ import {
   type PermissionAsk,
   AskAnswer,
   CodexEffectiveMode,
+  type CompactionOutcome,
   type EffortCacheRebuild,
   EffortChoice,
   McpServer,
@@ -582,6 +583,8 @@ export interface SessionSettingSelection extends SpeedSelection {
   pendingEffort: string | null;
   // When the reader's last Claude model pick was accepted.
   modelPickedAt?: number;
+  // The reader turned Compact when idle on for this session. Absent means off.
+  compactWhenIdle?: true;
 }
 
 // A model by its recorded API id, with the model attachment that names its window when the transcript has one.
@@ -1038,6 +1041,15 @@ export interface ComposerContext {
   name: string;
   // The command available to the Compact button in Context detail.
   compact: string;
+  // The Compact when idle switch, absent where Arc offers none.
+  idle?: IdleCompactSwitch;
+}
+
+export interface IdleCompactSwitch {
+  on: boolean;
+  // The wait after the last model request, and the smallest context that Arc compacts.
+  minutes: number;
+  minimum: number;
 }
 
 type ComposerPromptEntry = PromptEntry | (Omit<PromptEntry, 'kind'> & { kind?: 'command' });
@@ -1087,6 +1099,8 @@ export interface ComposerState {
   // from the model's window rather than a fixed value.
   context: { used: number; max: number } | null;
   contextGeneration?: number;
+  // The figures of the Compact when idle switch. Null for a session that an agent runs.
+  idleCompact?: Omit<IdleCompactSwitch, 'on'> | null;
   // The session's connected Remote Control and its checked link, kept in host memory only.
   // Absent or null while Remote Control is off, connecting, or unknown.
   remoteControl?: { url: string | null; reconnecting?: true } | null;
@@ -1679,6 +1693,8 @@ export interface PromptDelivery {
   // Successor session used when another client owns the requested session.
   session?: string;
 }
+
+export type CompactionDelivery = PromptDelivery & { outcome?: CompactionOutcome };
 
 const LAUNCH_AGENTS: readonly AgentKind[] = ['claude', 'codex'];
 const PINNED_HEADING = 'Pinned setups';
@@ -4913,7 +4929,14 @@ export function composerView(state: ComposerState | null, now: number = Date.now
       ? null
       : (() => {
           const figure = contextFigure(state.context, state.agent, name);
-          return figure ? { ...figure, generation: state.contextGeneration ?? 0 } : null;
+          if (!figure) return null;
+          return {
+            ...figure,
+            generation: state.contextGeneration ?? 0,
+            ...(figure.compact && state.idleCompact
+              ? { idle: { ...state.idleCompact, on: state.settings.compactWhenIdle === true } }
+              : {}),
+          };
         })(),
     // Drafts display no next-turn estimate from their source session.
     nextTurn: state.profile ? null : nextTurnFigure(prospectiveNextTurn(state), labels),

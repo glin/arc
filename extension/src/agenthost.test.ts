@@ -175,6 +175,7 @@ import { HostedDispatch, type SavedDispatchResponse } from './dispatchhost';
 import {
   payloadSha256,
   GuardedSends,
+  soleClaudeWriter,
   agentMessageBinding,
   createMessageOpening,
   guardedFactsWithCompaction,
@@ -1851,6 +1852,7 @@ function policyCallbacks(host: AgentHost, policies: LaunchPolicyStore) {
     policyMoves: new Map(),
     compaction: null,
     keepalive: null,
+    idleCompaction: null,
     vscode: { window: { showErrorMessage: (message: string) => errors.push(message) } },
     withExistingSessionActivity: async (agent: any, session: string, _cwd: string, work: any) => {
       const child = host.find(agent, session);
@@ -2180,6 +2182,7 @@ test('pending restricted Claude clear preserves unrestricted Codex clear and rea
       refusePolicyChange: () => assert.fail('unrestricted permission refused'),
       compaction: null,
       keepalive: null,
+      idleCompaction: null,
       guardedSends: { invalidate() {} },
       panel: { clearEffectiveModes() {} },
       settingBook: () => ({}),
@@ -2911,6 +2914,109 @@ test('a canceled reader compaction ends its Claude command turn without stopping
   say({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
   assert.equal(events.filter((entry) => entry.event.kind === 'turnEnd').at(-1)?.turnId, waiting);
   assert.equal(session.state().busy, false);
+});
+
+test('a compaction for an idle session keeps the diagnostic that a reader compaction clears', async () => {
+  const { host, children } = fakeHost();
+  const opening = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
+  children[0].answerHandshake();
+  const session = await opening;
+  const controller = new AbortController();
+  const reader = { signal: controller.signal, ending() {}, unknown() {} };
+  await assert.rejects(session.prompt('/fast'));
+  const diagnostic = session.state().lastError;
+  assert.ok(diagnostic);
+  assert.equal(await session.compactForReader({ ...reader, beforeWrite: () => controller.abort() }), 'canceled');
+  assert.equal(session.state().lastError, diagnostic);
+  assert.equal(session.state().busy, false);
+  void session.compactForReader({ ...reader, signal: new AbortController().signal }).catch(() => {});
+  assert.equal(session.state().lastError, null);
+});
+
+test('an accepted wake stays with its Claude process until a turn starts at its time or a stop call cancels it', async () => {
+  let now = 1_000_000;
+  const { host, children } = fakeHost(undefined, () => now);
+  const opening = host.session('one', claudePlan(CLAUDE, { cwd: WS, sessionId: 'sess-1' }));
+  const [child] = children;
+  child.answerHandshake();
+  const session = await opening;
+  const say = (record: object) =>
+    child.say(JSON.stringify({ session_id: 'sess-1', parent_tool_use_id: null, ...record }) + '\n');
+  const pending = () => session.state().scheduledWake === true;
+  // Runs a turn with one wake call and its result.
+  const turn = (
+    id: string | null,
+    input: object = { delaySeconds: 1_800 },
+    failed = false,
+    parent?: string,
+    result?: object,
+  ) => {
+    child.say(sessionState('running'));
+    if (!id) return;
+    const envelope = { parent_tool_use_id: parent ?? null };
+    say({
+      type: 'assistant',
+      ...envelope,
+      message: { content: [{ type: 'tool_use', id, name: 'ScheduleWakeup', input }] },
+    });
+    say({
+      type: 'user',
+      ...envelope,
+      tool_use_result: result,
+      message: { content: [{ type: 'tool_result', tool_use_id: id, ...(failed ? { is_error: true } : {}) }] },
+    });
+  };
+  const end = () => {
+    say({ type: 'result', is_error: false, num_turns: 1, terminal_reason: 'completed', result: '' });
+    child.say(sessionState('idle'));
+  };
+  turn('subagent', undefined, false, 'parent-tool');
+  end();
+  assert.equal(pending(), false);
+  turn('wake-1');
+  end();
+  assert.equal(pending(), true);
+  turn('refused', { delaySeconds: 60 }, true);
+  end();
+  assert.equal(pending(), true, 'a failed call ended the accepted wake');
+  now += 60_000;
+  turn(null);
+  end();
+  assert.equal(pending(), true, 'a turn before the wake ended it');
+  now += 1_800_000;
+  assert.equal(pending(), true, 'the wake ended without a turn');
+  turn(null);
+  assert.equal(pending(), false);
+  turn('wake-2');
+  turn('stop-refused', { stop: true }, true);
+  assert.equal(pending(), true);
+  turn('stop', { stop: true });
+  assert.equal(pending(), false, 'a stop call left a wake outstanding');
+  // The first result arrives two seconds late. The second gives a time that Claude rounded up to a minute.
+  for (const [scheduledIn, firesIn] of [
+    [1_798_000, 1_798_100],
+    [1_840_000, 1_800_300],
+  ]) {
+    turn('timed', undefined, false, undefined, { scheduledFor: now + scheduledIn });
+    end();
+    assert.equal(pending(), true);
+    now += firesIn;
+    turn(null);
+    assert.equal(pending(), false, `a wake after ${firesIn} ms looked early`);
+  }
+  turn('expired', undefined, false, undefined, { scheduledFor: 0 });
+  assert.equal(pending(), false, 'a call that scheduled nothing left a wake outstanding');
+  end();
+  void session.dispose();
+});
+
+test('an idle compaction needs its own Claude process to be the only writer', async () => {
+  const target = { agent: 'claude' as const, session: 'one', cwd: WS };
+  const sole = (pid: number | undefined, pids: number[] | null) =>
+    soleClaudeWriter(target, pid, async () => (pids ? { kind: 'read', pids } : { kind: 'unknown' }));
+  assert.equal(await sole(1, [1]), true);
+  const refused = [sole(1, []), sole(1, [1, 2]), sole(1, [2]), sole(1, null), sole(undefined, [1])];
+  assert.deepEqual(await Promise.all(refused), [false, false, false, false, false]);
 });
 
 test('Claude reader compaction leaves another prompt result with its own turn', async () => {
@@ -8199,7 +8305,7 @@ test('activate wires the guarded send policy into reader callbacks, draft starts
     /new GuardedSends<AgentSession>\(channel\?\.hostId \?\? '', \(owner\) =>\s*host\.find\(owner\.child\.agent, owner\.worker\),?\s*\)/,
     'guarded observations require the exact child retained by the host',
   );
-  const intervention = activate.indexOf('endKeepaliveOnReaderInput(panel, guardedSends, loops);');
+  const intervention = activate.indexOf('endKeepaliveOnReaderInput(panel, guardedSends, {');
   sourceMatch(
     activate,
     /panel\.onArchivedSessionsChange = \(sessions\) => \{\s*compaction\?\.archived\(sessions\);\s*const archived = new Set\(sessions\);/,
@@ -15952,6 +16058,7 @@ test('Codex provider-originated compaction compacts after its native turn withou
     processId: '425',
   };
   send('item/started', { threadId: sessionId, turnId: nativeTurnId, item });
+  assert.equal(session.state().commandRunning, true);
   assert.equal(typeof h.owners.at(-1), 'number');
   assert.equal(session.startedByAgent(h.owners.at(-1)!), true);
   const request = h.payload(h.ids[0]);
@@ -16262,6 +16369,7 @@ function extensionRemoteControl(
     draftMcpKeys: options.draftKeys ?? new Map(),
     compaction: null,
     keepalive: null,
+    idleCompaction: null,
     policies: { read: () => options.policy },
     launchFor: (agent: string) => (agent === 'codex' ? CODEX : CLAUDE),
     CLIENT_INFO: CODEX_CLIENT,

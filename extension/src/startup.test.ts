@@ -48434,6 +48434,7 @@ function hostedChildExit(
   const scope = {
     panel: f.host,
     keepalive: null,
+    idleCompaction: null,
     policyMoves: new Map(),
     policies: { forgetClear: () => {} },
     compaction: undefined,
