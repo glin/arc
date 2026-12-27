@@ -17317,8 +17317,14 @@ export class PanelProvider implements vscode.Disposable {
       const rows = [...this.selectionRows];
       if (rows.length < 2) return rows;
       const order = this.railOrder ?? [];
-      // Each search reads the held order, so one search serves every comparison of a session.
+      // Each search reads the held order, so one search serves every comparison of a session. A session can dispatch
+      // hundreds of others, and a search for each of them costs more than one pass over the order. For a few rows the
+      // searches run fewer blocks than the pass.
       const places = new Map<string, number>();
+      if (rows.length > 32) {
+        for (const row of rows) places.set(row.id, Infinity);
+        for (let at = order.length - 1; at >= 0; at--) if (places.has(order[at])) places.set(order[at], at);
+      }
       for (const row of rows) {
         if (places.has(row.id)) continue;
         const at = order.indexOf(row.id);

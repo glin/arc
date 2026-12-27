@@ -33376,6 +33376,56 @@ test('a selected card keeps the status of its dispatched sessions that no panel 
   }
 });
 
+test('a selected session with 40 dispatched sessions searches the session order for none of them', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 0, 15, 18, 0).getTime());
+  try {
+    const provider = switchHarness(300);
+    const [parent, ...dispatched] = provider.partial.slice(255, 296);
+    provider.claudeChildReferences = dispatched.map((source: any) => ({
+      kind: 'dispatch',
+      agent: source.agent,
+      parentSessionId: parent.sessionId,
+      sessionId: source.sessionId,
+      toolUseIds: ['launch-' + source.sessionId],
+      name: source.sessionId,
+      owned: false,
+    }));
+    const panel = openSwitchPanel(provider);
+    const { host } = panel;
+    const posts: any[] = [];
+    const post = host.webview.postMessage;
+    host.webview.postMessage = (message: any) => {
+      if (message.type === 'selection') posts.push(message);
+      return post(message);
+    };
+    await provider.refresh(true);
+    provider.show('switch-1', host);
+    await provider.lastRefresh;
+    const order = provider.railOrder;
+    const searches = vi.spyOn(order, 'indexOf');
+    const recordWork = vi.spyOn(provider.performanceCounters, 'recordWork');
+    provider.show(parent.sessionId, host);
+    await provider.lastRefresh;
+    assert.deepEqual(
+      recordWork.mock.calls.filter(([name]) => String(name).startsWith('selectionScope:')),
+      [['selectionScope:kept']],
+    );
+    assert.equal(provider.railOrder, order, 'the selection replaced the counted order');
+    assert.equal(searches.mock.calls.length, 0, 'the selection searched the session order');
+    const { sessions, rail, replaces } = posts.at(-1);
+    await provider.refresh(true, true);
+    const drawn = (rows: any[]) => rows.filter((row) => replaces.includes(row.id));
+    assert.deepEqual(sessions, drawn(panel.state.sessions), 'the selection posted another session row');
+    assert.deepEqual(
+      rail,
+      drawn(panel.state.rail),
+      'the selection posted another row or another order of the session list',
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test.each([
   ['clears an applied stop after the transcript of the session grew', true],
   ['applies a waiting stop after the process of the session ended', false],
