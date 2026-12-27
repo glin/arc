@@ -49,7 +49,7 @@ test('the query context stays under 400,000 bytes at 3,675 sessions, and a cover
   );
   assert.equal(report.coverageFlip.count, 2, 'a coverage change did not post the context');
   assert.ok(
-    report.coverageFlip.bytes < 800_000,
+    report.coverageFlip.bytes < 2_048,
     `one coverage flip posted ${report.coverageFlip.bytes} bytes for 3,675 sessions`,
   );
 });

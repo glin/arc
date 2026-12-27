@@ -973,6 +973,20 @@ test('every message the extension sends parses and reaches its own handler', () 
   }
 });
 
+test('query context posts carry a full identity list or name one by its base', () => {
+  const context = { coverage: 'complete', scope: '[]', revision: 'r' };
+  const full = { type: 'queryContext', queryContext: { ...context, identities: [] } };
+  const omitted = { type: 'queryContext', queryContext: context };
+  for (const message of [full, { ...full, identityBase: 1 }, { ...omitted, identityBase: 1 }]) {
+    assert.deepEqual(parseHostToPanel(message), message);
+  }
+  assert.equal(parseHostToPanel(omitted), null);
+  for (const identityBase of [0, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(parseHostToPanel({ ...full, identityBase }), null);
+    assert.equal(parseHostToPanel({ ...omitted, identityBase }), null);
+  }
+});
+
 test('every message the panel sends parses and reaches its own handler', () => {
   for (const one of PANEL) {
     const raw = one.raw;

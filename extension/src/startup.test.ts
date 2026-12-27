@@ -79,7 +79,14 @@ import {
   refusedLinkCounts,
   savedLinkSizes,
 } from './sessionreads';
-import { listingQueryError, matchSessions, panelAgentRun, sameSessionQueryContext } from './domain/session-query';
+import {
+  listingQueryError,
+  matchSessions,
+  nextQueryContextPost,
+  panelAgentRun,
+  sameSessionQueryContext,
+  sameSessionQueryIdentities,
+} from './domain/session-query';
 import * as crypto from 'node:crypto';
 import { afterAll, afterEach, beforeAll, test, vi, onTestFinished } from 'vitest';
 import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain/session-link';
@@ -6946,6 +6953,9 @@ function completeDiscoveryHarness(
     spendHourStart,
     SPEND_HOUR_MS,
     sessionCoverageMember,
+    sameSessionQueryContext,
+    sameSessionQueryIdentities,
+    nextQueryContextPost,
     reconcileSessionCollisions,
     sessionCatalogMembership,
     discoveryMemberRevisions,
@@ -26690,7 +26700,6 @@ function activeDiscoverySearchHarness(realAdmission = true) {
       searchScopeName,
       labelsOf,
       panelAgentRun,
-      sameSessionQueryContext,
       sessionQueryRevision,
       sessionScopeDigest,
       readSessionCursor,
@@ -26783,7 +26792,8 @@ test.each(['next', 'previous', 'failed stat', 'failed revalidation', 'changed af
       const search = (host: object) => f.provider.onMessage({ type: 'search', text: query, retained: true }, host);
       peer.host.webview.postMessage = (message: any) => {
         if (message.type === 'queryContext') {
-          peerContext = message.queryContext;
+          const { queryContext } = message;
+          peerContext = { ...queryContext, identities: queryContext.identities ?? peerContext.identities };
           void search(peer.host);
         }
         if (message.type === 'results') peerResults.push(message);
@@ -29089,7 +29099,7 @@ function sessionPageIndexHarness() {
 
 test('a catalog with equal membership keeps the session page index and a page serves its new rows', () => {
   const { provider, counts, row, index, roots } = sessionPageIndexHarness();
-  index([row('one'), row('two'), row('three', { cwd: '/elsewhere' })]);
+  const first = index([row('one'), row('two'), row('three', { cwd: '/elsewhere' })]);
   assert.deepEqual(counts, { digests: 1, sorts: 1 });
   // One row grew in place, and activity reordered the catalog.
   const grown = [row('two'), row('one', { size: 25, mtimeMs: 2 }), row('three', { cwd: '/elsewhere' })];
@@ -29098,11 +29108,7 @@ test('a catalog with equal membership keeps the session page index and a page se
   assert.equal(kept.catalog, grown);
   assert.deepEqual(kept.scoped, [grown[0], grown[1]]);
   assert.ok(kept.scoped.every((source: any, at: number) => source === grown[at]));
-  assert.deepEqual(
-    kept.identities.map(({ sessionId }: any) => sessionId),
-    ['two', 'one'],
-    'the query context identities kept the old catalog order',
-  );
+  assert.equal(kept.identities, first.identities, 'equal membership rebuilt the identity list');
   assert.ok(
     kept.sources.every((entry: any) => grown.includes(entry.session)),
     'a page source still served a row of the old catalog',

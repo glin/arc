@@ -3854,20 +3854,6 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     sashElement: sash,
     projectSpendMount,
     update(cards, catalog, saved, savedRailFilters, stats, catalogAvailable = false, context) {
-      if (
-        context &&
-        queryContext?.scope === context.scope &&
-        queryContext.identities.length === context.identities.length &&
-        context.identities.every(
-          (identity, index) =>
-            identity.sessionId === queryContext!.identities[index].sessionId &&
-            identity.agent === queryContext!.identities[index].agent,
-        )
-      )
-        context =
-          queryContext.coverage === context.coverage && queryContext.revision === context.revision
-            ? queryContext
-            : { ...context, identities: queryContext.identities };
       queryContext = context;
       countsKnown ||= catalogAvailable;
       // The startup shell carries empty views without a saved-filter catalog.

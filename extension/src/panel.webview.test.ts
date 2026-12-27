@@ -3847,8 +3847,10 @@ import {
   panelAgentRun,
   parseSessionQuery,
   queryToken,
+  resolveSessionQuery,
   sameSessionQueryContext,
   withWhere,
+  type SessionQueryContext,
 } from './domain/session-query.ts';
 import { labelSuggestions, whereNote } from './view/session-query.ts';
 import { RAIL_FOLDS, railBuckets, railCountButtons, railCounts, railTimeSlot, sessionCount } from './view/rail.ts';
@@ -3857,7 +3859,7 @@ import { formatRelative } from './view/time.ts';
 import { outsideCommentMarks } from './webview/comments.ts';
 import { detailRowsFor } from './webview/card-rows.ts';
 import type { CardView } from './webview/payload-contracts.ts';
-import { parsePanelToHost } from './webview/protocol.ts';
+import { parseHostToPanel, parsePanelToHost, type HostToPanel } from './webview/protocol.ts';
 import { normalizeSetupValues, type PinnedSetup } from './domain/session-setups.ts';
 import { railSessions, sessionStatusOf, syntheticDraftRows, openChildrenKey } from './turnrail.ts';
 import { fillPanelText, panelValues } from './paneltext.ts';
@@ -52929,9 +52931,13 @@ test('catalog prefix resolution suspends through discovery progress failure canc
   }));
   const savedBefore = JSON.stringify(provider.saved);
   const check = (pending: boolean) => {
-    assert.equal(provider.sessionQueryContext().identities, identities);
-    const context = posted.filter((message) => message.type === 'queryContext').at(-1).queryContext;
+    const context = provider.sessionQueryContext();
+    assert.equal(context.identities, identities);
     assert.equal(context.coverage, pending ? 'incomplete' : 'complete');
+    assert.equal(
+      posted.filter((message) => message.type === 'queryContext').at(-1).queryContext.coverage,
+      context.coverage,
+    );
     if (pending) {
       for (const query of [
         'id:session-',
@@ -53041,7 +53047,7 @@ test('catalog prefix resolution suspends through discovery progress failure canc
 // panel owner replaced by a recorder. Session list and render messages carry no query context.
 // `refreshSearch` stands in for the content search that the panel asks again for its open query.
 function queryContextPanel(refreshSearch: () => void = () => {}) {
-  const calls = { railUpdates: [] as unknown[], searchRefreshes: 0, timelineDraws: 0 };
+  const calls = { railUpdates: [] as unknown[], searchRefreshes: 0, timelineDraws: 0, posts: [] as unknown[] };
   const ignore: any = new Proxy(function () {}, { get: () => ignore, apply: () => undefined });
   const owners: Record<string, unknown> = {
     railRenderer: { update: (...args: unknown[]) => calls.railUpdates.push(args[6]), place() {} },
@@ -53055,6 +53061,7 @@ function queryContextPanel(refreshSearch: () => void = () => {}) {
     railAcrossSessionAdoption: (rail: unknown, stats: unknown) => ({ rail, stats }),
     labeledSessions: () => null,
     sameSessionQueryContext,
+    vscode: { postMessage: (message: unknown) => calls.posts.push(message) },
   };
   const scope = new Proxy(owners, {
     has: (_owners, name) => typeof name === 'string' && !(name in globalThis),
@@ -53064,13 +53071,14 @@ function queryContextPanel(refreshSearch: () => void = () => {}) {
   const repaint = sourceNodes(script, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'repaint')[0];
   const handlers = ['queryContext', 'rail', 'render'].map(panelHandler).join(',\n');
   const source = ts.transpileModule(
-    `let queryContext, latest = null, layout, usageState, workspaceCatalogAvailable = false;
+    `let queryContext, queryContextIdentityBase, latest = null, layout, usageState, workspaceCatalogAvailable = false;
+    const refusedQueryContextBases = new Set();
     ${repaint}
-    return { ${handlers} };`,
+    return { ${handlers}, context: () => queryContext };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
   const dispatch = new Function('scope', `with (scope) { return (function () { ${source} })(); }`)(scope);
-  return { dispatch, calls };
+  return { dispatch, calls, context: dispatch.context as () => SessionQueryContext | undefined };
 }
 
 function queryContextOf(count: number) {
@@ -53112,49 +53120,202 @@ test('session list and render messages apply the last query context, and a conte
   assert.equal(calls.railUpdates.at(-1), changed, 'a later render did not apply the last context');
 });
 
-test('the host posts the query context to a ready panel only when that panel lacks the current one', async () => {
-  const { provider } = pagedListingFixture(30);
-  const shown = {};
-  const hidden = {};
-  const loading = {};
-  const sent: { host: unknown; message: any }[] = [];
-  let accepts = true;
+test('each ready panel receives the current query context and only new identity lists travel in full', async () => {
+  const { provider, sources } = pagedListingFixture(30);
+  const shown = { name: 'shown' };
+  const peer = { name: 'peer' };
+  const pages = new Map([
+    [shown, queryContextPanel()],
+    [peer, queryContextPanel()],
+  ]);
+  const sent: { host: typeof shown; message: Extract<HostToPanel, { type: 'queryContext' }> }[] = [];
+  let accept: () => boolean | Promise<boolean> = () => true;
   Object.assign(provider, {
-    hosts: [shown, hidden, loading],
-    readyHosts: new Set([shown, hidden]),
+    hosts: [shown, peer],
+    readyHosts: new Set([shown]),
     browserReady() {},
-    sendToHost: async (host: unknown, message: any) => {
+    sendToHost: (host: typeof shown, message: (typeof sent)[number]['message']) => {
       sent.push({ host, message });
-      return accepts;
+      return accept();
     },
   });
-  const posted = () => sent.filter(({ message }) => message.type === 'queryContext').map(({ host }) => host);
-  const settled = () => new Promise((done) => setImmediate(done));
-  provider.publishSessionQueryContext();
-  assert.deepEqual(posted(), [shown, hidden], 'an unready panel received the context, or a ready one did not');
-  provider.publishSessionQueryContext();
-  // A refresh publishes a new catalog array with the same sessions, so the host builds an equal context.
-  const before = provider.sessionQueryContext();
-  provider.authoritativeCatalog = [...provider.authoritativeCatalog];
-  assert.notEqual(provider.sessionQueryContext(), before);
-  provider.publishSessionQueryContext();
-  assert.equal(posted().length, 2, 'an unchanged context was posted again');
-  // A loaded page holds no context.
-  new Function('host', `return ({ ${hostHandler('ready')} }).ready;`).call(provider, shown)();
-  provider.publishSessionQueryContext();
-  assert.deepEqual(posted().slice(2), [shown], 'a reloaded page did not receive the context again');
+  const bases = new Map<object, number>();
+  const allocated = new Set<number>();
+  const contents = ({ identities, ...context }: SessionQueryContext) => ({
+    ...context,
+    identities: [...new Set(identities.map(({ agent, sessionId }) => JSON.stringify([agent, sessionId])))].sort(),
+  });
+  const verify = (step: string, expected: [object, 'full' | 'omitted'][]) => {
+    assert.deepEqual(
+      sent.map(({ host, message }) => [host, Object.hasOwn(message.queryContext, 'identities') ? 'full' : 'omitted']),
+      expected,
+      step,
+    );
+    for (const { host, message } of sent.splice(0)) {
+      const parsed = parseHostToPanel(message);
+      assert.ok(parsed?.type === 'queryContext' && parsed.identityBase !== undefined, step);
+      if (parsed.queryContext.identities !== undefined) {
+        assert.ok(!allocated.has(parsed.identityBase), step);
+        allocated.add(parsed.identityBase);
+        bases.set(host, parsed.identityBase);
+      } else {
+        assert.equal(parsed.identityBase, bases.get(host), step);
+        assert.ok((serializedMessageBytes(message) ?? Infinity) < 1_024, step);
+      }
+      pages.get(host)!.dispatch.queryContext(parsed);
+    }
+    const context = contents(provider.sessionQueryContext());
+    for (const host of provider.readyHosts) {
+      const page = pages.get(host)!;
+      assert.ok(page.context(), step);
+      assert.deepEqual(contents(page.context()!), context, step);
+      assert.deepEqual(page.calls.posts, [], step);
+    }
+  };
+  const publish = (step: string, expected: [object, 'full' | 'omitted'][] = []) => {
+    provider.publishSessionQueryContext();
+    verify(step, expected);
+  };
+  const prove = () => {
+    provider.sessionReadDiscoveryRevision = sessionCatalogMembership(
+      provider.authoritativeCatalogScope,
+      provider.authoritativeCatalog,
+    );
+  };
+  const reload = (host: typeof shown) => {
+    pages.set(host, queryContextPanel());
+    new Function('host', `return ({ ${hostHandler('ready')} }).ready;`).call(provider, host)();
+  };
+
+  publish('first publication to a ready panel', [[shown, 'full']]);
+  const grown = [
+    { ...sources[1], size: sources[1].size + 1, mtimeMs: sources[1].mtimeMs + 1 },
+    sources[0],
+    ...sources.slice(2),
+  ];
+  provider.authoritativeCatalog = grown;
+  publish('a grown row moves up');
   provider.sessionQueryDiscoveryPending = true;
-  accepts = false;
-  provider.publishSessionQueryContext();
-  assert.equal(sent.at(-1)!.message.queryContext.coverage, 'incomplete');
-  await settled();
-  accepts = true;
-  provider.publishSessionQueryContext();
-  assert.deepEqual(
-    posted().slice(3),
-    [shown, hidden, shown, hidden],
-    'a context the panel refused was not posted again',
-  );
+  publish('coverage becomes incomplete', [[shown, 'omitted']]);
+  provider.pinnedTop.add(sources[0].sessionId);
+  publish('a pin changes the revision', [[shown, 'omitted']]);
+
+  const replaced = [{ ...grown[2], ino: 'replacement' }, ...grown.slice(0, 2), ...grown.slice(3)];
+  provider.authoritativeCatalog = replaced;
+  prove();
+  publish('a replaced file moves to the front', [[shown, 'omitted']]);
+  assert.equal(provider.sessionPageIndex.identities, provider.sessionQueryContext().identities);
+
+  const added = { ...sources[0], sessionId: 'added', file: `${sources[0].file}.added` };
+  const expanded = [...replaced, added];
+  provider.authoritativeCatalog = expanded;
+  publish('a session joins', [[shown, 'full']]);
+  provider.authoritativeCatalog = replaced;
+  publish('a session leaves', [[shown, 'full']]);
+
+  provider.authoritativeCatalog = expanded;
+  assert.equal(provider.sessionQueryContext().identities.length, expanded.length);
+  provider.authoritativeCatalog = replaced;
+  assert.equal(provider.sessionQueryContext().identities.length, replaced.length);
+  provider.sessionQueryDiscoveryPending = false;
+  publish('coverage becomes complete after an unpublished addition and removal', [[shown, 'omitted']]);
+
+  const roots = [...provider.folders(), `${path.dirname(added.file)}-other`];
+  provider.repositoryScope = { snapshot: () => ({ ready: true, roots, revision: 2 }) };
+  provider.authoritativeCatalogScope = JSON.stringify(roots);
+  prove();
+  publish('the scope changes', [[shown, 'full']]);
+
+  let rejectOld!: (error: Error) => void;
+  const oldReceipt = new Promise<boolean>((_resolve, reject) => {
+    rejectOld = reject;
+  });
+  accept = () => oldReceipt;
+  provider.sessionQueryDiscoveryPending = true;
+  publish('the old page has an outstanding post', [[shown, 'omitted']]);
+  accept = () => true;
+  reload(shown);
+  publish('ready restores the identity list', [[shown, 'full']]);
+  rejectOld(new Error('old page'));
+  await assert.rejects(oldReceipt, /old page/);
+  publish('a late rejection leaves the new page record intact');
+
+  let settleFull!: (accepted: boolean) => void;
+  const fullReceipt = new Promise<boolean>((resolve) => {
+    settleFull = resolve;
+  });
+  accept = () => fullReceipt;
+  provider.authoritativeCatalog = expanded;
+  prove();
+  publish('a full post awaits acceptance', [[shown, 'full']]);
+  accept = () => true;
+  provider.sessionQueryDiscoveryPending = false;
+  publish('a coverage post uses the outstanding full post base', [[shown, 'omitted']]);
+  settleFull(false);
+  await fullReceipt;
+  publish('a refused full post makes the next post full', [[shown, 'full']]);
+
+  provider.readyHosts.add(peer);
+  publish('a second panel becomes ready', [[peer, 'full']]);
+  reload(shown);
+  publish('only the reloaded panel receives a full list', [[shown, 'full']]);
+
+  provider.refreshFrom = (reason: string, force: boolean, reuse: boolean) => {
+    assert.deepEqual([reason, force, reuse], ['rows-gap', true, true]);
+    assert.equal(sent.length, 1, 'the query context arrives before the row refresh');
+  };
+  new Function('host', `return ({ ${hostHandler('rowsGap')} }).rowsGap;`).call(provider, shown)();
+  verify('a gap restores the list only to the requesting panel', [[shown, 'full']]);
+});
+
+test('query context omissions reuse held identities and request a gap when the base or scope is missing', () => {
+  const { dispatch, calls, context } = queryContextPanel();
+  const first: SessionQueryContext = {
+    scope: 'scope',
+    revision: 'revision',
+    coverage: 'complete',
+    identities: [{ agent: 'claude', sessionId: 'abcdefgh-one' }],
+  };
+  const omitted = {
+    type: 'queryContext',
+    identityBase: 1,
+    queryContext: { scope: first.scope, revision: first.revision, coverage: 'incomplete' },
+  };
+  const refuse = (message: unknown, requestGap = true) => {
+    const before = context();
+    const updates = calls.railUpdates.length;
+    const refreshes = calls.searchRefreshes;
+    const posts = calls.posts.length;
+    dispatch.queryContext(message);
+    assert.equal(context(), before);
+    assert.equal(calls.railUpdates.length, updates);
+    assert.equal(calls.searchRefreshes, refreshes);
+    assert.deepEqual(calls.posts.slice(posts), requestGap ? [{ type: 'rowsGap' }] : []);
+  };
+  refuse({ ...omitted, identityBase: 3 });
+  dispatch.queryContext({ type: 'queryContext', identityBase: 1, queryContext: first });
+  const resolved = resolveSessionQuery('id:abcdefgh', context()!);
+  dispatch.render({ type: 'render', cards: [], sessions: [], rail: [], stats: {}, labels: [], sessionAdoptions: [] });
+  refuse({ ...omitted, identityBase: 2 });
+  refuse({ ...omitted, queryContext: { ...omitted.queryContext, scope: 'another scope' } });
+  refuse({ ...omitted, identityBase: 2 }, false);
+
+  const updates = calls.railUpdates.length;
+  const refreshes = calls.searchRefreshes;
+  dispatch.queryContext({ type: 'queryContext', identityBase: 2, queryContext: structuredClone(first) });
+  assert.equal(context(), first);
+  assert.equal(calls.railUpdates.length, updates);
+  assert.equal(calls.searchRefreshes, refreshes);
+  assert.equal(resolveSessionQuery('id:abcdefgh', context()!), resolved);
+  dispatch.queryContext({ ...omitted, identityBase: 2 });
+  assert.deepEqual(context(), { ...omitted.queryContext, identities: first.identities });
+  assert.equal(context()?.identities, first.identities);
+  assert.equal(calls.railUpdates.length, updates + 1);
+  assert.equal(calls.railUpdates.at(-1), context());
+  assert.equal(calls.searchRefreshes, refreshes + 1);
+  assert.equal(calls.timelineDraws, 1);
+  assert.equal(calls.posts.length, 3);
+  assert.notEqual(resolveSessionQuery('id:abcdefgh', context()!), resolved);
 });
 
 // Each membership names every session file, so the posted revision is a digest of the two. A changed membership on either
@@ -53216,6 +53377,12 @@ for (const count of [100, 1000]) {
       const beforeUpdates = calls.railUpdates.length;
       const beforeRefreshes = calls.searchRefreshes;
       dispatch.queryContext({ type: 'queryContext', queryContext: incoming });
+      if (field === 'order') {
+        assert.equal(calls.railUpdates.length, beforeUpdates, 'another order updated the session list');
+        assert.equal(calls.searchRefreshes, beforeRefreshes, 'another order refreshed search');
+        assert.equal(calls.railUpdates.at(-1), held);
+        continue;
+      }
       assert.equal(
         calls.railUpdates.length,
         beforeUpdates + 1,
@@ -53422,35 +53589,6 @@ test('identity updates search retained content without rereading transcripts', (
     text: 'find: needle',
     retained: true,
   });
-});
-
-test('unchanged rail repaints reuse compiled query context and coverage changes invalidate it', async () => {
-  const { resolveSessionQuery } = await import('./domain/session-query.ts');
-  const start = railSource.indexOf(
-    'update(cards, catalog, saved, savedRailFilters, stats, catalogAvailable = false, context)',
-  );
-  const body = railSource.slice(railSource.indexOf('{', start) + 1, railSource.indexOf('countsKnown ||=', start));
-  const compiled = ts.transpileModule(`function update(queryContext, context) { ${body} return queryContext; }`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const update = new Function(`${compiled} return update;`)();
-  const context = {
-    scope: 'scope',
-    revision: 'revision',
-    coverage: 'complete',
-    identities: [{ agent: 'claude', sessionId: 'abcdefgh-one' }],
-  };
-  const resolved = resolveSessionQuery('id:abcdefgh', context as any);
-  const same = update(context, { ...context, identities: [...context.identities] });
-  assert.equal(same, context);
-  assert.equal(resolveSessionQuery('id:abcdefgh', same), resolved);
-  const incomplete = update(same, { ...context, coverage: 'incomplete', identities: [...context.identities] });
-  assert.equal(incomplete.identities, context.identities);
-  assert.notEqual(resolveSessionQuery('id:abcdefgh', incomplete), resolved);
-  assert.equal(
-    matchSessions([{ sessionId: 'abcdefgh-one', agent: 'claude', label: '' }], 'id:abcdefgh', incomplete).length,
-    0,
-  );
 });
 
 test('mixed ambiguous identity and invalid cost queries retain visible numeric correction', async () => {

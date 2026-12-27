@@ -529,18 +529,29 @@ export interface SessionQueryContext {
   revision: string;
 }
 
-// Equal identities in the same order. The host reuses an identity list whose contents did not change.
+export type PostedQueryContext = Omit<SessionQueryContext, 'identities'> & {
+  identities?: SessionQueryContext['identities'];
+};
+
+export interface SentQueryContext {
+  context: SessionQueryContext;
+  identityBase: number;
+}
+
+// Compare the ID sets that the query resolver uses for each agent.
 export function sameSessionQueryIdentities(
   before: readonly SessionQueryIdentity[],
   after: readonly SessionQueryIdentity[],
 ): boolean {
-  return (
-    before === after ||
-    (before.length === after.length &&
-      after.every(
-        (identity, index) => identity.sessionId === before[index].sessionId && identity.agent === before[index].agent,
-      ))
-  );
+  if (before === after) return true;
+  const held = identityIndexOf(before);
+  const next = identityIndexOf(after);
+  for (const [agent, ids] of held) if (ids.size !== next.get(agent)?.size) return false;
+  for (const [agent, ids] of held) {
+    const nextIds = next.get(agent)!;
+    for (const id of ids) if (!nextIds.has(id)) return false;
+  }
+  return true;
 }
 
 export function sameSessionQueryContext(before: SessionQueryContext, after: SessionQueryContext): boolean {
@@ -551,6 +562,25 @@ export function sameSessionQueryContext(before: SessionQueryContext, after: Sess
       before.revision === after.revision &&
       sameSessionQueryIdentities(before.identities, after.identities))
   );
+}
+
+// Build a post for a changed context. It names the held list when the identity set and scope match.
+export function nextQueryContextPost(
+  sent: SentQueryContext | undefined,
+  context: SessionQueryContext,
+  newBase: () => number,
+): {
+  sent: SentQueryContext;
+  message: { type: 'queryContext'; queryContext: PostedQueryContext; identityBase: number };
+} {
+  const { coverage, scope, revision } = context;
+  const reuse =
+    sent?.context.scope === scope && sameSessionQueryIdentities(sent.context.identities, context.identities);
+  const identityBase = reuse ? sent.identityBase : newBase();
+  return {
+    sent: { context, identityBase },
+    message: { type: 'queryContext', queryContext: reuse ? { coverage, scope, revision } : context, identityBase },
+  };
 }
 
 const FULL_SESSION_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -568,20 +598,24 @@ export function sessionQueryNeedsShorthand(query: string): boolean {
 const identityIndexes = new WeakMap<readonly SessionQueryIdentity[], Map<string, Set<string>>>();
 const compiledQueries = new WeakMap<SessionQueryContext, Map<string, SessionQuery & { notes: string[] }>>();
 
+function identityIndexOf(identities: readonly SessionQueryIdentity[]): Map<string, Set<string>> {
+  const held = identityIndexes.get(identities);
+  if (held) return held;
+  const index = new Map([
+    ['claude', new Set<string>()],
+    ['codex', new Set<string>()],
+  ]);
+  for (const identity of identities) index.get(identity.agent.toLowerCase())?.add(identity.sessionId);
+  identityIndexes.set(identities, index);
+  return index;
+}
+
 // Resolve once against the complete scoped catalog before callers narrow their row pools.
 export function resolveSessionQuery(query: string, context?: SessionQueryContext): SessionQuery & { notes: string[] } {
   const cached = context && compiledQueries.get(context)?.get(query);
   if (cached) return cached;
   const parsed = { ...parseSessionQuery(query), notes: [] as string[] };
-  let index = context && identityIndexes.get(context.identities);
-  if (context && !index) {
-    index = new Map([
-      ['claude', new Set<string>()],
-      ['codex', new Set<string>()],
-    ]);
-    for (const identity of context.identities) index.get(identity.agent.toLowerCase())?.add(identity.sessionId);
-    identityIndexes.set(context.identities, index);
-  }
+  const index = context && identityIndexOf(context.identities);
   for (const term of parsed.terms) {
     if (!term.identities || term.invalid) continue;
     const resolved = { any: new Set<string>(), claude: new Set<string>(), codex: new Set<string>() };

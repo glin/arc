@@ -35,11 +35,14 @@ import { SessionFilterRequests, FILTER_LIMITS, type FilterOperation } from './se
 import {
   listingQueryError,
   listingTermHolds,
+  nextQueryContextPost,
   resolveSessionQuery,
   sameSessionQueryContext,
+  sameSessionQueryIdentities,
   sessionQueryResolutionError,
   sessionQueryError,
   panelAgentRun,
+  type SentQueryContext,
   type SessionQueryContext,
 } from './domain/session-query';
 import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
@@ -4666,9 +4669,11 @@ export class PanelProvider implements vscode.Disposable {
     };
   }
 
-  // Keyed by catalog array identity and scope roots. A refresh publishes a new catalog array. When each row of the new array
-  // keeps the file, session ID, agent, working directory, device, and inode of a held row, the index keeps its membership
-  // digest, its scope IDs, and its sorted sources, and points each source at the new row. Size, time, and order can differ.
+  // The catalog array and scope roots identify the index. A refresh publishes a new catalog array.
+  // Reuse requires matching roots, equal row counts, and a distinct held match for each new row.
+  // The index keeps its membership digest, scope IDs, identity list, and source order.
+  // A match uses file, session ID, agent, working directory, device, and inode. Each source points to the new row.
+  // File size, modification time, and catalog order do not affect a match.
   private sessionPageIndexFor(accepted: SessionFile[], roots: string, scopeRoots: string[]) {
     const held = this.sessionPageIndex;
     if (held?.catalog === accepted && held.roots === roots) return held;
@@ -4698,7 +4703,7 @@ export class PanelProvider implements vscode.Disposable {
             roots,
             scoped,
             ids: held.ids,
-            identities: scoped.map(({ sessionId, agent }) => ({ sessionId, agent })),
+            identities: held.identities,
             sources: held.sources.map((entry) => ({ ...entry, session: rows!.get(entry.session.file)! })),
             discovery: held.discovery,
           }
@@ -4716,8 +4721,7 @@ export class PanelProvider implements vscode.Disposable {
     return this.sessionPageIndex;
   }
 
-  // Post the query context to each ready panel whose last received context differs. The panel applies the last context it
-  // received to later session list and render messages, so those messages leave it out.
+  // Post a changed query context to each ready panel. The post names the panel's identity list when the set and scope match.
   private publishSessionQueryContext(): void {
     if (!this.hosts?.length) return;
     const context = this.sessionQueryContext();
@@ -4725,19 +4729,32 @@ export class PanelProvider implements vscode.Disposable {
     for (const host of this.hosts) {
       if (!this.readyHosts?.has(host)) continue;
       const held = sent.get(host);
-      if (held && sameSessionQueryContext(held, context)) continue;
-      sent.set(host, context);
+      if (held && sameSessionQueryContext(held.context, context)) {
+        held.context = context;
+        continue;
+      }
+      const next = nextQueryContextPost(
+        held,
+        context,
+        () => (this.queryContextIdentityBase = (this.queryContextIdentityBase ?? 0) + 1),
+      );
+      sent.set(host, next.sent);
       const forget = () => {
-        if (sent.get(host) === context) sent.delete(host);
+        if (sent.get(host)?.identityBase === next.sent.identityBase) sent.delete(host);
       };
-      void Promise.resolve(this.sendToHost(host, { type: 'queryContext', queryContext: context })).then((accepted) => {
-        if (!accepted) forget();
-      }, forget);
+      try {
+        void Promise.resolve(this.sendToHost(host, next.message)).then((accepted) => {
+          if (!accepted) forget();
+        }, forget);
+      } catch {
+        forget();
+      }
     }
   }
 
-  // The query context each panel last accepted. A loaded page holds none.
-  private queryContextSent?: WeakMap<PanelHost, SessionQueryContext>;
+  // The last query context sent to each panel. A loaded page holds none.
+  private queryContextSent?: WeakMap<PanelHost, SentQueryContext>;
+  private queryContextIdentityBase?: number;
 
   private resolvedQueryContext?: { catalog: SessionFile[] | null; context: SessionQueryContext };
 
@@ -4796,15 +4813,10 @@ export class PanelProvider implements vscode.Disposable {
       return held.context;
     const nextIdentities = index?.identities ?? [];
     const identities =
-      held?.context.scope === roots &&
-      held.context.identities.length === nextIdentities.length &&
-      nextIdentities.every(
-        (identity, position) =>
-          identity.sessionId === held.context.identities[position].sessionId &&
-          identity.agent === held.context.identities[position].agent,
-      )
+      held?.context.scope === roots && sameSessionQueryIdentities(held.context.identities, nextIdentities)
         ? held.context.identities
         : nextIdentities;
+    if (index && identities !== nextIdentities) index.identities = identities;
     const context: SessionQueryContext = { identities, coverage, scope: roots, revision };
     this.resolvedQueryContext = { catalog: accepted, context };
     return context;
@@ -25008,10 +25020,12 @@ export class PanelProvider implements vscode.Disposable {
           }
           this.browserReady(host);
         },
-        // The panel lost a delta. Post its rows again from the catalog the host holds, without a new catalog walk.
+        // Restore the panel's identity list and request a row snapshot from the held catalog.
         rowsGap: () => {
           this.performanceCounters?.recordRowsGap();
           this.rowSenders?.get(host)?.reset('gap');
+          this.queryContextSent?.delete(host);
+          this.publishSessionQueryContext();
           this.refreshFrom('rows-gap', true, true);
         },
         painted: (msg) => {

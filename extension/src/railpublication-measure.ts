@@ -2,16 +2,21 @@
 // One tick is one host update cycle: the input gate, the payload build, the row delta encoding and the
 // serialized size of what a panel would receive. The fixture changes one running session per tick, the
 // way a transcript append changes one session in a reader's window.
-// Each post is weighed whole and by top-level field. The query context lists every session's identity and carries
-// a revision digested from every session file with its device and inode, the way the host builds it. It travels in its own
-// message when the panel's last context differs, and its bytes count toward the tick that posts it.
-// After the ticks, a refresh that walks the catalog marks coverage incomplete while discovery runs and complete again
-// when it finishes. Those two context posts count apart from the ticks.
+// The harness counts bytes for every post and tracks field sizes for row messages.
+// The first query context post carries every session identity.
+// Its revision covers every session file, device, and inode. Context post bytes count toward the tick that posts them.
+// After the ticks, the harness marks coverage incomplete and then complete. Each coverage post names the held list
+// by its base if one exists. The harness counts those posts apart from the ticks.
 // Counts and bytes are exact for the generated fixture, whose rows carry one short label and two figures,
 // so a real list of the same length serializes larger. Wall times include whatever else the machine runs
 // and are reported, never compared.
 
-import { sameSessionQueryContext, type SessionQueryContext } from './domain/session-query';
+import {
+  nextQueryContextPost,
+  sameSessionQueryContext,
+  type SentQueryContext,
+  type SessionQueryContext,
+} from './domain/session-query';
 import {
   messageFieldBytes,
   railInputKey,
@@ -277,7 +282,9 @@ export function measureRailPublication(given: Partial<RailPublicationOptions> = 
   };
   let lastKey: ReturnType<typeof railInputKey> | null = null;
   let largestTick = 0;
-  let contextSent: SessionQueryContext | undefined;
+  let contextSent: SentQueryContext | undefined;
+  let identityBase = 0;
+  const newBase = () => ++identityBase;
   for (let tick = 0; tick < options.ticks; tick++) {
     const now = options.startAt + tick * options.tickMs;
     const input = tick === 0 ? held.input : advance(held, tick, now, options.running);
@@ -291,9 +298,10 @@ export function measureRailPublication(given: Partial<RailPublicationOptions> = 
     lastKey = key;
     report.gatePassed++;
     let contextBytes = 0;
-    if (!contextSent || !sameSessionQueryContext(contextSent, held.queryContext)) {
-      contextSent = held.queryContext;
-      contextBytes = serializedMessageBytes({ type: 'queryContext', queryContext: held.queryContext }) ?? 0;
+    if (!contextSent || !sameSessionQueryContext(contextSent.context, held.queryContext)) {
+      const next = nextQueryContextPost(contextSent, held.queryContext, newBase);
+      contextSent = next.sent;
+      contextBytes = serializedMessageBytes(next.message) ?? 0;
       post(report.queryContext, contextBytes);
     }
     const payloadStarted = performance.now();
@@ -326,9 +334,10 @@ export function measureRailPublication(given: Partial<RailPublicationOptions> = 
   }
   for (const coverage of ['incomplete', 'complete'] as const) {
     const context: SessionQueryContext = { ...held.queryContext, coverage };
-    if (contextSent && sameSessionQueryContext(contextSent, context)) continue;
-    contextSent = context;
-    post(report.coverageFlip, serializedMessageBytes({ type: 'queryContext', queryContext: context }) ?? 0);
+    if (contextSent && sameSessionQueryContext(contextSent.context, context)) continue;
+    const next = nextQueryContextPost(contextSent, context, newBase);
+    contextSent = next.sent;
+    post(report.coverageFlip, serializedMessageBytes(next.message) ?? 0);
   }
   report.tickShare = report.snapshotBytes > 0 ? largestTick / report.snapshotBytes : 0;
   const minutes = (options.ticks * options.tickMs) / 60_000;

@@ -1,6 +1,6 @@
 import { parseLinkDestination, type LinkDestination } from '../domain/link-path';
 import { RAIL_FILTER_QUERY_LIMIT } from '../domain/rail-filters.ts';
-import { sessionQueryError, type SessionQueryContext } from '../domain/session-query.ts';
+import { sessionQueryError, type PostedQueryContext } from '../domain/session-query.ts';
 import type { FileCitationDestination } from '../domain/file-citation.ts';
 import {
   contextIdentity,
@@ -304,8 +304,8 @@ export type HostToPanel =
   | { type: 'applySessionFilter'; request: string; query: string; deadline: number }
   | { type: 'health'; sequence: number }
   | { type: 'visibility'; visible: boolean; revision: number }
-  // The scoped catalog identities that session queries resolve against. The host posts it only when it changes.
-  | { type: 'queryContext'; queryContext: SessionQueryContext }
+  // The query context supplies the scoped identities or names them by their base.
+  | { type: 'queryContext'; queryContext: PostedQueryContext; identityBase?: number }
   | {
       type: 'startupProgress';
       generation: number;
@@ -439,7 +439,7 @@ export type PanelToHost =
   | { type: 'health'; sequence: number; heapBytes?: number }
   | { type: 'contextDetail'; session: string; request: number; generation: number }
   | { type: 'ready'; readerPageId?: string; readerDocumentId?: string; readerChallenge?: string }
-  // The panel could not apply a session row delta and needs a snapshot.
+  // The panel needs a session row snapshot and a full query context.
   | { type: 'rowsGap' }
   | {
       type: 'painted';
@@ -839,10 +839,14 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       return typeof m.visible === 'boolean' && Number.isSafeInteger(m.revision) && (m.revision as number) >= 0
         ? { type: 'visibility', visible: m.visible, revision: m.revision as number }
         : null;
-    case 'queryContext':
-      return m.queryContext !== undefined && validQueryContext(m.queryContext)
-        ? { type: 'queryContext', queryContext: m.queryContext as SessionQueryContext }
+    case 'queryContext': {
+      if (!validQueryContext(m.queryContext)) return null;
+      if (positiveInteger(m.identityBase))
+        return { type: 'queryContext', queryContext: m.queryContext, identityBase: m.identityBase };
+      return m.identityBase === undefined && m.queryContext.identities !== undefined
+        ? { type: 'queryContext', queryContext: m.queryContext }
         : null;
+    }
     case 'startupProgress':
       return (m.complete === undefined || typeof m.complete === 'boolean') &&
         (m.failed === undefined || typeof m.failed === 'boolean') &&
@@ -1140,19 +1144,19 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
   }
 }
 
-function validQueryContext(value: unknown): boolean {
-  if (value === undefined) return true;
+function validQueryContext(value: unknown): value is PostedQueryContext {
   const context = record(value);
   return (
     !!context &&
     ['complete', 'incomplete', 'unavailable'].includes(String(context.coverage)) &&
     isString(context.scope) &&
     isString(context.revision) &&
-    Array.isArray(context.identities) &&
-    context.identities.every((value) => {
-      const identity = record(value);
-      return !!identity && isString(identity.sessionId) && isString(identity.agent);
-    })
+    (context.identities === undefined ||
+      (Array.isArray(context.identities) &&
+        context.identities.every((value) => {
+          const identity = record(value);
+          return !!identity && isString(identity.sessionId) && isString(identity.agent);
+        })))
   );
 }
 

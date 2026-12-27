@@ -201,8 +201,10 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   let history: ReturnType<typeof createHistoryOwner>;
   let labelsFilterable: boolean | undefined;
   let latest: RenderMessage | null = null;
-  // The last query context message. Session list and render messages carry none, so every draw applies this one.
+  // Every draw uses the last query context the panel applied.
   let queryContext: SessionQueryContext | undefined;
+  let queryContextIdentityBase: number | undefined;
+  const refusedQueryContextBases = new Set<number | undefined>();
   // Session rows the host's last render and session list messages left in this panel.
   // A delta that cannot apply asks the host for a snapshot once, and the drawn rows stay until the snapshot arrives.
   const rowDeltas = new RowDeltaReceiver(() => vscode.postMessage({ type: 'rowsGap' }));
@@ -1296,9 +1298,28 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
       // A changed context redraws only the session list and refreshes content search, because both resolve queries against it.
       queryContext: function (msg) {
+        const incoming = msg.queryContext;
+        let next: SessionQueryContext;
+        if (incoming.identities !== undefined) {
+          queryContextIdentityBase = msg.identityBase;
+          next = incoming as SessionQueryContext;
+        } else if (
+          queryContext &&
+          msg.identityBase === queryContextIdentityBase &&
+          incoming.scope === queryContext.scope
+        ) {
+          next = { ...incoming, identities: queryContext.identities };
+        } else {
+          // Ask once per missing base. A repair uses a new base, so a missing repair still prompts a request.
+          if (!refusedQueryContextBases.has(msg.identityBase)) {
+            refusedQueryContextBases.add(msg.identityBase);
+            vscode.postMessage({ type: 'rowsGap' });
+          }
+          return;
+        }
         // An equal context keeps the held object, so queries compiled against it stay reusable.
-        if (queryContext && sameSessionQueryContext(queryContext, msg.queryContext)) return;
-        queryContext = msg.queryContext;
+        if (queryContext && sameSessionQueryContext(queryContext, next)) return;
+        queryContext = next;
         searchRenderer.refresh();
         if (latest)
           railRenderer.update(

@@ -1,5 +1,6 @@
 import {
   resolveSessionQuery,
+  sameSessionQueryIdentities,
   sessionQueryResolutionError,
   sessionQueryNeedsShorthand,
   sessionQueryError,
@@ -746,6 +747,22 @@ test('listing queries reject unavailable axes and never invert missing agent-run
   assert.equal(listingQueryError('label:arc -is:archived session:a OR session:codex:b'), null);
   const row = { sessionId: 'a', agent: 'claude', title: 'First', labels: [], archived: false, agentRun: null };
   assert.equal(listingTermHolds(parseSessionQuery('-is:agentrun').terms[0], row), false);
+});
+
+test('query identity equality compares sets of agent and session ID', () => {
+  const claude = { agent: 'claude', sessionId: 'one' };
+  const codex = { agent: 'codex', sessionId: 'two' };
+  const both = [claude, codex];
+  for (const { name, before, after, equal } of [
+    { name: 'another order', before: both, after: [codex, claude], equal: true },
+    { name: 'repeated entry', before: both, after: [claude, codex, claude], equal: true },
+    { name: 'another agent', before: [claude], after: [{ ...claude, agent: 'codex' }], equal: false },
+    { name: 'one more', before: [claude], after: both, equal: false },
+    { name: 'one less', before: both, after: [claude], equal: false },
+    { name: 'both empty', before: [], after: [], equal: true },
+  ]) {
+    assert.equal(sameSessionQueryIdentities(before, after), equal, name);
+  }
 });
 
 test('ID shorthand resolves unions and collisions against complete catalog identities', () => {
