@@ -22,11 +22,12 @@ A prompt set aside blocks no later prompt, no control, no keepalive, and no mess
 
 ### Return of an unread prompt
 
-A prompt that Stop leaves unread goes back into the prompt box of its session when the box is empty and nothing else can change it. The prompt returns with its text, comments, and files, and shows no card. Arc saves them together as the draft, so a reload keeps them. Arc does not send the prompt. When one Stop leaves several prompts unread, the one that the reader sent first returns, and the others stay cards in their order.
+A prompt that Stop leaves unread goes back into the prompt box of its session when the box is empty and nothing else can change it. The prompt returns with its text, comments, and files, and shows no card. Arc saves them together as the draft, so a reload keeps them. Arc does not send the prompt. When one Stop leaves several prompts unread, the first one that can return does, and the others stay cards in their order.
 
 The prompt stays a card when one of these is true:
 
-- The box holds text, a file, a file that Arc still reads, or an attached comment.
+- The box holds text, a file, a file or a dropped path that Arc still reads, or an attached comment.
+- The prompt box is collapsed, or another session is on screen.
 - Arc still saves a submission of the session, or still applies its `/fast` or `/rename`.
 - A `/clear`, a Codex `/new`, or another command that Arc runs itself waits in the queue, or a reset still runs. The same holds while a new session draft waits for its session.
 - No panel is ready, the panel is hidden, or more than one panel is ready.

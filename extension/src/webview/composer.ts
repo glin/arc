@@ -1640,7 +1640,9 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
         setPromptValue(text);
         resetSkillIdentity();
         endWalk();
-        recordUndo();
+        // An emptied box forgets the text it gave back, so Undo makes no second copy of it.
+        if (text) recordUndo();
+        else undoStacks.set(target, undoStart('', 0, 0));
         grow();
         requestPath();
         drawSlash();

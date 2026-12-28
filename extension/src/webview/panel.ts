@@ -1549,7 +1549,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
       takeQueuedDraft: function (msg) {
         const selected = composerRenderer.sessionIdentity(msg.session) === composerRenderer.session();
-        const refused = msg.whenEmpty !== undefined && composerRenderer.holdsText(msg.session);
+        // A prompt that returns by itself must be in view, so a collapsed box or another session on screen refuses it.
+        const refused =
+          msg.whenEmpty !== undefined && (!selected || composerHidden || composerRenderer.holdsText(msg.session));
         const asked = msg.whenEmpty === 'ask';
         const target = refused || asked ? null : composerRenderer.takeDraft(msg.session, msg.text, msg.revision);
         const session = target ?? composerRenderer.sessionIdentity(msg.session);

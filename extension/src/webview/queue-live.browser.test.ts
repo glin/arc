@@ -293,6 +293,13 @@ test('a host-accepted queued edit replaces the current draft once', async (t) =>
     assert.equal(await prompt.inputValue(), '', 'the page took a prompt that the host had not confirmed');
     const free = await answered();
     assert.equal(free.accepted, true);
+    await post(page, { ...ask, session: 's2' });
+    assert.equal((await answered()).accepted, false, 'a session that is not on screen took a prompt');
+    await page.locator('#composer-collapse').click();
+    await post(page, ask);
+    assert.equal((await answered()).accepted, false, 'a collapsed box took a prompt out of view');
+    await page.locator('#composer-restore').click();
+    await page.locator('#composer-collapse').focus();
     const take = { ...ask, whenEmpty: 'take' };
     await post(page, { ...take, revision: free.currentRevision - 1 });
     assert.equal(await prompt.inputValue(), '', 'a returned prompt replaced a newer edit');

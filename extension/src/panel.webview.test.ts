@@ -46390,6 +46390,10 @@ const BOX_USERS: Record<string, (h: Awaited<ReturnType<typeof unreadPrompts>>) =
   },
   'a file': (h) => h.attach('newer.png'),
   'a file that Arc still reads': ({ provider }) => provider.staging.add('source'),
+  'a path that Arc still looks up': ({ host, provider }) => {
+    provider.addLookedUpUris = () => new Promise(() => {});
+    void provider.addUris(host, 'source', ['file:///tmp/new.png']);
+  },
   'a comment': ({ provider }) => {
     const source = provider.stateFor;
     provider.stateFor = () => ({ ...source(), comments: [{ id: 'c1', sessionId: 'source', note: 'why?' }] });

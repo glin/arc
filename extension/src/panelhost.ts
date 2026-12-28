@@ -3033,6 +3033,8 @@ export class PanelProvider implements vscode.Disposable {
   private assets: Record<string, StoredPromptAsset[]> = {};
   private attachmentNotices: Record<string, string> = {};
   private staging = new Set<string>();
+  // Sessions whose dropped or chosen paths Arc still looks up, with the number of lookups.
+  private pathLookups = new Map<string, number>();
   private stagingTokens = new Map<string, string>();
   private stagingOperations = new Map<string, PromptAssetStagingOperation>();
   private browserStagingOwners = new Map<string, PanelHost>();
@@ -11810,6 +11812,7 @@ export class PanelProvider implements vscode.Disposable {
       ![state.draft, state.onScreen].some((text) => text.trim() !== '') &&
       !this.assets[session]?.length &&
       !this.staging.has(session) &&
+      !this.pathLookups?.has(session) &&
       !commentsForActiveSubmission(state).length &&
       // A submission or a typed command that fails puts its text back.
       !this.submissionsInFlight?.has(session) &&
@@ -11836,9 +11839,9 @@ export class PanelProvider implements vscode.Disposable {
 
   // Shows the card of every prompt that is on its way back to the prompt box.
   private keepStoppedCards(): void {
-    this.returningPrompts?.clear();
     for (const [host, offer] of this.queuedEditOffers ?? [])
       if (offer.returned) this.releaseQueuedEditOffer(host, false);
+    this.returningPrompts?.clear();
   }
 
   // Prompts that the agent has not finished follow a draft to its session, and a session to its successor.
@@ -12144,6 +12147,24 @@ export class PanelProvider implements vscode.Disposable {
     types?: readonly string[],
   ): Promise<void> {
     const target = this.attachmentTarget(browserSession) ?? browserSession;
+    this.pathLookups ??= new Map();
+    this.pathLookups.set(target, (this.pathLookups.get(target) ?? 0) + 1);
+    try {
+      await this.addLookedUpUris(host, browserSession, target, uris, types);
+    } finally {
+      const left = this.pathLookups.get(target)! - 1;
+      if (left) this.pathLookups.set(target, left);
+      else this.pathLookups.delete(target);
+    }
+  }
+
+  private async addLookedUpUris(
+    host: PanelHost,
+    browserSession: string,
+    target: string,
+    uris: string[],
+    types?: readonly string[],
+  ): Promise<void> {
     const state = this.stateFor(target);
     const workingDirectory = state ? this.cwdForSession(state.agent, target) : null;
     if (this.diagnostics.enabled()) {
