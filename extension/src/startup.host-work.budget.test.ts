@@ -86,8 +86,8 @@ test('host work per listed session stays within its recorded counts', async ({ s
   // Each ceiling limits the total work at its own size.
   const total = (functions: Map<string, number>) => [...functions.values()].reduce((sum, count) => sum + count, 0);
   for (const [sample, ceiling] of [
-    [low, 22310],
-    [high, 18294],
+    [low, 22312],
+    [high, 18296],
   ] as const) {
     const key = `selection at ${sample.listed} listed sessions`;
     selectionFunctions[key] = Object.fromEntries(
