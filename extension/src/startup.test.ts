@@ -39201,7 +39201,12 @@ test('a worktree list that adds one root and drops another releases the hold', a
 // when a test asks for it.
 function linkedWorktreeHarness() {
   const trees: string[] = [];
-  const source: { status: string; admitted: boolean; census: SessionFile[]; replaced: () => string[] } = {
+  const source: {
+    status: string;
+    admitted: boolean;
+    census: SessionFile[];
+    replaced: (checked: readonly SessionFile[]) => string[];
+  } = {
     status: 'complete',
     admitted: true,
     census: [],
@@ -39215,7 +39220,14 @@ function linkedWorktreeHarness() {
     {
       RepositoryScope,
       physicalFolder: async (folder: string) => folder,
-      replacedCatalogFiles: async () => source.replaced(),
+      replacedCatalogFiles: async (checked: readonly SessionFile[]) => source.replaced(checked),
+      // Each compressed rollout stays as its entry in the store describes it.
+      readRolloutStat: () => ({ size: 1, mtimeMs: 1, isFile: true }),
+      isHiddenThread,
+      isAgentRun,
+      withKeptUndercount,
+      compressedEntrySame,
+      compressedSpendDisplayFiles,
       enumerateSessionFilesFor: () => ({
         sessions: [...harness.claudeWalk],
         files: harness.claudeWalk.map(({ file }) => file),
@@ -39561,7 +39573,7 @@ const UNPROVEN_WORKTREES: {
     starts: true,
     counts: { unsure: 1 },
     run: async (host) => {
-      const { provider, claude } = host;
+      const { provider } = host;
       await host.scan();
       await host.partial();
       const collect = provider.collectCatalogWalk;
@@ -39571,10 +39583,10 @@ const UNPROVEN_WORKTREES: {
       };
       provider.codexStats.markChanged = () => {};
       let equalFirst = false;
-      host.source.replaced = () => {
+      host.source.replaced = (checked) => {
         host.source.replaced = () => [];
         equalFirst = host.held() && provider.loadingLine.addition?.compared === true;
-        return [claude.file];
+        return checked.filter((session) => session.agent === 'codex').map((session) => session.file);
       };
       await host.addWorktree('worktree');
       await vi.waitFor(() => assert.equal(walks, 2, 'the replaced file started no second walk'));
@@ -39644,6 +39656,38 @@ const UNPROVEN_WORKTREES: {
       kept();
       host.claudeWalk.push(host.session('searched'));
       host.provider.allSessions(false, false, undefined, undefined, 'requested:search');
+    },
+  },
+  {
+    name: 'a compressed session that joins the list after an equal walk',
+    starts: true,
+    counts: { changed: 1 },
+    run: async (host, kept) => {
+      const { provider } = host;
+      await host.addWorktree('worktree');
+      kept();
+      assert.equal(provider.loadingLine.addition?.compared, true, 'the first walk of the new roots did not compare');
+      const twin = 'sessions/rollout-compressed.jsonl.zst';
+      provider.applyCompressedBatch({
+        entries: [
+          {
+            file: twin,
+            pairKey: 'sessions/rollout-compressed.jsonl',
+            size: 1,
+            mtimeMs: 1,
+            threadId: 'compressed',
+            opening: { sessionId: 'compressed', cwd: 'worktree' },
+          },
+        ],
+      });
+      // The host holds a batch while a refresh waits for its reply, so the next read of the held catalog lists the row.
+      // Neither call waits, so no request and no reply comes before the checks.
+      const listed: SessionFile[] = provider.allSessions('settled');
+      assert.ok(
+        listed.some((session) => session.file === twin),
+        'the read of the held catalog listed no compressed session',
+      );
+      assert.equal(host.held(), false, 'the line stayed hidden beside a compressed session without an answer');
     },
   },
 ];

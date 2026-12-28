@@ -7817,6 +7817,9 @@ export class PanelProvider implements vscode.Disposable {
       this.discoveryComplete?.revisions?.set(row.file, { ...row });
       if (!this.enumeratedAmbiguousIds?.has(row.sessionId)) this.enumeratedMembers?.add(sessionCoverageMember(row));
     }
+    // A joined row has no walk of its own to compare it. Before the first walk of new roots, that walk compares.
+    if (rows.length && this.loadingLine.addition && this.loadingLine.addition.scope === this.walkedCatalog?.scope)
+      this.loadingLine.compare(this.worktreeMembership());
     return { rows, added };
   }
 
@@ -20450,7 +20453,8 @@ export class PanelProvider implements vscode.Disposable {
       const members = this.sureMembers();
       this.epochMembers = members ? new Set(members) : 'unsure';
     }
-    // A later walk installs a new set, so this reference keeps the set of this request.
+    // A later walk installs a new set, so this reference keeps the set of this request. A compressed row can still join
+    // this set. The host lists such a row itself, because no request sends a compressed file as a parent.
     const requested = this.enumeratedMembers;
     if (!signal.aborted && generation === this.refreshGeneration) {
       this.sessionQueryDiscoveryPending = true;
