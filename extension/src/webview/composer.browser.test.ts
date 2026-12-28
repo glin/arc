@@ -136,7 +136,7 @@ test('a late saved state never moves the Compact when idle choice back', async (
     const control = pop.locator('.context-idle button');
     const shown = () => control.getAttribute('aria-pressed');
     const line = page.locator('.cnextturnface:not(.is-off)');
-    assert.doesNotMatch(await line.innerText(), /compacts when idle/);
+    assert.doesNotMatch(await line.innerText(), /Compacts when idle/);
     await control.focus();
     for (let press = 0; press < 3; press++) await page.keyboard.press('Space');
     const sent = await page.evaluate(
@@ -154,7 +154,7 @@ test('a late saved state never moves the Compact when idle choice back', async (
     assert.equal(await shown(), 'true', 'the answer to an earlier press moved the choice');
     await answer(true, sent[2].press);
     assert.equal(await shown(), 'true');
-    assert.match(await line.innerText(), /compacts when idle$/);
+    assert.match(await line.innerText(), /Compacts when idle$/);
     assert.match((await line.getByRole('button').getAttribute('aria-label'))!, /Compacts when idle\./);
     await answer(false, sent[2].press + 1);
     assert.equal(await shown(), 'false', 'a later change from another panel did not show');

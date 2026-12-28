@@ -4000,8 +4000,9 @@ details[open] > summary > .foldmark > .shut {
 .cnextturnface:has(> .cnextturnidle) {
   flex-wrap: wrap;
 }
-.cnextturnidle {
-  margin-left: 0.35em;
+/* A gap separates the choice from the price and the cache time, which are figures. */
+.cnextturnstatus:has(+ .cnextturnidle) {
+  margin-right: 1.5em;
 }
 /* The only pressable part of the line. The words beside it are ordinary text, so what the
    reader presses is the figure and nothing else. The dotted rule carries the affordance,

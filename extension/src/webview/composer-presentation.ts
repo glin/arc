@@ -289,7 +289,7 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
       const idle = line.querySelector('.cnextturnidle');
       if (!compactsWhenIdle) idle?.remove();
       else if (!idle) {
-        const words = wordsNode('· compacts when idle');
+        const words = wordsNode('Compacts when idle');
         words.classList.add('cnextturnidle');
         line.append(words);
       }
