@@ -1801,6 +1801,8 @@ interface FiguresPass {
   compare: () => FiguresRound;
   fill: (round: FiguresRound, at: number) => void;
   settle: (round: FiguresRound) => LifetimeFigures;
+  // The workspace folders changed. No slice runs, and the pass holds the figures back until the workspace is settled.
+  ended: boolean;
 }
 
 interface SessionLifetimeFigures {
@@ -3469,8 +3471,9 @@ export class PanelProvider implements vscode.Disposable {
   private lifetimeFigures = new SessionFiguresCache<SessionPricedFigures, LifetimeFigures, SessionHeldFigures>();
   private discoveredCardFigures?: typeof this.lifetimeFigures;
   private figuresPass?: FiguresPass;
-  // Set by the cost load, the admission of the saved sources, and the first complete discovery reply of a workspace
-  // epoch.
+  // Set by the cost load, by the admission of the saved sources, and by each update of the session sources until the
+  // first complete discovery reply of a workspace epoch is applied. Also set by a pass that throws, by a pass that
+  // publishes with many sessions still changed, and by a folder change that keeps the workspace of an ended pass.
   private figuresPassDue = false;
   // The workspace epoch whose first complete discovery reply was applied.
   private figuresReplyEpoch: number | null = null;
@@ -6476,8 +6479,9 @@ export class PanelProvider implements vscode.Disposable {
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'workspace-changed');
     this.cancelProjectSpendHydration();
     this.projectSpendHydrationReady = false;
-    // A pass over the figures of the previous folders publishes nothing.
-    this.figuresPass = undefined;
+    // A pass over the figures of the previous folders publishes nothing. It stays in place, so a list post before the
+    // workspace is settled computes no session.
+    if (this.figuresPass) this.figuresPass.ended = true;
     this.performanceCounters?.costLoadStopped?.();
     this.repositoryScopeReady = false;
     this.repositoryScopeRoots = [];
@@ -18125,6 +18129,7 @@ export class PanelProvider implements vscode.Disposable {
             fill: ({ labels, compared }, at) =>
               cache.fill(compared!, compared!.changed[at], calculate, (figures) => project(labels, figures)),
             settle,
+            ended: false,
           };
           this.figuresPass = pass;
           this.performanceCounters?.recordWork('lifetimeFiguresPasses');
@@ -18150,50 +18155,60 @@ export class PanelProvider implements vscode.Disposable {
 
   // Computes the changed sessions of a figures pass for `FIGURES_SLICE_MS`, at least one. After the last session of a
   // round it compares the present inputs. Few changed sessions end the pass, and more start another round. After
-  // `FIGURES_ROUNDS` rounds the pass publishes the figures of its last round and another pass is due.
+  // `FIGURES_ROUNDS` rounds the pass publishes the figures of its last round and another pass is due. A slice that
+  // throws ends the pass without a publication, and another pass is due.
   private figuresPassSlice(pass: FiguresPass): void {
-    if (pass !== this.figuresPass) return;
+    if (pass !== this.figuresPass || pass.ended) return;
     if (this.disposed || pass.epoch !== this.projectSpendEpoch) {
       this.figuresPass = undefined;
       return;
     }
-    const count = pass.round.compared!.changed.length;
-    this.performanceCounters?.recordWork('lifetimeFiguresSlices');
-    this.hostStep('lifetimeFigures:slice', () => {
-      const started = performance.now();
-      let ended = started;
-      do {
-        const began = ended;
-        pass.fill(pass.round, pass.filled++);
-        ended = performance.now();
-        this.performanceCounters?.raiseGauge?.('lifetimeFiguresSessionMaxMs', ended - began);
-      } while (pass.filled < count && ended - started < FIGURES_SLICE_MS);
-    });
-    if (pass.filled < count) {
-      // A timer can wait 15 ms on Windows for each slice.
-      setImmediate(() => this.figuresPassSlice(pass));
-      return;
+    try {
+      const count = pass.round.compared!.changed.length;
+      this.performanceCounters?.recordWork('lifetimeFiguresSlices');
+      this.hostStep('lifetimeFigures:slice', () => {
+        const started = performance.now();
+        let ended = started;
+        do {
+          const began = ended;
+          pass.fill(pass.round, pass.filled++);
+          ended = performance.now();
+          this.performanceCounters?.raiseGauge?.('lifetimeFiguresSessionMaxMs', ended - began);
+        } while (pass.filled < count && ended - started < FIGURES_SLICE_MS);
+      });
+      if (pass.filled < count) {
+        // A timer can wait 15 ms on Windows for each slice.
+        setImmediate(() => this.figuresPassSlice(pass));
+        return;
+      }
+      const present = pass.compare();
+      // An event that makes a pass due joins this one, and its rounds count from the start again.
+      if (this.figuresPassDue) {
+        this.figuresPassDue = false;
+        pass.rounds = 0;
+      }
+      const many = (present.compared?.changed.length ?? 0) > FIGURES_IN_ONE_TURN;
+      if (many && pass.rounds < FIGURES_ROUNDS) {
+        pass.rounds++;
+        pass.round = present;
+        pass.filled = 0;
+        this.performanceCounters?.recordWork('lifetimeFiguresRounds');
+        setImmediate(() => this.figuresPassSlice(pass));
+        return;
+      }
+      this.hostStep('lifetimeFigures', () => pass.settle(many ? pass.round : present));
+      this.figuresPass = undefined;
+      this.figuresPassDue = many;
+    } catch (error) {
+      this.figuresPass = undefined;
+      this.figuresPassDue = true;
+      this.performanceCounters?.costLoadStopped?.();
+      throw error;
     }
-    const present = pass.compare();
-    // An event that makes a pass due joins this one, and its rounds count from the start again.
-    if (this.figuresPassDue) {
-      this.figuresPassDue = false;
-      pass.rounds = 0;
-    }
-    const many = (present.compared?.changed.length ?? 0) > FIGURES_IN_ONE_TURN;
-    if (many && pass.rounds < FIGURES_ROUNDS) {
-      pass.rounds++;
-      pass.round = present;
-      pass.filled = 0;
-      this.performanceCounters?.recordWork('lifetimeFiguresRounds');
-      setImmediate(() => this.figuresPassSlice(pass));
-      return;
-    }
-    this.figuresPass = undefined;
-    this.hostStep('lifetimeFigures', () => pass.settle(many ? pass.round : present));
-    this.figuresPassDue = many;
     this.postRail(true, 'lifetimeFigures', undefined, false);
-    this.performanceCounters?.costLoadPosted?.();
+    // Without a panel, the costs reach no list.
+    if (this.hosts.length) this.performanceCounters?.costLoadPosted?.();
+    else this.performanceCounters?.costLoadStopped?.();
     this.postDispatchedCostsIfMoved('lifetimeFigures');
   }
 
@@ -18266,14 +18281,7 @@ export class PanelProvider implements vscode.Disposable {
       turns.set(card.key, recorded);
       if (!dispatchedPrints.has(card.key)) continue;
       const counted = this.dispatchedCostsForTurn(turn, costs);
-      current.set(
-        card.key,
-        dispatchedCostPrint(
-          counted,
-          this.projectSpendHydrated,
-          this.dispatchedDiscoveryWaiting() || !!this.figuresPass,
-        ),
-      );
+      current.set(card.key, dispatchedCostPrint(counted, this.projectSpendHydrated, this.dispatchedDiscoveryWaiting()));
     }
     const moved = new Set([
       ...movedDispatchedCards(dispatchedPrints, current),
@@ -18370,9 +18378,16 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
-  // Dispatched spend that is still being read keeps a missing contribution marked as a lower bound.
+  // Dispatched spend that is still being read keeps a missing contribution marked as a lower bound. An open figures pass
+  // and saved sources in the session list also hide contributions from the turn cards.
   private dispatchedDiscoveryWaiting(): boolean {
-    return this.dispatchDiscoveryPending || this.dispatchSpendPending || this.authoritativeCatalog === null;
+    return (
+      this.dispatchDiscoveryPending ||
+      this.dispatchSpendPending ||
+      this.authoritativeCatalog === null ||
+      !!this.figuresPass ||
+      !!this.savedRowSources
+    );
   }
 
   private dispatchedCostsForTurn(
@@ -18387,7 +18402,7 @@ export class PanelProvider implements vscode.Disposable {
         ...turn.steps.map((step) => step.sourceId).filter((id): id is string => !!id),
       ]),
       () => costs()[turn.sessionId],
-      !this.projectSpendHydrated || this.dispatchedDiscoveryWaiting() || !!this.figuresPass,
+      !this.projectSpendHydrated || this.dispatchedDiscoveryWaiting(),
       this.codexSubagents ?? [],
       this.receiptSpansBySession?.get(turn.sessionId),
     );
@@ -18666,7 +18681,10 @@ export class PanelProvider implements vscode.Disposable {
 
   private ensureProjectSpendWorkspace(): void {
     const workspace = projectSpendWorkspace(this.folders(), MULTI_ROOT_SPEND_WORKSPACE_PREFIX);
+    const passEnded = this.figuresPass?.ended === true;
+    if (passEnded) this.figuresPass = undefined;
     if (this.projectSpendWorkspace === workspace) {
+      if (passEnded) this.figuresPassDue = true;
       return;
     }
     // Flush the previous workspace before replacing its lists. Do not retry its failed save with the new workspace's state.
@@ -20913,6 +20931,8 @@ export class PanelProvider implements vscode.Disposable {
   // Catalog membership selects dispatch edges consistently for headings, spend sources, and refresh keys.
   private updateSessionSpendSources(codex: SessionFile[], sessions: readonly SessionFile[]): void {
     this.savedRowSources = null;
+    // Until the first complete reply of the workspace epoch is applied, an update can change every session.
+    if (this.figuresReplyEpoch !== this.projectSpendEpoch) this.figuresPassDue = true;
     const revision = this.sessionSpendSourceIndex.revision;
     this.sessionSpendSources = this.sessionSpendSourceIndex.update(
       this.claudeSpendSources,
@@ -21416,13 +21436,11 @@ export class PanelProvider implements vscode.Disposable {
     this.epochMembers = undefined;
     this.settledDiscovery = undefined;
     const offeredBefore = this.newSessionSpendSources.offered;
-    if (this.figuresReplyEpoch !== this.projectSpendEpoch) {
-      this.figuresReplyEpoch = this.projectSpendEpoch;
-      this.figuresPassDue = true;
-    }
-    this.updateSessionSpendSources(codex, sessions);
+    // The update can draw the turn cards, which compute each session that is still on offer.
     if (membersSettled) this.newSessionSpendSources.settle();
-    else this.offerNewSessionSpendSources(sessions);
+    this.updateSessionSpendSources(codex, sessions);
+    this.figuresReplyEpoch = this.projectSpendEpoch;
+    if (!membersSettled) this.offerNewSessionSpendSources(sessions);
     if (membersSettled) {
       // The stats of the files come from the rows that the host held for this reply: the census and walk rows of its request,
       // and the rows that it settled. The derived cache write builds the record from them.
@@ -25122,11 +25140,7 @@ export class PanelProvider implements vscode.Disposable {
     if (counted.length || this.dispatchedCardPrints?.has(turnKey(recordedTurn))) {
       (this.dispatchedCardPrints ??= new Map()).set(
         turnKey(recordedTurn),
-        dispatchedCostPrint(
-          counted,
-          this.projectSpendHydrated,
-          this.dispatchedDiscoveryWaiting() || !!this.figuresPass,
-        ),
+        dispatchedCostPrint(counted, this.projectSpendHydrated, this.dispatchedDiscoveryWaiting()),
       );
     }
     const expiry = this.cardCacheExpiryWarning(recordedTurn, turn, cacheExpiryFacts, childCosts, now);

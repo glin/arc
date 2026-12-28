@@ -28382,122 +28382,186 @@ test('a workspace folder change drops the admitted saved sources and the sources
   }
 });
 
+// A warm start with saved sources for `changed` Claude sessions, and with `offered` priced sessions that no saved
+// source names. The first complete reply adds a source to each changed session. Each calculation takes 20 ms. `draw`
+// draws the card of a turn that dispatched the first of the changed sessions.
+async function firstReplyHarness(changed: number, offered = 0) {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => void vi.useRealTimers());
+  const clock = countedTurns();
+  const calculated: number[] = [];
+  let during: (() => void) | undefined;
+  const f = savedFiguresHarness(
+    (fixture) => {
+      fixture.saved.references = [];
+      fixture.saved.children = [];
+    },
+    {
+      sessionSpendPartsBySession: (...args: Parameters<typeof sessionSpendPartsBySession>) => {
+        calculated.push(clock.turn());
+        if (during) setImmediate(during);
+        during = undefined;
+        clock.move(20);
+        return sessionSpendPartsBySession(...args);
+      },
+      pressOfKind,
+      toCard,
+      colorActivityCommands,
+      renderedReplies,
+      renderStoredMarkdown: (text: string) => text,
+      dispatchedAgentCard: cardConsumers.dispatchedAgentCard,
+      dispatchedChip: cardConsumers.dispatchedChip,
+      dispatchedState: cardConsumers.dispatchedState,
+      dispatchedCostPrint: cardConsumers.dispatchedCostPrint,
+      movedDispatchedCards: cardConsumers.movedDispatchedCards,
+      turnCacheExpiryWarning: cardConsumers.turnCacheExpiryWarning,
+      cacheExpiryWarningPrint: cardConsumers.cacheExpiryWarningPrint,
+      turnKey,
+    },
+    [
+      'renderTurnCard',
+      'postDispatchedCostsIfMoved',
+      'postRedrawnCards',
+      'dispatchedTurnCosts',
+      'dispatchedCostsForTurn',
+      'dispatchedDiscoveryWaiting',
+      'cardCacheExpiryWarning',
+      'childExpiryCosts',
+    ],
+  );
+  const { provider, claude, claudeWalk, saved, native, work, now } = f;
+  provider.sessionNames = { ...provider.sessionNames, get: () => null };
+  const listed = Array.from({ length: changed + offered }, (_, index) => ({
+    ...claude,
+    file: `fixture/parent-${index}.jsonl`,
+    sessionId: `6f2c1d9e-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`,
+  }));
+  claudeWalk.push(...listed);
+  const hold = (record: ReturnType<typeof savedFiguresRecord>) => {
+    provider.projectSpendFiles.push(record);
+    provider.projectSpendVisibleFiles.push(record);
+  };
+  const parents = listed.slice(0, changed);
+  for (const parent of listed) hold(savedFiguresRecord(parent.file, parent, 3));
+  for (const [index, parent] of parents.entries()) {
+    const child = { ...claude, file: `fixture/child-${index}.jsonl` };
+    hold(savedFiguresRecord(child.file, child, 4));
+    saved.sources.push({ sessionId: parent.sessionId, file: parent.file, primary: true });
+    saved.files.push(parent);
+    native.push({ sessionId: parent.sessionId, file: child.file, primary: false });
+  }
+  vi.setSystemTime(now);
+  await provider.refresh(true);
+  while (!work.has('railPost:lifetimeFigures')) await clock.next();
+  assert.ok(provider.newSessionSpendSources.offered.length > offered, 'a new session is not on offer');
+  const costOfRow = (session: { sessionId: string }) =>
+    postedSpendCost(lastSpendList(provider), session.sessionId)?.label;
+  assert.equal(costOfRow(parents[1]), '$3.00');
+  const recorded = turn({ sessionId: claude.sessionId, startedAt: 5, dispatchToolUseIds: ['launch'] });
+  Object.assign(provider, {
+    turnsByKey: new Map(),
+    newestBySession: new Map([[recorded.sessionId, recorded]]),
+    withActivity: (value: Turn) => value,
+    runningSessions: () => new Set(),
+  });
+  const before = calculated.length;
+  return {
+    ...f,
+    listed,
+    parents,
+    costOfRow,
+    reference: {
+      kind: 'dispatch',
+      agent: 'claude',
+      parentSessionId: claude.sessionId,
+      sessionId: parents[0].sessionId,
+      file: parents[0].file,
+      toolUseIds: ['launch'],
+      name: 'dispatched',
+      owned: false,
+    },
+    costOfCard: (card: any): string | undefined => card.chips.find((chip: any) => chip.metric === 'cost')?.label,
+    draw: () => (provider.cards = [provider.renderTurnCard(recorded, true, 'Parent', now)])[0],
+    // Queues `run` when the next calculation starts.
+    duringNext: (run: () => void) => (during = run),
+    // The number of calculations since the first list, and the most that one turn ran.
+    calculations: () => {
+      const turns = calculated.slice(before);
+      return {
+        all: turns.length,
+        largest: Math.max(...turns.map((at) => turns.filter((other) => other === at).length)),
+      };
+    },
+  };
+}
+
 test.each([
-  ['unsettled', false],
-  ['settled', true],
+  ['unsettled', false, 12, 0],
+  ['settled', true, 12, 0],
+  ['settled with nine priced sessions on offer', true, 3, 9],
 ] as const)(
   'the first complete reply, %s, calculates its changed sessions in slices and marks a dispatched cost',
-  async (_state, settled) => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    const clock = countedTurns();
-    try {
-      const calculated: number[] = [];
-      let during: (() => void) | undefined;
-      const f = savedFiguresHarness(
-        (fixture) => {
-          fixture.saved.references = [];
-          fixture.saved.children = [];
-        },
-        {
-          sessionSpendPartsBySession: (...args: Parameters<typeof sessionSpendPartsBySession>) => {
-            calculated.push(clock.turn());
-            if (during) setImmediate(during);
-            during = undefined;
-            clock.move(20);
-            return sessionSpendPartsBySession(...args);
-          },
-          pressOfKind,
-          toCard,
-          colorActivityCommands,
-          renderedReplies,
-          renderStoredMarkdown: (text: string) => text,
-          dispatchedAgentCard: cardConsumers.dispatchedAgentCard,
-          dispatchedChip: cardConsumers.dispatchedChip,
-          dispatchedState: cardConsumers.dispatchedState,
-          dispatchedCostPrint: cardConsumers.dispatchedCostPrint,
-          movedDispatchedCards: cardConsumers.movedDispatchedCards,
-          turnCacheExpiryWarning: cardConsumers.turnCacheExpiryWarning,
-          cacheExpiryWarningPrint: cardConsumers.cacheExpiryWarningPrint,
-          turnKey,
-        },
-        [
-          'renderTurnCard',
-          'postDispatchedCostsIfMoved',
-          'postRedrawnCards',
-          'dispatchedTurnCosts',
-          'dispatchedCostsForTurn',
-          'dispatchedDiscoveryWaiting',
-          'cardCacheExpiryWarning',
-          'childExpiryCosts',
-        ],
-      );
-      const { provider, claude, claudeWalk, saved, native, work, now } = f;
-      provider.sessionNames = { ...provider.sessionNames, get: () => null };
-      const parents = Array.from({ length: 12 }, (_, index) => ({
-        ...claude,
-        file: `fixture/parent-${index}.jsonl`,
-        sessionId: `6f2c1d9e-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`,
-      }));
-      claudeWalk.push(...parents);
-      for (const [index, parent] of parents.entries()) {
-        const child = { ...claude, file: `fixture/child-${index}.jsonl` };
-        const records = [savedFiguresRecord(parent.file, parent, 3), savedFiguresRecord(child.file, child, 4)];
-        provider.projectSpendFiles.push(...records);
-        provider.projectSpendVisibleFiles.push(...records);
-        saved.sources.push({ sessionId: parent.sessionId, file: parent.file, primary: true });
-        saved.files.push(parent);
-        // The reply adds this source to the session.
-        native.push({ sessionId: parent.sessionId, file: child.file, primary: false });
-      }
-      vi.setSystemTime(now);
-      const published = () => work.get('railPost:lifetimeFigures') ?? 0;
-      await provider.refresh(true);
-      while (!published()) await clock.next();
-      assert.ok(provider.newSessionSpendSources.offered.length > 0, 'no new session is on offer');
-      assert.equal(postedSpendCost(lastSpendList(provider), parents[1].sessionId)?.label, '$3.00');
-
-      const recorded = turn({ sessionId: claude.sessionId, startedAt: 5, dispatchToolUseIds: ['launch'] });
-      Object.assign(provider, {
-        turnsByKey: new Map(),
-        newestBySession: new Map([[recorded.sessionId, recorded]]),
-        withActivity: (value: Turn) => value,
-        runningSessions: () => new Set(),
-      });
-      const costOf = (card: any) => card.chips.find((chip: any) => chip.metric === 'cost')?.label;
-      let drawn: string | undefined;
-      during = () => {
-        const card = provider.renderTurnCard(recorded, true, 'Parent', now);
-        drawn = costOf(card);
-        provider.cards = [card];
-      };
-      const reference = {
-        kind: 'dispatch',
-        agent: 'claude',
-        parentSessionId: claude.sessionId,
-        sessionId: parents[0].sessionId,
-        file: parents[0].file,
-        toolUseIds: ['launch'],
-        name: 'dispatched',
-        owned: false,
-      };
-      const before = calculated.length;
-      await f.settle({ membershipSettled: settled, continuation: !settled, references: [reference] }, () =>
-        assert.equal(postedSpendCost(lastSpendList(provider), parents[1].sessionId)?.label, '$7.00'),
-      );
-      const turns = calculated.slice(before);
-      assert.ok(turns.length >= 12);
-      const largest = Math.max(...turns.map((turn) => turns.filter((other) => other === turn).length));
-      assert.ok(largest <= 8, `one turn calculated ${largest} sessions`);
-      assert.equal(postedSpendCost(lastSpendList(provider), parents[1].sessionId)?.label, '$7.00');
-      assert.match(drawn!, /[+]$/, 'a card showed a dispatched cost without its mark during the calculation');
-      const cards = provider.messages.filter((message: any) => message.type === 'activity').map((m: any) => m.cards[0]);
-      assert.ok(cards.length, 'the publication redrew no card');
-      assert.equal(costOf(cards.at(-1)), '$7.00', 'the publication left the mark on the dispatched cost');
-    } finally {
-      vi.useRealTimers();
-    }
+  async (_state, settled, changed, offered) => {
+    const f = await firstReplyHarness(changed, offered);
+    const { provider, parents } = f;
+    // The update of the sources reads the figures of the turn cards when a card is on screen.
+    f.draw();
+    let drawn: string | undefined;
+    f.duringNext(() => (drawn = f.costOfCard(f.draw())));
+    await f.settle({ membershipSettled: settled, continuation: !settled, references: [f.reference] }, () =>
+      assert.equal(f.costOfRow(parents[1]), '$7.00'),
+    );
+    const { all, largest } = f.calculations();
+    assert.ok(all >= 12);
+    assert.ok(largest <= 8, `one turn calculated ${largest} sessions`);
+    assert.deepEqual(f.listed.slice(changed).map(f.costOfRow), Array(offered).fill('$3.00'));
+    assert.match(drawn!, /[+]$/, 'a card showed a dispatched cost without its mark during the calculation');
+    const cards = provider.messages.filter((message: any) => message.type === 'activity').map((m: any) => m.cards[0]);
+    assert.ok(cards.length, 'the publication redrew no card');
+    assert.equal(f.costOfCard(cards.at(-1)), '$7.00', 'the publication left the mark on the dispatched cost');
   },
 );
+
+test('a compressed batch between the first complete reply and its sources calculates its changed sessions in slices', async () => {
+  const f = await firstReplyHarness(12);
+  const { provider, parents } = f;
+  const prepareHumanPrompts = provider.prepareHumanPrompts.bind(provider);
+  let merged = 0;
+  // The reply waits for prompt admission before the host applies it.
+  provider.prepareHumanPrompts = async (...args: unknown[]) => {
+    if (provider.claudeChildrenDiscovered && !merged++) {
+      const { sessionSpendSources } = provider;
+      provider.compressedSourcesOwed = true;
+      provider.settleCompressedSpend();
+      assert.notEqual(provider.sessionSpendSources, sessionSpendSources, 'the batch replaced no source');
+    }
+    return prepareHumanPrompts(...args);
+  };
+  await f.settle({ references: [f.reference] }, () => assert.equal(f.costOfRow(parents[1]), '$7.00'));
+  assert.ok(merged, 'no batch arrived before the reply was applied');
+  const { all, largest } = f.calculations();
+  assert.ok(all >= 12);
+  assert.ok(largest <= 8, `one turn calculated ${largest} sessions`);
+});
+
+test('a dispatched cost keeps its mark in a publication between a settled reply and its sources', async () => {
+  const f = await firstReplyHarness(12);
+  const { provider, parents } = f;
+  provider.claudeChildReferences = [f.reference];
+  assert.match(f.costOfCard(f.draw())!, /[+]$/, 'the card showed a complete cost before the reply');
+  const prepareHumanPrompts = provider.prepareHumanPrompts.bind(provider);
+  let published: string | undefined;
+  provider.prepareHumanPrompts = async (...args: unknown[]) => {
+    if (provider.claudeChildrenDiscovered && published === undefined) {
+      assert.ok(provider.savedRowSources, 'the sources of the reply were installed before the publication');
+      provider.postDispatchedCostsIfMoved('integrityCheck');
+      published = f.costOfCard(provider.cards[0]);
+    }
+    return prepareHumanPrompts(...args);
+  };
+  await f.settle({ references: [f.reference] }, () => assert.equal(f.costOfRow(parents[1]), '$7.00'));
+  assert.match(published!, /[+]$/, 'the publication removed the mark before the contributions arrived');
+});
 
 test.each([true, false])(
   'a dropped complete reply with an early offer %s keeps saved figures out of turn cards',
@@ -42530,8 +42594,9 @@ test('Project cost hydration updates lifetime figures without moving sessions or
 });
 
 // The time and the immediates of a test. The clock of `performance.now()` moves only when the test moves it. `turn`
-// numbers the last immediate that ran.
+// numbers the last immediate that ran. After `faults`, an immediate that throws adds its error to the returned list.
 function countedTurns() {
+  let faults: unknown[] | undefined;
   let elapsed = 0;
   let turn = 0;
   let waiting = 0;
@@ -42542,7 +42607,12 @@ function countedTurns() {
     return nextTurn(() => {
       waiting--;
       turn++;
-      run();
+      try {
+        run();
+      } catch (error) {
+        if (!faults) throw error;
+        faults.push(error);
+      }
     });
   }) as unknown as typeof setImmediate);
   onTestFinished(() => {
@@ -42554,6 +42624,7 @@ function countedTurns() {
     elapsed: () => elapsed,
     move: (milliseconds: number) => (elapsed += milliseconds),
     turn: () => turn,
+    faults: () => (faults = []),
     next,
     // Runs the event loop until no immediate waits.
     async idle() {
@@ -42566,8 +42637,9 @@ function countedTurns() {
 }
 
 // A panel over `count` listed sessions whose cost ledger loads after the first list. Every session has a source and a
-// ledger record. The clock moves only when a session's figures are calculated, by 20 ms. The spend, selection and
-// list code is the production code. `queue` puts an event into the event loop when a numbered calculation runs.
+// ledger record. The clock moves only when a session's figures are calculated. The spend parts take 10 ms, and so does
+// the cost projection. The spend, selection and list code is the production code. `queue` puts an event into the event
+// loop when a numbered calculation runs.
 function costLoadHarness(
   count: number,
   scope: Record<string, unknown> = {},
@@ -42581,6 +42653,7 @@ function costLoadHarness(
   const events = new Map<number, { run: () => void; queued: number }>();
   const work = new Map<string, number>();
   let each: (() => void) | undefined;
+  let failing = 0;
   const provider = switchHarness(
     count,
     {
@@ -42597,7 +42670,8 @@ function costLoadHarness(
           event.queued = clock.elapsed();
           setImmediate(event.run);
         }
-        clock.move(20);
+        if (calculated.length === failing) throw new Error('the calculation failed');
+        clock.move(10);
         return sessionSpendPartsBySession(...args);
       },
       sessionTurnStatsBySession: spendConsumers.sessionTurnStatsBySession,
@@ -42605,7 +42679,10 @@ function costLoadHarness(
       dispatchedSpendPartsBySession: spendConsumers.dispatchedSpendPartsBySession,
       cacheExpiryReturnCount: cardConsumers.cacheExpiryReturnCount,
       sessionCostUsageOf: cardConsumers.sessionCostUsageOf,
-      sessionCostProjection: cardConsumers.sessionCostProjection,
+      sessionCostProjection: (...args: Parameters<typeof cardConsumers.sessionCostProjection>) => {
+        clock.move(10);
+        return cardConsumers.sessionCostProjection(...args);
+      },
       sessionTurnStats: cardConsumers.sessionTurnStats,
       sessionCacheExpiryStats: cardConsumers.sessionCacheExpiryStats,
       sessionCompactionContextDetail: cardConsumers.sessionCompactionContextDetail,
@@ -42646,6 +42723,13 @@ function costLoadHarness(
   });
   provider.performanceCounters.recordWork = (name: string, amount = 1) =>
     work.set(name, (work.get(name) ?? 0) + amount);
+  // The measures of the cost load are the production code, over the clock of the test.
+  const delay = { count: 0, max: 0, enable: () => true, disable: () => true, percentile: () => 0 };
+  const measures = caseCounters(
+    new PanelPerformanceCounters(0, undefined, undefined, clock.elapsed, undefined, undefined, () => delay),
+  );
+  for (const name of ['costLoadBegan', 'costLoadPosted', 'costLoadTurnEnded', 'costLoadStopped'] as const)
+    provider.performanceCounters[name] = () => measures[name]();
   const panel = openSwitchPanel(provider);
   const posts: { at: number; type: string; showing: string | null; costs: Record<string, string> }[] = [];
   const labels = (stats: Record<string, unknown>): Record<string, string> =>
@@ -42688,6 +42772,12 @@ function costLoadHarness(
       events.set(calculated.length + calculation, event);
       return event;
     },
+    // Makes the calculation of this number from now throw one time. The list holds the errors that leave a turn.
+    fail: (calculation: number) => {
+      failing = calculated.length + calculation;
+      return clock.faults();
+    },
+    costLoadMs: (): number | undefined => measures.snapshot().gauges.costLoadMs,
     // Queues `run` when each calculation starts.
     eachCalculation: (run: () => void) => (each = run),
     load: () => setImmediate(() => provider.hydrateProjectSpend('project', provider.refreshGeneration, null)),
@@ -42745,11 +42835,13 @@ test('a session click during the cost calculation after a start draws or reads i
       [1, 'switch-5'],
       [100, 'switch-6'],
       [150, unread],
+      [200, 'switch-8'],
     ] as const
   ).map(([calculation, session]) => ({
     session,
     event: f.queue(calculation, () => void provider.onMessage({ type: 'showSession', session }, f.panel.host)),
   }));
+  const [read] = clicks.splice(2, 1);
   const before = f.posts.length;
   f.load();
   const published = () => f.posts.findIndex((post, at) => at >= before && Object.keys(post.costs).length > 0);
@@ -42761,9 +42853,10 @@ test('a session click during the cost calculation after a start draws or reads i
     const drawn = f.posts.findIndex((post) => post.showing === session);
     const waited = f.posts[drawn].at - event.queued;
     assert.ok(waited <= 100, `the click on ${session} waited ${waited} ms for its render`);
-    assert.ok(drawn < published(), `the costs were posted before the render of ${session}`);
+    // The last calculation and the publication share one turn.
+    if (session !== 'switch-8') assert.ok(drawn < published(), `the costs were posted before the render of ${session}`);
   }
-  const waited = readAt - clicks[2].event.queued;
+  const waited = readAt - read.event.queued;
   assert.ok(waited <= 100, `the click on ${unread} waited ${waited} ms for its read`);
   const changes = f.posts.filter((post, at) => at > 0 && !isDeepStrictEqual(post.costs, f.posts[at - 1].costs));
   assert.equal(changes.length, 1, 'the costs reached the list in more than one post');
@@ -42865,34 +42958,109 @@ test('a full refresh during the cost calculation after a start adds no pass and 
   assert.deepEqual(f.costs(), f.fromScratch().labels);
 });
 
-test('a folder change during the cost calculation after a start publishes no cost of the previous folders', async () => {
-  const f = costLoadHarness(200, { repositoryRoots: () => [] }, ['workspaceFoldersChanged']);
-  const { provider } = f;
-  await provider.refresh(true);
+test('a calculation that throws during the cost calculation after a start leaves every cost to a later list read', async () => {
+  const f = costLoadHarness(200);
+  await f.provider.refresh(true);
   f.calculated.length = 0;
-  Object.assign(provider, {
-    repositoryScope: { snapshot: () => ({ ready: true, roots: ['other'] }) },
-    allowThemeFiles() {},
-    refreshFrom() {},
-  });
-  f.queue(100, () => provider.workspaceFoldersChanged());
+  const faults = f.fail(100);
   f.load();
-  await f.until(() => f.calculated.length >= 100, 'the calculation reached the folder change');
+  await f.until(() => faults.length > 0, 'the calculation failed');
   await f.idle();
-  assert.ok(f.calculated.length <= 108, `${f.calculated.length} sessions were calculated`);
-  assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the ended pass published');
-  assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
+  assert.deepEqual(
+    faults.map((error) => (error as Error).message),
+    ['the calculation failed'],
+  );
+  assert.deepEqual(f.costs(), {}, 'the list shows part of the costs');
+  f.provider.postRail(true, 'laterRead');
+  await f.until(() => Object.keys(f.costs()).length > 0, 'the costs were posted');
+  assert.equal(Object.keys(f.costs()).length, 200);
+  assert.deepEqual(f.costs(), f.fromScratch().labels);
+  assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
+  assert.equal(f.costLoadMs(), undefined, 'the measure of the failed cost load reports the later publication');
 });
+
+test.each([true, false])('the cost load reports its length when its costs reach a list: %s', async (open) => {
+  const f = costLoadHarness(200);
+  await f.provider.refresh(true);
+  f.calculated.length = 0;
+  f.queue(100, () => {
+    if (!open) f.provider.hosts.length = 0;
+  });
+  f.load();
+  await f.until(() => f.calculated.length === 200, 'every session was calculated');
+  await f.idle();
+  assert.equal(f.provider.figuresPass, undefined);
+  assert.equal(f.costLoadMs(), open ? 4_000 : undefined);
+});
+
+test.each([
+  ['another workspace', 'other'],
+  ['the same workspace', 'project'],
+] as const)(
+  'a folder change to %s during the cost calculation after a start calculates and publishes no cost before the workspace is settled',
+  async (_state, workspace) => {
+    const f = costLoadHarness(
+      200,
+      {
+        repositoryRoots: () => [],
+        projectSpendWorkspace: (folders: string[]) => folders[0],
+        MULTI_ROOT_SPEND_WORKSPACE_PREFIX,
+      },
+      ['workspaceFoldersChanged', 'ensureProjectSpendWorkspace'],
+    );
+    const { provider } = f;
+    await provider.refresh(true);
+    f.calculated.length = 0;
+    Object.assign(provider, {
+      repositoryScope: { snapshot: () => ({ ready: true, roots: [workspace] }) },
+      folders: () => [workspace],
+      allowThemeFiles() {},
+      refreshFrom() {},
+      flushProjectSpendSave() {},
+      cancelProjectSpendSaveRetry() {},
+      cancelProjectSpendOffers() {},
+      cancelProjectSpendRebuild() {},
+      unknownProjectSpendSnapshot: () => null,
+      invalidateProjectSpendSnapshot() {},
+    });
+    f.queue(100, () => provider.workspaceFoldersChanged());
+    f.load();
+    await f.until(() => f.calculated.length >= 100, 'the calculation reached the folder change');
+    await f.idle();
+    const reached = f.calculated.length;
+    assert.ok(reached <= 108, `${reached} sessions were calculated`);
+    provider.postRail(true, 'beforeWorkspace');
+    await f.idle();
+    assert.equal(f.calculated.length, reached, 'a list post before the workspace was settled calculated sessions');
+    assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the ended pass published');
+    assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
+
+    provider.ensureProjectSpendWorkspace();
+    provider.postRail(true, 'afterWorkspace');
+    if (workspace === 'project') {
+      await f.until(() => Object.keys(f.costs()).length > 0, 'the costs of the kept workspace were posted');
+      assert.deepEqual(f.costs(), f.fromScratch().labels);
+      assert.equal(Object.keys(f.costs()).length, 200);
+      assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
+    } else {
+      await f.idle();
+      assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
+    }
+  },
+);
 
 test('costs publish while more than eight sessions change in every round of their calculation', async () => {
   const f = costLoadHarness(20);
   const { provider } = f;
   await provider.refresh(true);
   f.calculated.length = 0;
-  // Each version replaces every record. The dollars of each cost name its version.
+  // Each version replaces every record. The dollars of each cost name its version. `versions` holds the version that
+  // each calculation found in place.
   let version = 1;
   let changing = true;
+  const versions: number[] = [];
   f.eachCalculation(() => {
+    versions.push(version);
     if (!changing) return;
     version++;
     const files = provider.partial.map((row: any) => savedFiguresRecord(row.file, row, version));
@@ -42904,13 +43072,21 @@ test('costs publish while more than eight sessions change in every round of thei
   const first = f.costs();
   assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
   assert.equal(Object.keys(first).length, 20);
-  assert.equal(new Set(Object.values(first)).size, 1, 'the posted costs belong to different moments');
-  assert.equal(f.work.get('lifetimeFiguresRounds'), 4, 'the first pass published before or after its third round');
+  // The third round starts in the turn of the 40th calculation.
+  assert.deepEqual(
+    new Set(Object.values(first)),
+    new Set([`$${versions[39]}`]),
+    'the first publication does not hold the records of the third round',
+  );
   changing = false;
   await f.until(() => f.work.get('railPost:lifetimeFigures')! > 1, 'the newest costs were posted');
   await f.idle();
   assert.deepEqual(f.costs(), f.fromScratch().labels);
-  assert.notDeepEqual(f.costs(), first);
+  assert.deepEqual(
+    new Set(Object.values(f.costs())),
+    new Set([`$${version}`]),
+    'the last publication does not hold the newest records',
+  );
   assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
 });
 

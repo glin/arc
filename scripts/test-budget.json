@@ -540,6 +540,16 @@
       "budget": 215,
       "margin": 0
     },
+    "cold start | posted:rail": {
+      "reason": "The costs of a start follow the list in one post, which carries no changed row. A rise means a step publishes more or carries more rows.",
+      "budget": 1,
+      "margin": 0
+    },
+    "cold start | posted:rail:delta": {
+      "reason": "The costs of a start follow the list in one post, which carries no changed row. A rise means a step publishes more or carries more rows.",
+      "budget": 1,
+      "margin": 0
+    },
     "cold start | posted:render": {
       "reason": "A cold start lists the walked rows at the first partial reply, and the complete reply adds the child rows in one delta. A rise means a step publishes more or carries more rows.",
       "budget": 2,
@@ -1373,6 +1383,16 @@
     "warm start | parentChecks": {
       "reason": "Each settled parent takes one check in a pass. A rise means a step checks parents again.",
       "budget": 120,
+      "margin": 0
+    },
+    "warm start | posted:rail": {
+      "reason": "The costs of a start follow the list in one post, which carries no changed row. A rise means a step publishes more or carries more rows.",
+      "budget": 1,
+      "margin": 0
+    },
+    "warm start | posted:rail:delta": {
+      "reason": "The costs of a start follow the list in one post, which carries no changed row. A rise means a step publishes more or carries more rows.",
+      "budget": 1,
       "margin": 0
     },
     "warm start | posted:render": {
