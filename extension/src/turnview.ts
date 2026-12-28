@@ -166,7 +166,9 @@ export const SESSION_LIMIT = 500;
 export type QueueDelivery =
   | { phase: 'queued'; owner: string; resetId?: string; barrier?: string }
   | { phase: 'delivery'; owner: string }
-  | { phase: 'recovery'; owner: string; reason: string }
+  // `aside` names a prompt that holds nothing back: later prompts pass it, and only the reader sends it again. Stop kept
+  // it from the agent, its direct send failed or has no known outcome, or it was the draft when the reader edited one.
+  | { phase: 'recovery'; owner: string; reason: string; aside?: 'stopped' | 'failed' | 'draft' }
   | { phase: 'reset-in-flight'; owner: string; source: string; resetId: string }
   | { phase: 'unknown'; owner: string; source: string; resetId: string; reason: string }
   | { phase: 'source-recovery'; owner: string; source: string; resetId: string; reason: string }
@@ -623,10 +625,13 @@ export function normalizeQueuedSubmissions(raw: unknown): Record<string, QueuedS
           (successorSession !== session || !resetId)) ||
         (!legacyReset && 'attempted' in entry && entry.attempted === true)
       ) {
+        const aside = storedDelivery?.aside;
+        const known = aside === 'stopped' || aside === 'draft';
         delivery = {
           phase: 'recovery',
           owner: session,
-          reason: storedReason || 'The prompt outcome is unknown after reload.',
+          reason: storedReason || (known ? '' : 'The prompt outcome is unknown after reload.'),
+          ...(known || aside === 'failed' ? { aside } : {}),
         };
       } else if (
         (storedPhase === 'successor-owned' ||

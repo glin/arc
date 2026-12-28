@@ -1070,7 +1070,10 @@ export function fastTierRefusal(models: readonly ModelChoice[], model: string, t
 export function fastUnresolved(state: ComposerState): boolean {
   return (
     state.clearing ||
-    state.queued.some((entry) => entry.delivery.phase !== 'queued' && entry.delivery.phase !== 'draft-recovery')
+    state.queued.some(
+      (entry) =>
+        !queueEntryAside(entry) && entry.delivery.phase !== 'queued' && entry.delivery.phase !== 'draft-recovery',
+    )
   );
 }
 
@@ -3461,12 +3464,13 @@ export function sendAction(state: ComposerState): SendMeaning {
   // A Claude answer to an open request joins the running turn, which comes before any queued record.
   const answersOpenRequest =
     state.agent === 'claude' && Boolean(state.asks?.some((ask) => ask.kind !== 'question' || !ask.recovery));
+  const waiting = state.queued.some((entry) => !queueEntryAside(entry));
   const takesNow =
     !state.clearing &&
     !manual &&
     !compacting &&
-    ((!state.running && !state.queued.length) ||
-      (state.running && takesMidTurnPrompt(state.agent) && (!state.queued.length || answersOpenRequest)));
+    ((!state.running && !waiting) ||
+      (state.running && takesMidTurnPrompt(state.agent) && (!waiting || answersOpenRequest)));
   // Comments or files permit a submission without typed text. Queued comments retain their attachments until delivery.
   const files = state.assets?.length ?? 0;
   if (!typed) {
@@ -3965,19 +3969,29 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
     entry.delivery.phase === 'successor-recovery';
   const command = readerCompactSubmission(state.agent, entry.text);
   const uncertainCompaction = command && uncertain && entry.reason === UNKNOWN_COMPACTION_OUTCOME;
+  const aside = entry.delivery.phase === 'recovery' ? entry.delivery.aside : undefined;
   const status =
-    uncertainCompaction || (uncertain && !entry.reason)
-      ? 'Delivery uncertain'
-      : entry.reason
-        ? 'Send failed'
-        : 'Waiting to send';
-  const statusName = uncertainCompaction
-    ? 'Delivery status is unknown.'
-    : entry.reason
-      ? `Send to ${name} failed. This prompt is still waiting.`
-      : uncertain
-        ? `Delivery status is unknown after reload. ${name} might have received this prompt, so it will not be sent again automatically.`
-        : `Waiting to send to ${name}.`;
+    aside === 'stopped'
+      ? 'Stopped before it was read'
+      : aside === 'draft'
+        ? 'Set aside'
+        : uncertainCompaction || (uncertain && !entry.reason)
+          ? 'Delivery uncertain'
+          : entry.reason
+            ? 'Send failed'
+            : 'Waiting to send';
+  const statusName =
+    aside === 'stopped'
+      ? `You stopped before ${name} read this prompt. It is sent only if you send it again.`
+      : aside === 'draft'
+        ? 'You set this prompt aside. It is sent only if you send it.'
+        : uncertainCompaction
+          ? 'Delivery status is unknown.'
+          : entry.reason
+            ? `Send to ${name} failed. This prompt is still waiting.`
+            : uncertain
+              ? `Delivery status is unknown after reload. ${name} might have received this prompt, so it will not be sent again automatically.`
+              : `Waiting to send to ${name}.`;
   const compaction =
     entry.origin !== 'agent' &&
     !entry.reason &&
@@ -3990,8 +4004,8 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
     label,
     text: display,
     long,
-    openName: long ? `Waiting to be sent: ${label}. Press to read the whole prompt.` : '',
-    shutName: long ? `Waiting to be sent: ${label}. Press to shut it again.` : '',
+    openName: long ? `${aside ? 'Not sent' : 'Waiting to be sent'}: ${label}. Press to read the whole prompt.` : '',
+    shutName: long ? `${aside ? 'Not sent' : 'Waiting to be sent'}: ${label}. Press to shut it again.` : '',
     control: long ? `queued:${entry.id}` : '',
     dropName: compaction ? 'Cancel this compaction' : `Take this prompt out of the queue: ${label}.`,
     dropControl: `drop:${entry.id}`,
@@ -4049,13 +4063,55 @@ export function queueWithout(queued: readonly QueuedSubmission[], id: string): Q
   return queued.filter((entry) => entry.id !== id);
 }
 
+// Whether this prompt waits for the reader alone, so that later prompts pass it.
+export function queueEntryAside(entry: QueuedSubmission): boolean {
+  return entry.delivery?.phase === 'recovery' && entry.delivery.aside !== undefined;
+}
+
+// Set one prompt aside ahead of the waiting ones. Prompts set aside keep the order the reader sent them in.
+export function queueWithAside(queued: readonly QueuedSubmission[], entry: QueuedSubmission): QueuedSubmission[] {
+  const others = queueWithout(queued, entry.id);
+  const aside = [...others.filter(queueEntryAside), entry].sort((a, b) => a.at - b.at);
+  return [...aside, ...others.filter((one) => !queueEntryAside(one))];
+}
+
+// A prompt with its own files and comments, from its handoff until the turn that took it ends.
+export interface HeldPrompt {
+  id: string;
+  at: number;
+  text: string;
+  commentIds: readonly string[];
+  assets: readonly StoredPromptAsset[];
+  recoveryId?: string;
+}
+
+export function asideSubmission(
+  owner: string,
+  held: HeldPrompt,
+  aside: 'stopped' | 'failed',
+  reason = '',
+): QueuedSubmission {
+  const { id, at, text, recoveryId } = held;
+  return {
+    id,
+    at,
+    text,
+    commentIds: [...held.commentIds],
+    assets: held.assets.map((asset) => ({ ...asset })),
+    ...(reason ? { reason } : {}),
+    ...(recoveryId ? { recoveryId } : {}),
+    delivery: { phase: 'recovery', owner, reason, aside },
+  };
+}
+
 export function queueEntryBlocksLater(entry: QueuedSubmission): boolean {
+  if (queueEntryAside(entry)) return false;
   return entry.origin !== 'agent' || entry.delivery?.phase !== 'recovery';
 }
 
 // Whether the first waiting reader entry can still go to the agent. A failed entry waits for the reader, so it returns false.
 export function queueReaderWaiting(queued: readonly QueuedSubmission[]): boolean {
-  const next = queued.find((entry) => entry.origin !== 'agent');
+  const next = queued.find((entry) => entry.origin !== 'agent' && !queueEntryAside(entry));
   return next !== undefined && !next.reason && queueCanDrain(next);
 }
 
@@ -4367,7 +4423,12 @@ export function queueEdit(
         });
       }
     } else if (replacement) {
-      next.push(replacement);
+      // The reader never sent this draft, so in the place of a prompt set aside it is set aside too.
+      next.push(
+        queueEntryAside(wanted)
+          ? { ...replacement, delivery: { phase: 'recovery', owner: route.owner, reason: '', aside: 'draft' } }
+          : replacement,
+      );
     }
   }
   // A waiting reset leaves with its text, so nothing remains to release the entries behind it.

@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
-import { CompactionFailed, GuardedAttempt, type AgentPrompt } from './agentwire';
+import { CompactionFailed, GuardedAttempt, PROMPT_STOPPED, type AgentPrompt } from './agentwire';
 import { QuestionEvidenceReader } from './questionrecords';
 import {
   arcHome,
@@ -2269,13 +2269,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           return await promptAsReader(
             compaction,
             session,
-            (submitted, received) =>
-              session.prompt(
+            async (submitted, received) => {
+              if (panel.promptStopped(prompt)) throw new Error(PROMPT_STOPPED);
+              return session.prompt(
                 readerPrompt(compaction, sessionId, prompt),
                 submitted,
                 recoveryPrompts.get(prompt),
                 received,
-              ),
+              );
+            },
             (turnId) => onSubmitted?.(session.state().sessionId ?? sessionId, turnId),
           );
         },
@@ -2313,7 +2315,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 promptAsReader(
                   compaction,
                   live,
-                  (submitted, received) => live.prompt(prompt, submitted, recoveryPrompts.get(prompt), received),
+                  async (submitted, received) => {
+                    if (panel.promptStopped(prompt)) throw new Error(PROMPT_STOPPED);
+                    return live.prompt(prompt, submitted, recoveryPrompts.get(prompt), received);
+                  },
                   (turnId) => onSubmitted?.(continued, turnId),
                 ),
               existingSessionPlan('codex', continued, cwd!),
@@ -2411,7 +2416,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           const turnId = await promptAsReader(
             compaction,
             live,
-            (submitted, received) => live.prompt(prompt, submitted, undefined, received),
+            async (submitted, received) => {
+              if (panel.promptStopped(prompt)) throw new Error(PROMPT_STOPPED);
+              return live.prompt(prompt, submitted, undefined, received);
+            },
             (turnId) => {
               if (start?.launchId) dispatch.submitted(start.launchId, turnId);
               const session = live.state().sessionId;

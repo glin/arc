@@ -3958,6 +3958,7 @@ import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.t
 import { sameCommitSha, listSessionFiles, readTurns } from './transcript.ts';
 import {
   busyInSession,
+  promptWasStopped,
   failedPromptDelivery,
   handoffRefusalMessage,
   pressIsMidTurn,
@@ -21376,7 +21377,9 @@ test('draft acceptance survives profile-save and adoption failures until removal
         assert.fail('A recent history reached B');
       },
       refreshFrom() {},
+      promptStopped: (prompt: unknown) => prompt === stopped,
     };
+    const stopped = { assets: [] };
     const live = { key: 'codex:fresh:accepted', prompt: async () => 7, state: () => ({ sessionId: 'actual' }) };
     const scope = {
       commandDiscovery: { cancel() {} },
@@ -21425,7 +21428,9 @@ test('draft acceptance survives profile-save and adoption failures until removal
         },
       },
       publishMcp() {},
-      failedPromptDelivery: () => ({ delivered: false }),
+      failedPromptDelivery,
+      promptWasStopped,
+      PROMPT_STOPPED,
       vscode: { window: { showErrorMessage() {} } },
     };
     const code = esbuild.transformSync(`${statements.join('\n')}\nreturn acceptedDrafts;`, { loader: 'ts' }).code;
@@ -21437,6 +21442,11 @@ test('draft acceptance survives profile-save and adoption failures until removal
       permissionMode: '',
       source: 'recent',
     });
+    assert.deepEqual(
+      await panel.onSendDraftPrompt(draft, stopped),
+      { delivered: false, reason: '', stopped: true },
+      'a prompt stopped while its process opened reached the agent',
+    );
     const delivery = await panel.onSendDraftPrompt(draft, { assets: [] });
     assert.equal(delivery.delivered, true);
     assert.equal(delivery.session, 'actual');
@@ -31422,7 +31432,7 @@ test('a prompt goes to the session the composer names, and nowhere else', () => 
   assert.notEqual(answered, -1, 'the send hands the prompt over and never waits for the answer');
   sourceMatch(
     body.slice(answered),
-    /this\.dropCarriedComments\(carried, delivery\.delivered\)/,
+    /this\.dropCarriedComments\(carried, accepted\)/,
     'the comments are taken before the prompt is known to have gone, so a refused send destroys them',
   );
   // send must not replace saved comments directly.
@@ -34463,7 +34473,7 @@ test('queued comments and prompts drain only after compaction ends', () => {
   );
   sourceMatch(
     dispatch,
-    /const reason =[\s\S]*delivery\.delivered[\s\S]*queueWithout\(held, queued\.id\)[\s\S]*queueAttemptFailed\(held, queued\.id/,
+    /const reason =[\s\S]*accepted[\s\S]*queueWithout\(waiting, queued\.id\)[\s\S]*queueAttemptFailed\(waiting, queued\.id/,
     'delivery acceptance and refusal do not choose between removing and retaining the exact queue record',
   );
   sourceMatch(
@@ -37502,7 +37512,7 @@ test('the unsent prompts reach storage and come back out of it', () => {
   const forget = memberFrom(panelHostSource, forgetAt);
   sourceMatch(
     forget,
-    /this\.saved\.queues = normalizeQueuedSubmissions\(this\.queues\)/,
+    /this\.saved\.queues = this\.queuesToSave\(\)/,
     'forgetting panel preferences also cancels locally accepted submissions',
   );
   sourceMatch(
@@ -45873,6 +45883,7 @@ async function attachmentSends() {
   delete provider.dropCarriedAssets;
   const host = { webview: {} };
   provider.hosts = [host];
+  provider.readyHosts.add(host);
   provider.submissionsInFlight = new Set();
   provider.assetCompletions = new PromptAssetCompletionBook();
   provider.flushAgentQueue = () => {};
@@ -45882,19 +45893,21 @@ async function attachmentSends() {
   const posted: any[] = [];
   provider.post = async (message: unknown) => posted.push(message);
   provider.membershipOf = () => 'present';
+  const state = { running: true };
   provider.stateFor = () => ({
     ...COMPOSER_STATE,
     agent: 'claude',
     sessionId: 'source',
-    running: true,
+    ...state,
     assets: provider.promptAssets('source'),
     queued: provider.queues.source ?? [],
     draft: provider.drafts.source ?? '',
     live: provider.live.source ?? [],
   });
-  const sent: { text: string; files: string[]; answer: (delivery: PromptDelivery) => void }[] = [];
+  const names = (assets: readonly { name: string }[]) => assets.map((asset) => asset.name);
+  const sent: { text: string; files: string[]; prompt: any; answer: (delivery: PromptDelivery) => void }[] = [];
   provider.onSendPrompt = (_agent: string, _session: string, _cwd: string, prompt: any) =>
-    new Promise((answer) => sent.push({ text: prompt.text, files: prompt.assets.map((one: any) => one.name), answer }));
+    new Promise((answer) => sent.push({ text: prompt.text, files: names(prompt.assets), prompt, answer }));
   const attach = async (name: string) => {
     const png = Buffer.from('iVBORw0KGgo=', 'base64');
     const staged = await stagePromptAssets(provider.attachmentStorageDir, [{ name, mime: 'image/png', bytes: png }]);
@@ -45906,9 +45919,18 @@ async function attachmentSends() {
     const attempt = { id: `send-${revision}`, order: revision, source: 'source', revision, text };
     await provider.acceptSubmission(text, 'source', revision, 'source', host, attempt);
   };
-  const box = () => (provider.promptAssets('source') as { name: string }[]).map((asset) => asset.name);
+  const box = () => names(provider.promptAssets('source'));
+  const cards = (queued: QueuedSubmission[] = provider.queues.source ?? []) =>
+    queued.map(({ text, assets, delivery }) => [text, names(assets), 'aside' in delivery ? delivery.aside : null]);
+  const assertFilesExist = () => {
+    for (const asset of [
+      ...(provider.assets.source ?? []),
+      ...provider.queues.source.flatMap((one: any) => one.assets),
+    ])
+      assert.ok(fs.existsSync(path.join(provider.attachmentStorageDir, asset.id)), `${asset.name} has no file`);
+  };
   const settled = () => vi.waitFor(() => assert.equal(provider.readerDeliveries.size, 0));
-  return { provider, posted, sent, attach, send, box, settled };
+  return { provider, host, state, posted, sent, attach, send, box, cards, assertFilesExist, settled };
 }
 
 test('prompts with images leave during a turn one after another, each with its own file', async () => {
@@ -45916,11 +45938,6 @@ test('prompts with images leave during a turn one after another, each with its o
   await h.attach('one.png');
   await h.send('look at this');
   assert.deepEqual(h.box(), [], 'the prompt box still held a file on its way to Claude');
-  assert.deepEqual(
-    h.provider.assetsToSave().source.map((asset: { name: string }) => asset.name),
-    ['one.png'],
-    'a reload during delivery loses the file',
-  );
   await h.attach('two.png');
   await h.send('and this');
   await h.send('go on');
@@ -45938,40 +45955,165 @@ test('prompts with images leave during a turn one after another, each with its o
   );
   h.sent.forEach(({ answer }, index) => answer({ delivered: true, reason: '', turnId: index + 1 }));
   await h.settled();
-  assert.deepEqual(h.provider.assetsToSave(), {});
+  assert.deepEqual(h.provider.saved.queues, {}, 'an accepted prompt comes back after a reload');
+  assert.deepEqual(h.provider.saved.assets, {});
 });
 
-test.each(['before Claude received them', 'before Claude read them'])(
-  'prompts stopped %s return to the prompt box with their files',
+const STOPPED_DELIVERY = () =>
+  failedPromptDelivery('claude', new Error(`the agent would not take the prompt: ${PROMPT_STOPPED}`));
+
+test.each(['before Claude received them', 'before Claude read them', 'before their acceptance was booked'])(
+  'prompts stopped %s wait on cards with their own files and leave the draft alone',
   async (when) => {
     const h = await attachmentSends();
     await h.attach('one.png');
     await h.send('look at this');
     await h.attach('two.png');
     await h.send('and this');
+    await h.attach('newer.png');
     h.provider.drafts.source = 'a newer draft';
     const answers = h.sent.map(({ answer }) => answer);
+    const cancel = () => {
+      for (const turnId of [2, 1]) h.provider.notePromptCanceled('source', turnId);
+      h.provider.releaseDeliveredPromptAssets('source', true);
+    };
     if (when === 'before Claude received them') {
-      // The later prompt can return first.
-      for (const answer of answers.reverse())
-        answer(failedPromptDelivery('claude', new Error(`the agent would not take the prompt: ${PROMPT_STOPPED}`)));
+      // The later prompt can fail first.
+      for (const answer of answers.reverse()) answer(STOPPED_DELIVERY());
       await h.settled();
     } else {
+      if (when === 'before their acceptance was booked') cancel();
       answers.forEach((answer, index) => answer({ delivered: true, reason: '', turnId: index + 1 }));
       await h.settled();
-      for (const turnId of [1, 2]) h.provider.notePromptCanceled('source', turnId);
-      h.provider.releaseDeliveredPromptAssets('source', true);
+      if (when === 'before Claude read them') cancel();
     }
-    const text = 'look at this\n\nand this\n\na newer draft';
-    assert.equal(h.provider.drafts.source, text);
-    assert.equal(h.posted.filter((message) => message.type === 'takeDraft').at(-1)?.text, text);
-    assert.deepEqual(h.box().sort(), ['one.png', 'two.png']);
-    for (const asset of h.provider.assets.source)
-      assert.ok(fs.existsSync(path.join(h.provider.attachmentStorageDir, asset.id)), 'the thumbnail has no file');
-    assert.deepEqual(h.provider.live, {}, 'a stopped prompt stayed on a card');
-    assert.equal(h.sent.length, 2, 'a stopped prompt was sent again');
+    assert.deepEqual(h.cards(), [
+      ['look at this', ['one.png'], 'stopped'],
+      ['and this', ['two.png'], 'stopped'],
+    ]);
+    assert.deepEqual(h.box(), ['newer.png'], 'a stopped prompt put its file into a newer draft');
+    assert.equal(h.provider.drafts.source, 'a newer draft');
+    assert.equal(
+      h.posted.some((message) => message.type === 'takeDraft'),
+      false,
+      'a stopped prompt replaced text the reader can still be typing',
+    );
+    h.assertFilesExist();
+    assert.deepEqual(h.provider.live, {}, 'a stopped prompt stayed on a live card');
+    const [card] = composerView(h.provider.stateFor(), NOW)!.queue;
+    assert.equal(card.status, 'Stopped before it was read');
+    assert.equal(card.reason, '');
+    assert.deepEqual(
+      normalizeQueuedSubmissions(h.provider.saved.queues),
+      h.provider.queues,
+      'a reload changes a stopped prompt',
+    );
+
+    await h.send('go on');
+    assert.deepEqual(
+      h.sent.slice(2).map(({ text, files }) => [text, files]),
+      [['go on', ['newer.png']]],
+      'a stopped prompt held back or joined the next one',
+    );
   },
 );
+
+test('a queued prompt stopped on its way to Claude keeps its file', async () => {
+  const h = await attachmentSends();
+  await h.attach('one.png');
+  h.provider.queues.source = queueSubmissionAfter([], 'waiting', 'look', [], h.provider.assets.source, 5, false, {
+    agent: 'claude',
+    owner: 'source',
+  });
+  delete h.provider.assets.source;
+  h.state.running = false;
+  h.provider.flushQueue('source');
+  await vi.waitFor(() => assert.equal(h.sent.length, 1));
+  h.sent[0].answer(STOPPED_DELIVERY());
+  await h.settled();
+  assert.deepEqual(h.cards(), [['look', ['one.png'], 'stopped']]);
+  h.assertFilesExist();
+});
+
+test.each(['direct', 'queued'])('a %s prompt never leaves when Stop comes while Arc saves it', async (kind) => {
+  const h = await attachmentSends();
+  await h.attach('one.png');
+  let save!: () => void;
+  const saving = new Promise<void>((resolve) => (save = resolve));
+  let pending: Promise<unknown> = Promise.resolve();
+  if (kind === 'direct') {
+    h.provider.importPromptRecovery = () => saving;
+    pending = h.send('look');
+  } else {
+    h.provider.queues.source = queueSubmissionAfter([], 'waiting', 'look', [], h.provider.assets.source, 5, false, {
+      agent: 'claude',
+      owner: 'source',
+    });
+    delete h.provider.assets.source;
+    h.state.running = false;
+    h.provider.writeDrafts = () => saving;
+    h.provider.flushQueue('source');
+  }
+  await h.provider.onMessage({ type: 'stopTurn', session: 'source' }, h.host);
+  save();
+  await pending;
+  await vi.waitFor(() => assert.deepEqual(h.cards(), [['look', ['one.png'], 'stopped']]));
+  assert.equal(h.sent.length, 0, 'a prompt left after Stop');
+  assert.deepEqual(h.box(), []);
+  h.assertFilesExist();
+});
+
+test('Stop marks a prompt whose process still opens', async () => {
+  const h = await attachmentSends();
+  await h.send('look');
+  await h.provider.onMessage({ type: 'stopTurn', session: 'source' }, h.host);
+  await h.send('after Stop');
+  assert.deepEqual(
+    h.sent.map(({ prompt }) => h.provider.promptStopped(prompt)),
+    [true, false],
+  );
+});
+
+test('a reload during a send keeps its eight files apart from the draft that followed', async () => {
+  const h = await attachmentSends();
+  const names = Array.from({ length: 8 }, (_, index) => `sent-${index}.png`);
+  for (const name of names) await h.attach(name);
+  await h.send('look at these');
+  await h.attach('draft.png');
+  await h.provider.writeDrafts();
+  const saved = normalizePanelState(JSON.parse(JSON.stringify(h.provider.saved)));
+  assert.deepEqual(
+    saved.assets.source.map((asset) => asset.name),
+    ['draft.png'],
+  );
+  assert.deepEqual(h.cards(saved.queues.source), [['look at these', names, 'failed']]);
+  const [card] = composerView({ ...h.provider.stateFor(), queued: saved.queues.source }, NOW)!.queue;
+  assert.equal(card.status, 'Delivery uncertain');
+});
+
+test('a failed prompt with a file waits on a card with its reason, and Edit sets the draft aside in its place', async () => {
+  const h = await attachmentSends();
+  await h.attach('one.png');
+  await h.send('look');
+  await h.attach('newer.png');
+  h.provider.drafts.source = 'a newer draft';
+  h.sent[0].answer({ delivered: false, reason: 'Claude refused the picture.' });
+  await h.settled();
+  assert.deepEqual(h.cards(), [['look', ['one.png'], 'failed']]);
+  assert.equal(h.provider.queues.source[0].reason, 'Claude refused the picture.');
+  assert.deepEqual(h.box(), ['newer.png']);
+  h.assertFilesExist();
+
+  const { id } = h.provider.queues.source[0];
+  h.state.running = false;
+  h.provider.requestQueuedEdit(id, 'source', 4, h.host);
+  h.provider.acceptQueuedEdit(id, 'source', 4, 5, true, h.host);
+  assert.equal(h.provider.drafts.source, 'look');
+  assert.deepEqual(h.box(), ['one.png']);
+  assert.deepEqual(h.cards(), [['a newer draft', ['newer.png'], 'draft']]);
+  h.provider.flushQueue('source');
+  assert.equal(h.sent.length, 1, 'the draft was sent without a press');
+});
 
 const PDF_6_5_MIB = 6.5 * 1024 * 1024;
 
@@ -56688,7 +56830,7 @@ test('saved drafts never carry a Remote Control link', async () => {
   const writeDrafts = compiledProviderMethod('function (sentPrompts)', 'private writeDrafts(', {
     normalizeDrafts: same,
     sentPromptsToSave: same,
-    normalizeQueuedSubmissions: same,
+    normalizePromptAssetBook: same,
     normalizeDraftCommentIds: same,
   });
   const written: string[] = [];
@@ -56699,7 +56841,7 @@ test('saved drafts never carry a Remote Control link', async () => {
     assets: {},
     queues: {},
     draftCommentIds: {},
-    assetsToSave: () => ({}),
+    queuesToSave: () => ({}),
     persistHostState(this: { saved: unknown }) {
       written.push(JSON.stringify(this.saved, (_key, value) => (value instanceof Map ? [...value] : value)));
       return Promise.resolve();

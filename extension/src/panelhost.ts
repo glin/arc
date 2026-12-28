@@ -513,6 +513,9 @@ import {
   queueAfterAcceptedRecovery,
   queueCanDrain,
   queueEntryBlocksLater,
+  queueWithAside,
+  asideSubmission,
+  type HeldPrompt,
   queueReaderWaiting,
   UNKNOWN_COMPACTION_OUTCOME,
   queueEdit,
@@ -1947,16 +1950,19 @@ export class PanelProvider implements vscode.Disposable {
   private promptRecoveryRecipients?: Map<PanelHost, () => void>;
   private submissionsInFlight = new Set<string>();
   // Prompts handed to an agent that has not answered, by session, each with the comments it carries. An immediate send
-  // also holds its files here, so the prompt box and a later prompt never show or carry them.
+  // is also held here with its own files, apart from the prompt box. A queued one is held by its queue entry.
   private readerDeliveries = new Map<
     string,
-    Set<{ comments: readonly TurnComment[]; assets: readonly StoredPromptAsset[] }>
+    Set<{ comments: readonly TurnComment[]; prompt: AgentPrompt; held: HeldPrompt | null }>
   >();
   // Accepted prompts whose turn has not ended, by session and turn. A later prompt replaces the live card of an earlier
-  // one, so the card cannot supply the text that Stop returns.
-  private openPrompts = new Map<string, Map<number, { at: number; text: string }>>();
-  // Prompts that Stop returned to the prompt box, in the order the reader sent them. The next send forgets them.
-  private returnedPrompts = new Map<string, { prompts: { at: number; text: string }[]; text: string }>();
+  // one, so the card cannot supply the prompt that Stop sets aside.
+  private openPrompts = new Map<string, Map<number, HeldPrompt>>();
+  // Turns that Claude dropped unread before their acceptance reached this provider.
+  private canceledTurns = new Set<number>();
+  // How often the reader stopped each session, so a prompt that waits for a save can tell that Stop came meanwhile.
+  private stops = new Map<string, number>();
+  private stoppedPrompts = new WeakSet<AgentPrompt>();
   private submittingDrafts = new Map<
     string,
     { revision: number; commentIds: readonly string[]; assets: readonly StoredPromptAsset[] }
@@ -11124,7 +11130,7 @@ export class PanelProvider implements vscode.Disposable {
       if (!(error instanceof ReadPersistenceUnknownError) && !(error instanceof ReadPublicationError)) {
         this.agentMessages.delete(id);
         this.queues[session] = (this.queues[session] ?? []).filter((entry) => entry.id !== id);
-        this.saved.queues = normalizeQueuedSubmissions(this.queues);
+        this.saved.queues = this.queuesToSave();
         try {
           if (this.hostSaveGeneration > saveGeneration + 1) {
             // Earlier snapshots can still contain this admission. Remove only its entry after those saves settle.
@@ -11151,7 +11157,7 @@ export class PanelProvider implements vscode.Disposable {
         id,
         failure instanceof Error ? failure.message : 'The message save outcome is unknown.',
       );
-      this.saved.queues = normalizeQueuedSubmissions(this.queues);
+      this.saved.queues = this.queuesToSave();
       return {
         ...refuse('The message save outcome is unknown. Arc will not send it automatically.'),
         status: 'unknown',
@@ -11492,6 +11498,7 @@ export class PanelProvider implements vscode.Disposable {
         entry.id === next.id ? { ...entry, delivery: { phase: 'delivery', owner: state.sessionId } } : entry,
       );
     }
+    const stops = this.stops?.get(session) ?? 0;
     const attemptQueue = this.queues[state.sessionId];
     const attempted = attemptQueue.find((entry) => entry.id === next.id) ?? next;
     const compaction = readerCompactSubmission(state.agent, text) && !carried.length && !assets.length;
@@ -11543,6 +11550,22 @@ export class PanelProvider implements vscode.Disposable {
           void this.startCompaction(ready, attempted, false, text);
         } else if (clearSubmission(state.agent, text)) {
           this.startClear(ready, attempted, text);
+        } else if ((this.stops?.get(session) ?? 0) !== stops) {
+          // Stop came while the attempt was saved.
+          this.queueHandoffs.delete(next.id);
+          this.queues[session] = queueAfterAcceptedRecovery(
+            queueWithout(this.queues[session] ?? [], next.id),
+            attempted,
+          );
+          const { recoveryId } = attempted;
+          const commentIds = carried.map((comment) => comment.id);
+          this.setAside(
+            session,
+            { id: next.id, at: next.at, text, commentIds, assets: next.assets, recoveryId },
+            'stopped',
+          );
+          this.onReaderUnsent?.(session);
+          void this.post({ type: 'usage', usage: this.usagePayload() });
         } else {
           this.send(ready, text, attempted);
         }
@@ -11624,12 +11647,15 @@ export class PanelProvider implements vscode.Disposable {
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
-  // Files of a prompt in delivery stay saved with their session until the agent accepts them.
-  private assetsToSave(): Record<string, StoredPromptAsset[]> {
-    const book = { ...this.assets };
+  // The queue with every direct prompt that carries files and has no answer yet. After a reload each one is a waiting card
+  // with its own files, so they never join the draft.
+  private queuesToSave(): Record<string, QueuedSubmission[]> {
+    const book = { ...this.queues };
     for (const [session, deliveries] of this.readerDeliveries ?? [])
-      for (const { assets } of deliveries) if (assets.length) book[session] = [...assets, ...(book[session] ?? [])];
-    return normalizePromptAssetBook(book);
+      for (const sent of deliveries)
+        if (sent.held?.assets.length)
+          book[session] = queueWithAside(book[session] ?? [], asideSubmission(session, sent.held, 'failed'));
+    return normalizeQueuedSubmissions(book);
   }
 
   private takeAssetsFromBox(session: string, taken: readonly StoredPromptAsset[]): void {
@@ -11639,49 +11665,47 @@ export class PanelProvider implements vscode.Disposable {
     else delete this.assets[session];
   }
 
-  private returnAssetsToBox(session: string, returned: readonly StoredPromptAsset[]): void {
-    this.takeAssetsFromBox(session, returned);
-    if (returned.length) this.assets[session] = [...returned, ...(this.assets[session] ?? [])];
+  // Keeps a prompt that the agent did not take on a waiting card with its own files and comments. The prompt box, which
+  // can hold a newer draft, stays as it is, and later prompts pass the card.
+  private setAside(session: string, held: HeldPrompt, aside: 'stopped' | 'failed', reason = ''): void {
+    if (!held.text.trim() && !held.commentIds.length && !held.assets.length) return;
+    this.queues[session] = queueWithAside(this.queues[session] ?? [], asideSubmission(session, held, aside, reason));
+    void this.writeDrafts();
   }
 
-  // Puts a prompt that Stop kept from the agent back in the prompt box, before the text the box holds. Prompts that
-  // return one by one keep the order the reader sent them in.
-  private returnPrompt(session: string, at: number, text: string, assets: readonly StoredPromptAsset[]): void {
-    this.forgetLivePress(session, at);
-    this.returnAssetsToBox(session, assets);
-    this.returnedPrompts ??= new Map();
-    const draft = this.drafts[session] ?? '';
-    const held = this.returnedPrompts.get(session);
-    const earlier = held && draft.startsWith(held.text) ? held : { prompts: [], text: '' };
-    const prompts = [...earlier.prompts, { at, text }].sort((a, b) => a.at - b.at);
-    const joined = (parts: readonly string[]) => parts.filter((part) => part.trim()).join('\n\n');
-    const returned = joined(prompts.map((prompt) => prompt.text));
-    const rest = draft.slice(earlier.text.length);
-    const next = joined([returned, earlier.text ? rest.replace(/^\n\n/, '') : rest]);
-    this.returnedPrompts.set(session, { prompts, text: returned });
-    const revision =
-      Math.max(this.draftRevisions?.get(session) ?? 0, this.submittingDrafts?.get(session)?.revision ?? 0) + 1;
-    this.holdDraft(session, next, true, revision);
-    void this.post({ type: 'takeDraft', session, text: next });
-    void this.post({ type: 'usage', usage: this.usagePayload() });
+  // Prompts on their way to the agent when Stop comes are never written to it.
+  private noteStop(session: string): void {
+    this.stops ??= new Map();
+    this.stops.set(session, (this.stops.get(session) ?? 0) + 1);
+    this.stoppedPrompts ??= new WeakSet();
+    for (const sent of this.readerDeliveries?.get(session) ?? []) this.stoppedPrompts.add(sent.prompt);
   }
 
-  // Returns a prompt that Claude accepted and then dropped unread at Stop. Its files leave the batch that Stop deletes.
+  public promptStopped(prompt: AgentPrompt): boolean {
+    return this.stoppedPrompts?.has(prompt) ?? false;
+  }
+
+  // Sets aside a prompt that Claude accepted and then dropped unread at Stop. Its files leave the batch that Stop deletes.
   public notePromptCanceled(session: string, turnId: number): void {
-    const prompt = this.openPrompts?.get(session)?.get(turnId);
-    if (!prompt) return;
+    const held = this.openPrompts?.get(session)?.get(turnId);
+    if (!held) {
+      // The acceptance is still on its way, and settles the prompt when it arrives.
+      (this.canceledTurns ??= new Set()).add(turnId);
+      return;
+    }
     this.openPrompts.get(session)!.delete(turnId);
     const batches = this.deferredAssetDeletes[session] ?? [];
-    const assets = batches.filter((batch) => batch.turnId === turnId).flatMap((batch) => batch.assets);
     const left = batches.filter((batch) => batch.turnId !== turnId);
     if (left.length) this.deferredAssetDeletes[session] = left;
     else delete this.deferredAssetDeletes[session];
-    this.returnPrompt(session, prompt.at, prompt.text, assets);
+    this.forgetLivePress(session, held.at);
+    this.setAside(session, held, 'stopped');
+    void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
   private writeAssets(): void {
-    this.saved.assets = this.assetsToSave();
-    this.saved.queues = normalizeQueuedSubmissions(this.queues);
+    this.saved.assets = normalizePromptAssetBook(this.assets);
+    this.saved.queues = this.queuesToSave();
     this.saved.draftCommentIds = normalizeDraftCommentIds(this.draftCommentIds);
     void this.persistHostState().catch(() => {});
     void this.post({ type: 'usage', usage: this.usagePayload() });
@@ -11904,11 +11928,6 @@ export class PanelProvider implements vscode.Disposable {
     } else {
       delete this.assets[session];
     }
-    // The failed card of a prompt lists the same file, which Restore can no longer send.
-    if (this.live[session])
-      this.live[session] = this.live[session].map((press) =>
-        press.failed ? { ...press, assets: press.assets?.filter((asset) => asset.id !== id) } : press,
-      );
     this.writeAssets();
     this.clearAttachmentNotice(session);
     if (!this.assetIdsInHandoff.has(id) && this.attachmentStorageDir) {
@@ -12238,6 +12257,7 @@ export class PanelProvider implements vscode.Disposable {
           }
         : null;
       const assets = (this.assets[session] ?? []).slice();
+      const stops = this.stops?.get(session) ?? 0;
       const attempt = supplied ?? {
         id: crypto.randomUUID(),
         source,
@@ -12304,6 +12324,17 @@ export class PanelProvider implements vscode.Disposable {
             restore(this.sendRefusalFor(session));
             return;
           }
+          if ((this.stops?.get(session) ?? 0) !== stops && sendAction({ ...captured, onScreen: text }) !== 'nothing') {
+            // Stop came while the prompt was saved.
+            this.holdDraft(session, '');
+            this.takeAssetsFromBox(session, assets);
+            this.releaseSubmittedCommentClaims(captured);
+            const commentIds = captured.submittedComments.map((comment) => comment.id);
+            const id = crypto.randomUUID();
+            this.setAside(session, { id, at: Date.now(), text, commentIds, assets, recoveryId: attempt.id }, 'stopped');
+            void this.post({ type: 'usage', usage: this.usagePayload() });
+            return;
+          }
           // A /fast that finished while the prompt was saved decides the speed of this launch.
           const ready = {
             ...captured,
@@ -12332,7 +12363,7 @@ export class PanelProvider implements vscode.Disposable {
         this.submittingDrafts.delete(session);
         const delivering = new Set(
           [...(this.readerDeliveries?.values() ?? [])].flatMap((held) =>
-            [...held].flatMap((one) => one.assets.map((asset) => asset.id)),
+            [...held].flatMap((one) => one.held?.assets.map((asset) => asset.id) ?? []),
           ),
         );
         for (const asset of assets) if (!delivering.has(asset.id)) this.assetIdsInHandoff.delete(asset.id);
@@ -12351,8 +12382,8 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.saved.drafts = normalizeDrafts(this.drafts);
     this.saved.sentPrompts = sentPrompts ?? sentPromptsToSave(this.sentPrompts, this.promptsBySession);
-    this.saved.assets = this.assetsToSave();
-    this.saved.queues = normalizeQueuedSubmissions(this.queues);
+    this.saved.assets = normalizePromptAssetBook(this.assets);
+    this.saved.queues = this.queuesToSave();
     this.saved.draftCommentIds = normalizeDraftCommentIds(this.draftCommentIds);
     return this.persistHostState();
   }
@@ -12774,15 +12805,27 @@ export class PanelProvider implements vscode.Disposable {
           onSubmitted,
         );
     this.readerDeliveries ??= new Map();
-    const inDelivery = { comments: carried, assets: queued ? [] : carriedAssets };
+    const held: HeldPrompt = {
+      id: queued?.id ?? crypto.randomUUID(),
+      at: pressed,
+      text,
+      commentIds: carried.map((comment) => comment.id),
+      assets: carriedAssets,
+      recoveryId: recoveryId ?? queued?.recoveryId,
+    };
+    const inDelivery = { comments: carried, prompt: going, held: queued ? null : held };
     const deliveries = this.readerDeliveries.get(state.sessionId) ?? new Set();
     this.readerDeliveries.set(state.sessionId, deliveries.add(inDelivery));
-    this.returnedPrompts?.delete(state.sessionId);
-    if (!queued) this.takeAssetsFromBox(state.sessionId, carriedAssets);
+    if (!queued && carriedAssets.length) {
+      this.takeAssetsFromBox(state.sessionId, carriedAssets);
+      void this.writeDrafts();
+    }
     // Delivery status controls live-card settlement and removal of submitted comments.
     void Promise.resolve(went)
       .then((answer) => {
         if (this.disposed) return;
+        // The answer decides who holds the prompt next, so the saved queue stops naming it here.
+        inDelivery.held = null;
         const delivery = answer ?? {
           delivered: false,
           reason: 'Arc could not pass this prompt to an agent. Restore this prompt and try again.',
@@ -12810,26 +12853,35 @@ export class PanelProvider implements vscode.Disposable {
             }
           }
         }
-        const stopped = !delivery.delivered && delivery.stopped === true;
-        if (delivery.delivered && delivery.turnId !== undefined) {
+        const canceled = delivery.turnId !== undefined && (this.canceledTurns?.delete(delivery.turnId) ?? false);
+        const stopped = canceled || (!delivery.delivered && delivery.stopped === true);
+        const accepted = delivery.delivered && !canceled;
+        if (accepted && delivery.turnId !== undefined) {
           this.openPrompts ??= new Map();
           const session = delivery.session || state.sessionId;
-          const open = this.openPrompts.get(session) ?? new Map<number, { at: number; text: string }>();
-          this.openPrompts.set(session, open.set(delivery.turnId, { at: pressed, text: going.text }));
+          const open = this.openPrompts.get(session) ?? new Map<number, HeldPrompt>();
+          // The comments of an accepted prompt are part of its text and leave their turns.
+          this.openPrompts.set(session, open.set(delivery.turnId, { ...held, text: going.text, commentIds: [] }));
         }
         if (queued) {
-          const held = this.queues[state.sessionId] ?? [];
+          const waiting = this.queues[state.sessionId] ?? [];
           const reason = delivery.reason || 'The agent did not accept this prompt.';
           this.queues[state.sessionId] =
-            delivery.delivered || stopped
-              ? queueAfterAcceptedRecovery(queueWithout(held, queued.id), queued)
-              : queueAttemptFailed(held, queued.id, state.sessionId, reason);
+            accepted || stopped
+              ? queueAfterAcceptedRecovery(queueWithout(waiting, queued.id), queued)
+              : queueAttemptFailed(waiting, queued.id, state.sessionId, reason);
           if (!this.queues[state.sessionId].length) {
             delete this.queues[state.sessionId];
           }
           void this.writeDrafts();
         }
-        if (!queued && delivery.delivered) {
+        // A failed prompt without files keeps its live card, which restores its text.
+        const setAside = stopped || (!queued && !accepted && carriedAssets.length > 0);
+        if (setAside) {
+          this.releaseSubmittedCommentClaims(state, assetSession);
+          this.setAside(assetSession, held, stopped ? 'stopped' : 'failed', stopped ? '' : delivery.reason);
+        }
+        if (!queued && accepted) {
           // A queued submission was recorded when it entered the queue. An immediate send is recorded once the agent accepts it.
           this.notePrompted(state.sessionId);
           if (this.draftCommentIds[assetSession]?.length) this.releaseSubmittedCommentClaims(state, assetSession);
@@ -12842,26 +12894,18 @@ export class PanelProvider implements vscode.Disposable {
         }
         // The answer ends the hold. Refused comments wait for the next prompt again.
         inDelivery.comments = [];
-        inDelivery.assets = [];
-        if (!delivery.delivered && !queued) this.returnAssetsToBox(state.sessionId, carriedAssets);
-        this.dropCarriedComments(carried, delivery.delivered);
+        this.dropCarriedComments(carried, accepted);
         this.dropCarriedAssets(
           assetSession,
           delivery.session || assetSession,
           carriedAssets,
-          delivery.delivered,
+          accepted,
           assetHandoff,
           delivery.turnId,
         );
-        if (stopped) {
-          // The prompt box holds the prompt from here on, so a reload must not recover the submission too.
-          const recovery = recoveryId ?? queued?.recoveryId;
-          if (recovery) this.confirmPromptOwner(recovery, state.sessionId, true);
+        if (setAside || (queued && !accepted)) {
+          this.forgetLivePress(assetSession, pressed);
           if (queued) this.queueHandoffs.delete(queued.id);
-          this.returnPrompt(state.sessionId, pressed, text, carriedAssets);
-        } else if (queued && !delivery.delivered) {
-          this.forgetLivePress(state.sessionId, pressed);
-          this.queueHandoffs.delete(queued.id);
           void this.post({ type: 'usage', usage: this.usagePayload() });
         } else {
           this.livePressAnswered(
@@ -14442,10 +14486,10 @@ export class PanelProvider implements vscode.Disposable {
     this.saved.agentRuns = agentRuns;
     this.saved.prompted = prompted;
     this.saved.initialNames = initialNames;
-    this.saved.assets = this.assetsToSave();
+    this.saved.assets = normalizePromptAssetBook(this.assets);
     // Waiting submissions are user-authored content, like the draft and its files above.
     // Forgetting panel preferences must not cancel work the reader already submitted.
-    this.saved.queues = normalizeQueuedSubmissions(this.queues);
+    this.saved.queues = this.queuesToSave();
     this.saved.draftCommentIds = normalizeDraftCommentIds(this.draftCommentIds);
     this.saved.comments = acceptedComments;
     this.hidden.clear();
@@ -25737,6 +25781,7 @@ export class PanelProvider implements vscode.Disposable {
           if (aimed) {
             this.onReaderDirected?.(aimed.sessionId);
             this.cancelClearSettlement(aimed.sessionId, 'The clear request stopped before a new session opened.');
+            this.noteStop?.(aimed.sessionId);
             this.onStopTurn?.(aimed.agent, aimed.sessionId);
           }
         },
