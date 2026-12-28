@@ -58,6 +58,7 @@ export interface SessionWriteParams {
   delivery?: 'auto';
   keepaliveAction?: 'start' | 'stop' | 'status';
   durationMs?: number;
+  idleCompact?: 'on' | 'off' | 'status';
 }
 
 // The longest keepalive loop one start admits.
@@ -83,6 +84,22 @@ export function validKeepalive(params: Record<string, unknown>): params is Keepa
     (params.keepaliveAction === 'stop' || params.keepaliveAction === 'status') &&
     keys === 'keepaliveAction,sessionId' &&
     session
+  );
+}
+
+// A Compact when idle request names a bare session ID.
+export interface IdleCompactParams {
+  sessionId: string;
+  idleCompact: 'on' | 'off' | 'status';
+}
+
+export function validIdleCompact(params: Record<string, unknown>): boolean {
+  return (
+    Object.keys(params).sort().join(',') === 'idleCompact,sessionId' &&
+    typeof params.sessionId === 'string' &&
+    params.sessionId.length > 0 &&
+    params.sessionId.length <= 256 &&
+    (params.idleCompact === 'on' || params.idleCompact === 'off' || params.idleCompact === 'status')
   );
 }
 
@@ -213,8 +230,8 @@ export function sessionWriteBinding(
   };
 }
 
-// The shared result allowance for starts, curation, sends, read acknowledgments and Remote Control toggles in one
-// activation.
+// The shared result allowance for starts, curation, sends, read acknowledgments, Remote Control toggles and Compact when
+// idle choices in one activation.
 const SESSION_WRITE_LIMIT = 4096;
 // Keepalive stops keep their bindings in their own table of this size, so a stop never takes a shared slot.
 const KEEPALIVE_STOP_LIMIT = 4096;

@@ -2094,3 +2094,33 @@ test(
     assert.deepEqual(seen[0], start, 'the window receives the bare session ID');
   },
 );
+
+test(
+  'Compact when idle requests need their capability, bind a change to its ID, and read status afresh',
+  { tags: ['subprocess'] },
+  async () => {
+    const { channel, home, entry } = await fixture();
+    const on = { sessionId: 'session-1', idleCompact: 'on' as const };
+    const valid = request(entry, { method: 'idle-compact', params: on });
+    assert.deepEqual(parseSessionRequest(valid), valid);
+    for (const params of [
+      { sessionId: 'session-1' },
+      { ...on, sessionId: '' },
+      { ...on, idleCompact: 'yes' },
+      { ...on, turns: 1 },
+    ])
+      assert.equal(parseSessionRequest({ ...valid, params }), null, JSON.stringify(params));
+    await assert.rejects(requestWindow('idle-compact', on, channel.hostId, home), /must reload/);
+    let calls = 0;
+    channel.setIdleCompactHandler(({ idleCompact }) => ({ version: 1, status: idleCompact, call: ++calls }));
+    const call = (params: object, id?: string) => requestWindow('idle-compact', params, channel.hostId, home, id);
+    const id = `${channel.hostId}:on`;
+    const first = { version: 1, status: 'on', call: 1, requestId: id };
+    assert.deepEqual(await call(on, id), first);
+    assert.deepEqual(await call(on, id), first, 'a retry returns the first receipt');
+    await assert.rejects(call({ ...on, idleCompact: 'off' }, id), /different request/);
+    const status = { ...on, idleCompact: 'status' };
+    assert.deepEqual(await call(status), { version: 1, status: 'status', call: 2 });
+    assert.deepEqual(await call(status), { version: 1, status: 'status', call: 3 });
+  },
+);

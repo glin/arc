@@ -155,7 +155,7 @@ import {
 import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
 import { CompactHost, currentTokenChild, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
-import { IdleCompaction, idleCompactHostPorts } from './idlecompact';
+import { IdleCompaction, idleCompactHostPorts, idleCompactRequest } from './idlecompact';
 import { KeepaliveLoops, endKeepaliveOnReaderInput, keepaliveHostPorts, keepaliveRequest } from './keepalive';
 import {
   GuardedSends,
@@ -3225,12 +3225,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => idle.dispose() });
   panel.dispatchedHere = (session) => dispatch.hasSession(session);
   panel.onUnsentEdit = (session) => idle.onReaderInput(session);
-  panel.onCompactWhenIdle = (session, on) => {
+  const chooseIdleCompact = (session: string, on: boolean): Promise<void> => {
     const settings = sessionSettings(settingBook(), session);
-    void persistSessionSettings(session, { ...settings, compactWhenIdle: on || undefined }).catch(() => {});
+    const saved = persistSessionSettings(session, { ...settings, compactWhenIdle: on || undefined });
     panel.setPicks(settingBook());
     idle.onChoice(session);
+    return saved;
   };
+  panel.onCompactWhenIdle = (session, on) => void chooseIdleCompact(session, on).catch(() => {});
   // A loop that waits for a finished turn's cache facts checks again when the panel publishes them.
   const keepaliveRowsRefreshed = panel.onSessionRowsRefreshed;
   panel.onSessionRowsRefreshed = () => {
@@ -3252,6 +3254,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
   });
   channel?.setKeepaliveHandler((params) => keepaliveRequest(loops, params));
+  channel?.setIdleCompactHandler((params) =>
+    idleCompactRequest(
+      {
+        terms: (session) => panel.idleCompactTermsOf(session),
+        on: (session) => sessionSettings(settingBook(), session).compactWhenIdle === true,
+        choose: chooseIdleCompact,
+      },
+      params,
+    ),
+  );
   channel?.setRemoteControlHandler(({ sessionId }) =>
     panel.toggleRemoteControlForChannel(sessionId, {
       child: () => hostedChild(sessionId),

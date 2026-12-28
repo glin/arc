@@ -8299,8 +8299,13 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   public idleCompactOffered(session: string): boolean {
+    return this.idleCompactTermsOf(session) !== null;
+  }
+
+  // The wait and the minimum context of the session's agent, or null for a session that cannot compact when idle.
+  public idleCompactTermsOf(session: string): ReturnType<typeof idleCompactTerms> | null {
     const row = this.rowForSession(session);
-    return row !== null && this.offersIdleCompact(row);
+    return row !== null && this.offersIdleCompact(row) ? idleCompactTerms(row.agentKey) : null;
   }
 
   // The work that an idle compaction must not overtake: an open question, waiting or pending input, a requested

@@ -195,6 +195,16 @@ arc compact cancel --self --request-id WINDOW_ID:UUID --window WINDOW_ID --json
 
 Replace `UUID` with a lowercase UUID. After `uncertain` admission, observe the original ID. Never retry admission or switch transports. `completed` describes compaction alone. An optional saved continuation has a separate outcome. `compact cancel` drops the session's own request before Arc sends it. [Compaction contracts](cli-reference.md#compaction) define continuation files and status retention.
 
+Turn **Compact when idle** on or off for any session that the window lists, without the panel:
+
+```sh
+arc compact idle SESSION_ID --on --window WINDOW_ID
+arc compact idle SESSION_ID --status --window WINDOW_ID
+arc compact idle SESSION_ID --off --window WINDOW_ID
+```
+
+[Session compaction](session-compaction.md#compaction-of-an-idle-session) defines when Arc compacts the session.
+
 ## Dispatch results
 
 Start with `--arc-dispatch` to retain reports. `--completion manual` is the default. Use `--completion wait` for waited completion.

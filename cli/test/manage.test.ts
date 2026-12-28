@@ -1356,3 +1356,30 @@ test('keepalive starts, stops, and reports a loop as text and JSON, and refuses 
     await fixture.close();
   }
 });
+
+test('compact idle sends one choice and prints it as text and JSON', async () => {
+  const fixture = await host();
+  try {
+    const seen: unknown[] = [];
+    fixture.channel.setIdleCompactHandler((params) => {
+      seen.push(params);
+      const status = params.idleCompact === 'off' ? 'off' : 'on';
+      return { version: 1, session: params.sessionId, status, reason: `Compact when idle is ${status}.` };
+    });
+    assert.equal(await runManagement('compact-idle', ['session-1', '--on']), 'Compact when idle is on.');
+    const off = JSON.parse(await runManagement('compact-idle', ['session-1', '--off', '--json']));
+    assert.equal(off.status, 'off');
+    assert.match(off.requestId, new RegExp(`^${fixture.channel.hostId}:`));
+    assert.equal(await runManagement('compact-idle', ['session-1', '--status']), 'Compact when idle is on.');
+    assert.deepEqual(
+      seen,
+      ['on', 'off', 'status'].map((idleCompact) => ({ sessionId: 'session-1', idleCompact })),
+    );
+    for (const args of [['session-1'], ['--on'], ['session-1', '--on', '--off']])
+      await assert.rejects(runManagement('compact-idle', args), /Usage: arc compact idle/);
+    await assert.rejects(runManagement('compact-idle', ['session-1', '--status', '--request-id', 'x:y']), /--status/);
+    assert.equal(seen.length, 3);
+  } finally {
+    await fixture.close();
+  }
+});

@@ -20,8 +20,10 @@ import {
   SessionWriteRequests,
   guardedRefusal,
   sessionWriteBinding,
+  validIdleCompact,
   validKeepalive,
   validSessionWrite,
+  type IdleCompactParams,
   type KeepaliveParams,
   type GuardedSendResult,
   type ReadWriteResult,
@@ -108,6 +110,8 @@ export const PERFORMANCE_CAPTURE_LIMIT = 256;
 export const KEEPALIVE_CAPABILITY = 'sessionKeepalive';
 // The window toggles Claude Remote Control for one session on request.
 export const REMOTE_CONTROL_CAPABILITY = 'sessionRemoteControl';
+// The window reads and changes one session's Compact when idle choice on request.
+export const IDLE_COMPACT_CAPABILITY = 'sessionIdleCompact';
 
 export interface HostRegistration extends WindowInfo {
   address: string;
@@ -153,6 +157,7 @@ export interface SessionRequest {
     | 'dispatch'
     | 'performance-capture'
     | 'keepalive'
+    | 'idle-compact'
     | 'remote-control';
   terminalOrigin?: TerminalOrigin;
   requester: string | null;
@@ -284,6 +289,7 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
       'dispatch',
       'performance-capture',
       'keepalive',
+      'idle-compact',
       'remote-control',
     ].includes(value.method as string) ||
     !(
@@ -340,6 +346,8 @@ export function parseSessionRequest(value: unknown): SessionRequest | null {
     if (!validCompactCancel(value.params)) return null;
   } else if (value.method === 'keepalive') {
     if (!validKeepalive(value.params)) return null;
+  } else if (value.method === 'idle-compact') {
+    if (!validIdleCompact(value.params)) return null;
   } else if (value.method === 'remote-control') {
     const { sessionId } = value.params;
     if (
@@ -582,6 +590,13 @@ export class WindowChannel {
     if (this.listening) this.publish();
   }
 
+  private idleCompactHandler: ((params: IdleCompactParams) => unknown) | null = null;
+
+  setIdleCompactHandler(handler: (params: IdleCompactParams) => unknown): void {
+    this.idleCompactHandler = handler;
+    if (this.listening) this.publish();
+  }
+
   private remoteControlHandler: ((params: { sessionId: string }) => Promise<RemoteControlReply>) | null = null;
 
   setRemoteControlHandler(handler: (params: { sessionId: string }) => Promise<RemoteControlReply>): void {
@@ -667,6 +682,7 @@ export class WindowChannel {
         ...(this.performanceCaptureHandler ? [PERFORMANCE_CAPTURE_CAPABILITY] : []),
         ...(this.keepaliveHandler ? [KEEPALIVE_CAPABILITY] : []),
         ...(this.remoteControlHandler ? [REMOTE_CONTROL_CAPABILITY] : []),
+        ...(this.idleCompactHandler ? [IDLE_COMPACT_CAPABILITY] : []),
       ],
     };
   }
@@ -909,6 +925,21 @@ export class WindowChannel {
               return data.then((data) => ({
                 window: this.info(),
                 data: action === 'status' ? data : { ...(data as object), requestId: request.id },
+              }));
+            }
+            if (request.method === 'idle-compact') {
+              const handler = this.idleCompactHandler;
+              if (!handler) throw new Error('This Arc window does not support Compact when idle requests.');
+              // `parseSessionRequest` admits only params that `validIdleCompact` accepts.
+              const params = request.params as unknown as IdleCompactParams;
+              const read = params.idleCompact === 'status';
+              const apply = () => handler(params);
+              const data = read
+                ? Promise.resolve().then(apply)
+                : this.writes.run(request.id, this.binding(request), apply);
+              return data.then((data) => ({
+                window: this.info(),
+                data: read ? data : { ...(data as object), requestId: request.id },
               }));
             }
             if (request.method === 'remote-control') {
@@ -1444,6 +1475,8 @@ export async function requestWindow(
       throw new Error('The selected Arc window must reload before it can accept dispatch results. No prompt was sent.');
     if (method === 'keepalive' && !entry.capabilities?.includes(KEEPALIVE_CAPABILITY))
       throw new Error('The selected Arc window must reload before it can keep a session cache warm. Nothing changed.');
+    if (method === 'idle-compact' && !entry.capabilities?.includes(IDLE_COMPACT_CAPABILITY))
+      throw new Error('The selected Arc window must reload before it can use Compact when idle. Nothing changed.');
     if (method === 'remote-control' && !entry.capabilities?.includes(REMOTE_CONTROL_CAPABILITY))
       throw new Error('The selected Arc window must reload before it can change Remote Control. Nothing changed.');
     if (method === 'curate' && params.action === 'rename' && !entry.capabilities?.includes(SESSION_RENAME_CAPABILITY))
@@ -1475,7 +1508,8 @@ export async function requestWindow(
       method === 'read' ||
       method === 'compact-request' ||
       method === 'remote-control' ||
-      (method === 'keepalive' && params.keepaliveAction !== 'status');
+      (method === 'keepalive' && params.keepaliveAction !== 'status') ||
+      (method === 'idle-compact' && params.idleCompact !== 'status');
     const attributed =
       method === 'send' || method === 'read' || method === 'session' || (method === 'start' && guardedStart);
     let timedOut = false;

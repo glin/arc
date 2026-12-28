@@ -3,7 +3,9 @@ import type { CompactionOutcome, ReaderCompaction } from './agentwire';
 import { failedCompactionDelivery, type CompactionDelivery } from './composerview';
 import { readKeepaliveFacts, type KeepaliveFacts, type KeepaliveFactsResult, type KeepalivePorts } from './keepalive';
 import { CACHE_LIFETIME_MS } from './pricing';
+import type { IdleCompactParams } from './sessionwrites';
 import type { FileRevision } from './transcript';
+import { formatTokens } from './view/tokens';
 
 const MINUTE_MS = 60_000;
 // An attempt is due this long before the provider's own cache expiry.
@@ -23,6 +25,42 @@ const IDLE_COMPACT: Record<AgentName, { minimum: number; waitMs: number }> = {
 export function idleCompactTerms(agent: AgentName): { minutes: number; minimum: number } {
   const { minimum, waitMs } = IDLE_COMPACT[agent];
   return { minutes: Math.round(waitMs / MINUTE_MS), minimum };
+}
+
+export interface IdleCompactReply {
+  version: 1;
+  session: string;
+  status: 'on' | 'off' | 'refused';
+  reason: string;
+}
+
+// Answers `arc compact idle`. A save that fails rejects, so the caller never reads a choice that a reload loses.
+export async function idleCompactRequest(
+  ports: {
+    terms(session: string): ReturnType<typeof idleCompactTerms> | null;
+    on(session: string): boolean;
+    choose(session: string, on: boolean): Promise<void>;
+  },
+  { sessionId: session, idleCompact }: IdleCompactParams,
+): Promise<IdleCompactReply> {
+  const terms = ports.terms(session);
+  if (!terms)
+    return {
+      version: 1,
+      session,
+      status: 'refused',
+      reason: 'This window does not list the session, or an agent runs it. Nothing changed.',
+    };
+  if (idleCompact !== 'status') await ports.choose(session, idleCompact === 'on');
+  const on = ports.on(session);
+  return {
+    version: 1,
+    session,
+    status: on ? 'on' : 'off',
+    reason: on
+      ? `Compact when idle is on. Arc compacts the session ${terms.minutes} minutes after its last reply, if no input arrives first and it holds at least ${formatTokens(terms.minimum)} tokens.`
+      : 'Compact when idle is off.',
+  };
 }
 
 // The state of a child as the timer reads it.

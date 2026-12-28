@@ -25,6 +25,7 @@ import {
   type RemoteControlReply,
   type SessionWriteParams,
 } from '../../extension/src/sessionwrites.ts';
+import type { IdleCompactReply } from '../../extension/src/idlecompact.ts';
 import type { KeepaliveResult } from '../../extension/src/keepalive.ts';
 import { remoteControlRequest } from '../../extension/src/domain/composer-editing.ts';
 
@@ -160,6 +161,8 @@ export async function runManagement(command: string, args: string[]): Promise<st
     '-q',
     '--stop',
     '--status',
+    '--on',
+    '--off',
   ]);
   let agentRun = false;
   let agentRunSeen = false;
@@ -217,14 +220,16 @@ export async function runManagement(command: string, args: string[]): Promise<st
                     '--cache-lifetime',
                     '--service-tier',
                   ]
-                : [
-                    '--window',
-                    '--request-id',
-                    '--label',
-                    '--json',
-                    '--dry-run',
-                    ...(command === 'archive' ? ['--force'] : []),
-                  ];
+                : command === 'compact-idle'
+                  ? ['--window', '--request-id', '--on', '--off', '--status', '--json']
+                  : [
+                      '--window',
+                      '--request-id',
+                      '--label',
+                      '--json',
+                      '--dry-run',
+                      ...(command === 'archive' ? ['--force'] : []),
+                    ];
   for (const arg of [
     ...options.keys(),
     ...flags,
@@ -264,6 +269,7 @@ export async function runManagement(command: string, args: string[]): Promise<st
     );
   }
   if (command === 'keepalive') return keepalive(sessions, options, flags);
+  if (command === 'compact-idle') return compactIdle(sessions, options, flags);
   if (command === 'send') {
     const remoteControl = sessions.length > 1 ? remoteControlArgument(sessions[1]) : null;
     if (remoteControl) return toggleRemoteControl(sessions, remoteControl, options, flags);
@@ -466,6 +472,23 @@ async function toggleRemoteControl(
   return reply.status === 'refused' && reply.state !== 'unknown'
     ? `${reason} Remote Control is ${reply.state}.`
     : reason;
+}
+
+async function compactIdle(sessions: string[], options: Map<string, string>, flags: Set<string>): Promise<string> {
+  const choices = (['on', 'off', 'status'] as const).filter((choice) => flags.has(`--${choice}`));
+  if (sessions.length !== 1 || choices.length !== 1)
+    throw new Error('Usage: arc compact idle ID (--on | --off | --status) [--window ID] [--request-id ID] [--json]');
+  if (choices[0] === 'status' && options.has('--request-id'))
+    throw new Error('--request-id is unavailable for --status.');
+  const reply = (await requestWindow(
+    'idle-compact',
+    { sessionId: sessions[0], idleCompact: choices[0] },
+    options.get('--window'),
+    undefined,
+    options.get('--request-id'),
+  )) as (IdleCompactReply | { status: 'unknown'; reason: string }) & { requestId?: string };
+  if (flags.has('--json')) return JSON.stringify(reply);
+  return reply.status === 'unknown' ? `${reply.reason} Request ID: ${reply.requestId}.` : reply.reason;
 }
 
 // Reads a keepalive duration in whole minutes or hours, such as 90m or 3h.

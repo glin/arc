@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import type { AgentName } from './agenthost';
 import type { CompactionOutcome, ReaderCompaction } from './agentwire';
-import { IdleCompaction, idleCompactHostPorts, idleCompactTerms } from './idlecompact';
+import { IdleCompaction, idleCompactHostPorts, idleCompactRequest, idleCompactTerms } from './idlecompact';
 import type { KeepaliveFactsResult } from './keepalive';
 import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing';
 
@@ -364,4 +364,27 @@ test('the compaction itself arms no other attempt', async () => {
   h.report(false);
   await h.settle();
   assert.deepEqual([h.state.compacted.length, h.live()], [1, 0]);
+});
+
+test('a request reads and changes the choice only for a session that can compact when idle', async () => {
+  const saved = new Map<string, boolean>();
+  const ports = {
+    terms: (session: string) => (session === SESSION ? idleCompactTerms('codex') : null),
+    on: (session: string) => saved.get(session) === true,
+    choose: async (session: string, on: boolean) => void saved.set(session, on),
+  };
+  const ask = (idleCompact: 'on' | 'off' | 'status', sessionId = SESSION) =>
+    idleCompactRequest(ports, { sessionId, idleCompact });
+  assert.equal((await ask('status')).status, 'off');
+  const on = await ask('on');
+  assert.equal(on.status, 'on');
+  assert.match(on.reason, /27 minutes after its last reply.*at least 175k tokens/);
+  assert.equal((await ask('status')).status, 'on');
+  assert.equal((await ask('off')).status, 'off');
+  assert.equal((await ask('on', 'agent-run')).status, 'refused');
+  assert.deepEqual([...saved], [[SESSION, false]]);
+  ports.choose = async () => {
+    throw new Error('disk full');
+  };
+  await assert.rejects(ask('on'), /disk full/, 'a failed save must not report the choice as on');
 });
