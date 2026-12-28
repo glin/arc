@@ -7538,6 +7538,18 @@ test(
       await answer(at('Astra 6.3'));
       assert.deepEqual(await chosen(), last);
 
+      // A press that waits while another session is on screen can still apply, so a press on the checked row takes it back.
+      await page.locator('[data-control="model:Luna 6"]').click();
+      await send(at('Astra 6.3'), 's2');
+      await send(at('Astra 6.3'));
+      await page.locator('#composer-model').click();
+      const waiting = ((await picks()) as unknown[]).length;
+      await page.locator('[data-control="model:Astra 6.3"]').click();
+      assert.deepEqual(((await picks()) as unknown[]).slice(waiting), [['model', 'Astra 6.3']]);
+      await answer(at('Astra 6.3'));
+      await page.locator('[data-control="model:Astra 6.3"]').click();
+      assert.equal(((await picks()) as unknown[]).length, waiting + 1, 'a press on the settled choice chose it again');
+
       // Without room for the pills and a model row, the whole menu scrolls, so the last pill comes into view.
       await page.keyboard.press('Escape');
       await page.setViewportSize({ width: 340, height: 230 });

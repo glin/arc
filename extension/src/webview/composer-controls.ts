@@ -274,6 +274,8 @@ function ControlsView(props: {
   setUsageHovered(value: boolean): void;
   // Holds a press in the Model menu until the host answers it, and returns its number.
   holdPick(control: string, value: string): number;
+  // Whether an earlier press of this session has no answer yet.
+  picksWait(): boolean;
   redraw(): void;
 }): ComponentChildren {
   const shown = props.usagePinned || props.usageHovered;
@@ -539,7 +541,8 @@ function ControlsView(props: {
           },
           choose(menu, item) {
             // The chosen speed can be the one that the agent's settings name, so a press on it still selects it.
-            if (item.checked && menu.control !== 'speed') return;
+            // While an earlier press waits, a press on the checked choice takes that press back.
+            if (item.checked && menu.control !== 'speed' && !props.picksWait()) return;
             choose(menu, item.value, props.holdPick(menu.control, item.value));
             props.redraw();
           },
@@ -882,7 +885,8 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
           usageHovered = value;
           draw();
         },
-        holdPick: (control, value) => modelMenuPicks.press(control as ModelMenuControl, value),
+        holdPick: (control, value) => modelMenuPicks.press(view?.sessionId ?? '', control as ModelMenuControl, value),
+        picksWait: () => modelMenuPicks.waiting(view?.sessionId ?? ''),
         redraw: draw,
       }),
       options.mount,
@@ -1056,7 +1060,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       // The answer to a press during `/clear` can go to the session that the command opened, and never to this one.
       if (replaced) idlePress = null;
       if (replaced) modelMenuPicks.clear();
-      modelMenuPicks.settle(nextView?.answeredPicks);
+      modelMenuPicks.settle(nextView?.sessionId, nextView?.answeredPicks);
       const refreshed =
         view?.context?.generation !== nextView?.context?.generation ||
         view?.context?.used !== nextView?.context?.used ||

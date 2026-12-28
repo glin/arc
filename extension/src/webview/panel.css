@@ -5619,6 +5619,14 @@ button.sbread:hover {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
   box-shadow: inset 0 0 0 1px var(--vscode-focusBorder);
 }
+/* Forced colors drop the shadow, so the row takes the system's selection colors there. */
+@media (forced-colors: active) {
+  .modelpop .railfilterchoice[aria-checked='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
 /* The focus line stands inside that border with a gap, so a chosen row still shows the focus. */
 .modelpop .railfilterchoice:focus-visible {
   outline: 1px solid var(--vscode-focusBorder, #0078d4);

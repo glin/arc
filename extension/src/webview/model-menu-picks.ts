@@ -12,11 +12,15 @@ export interface ModelMenus {
 }
 
 export interface ModelMenuPicks {
-  // Forgets each press that the host answered.
-  settle(answered: AnsweredPicks | undefined): void;
+  // Forgets each press of the session that the host answered.
+  settle(session: string | undefined, answered: AnsweredPicks | undefined): void;
+  // Stops showing the held presses, because another session is on screen. They stay unanswered.
   clear(): void;
+  // Whether a press of the session has no answer yet. The state on screen can still change, so the next press must reach
+  // the host even when it names the checked choice.
+  waiting(session: string): boolean;
   // Holds the press and returns its number.
-  press(control: ModelMenuControl, value: string): number;
+  press(session: string, control: ModelMenuControl, value: string): number;
   // The menus as they stand once the held presses apply.
   shown(menus: ModelMenus): ModelMenus;
 }
@@ -28,16 +32,23 @@ function choose(menu: Menu | undefined, value: string | undefined): Menu | undef
 
 export function createModelMenuPicks(now: () => number = Date.now): ModelMenuPicks {
   const held = new Map<ModelMenuControl, { press: number; value: string }>();
+  const unanswered = new Map<string, Map<ModelMenuControl, number>>();
   let last = 0;
   return {
-    settle(answered) {
+    settle(session, answered) {
       for (const [control, { press }] of held) if ((answered?.[control] ?? 0) >= press) held.delete(control);
+      const open = session === undefined ? undefined : unanswered.get(session);
+      for (const [control, press] of open ?? []) if ((answered?.[control] ?? 0) >= press) open!.delete(control);
+      if (open?.size === 0) unanswered.delete(session!);
     },
     clear: () => held.clear(),
-    press(control, value) {
+    waiting: (session) => unanswered.has(session),
+    press(session, control, value) {
       // A clock keeps the presses of two panels in order.
       last = Math.max(now(), last + 1);
       held.set(control, { press: last, value });
+      if (!unanswered.has(session)) unanswered.set(session, new Map());
+      unanswered.get(session)!.set(control, last);
       return last;
     },
     shown(menus) {

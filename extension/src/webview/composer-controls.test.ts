@@ -224,23 +224,32 @@ test('the Model menu shows the last press on each setting until the host answers
     [menus.model, menus.effort, menus.speed].map((one) => one?.items.find((row) => row.checked)?.value);
   const picks = createModelMenuPicks(() => 100);
   assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard']);
-  const first = picks.press('model', 'b');
+  const first = picks.press('s', 'model', 'b');
   assert.deepEqual(
     picks.shown(onA()).effort!.items.map((row) => row.value),
     ['low', 'max'],
   );
   assert.equal(picks.shown(onA()).effort!.model, 'b');
-  picks.press('effort', 'max');
+  picks.press('s', 'effort', 'max');
   assert.deepEqual(chosen(picks.shown(onA())), ['b', 'max', 'standard']);
   // Back to A before the host answers. The answer to the first press does not move the row.
-  const last = picks.press('model', 'a');
+  const last = picks.press('s', 'model', 'a');
   assert.ok(last > first);
-  picks.settle({ model: first });
+  picks.settle('s', { model: first });
   assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard'], 'A does not offer the pressed effort');
   // A refusal answers the press without a changed state.
-  const refused = picks.press('model', 'b');
-  picks.settle({ model: refused, effort: refused });
+  const refused = picks.press('s', 'model', 'b');
+  picks.settle('s', { model: refused, effort: refused });
   assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard']);
+  assert.equal(picks.waiting('s'), false);
+  // A press stays open while another session is on screen, so a press on the checked choice still takes it back.
+  const away = picks.press('s', 'model', 'b');
+  picks.clear();
+  picks.settle('other', { model: away });
+  assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard']);
+  assert.deepEqual([picks.waiting('s'), picks.waiting('other')], [true, false]);
+  picks.settle('s', { model: away });
+  assert.equal(picks.waiting('s'), false);
 
   // A Claude model pick turns off Fast, and a later press turns it on again.
   for (const [agent, speed] of [
@@ -248,10 +257,10 @@ test('the Model menu shows the last press on each setting until the host answers
     ['claude', 'standard'],
   ]) {
     picks.clear();
-    picks.press('speed', 'fast');
-    picks.press('model', 'b');
+    picks.press('s', 'speed', 'fast');
+    picks.press('s', 'model', 'b');
     assert.deepEqual(chosen(picks.shown(onA(agent))), ['b', 'low', speed], agent);
-    picks.press('speed', 'fast');
+    picks.press('s', 'speed', 'fast');
     assert.deepEqual(chosen(picks.shown(onA(agent))), ['b', 'low', 'fast'], agent);
   }
 });
