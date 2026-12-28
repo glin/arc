@@ -3488,6 +3488,8 @@ export class PanelProvider implements vscode.Disposable {
   private childCacheExpiryAttribution = new ChildCacheExpiryAttribution();
   private projectSpendFiles: SpendFileIndex[] = [];
   private projectSpendVisibleFiles: SpendFileIndex[] = [];
+  // These paths have maps when the ledger loads. The live index also gains maps during the session.
+  private loadedLedgerMaps = new Set<string>();
   // The sessions of other repositories whose saved records Project cost leaves out.
   private outsideSpend?: OutsideSpend;
   private projectSpendQueue: { file: string; agent: AgentKind; primary?: boolean }[] = [];
@@ -18735,6 +18737,7 @@ export class PanelProvider implements vscode.Disposable {
     this.spendFilesBySession = new Map();
     this.spendNativeChildren = new Set();
     this.spendRecordsByFile = new Map();
+    this.loadedLedgerMaps.clear();
     this.spendChecks = new SpendCoverage();
     this.spendCoverageAt = null;
     this.projectSpendEpoch++;
@@ -18840,6 +18843,14 @@ export class PanelProvider implements vscode.Disposable {
         this.scheduleProjectSpendHydration(this.refreshGeneration);
         return;
       }
+      const loadedLedgerMaps = new Set<string>();
+      for (const records of [ledger.files, ledger.completeFiles]) {
+        for (const record of records) {
+          const map = record.claudeRepeated;
+          if (map && map.through > 0 && map.samples?.length) loadedLedgerMaps.add(record.file);
+        }
+      }
+      this.loadedLedgerMaps = loadedLedgerMaps;
       // The prune tests the saved folders, so they are restored first.
       if (ledger.outsideFolders?.size) (this.outsideSpend ??= new OutsideSpend()).restore(ledger.outsideFolders);
       const excluded = (file: string) => this.outsideSpend?.has(file) ?? false;
@@ -22393,9 +22404,7 @@ export class PanelProvider implements vscode.Disposable {
         session.size > 256 * 1024
       ) {
         // The lookup compares the listed path because resolving a spend record's path reads the disk.
-        const at = this.spendRecordsByFile.get(normalizeWorkspace(session.file));
-        const map = at === undefined ? undefined : this.projectSpendFiles[at]?.claudeRepeated;
-        hasSavedMap = Boolean(map && map.through > 0 && map.samples?.length);
+        hasSavedMap = this.loadedLedgerMaps.has(normalizeWorkspace(session.file));
       }
       const result = await this.progressiveWorker
         .run(

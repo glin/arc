@@ -6525,6 +6525,7 @@ function walkStepScope(scope: Record<string, unknown>): Record<string, unknown> 
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
       savedMetadataRevisions = new Map();
       metadataExpiredByCoverage = new Set();
+      loadedLedgerMaps = new Set();
       arcTabs() { return []; }
       sessionScope(roots) { return (cwd) => isInside(cwd, roots); }
       publishCachedLinks() { return null; }
@@ -14217,7 +14218,7 @@ test('bounded startup metadata batches recover every Codex name and settle witho
   }
 });
 
-function metadataCounterLedger(saveMap = true) {
+function metadataCounterLedger(mapIn: 'both' | 'files' | 'completeFiles' | 'neither' = 'both') {
   const workspace = fs.realpathSync.native(tempDir('metadata-counter-'));
   const sessionId = 'b04ca120-72bd-4332-9028-ffea4bae9f56';
   const file = path.join(workspace, `${sessionId}.jsonl`);
@@ -14244,9 +14245,34 @@ function metadataCounterLedger(saveMap = true) {
     maxMilliseconds: Infinity,
   });
   assert.ok(complete && record.claudeRepeated?.through === session.size && record.claudeRepeated.samples?.length);
-  saveSpendLedger(workspace, workspace, [saveMap ? record : { ...record, claudeRepeated: undefined }]);
+  const files = [mapIn === 'both' || mapIn === 'files' ? record : { ...record, claudeRepeated: undefined }];
+  saveSpendLedger(workspace, workspace, files, mapIn === 'both' || mapIn === 'completeFiles' ? [record] : []);
   forgetClaudeRepeatedMaps();
-  return { workspace, session };
+  return { workspace, session, record };
+}
+
+function metadataCounterProvider(
+  session: SessionFile,
+  run: Parameters<typeof metadataHarness>[0],
+  workspace: string,
+  storage = workspace,
+) {
+  const provider = titlePublicationHarness([session], run, undefined, {
+    methods: ['hydrateProjectSpend', 'workspaceFoldersChanged', 'ensureProjectSpendWorkspace'],
+    scope: { loadSpendLedger, pruneSpendFilesWithResult },
+  });
+  Object.assign(provider, {
+    folders: () => [workspace],
+    projectSpendStorageDir: storage,
+    projectSpendWorkspace: workspace,
+    projectSpendHydrated: false,
+    projectSpendRevision: 0,
+    scheduleProjectSpendMidnight() {},
+    scheduleProjectSpendSave() {},
+  });
+  provider.hydrateProjectSpend(workspace, provider.refreshGeneration, null);
+  assert.equal(provider.projectSpendHydrated, true);
+  return provider;
 }
 
 // At restart Arc reads an unchanged Claude session above 256 KiB without its saved map.
@@ -14311,6 +14337,7 @@ test('metadata counters at restart', async () => {
         assert.equal(provider.refreshController, null);
         assert.equal(provider.projectSpendHydrated, true);
         assert.ok(provider.projectSpendFiles[0]?.claudeRepeated?.samples?.length);
+        assert.ok(provider.loadedLedgerMaps.has(normalizeWorkspace(session.file)));
       },
       { timeout: 5_000 },
     );
@@ -14344,13 +14371,16 @@ test.each([
   { name: 'folder change', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:before' },
   { name: 'ledger map', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMapSaved:after' },
   { name: 'ledger without a map', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:after' },
+  { name: 'map from completeFiles', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMapSaved:after' },
+  { name: 'map added after load', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:after' },
 ] as const)('metadata counter control $name', async ({ name, saved, agent, size, expected }) => {
-  const fixture =
-    name === 'folder change' || name === 'ledger map' || name === 'ledger without a map'
-      ? metadataCounterLedger(name !== 'ledger without a map')
-      : null;
+  let fixture: ReturnType<typeof metadataCounterLedger> | undefined;
+  if (name === 'folder change' || name === 'ledger map') fixture = metadataCounterLedger('files');
+  if (name === 'ledger without a map' || name === 'map added after load') fixture = metadataCounterLedger('neither');
+  if (name === 'map from completeFiles') fixture = metadataCounterLedger('completeFiles');
   const workspace = fixture?.workspace ?? 'project';
   const session = fixture?.session ?? { file: 'session.jsonl', sessionId: 'session', agent, size, mtimeMs: 2 };
+  let provider: ReturnType<typeof metadataHarness>;
   const run: Parameters<typeof metadataHarness>[0] = async (_request, generation) => {
     if (name === 'failed') {
       await Promise.resolve();
@@ -14359,7 +14389,7 @@ test.each([
     }
     return {
       generation,
-      revision: { ...session, dev: 1, ino: 2 },
+      revision: provider.revisionOf(session),
       value: {
         kind: 'metadata',
         ...(agent === 'claude' ? { repeatedMap: 'noMap' as const } : {}),
@@ -14377,39 +14407,48 @@ test.each([
       },
     };
   };
-  const provider =
-    name === 'folder change'
-      ? titlePublicationHarness([session], run, undefined, { methods: ['workspaceFoldersChanged'] })
-      : metadataHarness(run);
   try {
-    let folders = [name === 'folder change' ? 'previous' : workspace];
-    const files = fixture ? loadSpendLedger(workspace, workspace).files : [];
-    if (fixture) assert.equal(files[0]?.file, normalizeSpendFile(session.file));
+    provider = fixture ? metadataCounterProvider(session, run, workspace) : metadataHarness(run);
+    if (!fixture) {
+      Object.assign(provider, {
+        folders: () => [workspace],
+        revision: null,
+        projectSpendStorageDir: name === 'no storage' ? undefined : workspace,
+        projectSpendWorkspace: workspace,
+        projectSpendHydrated: false,
+      });
+    }
+    if (fixture && name === 'map added after load') {
+      const at = provider.spendRecordsByFile.get(fixture.record.file);
+      assert.notEqual(at, undefined);
+      provider.projectSpendFiles[at] = fixture.record;
+    }
     const work: string[] = [];
-    Object.assign(provider, {
-      folders: () => folders,
-      revision: null,
-      projectSpendStorageDir: name === 'no storage' ? undefined : workspace,
-      projectSpendWorkspace: folders[0],
-      projectSpendHydrated: fixture !== null,
-      projectSpendFiles: files,
-      spendRecordsByFile: new Map(files.map((record, index) => [record.file, index])),
-    });
     provider.performanceCounters = { ...provider.performanceCounters, recordWork: (name: string) => work.push(name) };
     if (saved) provider.savedMetadataRevisions.set(session.file, { size, mtimeMs: 1 });
     if (name === 'folder change') {
+      const folders = [path.join(workspace, 'other')];
       Object.assign(provider, {
+        folders: () => folders,
         repositoryScope: { snapshot: () => ({ ready: true, roots: folders }) },
         clearEmptyCatalog() {},
         allowThemeFiles() {},
         publishWindowState() {},
         refreshFrom() {},
+        flushProjectSpendSave() {},
+        cancelProjectSpendSaveRetry() {},
+        cancelProjectSpendOffers() {},
+        projectSpendQueued: new Set(),
       });
-      folders = [workspace];
       provider.workspaceFoldersChanged();
     }
     await provider.prepareMetadata([session], provider.refreshGeneration, new AbortController().signal);
     assert.deepEqual(work, [`metadataRead:${expected}`]);
+    if (name === 'folder change') {
+      assert.ok(provider.loadedLedgerMaps.has(normalizeWorkspace(session.file)));
+      provider.ensureProjectSpendWorkspace();
+      assert.equal(provider.loadedLedgerMaps.size, 0);
+    }
   } finally {
     if (fixture) forgetClaudeRepeatedMaps();
   }
@@ -14464,8 +14503,9 @@ test.each([
   const coverage: string[] = [];
   const worker = titleWorker('', (file) => coverage.push(file));
   try {
-    const ledger = loadSpendLedger(workspace, workspace);
-    assert.ok(ledger.files[0]?.claudeRepeated?.samples?.length);
+    const storage = loadIntoProvider ? workspace : path.join(workspace, 'empty-storage');
+    if (!loadIntoProvider) assert.ok(loadSpendLedger(workspace, workspace).files[0]?.claudeRepeated?.samples?.length);
+    const provider = metadataCounterProvider(session, worker.run.bind(worker), workspace, storage);
     if (append) {
       fs.appendFileSync(
         session.file,
@@ -14479,20 +14519,9 @@ test.each([
       );
       Object.assign(session, revisionOf(fs.statSync(session.file, { bigint: true })));
     }
-    const provider = metadataHarness(worker.run.bind(worker));
-    const files = loadIntoProvider ? ledger.files : [];
-    Object.assign(provider, {
-      folders: () => [workspace],
-      revision: session,
-      projectSpendStorageDir: workspace,
-      projectSpendWorkspace: workspace,
-      projectSpendHydrated: true,
-      projectSpendFiles: files,
-      spendRecordsByFile: new Map(files.map((record, index) => [record.file, index])),
-    });
     const work: string[] = [];
-    provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
-    await provider.prepareMetadata([session], 1, new AbortController().signal);
+    provider.performanceCounters.recordWork = (name: string) => work.push(name);
+    await provider.prepareMetadata([session], provider.refreshGeneration, new AbortController().signal);
     assert.deepEqual(work, [`metadataRead:new:${map}:after`]);
 
     // The next file's coverage event follows any coverage event the loaded file queues.
