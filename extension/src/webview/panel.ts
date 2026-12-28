@@ -76,6 +76,8 @@ export interface GlobalEventPort {
 export interface PanelKernel {
   readerPageId?: string;
   readOnly?: boolean;
+  // False where the page runs outside an editor.
+  editor?: boolean;
   // The host turns panel usage metrics on only when their folder exists.
   usageMetrics?: boolean;
   dom: PanelDom;
@@ -642,6 +644,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     autoCompact: () => autoCompact,
     withoutHint: hints.press,
     readOnly: kernel.readOnly,
+    editor: kernel.editor,
     post(message) {
       vscode.postMessage(message);
     },

@@ -537,6 +537,8 @@ describe('read-only web demo', () => {
         await capture('response-latest');
 
         await timelineLayout.click();
+        // No editor can open its settings from the demo.
+        assert.equal(await page.locator('[data-control="settings-open"]').count(), 0);
         await page.locator('[data-control="layout:response:replies"]').click();
         await page.keyboard.press('Escape');
         await earlier.getByText(reply).waitFor();

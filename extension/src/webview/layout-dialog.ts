@@ -41,6 +41,8 @@ export interface LayoutDialogOptions {
   autoCompact(): AutoCompactSettings;
   // A saved page draws its response in one way and compacts nothing, so its dialog has only the first two sections.
   readOnly?: boolean;
+  // False where no editor can open its settings, so the dialog has no row for them.
+  editor?: boolean;
   post(message: PanelToHost): void;
   // Focus that opens the dialog shows no hint, which would cover the pills.
   withoutHint(target: HTMLElement): void;
@@ -184,20 +186,22 @@ export function createLayoutDialog(options: LayoutDialogOptions): LayoutDialog {
               ? []
               : [
                   h(IdleSection, { settings: options.autoCompact(), post: options.post, key: 'idle' }),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      class: 'launchrow railfilterchoice',
-                      'data-control': 'settings-open',
-                      key: 'open',
-                      onClick() {
-                        close(true);
-                        options.post({ type: 'openSettings' });
-                      },
-                    },
-                    h('span', { class: 'launchname' }, SETTINGS_DIALOG_WORDS.openEditor),
-                  ),
+                  options.editor === false
+                    ? null
+                    : h(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'launchrow railfilterchoice',
+                          'data-control': 'settings-open',
+                          key: 'open',
+                          onClick() {
+                            close(true);
+                            options.post({ type: 'openSettings' });
+                          },
+                        },
+                        h('span', { class: 'launchname' }, SETTINGS_DIALOG_WORDS.openEditor),
+                      ),
                 ]),
           ])
         : null,

@@ -36,6 +36,7 @@ export function startBrowserPanel(options: BrowserPanelStartOptions = {}): Brows
   const panel = startPanel({
     dom: panelDom(document),
     readOnly: ports.readOnly,
+    editor: ports.editor,
     usageMetrics:
       typeof SAVED_STATE === 'object' &&
       SAVED_STATE !== null &&

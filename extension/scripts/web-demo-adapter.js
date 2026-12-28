@@ -225,6 +225,7 @@
     }
   });
   window.acquireVsCodeApi = () => ({
+    editor: false,
     postMessage(raw) {
       const message = sample.host.parsePanelToHost(raw);
       if (!message || sample.host.policy[message.type] !== 'handled') return;

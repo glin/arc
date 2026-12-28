@@ -2,6 +2,8 @@ import type { PanelToHost } from './protocol.ts';
 
 export interface VsCodeWebviewApi {
   readOnly?: boolean;
+  // False on a page that runs outside an editor, such as the web demo.
+  editor?: boolean;
   postMessage(message: unknown): void;
   getState(): unknown;
   setState(state: unknown): void;
@@ -18,6 +20,7 @@ export interface BrowserStatePort {
 
 export interface HostPorts {
   readOnly: boolean;
+  editor: boolean;
   host: PanelHost;
   browserState: BrowserStatePort;
 }
@@ -26,6 +29,7 @@ export interface HostPorts {
 export function createHost(api: VsCodeWebviewApi): HostPorts {
   return {
     readOnly: api.readOnly === true,
+    editor: api.editor !== false,
     host: {
       send(message) {
         api.postMessage(message);
