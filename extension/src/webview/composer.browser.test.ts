@@ -1862,6 +1862,20 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
       );
       assert.equal(await page.locator('#prompt').inputValue(), 'Keep editing this draft.');
 
+      await page.evaluate(`window.__posted = []`);
+      await page.locator('#prompt').fill('/');
+      await page.locator('#slashpop').waitFor({ state: 'visible' });
+      await page.keyboard.down('Escape');
+      await page.locator('#slashpop').waitFor({ state: 'hidden' });
+      await page.keyboard.down('Escape');
+      await page.keyboard.up('Escape');
+      await page.evaluate(SETTLED);
+      assert.deepEqual(
+        await page.evaluate(`window.__posted.filter((message) => message.type === 'stopTurn')`),
+        [],
+        `${agent} Escape held to close a completion list stopped the turn`,
+      );
+
       const idle = composerView(
         {
           ...COMPOSER,

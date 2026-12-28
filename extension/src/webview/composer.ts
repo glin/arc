@@ -1467,6 +1467,8 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
     if (
       event.defaultPrevented ||
       event.key !== 'Escape' ||
+      // Escape held to close a menu or a list repeats after the menu is gone.
+      event.repeat ||
       event.isComposing ||
       event.keyCode === 229 ||
       aim === null ||
