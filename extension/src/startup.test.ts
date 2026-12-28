@@ -217,7 +217,12 @@ import {
   sessionDiscoveryMismatch,
   sessionQueryRevision,
 } from './sessionreads.ts';
-import { REPOSITORY_SCOPE_CONFIRM_MS, REPOSITORY_SCOPE_REFRESH_MS, RepositoryScope } from './repositoryscope';
+import {
+  REPOSITORY_SCOPE_CONFIRM_MS,
+  REPOSITORY_SCOPE_REFRESH_MS,
+  RepositoryScope,
+  type RepositoryScopeChange,
+} from './repositoryscope';
 import { repositoryScopeRunner, type WorktreeListOutcome } from './progressiveworker';
 import {
   CLAUDE_CHILD_REFERENCE_PARSER_VERSION,
@@ -6615,6 +6620,10 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   if (out.includes('refresh') || out.includes('prepareClaudeChildren')) out.push('offerNewSessionSpendSources');
   if (out.includes('queueProjectSpendIndex') || out.includes('prepareClaudeChildren'))
     out.push('startProjectSpendIndex');
+  if (
+    ['refresh', 'prepareClaudeChildren', 'walkedSessions', 'repositoryScopeChanged'].some((name) => out.includes(name))
+  )
+    out.push('worktreeMembership', 'sureMembers');
   if (out.includes('writeDerivedCache')) out.push('spendSourcesFile', 'writeSettledSpendSources');
   if (out.includes('disposeOwned'))
     out.push(
@@ -7213,7 +7222,11 @@ function completeDiscoveryHarness(
       publishSessionQueryContext() {}
       failSessionLoading() {}
       noteSessionRead() {}
-      loadingLine = new SessionLoadingLine((event, record) => this.diagnostics.warn(event, record));
+      loadingLine = new SessionLoadingLine(
+        (event, record) => this.diagnostics.warn(event, record),
+        undefined,
+        (membership) => this.performanceCounters.recordWork('worktreeMembership:' + membership),
+      );
       ${names.includes('postRail') ? '' : 'postRail() {}'}
       ${names.includes('commitRepositories') ? '' : 'commitRepositories = new CommitRepositories({ run: async () => null }, () => {});'}
       ${names.includes('repositoryCommits') ? '' : 'repositoryCommits = new RepositoryCommits({ run: async () => null }, () => {});'}
@@ -38414,7 +38427,7 @@ function loadingStream(provider: any): LoadingEntry[] {
   return stream;
 }
 
-test('the loading line stays hidden after the session list completes until the scope changes', async () => {
+test('the loading line stays hidden after the session list completes until a scope change that is no verified worktree', async () => {
   vi.useFakeTimers();
   try {
     const {
@@ -38913,7 +38926,7 @@ test('new repository scope roots show loading until a list listed under them com
         roots: ['project', 'worktree'],
       }),
     };
-    provider.repositoryScopeChanged();
+    provider.repositoryScopeChanged('other');
     assert.equal(provider.loadingLine.held(JSON.stringify(['project'])), false, 'the scope callback kept the hold');
     await pendingShows('a selection render after the repository scope callback');
   } finally {
@@ -38947,9 +38960,9 @@ function gitScopedLoadingHarness() {
   discovery.roots = () => provider.repositoryScopeRoots;
   const scopeChanges: string[][] = [];
   const changed = provider.repositoryScopeChanged.bind(provider);
-  provider.repositoryScopeChanged = () => {
+  provider.repositoryScopeChanged = (change: RepositoryScopeChange) => {
     scopeChanges.push(provider.repositoryScope.snapshot(provider.folders()).roots);
-    changed();
+    changed(change);
   };
   // A scope change starts a full refresh, which each test runs itself so it can count it.
   const fullRefreshes: string[] = [];
@@ -39102,7 +39115,7 @@ test('two agreeing short worktree lists shrink the scope and keep the loading li
   }
 });
 
-test('a worktree list that adds a root releases the hold and shows loading for it', async () => {
+test('a worktree list that adds a root releases the hold when no walk proves the listed sessions', async () => {
   vi.useFakeTimers();
   try {
     const git = gitScopedLoadingHarness();
@@ -39117,7 +39130,7 @@ test('a worktree list that adds a root releases the hold and shows loading for i
         ({ event, record }: { event: string; record: any }) =>
           event === 'sessionLoadingReleased' && record.cause === 'repository scope',
       ),
-      'a new worktree kept the hold',
+      'a new worktree without a proven walk kept the hold',
     );
     assert.deepEqual(git.shownSince(completedAt), []);
 
@@ -39177,6 +39190,494 @@ test('a worktree list that adds one root and drops another releases the hold', a
       'an answer that also added a worktree kept the hold',
     );
     assert.equal(git.provider.loadingLine.held(JSON.stringify(['project', ...SCOPE_TREES, 'wt-c'])), false);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+// A host that loads its list through the real walk, the real discovery request and the real repository scope. Git lists
+// `project` and each worktree of `trees`. `source` sets what the next walks report. The worker answers a request only
+// when a test asks for it.
+function linkedWorktreeHarness() {
+  const trees: string[] = [];
+  const source: { status: string; admitted: boolean; census: SessionFile[] } = {
+    status: 'complete',
+    admitted: true,
+    census: [],
+  };
+  const harness = savedFiguresHarness(
+    (fixture) => {
+      fixture.saved = undefined;
+      Object.defineProperty(fixture, 'census', { get: () => source.census });
+    },
+    {
+      RepositoryScope,
+      physicalFolder: async (folder: string) => folder,
+      enumerateSessionFilesFor: () => ({
+        sessions: [...harness.claudeWalk],
+        files: harness.claudeWalk.map(({ file }) => file),
+        status: source.status,
+        uncertain: source.status === 'complete' ? [] : ['projects/unread'],
+      }),
+    },
+    ['createRepositoryScope'],
+  );
+  const { provider, claude, claudeWalk, work, now } = harness;
+  vi.setSystemTime(now);
+  provider.selectionWorks = new Map();
+  provider.initialNamesChanged = () => {};
+  // The newest turns of the shown session are read, so each state tells only about the list.
+  provider.progressiveCurrent = () => true;
+  const sent: {
+    request: Extract<ProgressiveRequest, { kind: 'claude-children' }>;
+    generation: number;
+    acknowledge: (result: unknown) => boolean;
+    resolve: (result: unknown) => void;
+  }[] = [];
+  provider.progressiveWorker.run = (
+    request: any,
+    generation: number,
+    _signal: AbortSignal,
+    acknowledge: (result: unknown) => boolean,
+  ) => new Promise((resolve) => sent.push({ request, generation, acknowledge, resolve }));
+  const prepareHumanPrompts = provider.prepareHumanPrompts;
+  provider.prepareHumanPrompts = function (this: any, ...args: unknown[]) {
+    // Prompt admission lowers the walk's admission when it cannot read a source.
+    if (!source.admitted) this.enumeratedAdmissionComplete = false;
+    return prepareHumanPrompts.apply(this, args);
+  };
+  const lines: { event: string; record: any }[] = [];
+  provider.diagnostics = {
+    ...provider.diagnostics,
+    warn: (event: string, record: any) => lines.push({ event, record }),
+  };
+  const refreshes: string[] = [];
+  const refreshFrom = provider.refreshFrom;
+  provider.refreshFrom = (reason: string, ...rest: unknown[]) => {
+    refreshes.push(reason);
+    return refreshFrom.call(provider, reason, ...rest);
+  };
+  const stream = loadingStream(provider);
+  const run = (milliseconds = 0) => vi.advanceTimersByTimeAsync(milliseconds);
+  // Answers the last request, and lets the refresh that follows the answer run.
+  const answer = async (value: unknown) => {
+    const { generation, resolve } = sent.at(-1)!;
+    resolve(value && { generation, value });
+    await run();
+  };
+  let sequence = 0;
+  const partial = async () => {
+    // The host posts discovery progress at most every 250 ms.
+    await run(250);
+    const { request } = sent.at(-1)!;
+    const count = sent.length;
+    const reply = partialLinksReply(request);
+    await answer({
+      ...reply,
+      checkpoint: {
+        ...reply.checkpoint,
+        epoch: 'epoch',
+        repositoryRoots: request.repositoryRoots,
+        sequence: ++sequence,
+      },
+    });
+    await vi.waitFor(() => assert.ok(sent.length > count, 'the host continued no discovery'));
+  };
+  const complete = async (references: unknown[] = []) => {
+    const { request } = sent.at(-1)!;
+    await answer({ ...settledLinksReply(references, [])(request), scope: request.repositoryRoots });
+    await vi.waitFor(() => {
+      assert.equal(provider.completeCatalogScope, JSON.stringify(request.repositoryRoots), 'the list did not complete');
+      assert.equal(stream.at(-1)?.complete, true, 'the complete list posted no completion');
+    });
+  };
+  const status = () => {
+    const { generation, acknowledge } = sent.at(-1)!;
+    return acknowledge({ generation, value: { kind: 'discovery-status', completed: 1, known: 2 } });
+  };
+  // Walks both stores and sends one discovery request.
+  const scan = async () => {
+    const count = sent.length;
+    provider.refreshFrom('transcript', true);
+    await vi.waitFor(() => assert.ok(sent.length > count, 'the walk sent no discovery request'));
+  };
+  const readGit = async (milliseconds = REPOSITORY_SCOPE_REFRESH_MS) => {
+    await run(milliseconds);
+    provider.repositoryScope.snapshot(provider.folders());
+    await run();
+  };
+  const load = async () => {
+    provider.repositoryScope = provider.createRepositoryScope({
+      run: async () => ['project', ...trees].map((root) => `worktree ${root}\0HEAD a\0`).join('\0') + '\0',
+    });
+    provider.repositoryScope.snapshot(provider.folders());
+    await vi.waitFor(() => assert.equal(sent.length, 1, 'the first refresh sent no discovery request'));
+    await complete();
+  };
+  const addWorktree = (name: string) => {
+    trees.push(name);
+    return readGit();
+  };
+  // Renders the selected session, as a press on its row does.
+  const select = () => provider.refresh(false, true, false, true);
+  const membership = () =>
+    Object.fromEntries(
+      [...work]
+        .filter(([name]) => name.startsWith('worktreeMembership:'))
+        .map(([name, count]) => [name.slice('worktreeMembership:'.length), count]),
+    );
+  const held = () => provider.loadingLine.held(JSON.stringify(provider.repositoryScopeRoots));
+  const session = (name: string, more: object = {}): any => ({
+    ...claude,
+    file: `fixture/${name}.jsonl`,
+    sessionId: `7a3d2e0f-0000-4000-8000-${name}`,
+    ino: 100 + claudeWalk.length,
+    ...more,
+  });
+  return {
+    ...harness,
+    trees,
+    source,
+    sent,
+    lines,
+    refreshes,
+    stream,
+    run,
+    answer,
+    partial,
+    complete,
+    status,
+    scan,
+    readGit,
+    load,
+    addWorktree,
+    select,
+    membership,
+    held,
+    session,
+  };
+}
+
+type LinkedWorktreeHarness = ReturnType<typeof linkedWorktreeHarness>;
+
+const LINKED_WORKTREE_TIMERS = { toFake: ['Date', 'setTimeout', 'clearTimeout'] } as const;
+
+test.each(['open', 'ended'] as const)(
+  'a new worktree without a session keeps the loading line hidden until its reply completes the list, with the routine scan %s',
+  async (scan) => {
+    vi.useFakeTimers({ toFake: [...LINKED_WORKTREE_TIMERS.toFake] });
+    try {
+      const host = linkedWorktreeHarness();
+      const { provider, sent, stream, work } = host;
+      await host.load();
+      if (scan === 'open') {
+        await host.scan();
+        await host.partial();
+      }
+      const addedAt = stream.length;
+      const requests = sent.length;
+      host.refreshes.length = 0;
+      work.clear();
+      await host.addWorktree('worktree');
+      await vi.waitFor(() => assert.equal(sent.length, requests + 1, 'the new roots sent no discovery request'));
+      assert.deepEqual(sent.at(-1)!.request.repositoryRoots, ['project', 'worktree']);
+      await host.select();
+      assert.equal(host.status(), true, 'the host refused the discovery status');
+      await host.partial();
+      await host.select();
+      await host.partial();
+      assert.ok(stream.length > addedAt, 'the wait posted no loading state');
+      assert.deepEqual(
+        stream.slice(addedAt).filter((entry) => entry.visible || entry.complete),
+        [],
+        'the wait for a worktree without a session showed the loading line or claimed completion',
+      );
+      await host.complete();
+      assert.deepEqual(
+        stream.slice(addedAt).filter((entry) => entry.visible),
+        [],
+        'the complete reply showed the loading line',
+      );
+      assert.equal(host.refreshes.filter((reason) => reason === 'repository-scope').length, 1);
+      assert.equal(
+        work.get('discoveryRequest:walked:repository-scope'),
+        1,
+        'the full refresh sent no request of its own',
+      );
+      assert.deepEqual(host.membership(), { equal: 1 });
+      assert.deepEqual(
+        host.lines
+          .filter(({ event }) => ['sessionLoadingHeld', 'sessionLoadingKept', 'sessionLoadingReleased'].includes(event))
+          .map(({ event, record }) => [event, record.cause, record.roots]),
+        [
+          ['sessionLoadingHeld', undefined, 1],
+          ['sessionLoadingKept', 'linked worktree', 1],
+          ['sessionLoadingHeld', undefined, 2],
+        ],
+      );
+      assert.ok(provider.loadingLine.held(JSON.stringify(['worktree'])), 'the hold kept only its old roots');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+// Each case names what the walks or the worker report, whether the line first stays hidden for the new worktree, the
+// counters at the end, and what the line shows after. A failed pass and a reply that completes the list hide the line
+// without a hold.
+const UNPROVEN_WORKTREES: {
+  name: string;
+  starts: boolean;
+  counts: Record<string, number>;
+  shows?: 'nothing';
+  run: (host: LinkedWorktreeHarness, kept: () => void) => Promise<void>;
+}[] = [
+  {
+    name: 'a session that the first walk of the new roots lists',
+    starts: true,
+    counts: { changed: 1 },
+    run: async (host) => {
+      host.claudeWalk.push(host.session('new'));
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a session that a later walk lists',
+    starts: true,
+    counts: { changed: 1 },
+    run: async (host, kept) => {
+      await host.addWorktree('worktree');
+      kept();
+      host.claudeWalk.push(host.session('late'));
+      host.provider.refreshFrom('transcript', true);
+      await host.partial();
+    },
+  },
+  {
+    name: 'a session of an old root that the last walk listed and no reply answered',
+    starts: false,
+    counts: { changed: 1 },
+    run: async (host) => {
+      host.claudeWalk.push(host.session('unanswered'));
+      await host.scan();
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a subagent that a walk lists after the scan began and that the complete reply does not name',
+    starts: false,
+    counts: { changed: 1 },
+    run: async (host) => {
+      await host.scan();
+      host.source.census = [host.session('subagent', { childTranscript: true, cwd: 'project' })];
+      host.provider.refreshFrom('transcript', true);
+      await host.partial();
+      assert.equal(host.work.get('discoveryRequest:walked:transcript'), 2, 'no walk listed the subagent in the scan');
+      await host.complete();
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a second session with an ID that a listed session has',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host) => {
+      host.claudeWalk.push(host.session('copy', { sessionId: host.claude.sessionId }));
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a Claude session whose ID starts as the ID of a listed session does',
+    starts: true,
+    counts: { changed: 1 },
+    run: async (host) => {
+      const sessionId = `${host.claude.sessionId.slice(0, -1)}f`;
+      host.claudeWalk.push(host.session('prefix', { sessionId }));
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a session whose prompt the refresh of the walk cannot read',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host) => {
+      host.source.admitted = false;
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a session whose prompt the host cannot read while it applies the complete reply',
+    starts: true,
+    counts: { unsure: 1 },
+    shows: 'nothing',
+    run: async (host, kept) => {
+      await host.addWorktree('worktree');
+      kept();
+      host.source.admitted = false;
+      await host.complete();
+    },
+  },
+  {
+    name: 'a transcript folder that the walk cannot read',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host) => {
+      host.source.status = 'incomplete';
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a refresh that ends without a listing',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host) => {
+      host.provider.walkCatalog = async () => null;
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a refresh whose request ends without a reply',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host, kept) => {
+      await host.addWorktree('worktree');
+      kept();
+      await host.answer({ kind: 'stale' });
+    },
+  },
+  {
+    name: 'a failed discovery',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host, kept) => {
+      await host.scan();
+      await host.partial();
+      await host.addWorktree('worktree');
+      kept();
+      const failedAt = host.stream.length;
+      await host.answer(null);
+      assert.ok(host.stream.length > failedAt, 'the failed pass posted no state');
+      assert.deepEqual(
+        host.stream.slice(failedAt).filter((entry) => entry.visible),
+        [],
+        'the failed pass showed the loading line',
+      );
+      await host.scan();
+    },
+  },
+  {
+    name: 'a second worktree before the list completes',
+    starts: true,
+    counts: { unsure: 2 },
+    run: async (host, kept) => {
+      await host.addWorktree('worktree');
+      kept();
+      await host.addWorktree('worktree-b');
+    },
+  },
+  {
+    name: 'the removal of the new worktree before the list completes',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host, kept) => {
+      await host.addWorktree('worktree');
+      host.trees.length = 0;
+      await host.readGit();
+      kept();
+      await host.readGit(REPOSITORY_SCOPE_CONFIRM_MS);
+      assert.deepEqual(host.provider.repositoryScopeRoots, ['project'], 'the removal changed no root');
+    },
+  },
+  {
+    name: 'a session that a content search lists after an equal walk',
+    starts: true,
+    counts: { changed: 1 },
+    run: async (host, kept) => {
+      await host.addWorktree('worktree');
+      kept();
+      host.claudeWalk.push(host.session('searched'));
+      host.provider.allSessions(false, false, undefined, undefined, 'requested:search');
+    },
+  },
+];
+
+test.each(UNPROVEN_WORKTREES.map((row) => [row.name, row] as const))(
+  'a new worktree does not keep the loading line hidden through %s',
+  async (_name, { starts, counts, shows, run }) => {
+    vi.useFakeTimers({ toFake: [...LINKED_WORKTREE_TIMERS.toFake] });
+    try {
+      const host = linkedWorktreeHarness();
+      await host.load();
+      const loadedAt = host.stream.length;
+      await run(host, () => {
+        assert.equal(host.held(), true, 'the new worktree did not keep the line hidden first');
+        assert.deepEqual(
+          host.stream.slice(loadedAt).filter((entry) => entry.visible),
+          [],
+          'the loading line showed before its cause',
+        );
+      });
+      assert.equal(
+        host.lines.some(({ event, record }) => event === 'sessionLoadingKept' && record.cause === 'linked worktree'),
+        starts,
+        'the hold did not decide the new worktree as the case expects',
+      );
+      await host.select();
+      const visible = host.stream.slice(loadedAt).filter((entry) => entry.visible);
+      if (shows === 'nothing') assert.deepEqual(visible, [], 'a completed list showed the loading line');
+      else {
+        assert.equal(host.held(), false, 'the hold stayed while a session can wait for its answer');
+        assert.equal(host.stream.at(-1)?.visible, true, 'the loading line stayed hidden');
+      }
+      assert.deepEqual(host.membership(), counts);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('a dispatched session in a new worktree shows loading, then its row, its parent and its cost', async () => {
+  vi.useFakeTimers({ toFake: [...LINKED_WORKTREE_TIMERS.toFake] });
+  try {
+    const host = linkedWorktreeHarness();
+    const { provider, claude } = host;
+    await host.load();
+    const dispatched = host.session('dispatched', { cwd: 'worktree' });
+    const record = savedFiguresRecord(dispatched.file, dispatched, 3);
+    provider.projectSpendFiles = [...provider.projectSpendFiles, record];
+    provider.projectSpendVisibleFiles = [...provider.projectSpendVisibleFiles, record];
+    host.native.push({ sessionId: dispatched.sessionId, file: dispatched.file, primary: true });
+    host.claudeWalk.push(dispatched);
+    const addedAt = host.stream.length;
+    await host.addWorktree('worktree');
+    await host.partial();
+    assert.ok(
+      host.stream.slice(addedAt).some((entry) => entry.visible),
+      'the loading line stayed hidden while the dispatched session waited for its reply',
+    );
+    await host.complete([
+      {
+        kind: 'dispatch',
+        agent: 'claude',
+        parentSessionId: claude.sessionId,
+        sessionId: dispatched.sessionId,
+        file: dispatched.file,
+        toolUseIds: ['tool-1'],
+        name: null,
+        owned: false,
+      },
+    ]);
+    const list = lastSpendList(provider);
+    assert.ok(
+      list?.rail.some(({ id }) => id === dispatched.sessionId),
+      'the dispatched session has no row',
+    );
+    assert.equal(provider.sessionParentsOf().get(dispatched.sessionId)?.parent, claude.sessionId);
+    assert.equal(postedSpendCost(list, dispatched.sessionId)?.dollars, 3);
+    assert.deepEqual(host.membership(), { changed: 1 });
   } finally {
     vi.clearAllTimers();
     vi.useRealTimers();

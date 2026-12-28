@@ -92,6 +92,11 @@ export function scopedLaunchCwd(
   return cwd;
 }
 
+// What a change of the scope is. `linked worktrees` means that the change only adds registered worktrees of a
+// repository that an open folder already listed. Every other change, and each change that Git does not prove to be one,
+// is `other`.
+export type RepositoryScopeChange = 'linked worktrees' | 'other';
+
 export interface RepositoryScopeSnapshot {
   ready: boolean;
   revision: number;
@@ -211,7 +216,7 @@ export class RepositoryScope {
 
   constructor(
     private readonly runner: GitRunner,
-    private readonly onChanged: () => void,
+    private readonly onChanged: (change: RepositoryScopeChange) => void,
     private readonly now: () => number = Date.now,
     private readonly report: (decision: RepositoryScopeDecision) => void = () => {},
     private readonly onCheckoutsChanged: () => void = () => {},
@@ -418,6 +423,18 @@ export class RepositoryScope {
             }
           }
         }
+        // Only the published roots leave out nested ones.
+        const publishedNext = withoutNestedRoots(next, open);
+        // This reads the stored answer of each folder and the open folders, so it runs before the new answer replaces
+        // them.
+        const change: RepositoryScopeChange =
+          priorReady &&
+          rootsEqual(open, this.open) &&
+          removed.length === 0 &&
+          this.pendingRemoval === null &&
+          this.addsLinkedWorktrees(previousPublished, publishedNext, answers)
+            ? 'linked worktrees'
+            : 'other';
         // A held removal keeps each folder's prior held roots beside its new answer, so a later failed read cannot confirm it.
         const held = this.pendingRemoval;
         for (const [key, roots] of candidate) {
@@ -439,10 +456,8 @@ export class RepositoryScope {
         const checkouts = uniqueRoots([...this.checkoutsByFolder.values()].flat());
         const identitiesMoved = !rootsEqual(checkouts, this.checkouts);
         this.checkouts = checkouts;
-        // Removal confirmation and failed-read retention above read the raw answers and the retained roots. Only the published roots
-        // leave out nested ones.
+        // Removal confirmation and failed-read retention above read the raw answers and the retained roots.
         this.retained = next;
-        const publishedNext = withoutNestedRoots(next, open);
         const moved = !rootsEqual(publishedNext, previousPublished) || !rootsEqual(open, this.open);
         this.open = open;
         this.ready = true;
@@ -469,7 +484,7 @@ export class RepositoryScope {
           });
         }
         if (!priorReady || moved) {
-          this.onChanged();
+          this.onChanged(change);
         } else if (identitiesMoved) {
           this.onCheckoutsChanged();
         }
@@ -480,8 +495,29 @@ export class RepositoryScope {
         }
         this.ready = true;
         this.checking = false;
-        this.onChanged();
+        this.onChanged('other');
       },
     );
+  }
+
+  // Whether the next roots keep every previous root and add only linked worktrees. Git lists the main checkout first,
+  // so each new root must follow the first entry of an answer whose first entry the stored list of the same folder
+  // holds.
+  private addsLinkedWorktrees(
+    previous: readonly string[],
+    next: readonly string[],
+    answers: readonly { folder: string; stdout: string | null }[],
+  ): boolean {
+    const before = new Set(previous.map(rootKey));
+    const after = new Set(next.map(rootKey));
+    if (after.size === before.size || [...before].some((root) => !after.has(root))) return false;
+    const linked = new Set<string>();
+    for (const { folder, stdout } of answers) {
+      const [main, ...others] = parseWorktreeRoots(stdout).map(rootKey);
+      const stored = this.checkoutsByFolder.get(rootKey(folder));
+      if (main !== undefined && stored?.some((root) => rootKey(root) === main))
+        for (const root of others) linked.add(root);
+    }
+    return [...after].every((root) => before.has(root) || linked.has(root));
   }
 }

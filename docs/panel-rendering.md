@@ -78,6 +78,10 @@ When the session list first finishes loading, Arc keeps the line hidden for thos
 
 Held scopes publish no discovery progress. Pending render, selection, and loading posts retain their own state and carry `held`. The panel hides their line without treating them as complete. `completeRender` acknowledgement and startup history's `background-complete` still require a complete post. Live appends, new sessions, continuations, failures, and newest-turn reads continue without showing loading.
 
-Changing workspace folders releases the hold. Adding a repository scope root outside the held scope also releases it. Removing roots preserves the hold. When the list finishes loading in a smaller scope, Arc keeps the original held roots. If a removed root returns, the line still stays hidden.
+Changing workspace folders releases the hold. Adding a repository scope root outside the held scope also releases it, except for a new linked worktree that brings no new session. Removing roots preserves the hold. When the list finishes loading in a smaller scope, Arc keeps the original held roots. If a removed root returns, the line still stays hidden.
 
-A new extension host starts without a hold. For other scope changes, Arc keeps the line hidden only after it finishes loading a catalog listed under those roots. Before the first completion, each post keeps its own pending state.
+A new linked worktree of an open repository keeps the line hidden while Arc knows no session that waits for an answer. The list of the previous roots must be complete and not empty. Every walk of the new roots, and the last walk before them, must list exactly the sessions and subagents that a settled discovery reply answered. Arc compares them after each walk, before each discovery request and before it publishes the list. The next complete reply holds the line for the new roots.
+
+Until that reply, the line shows again when a walk lists another set or cannot prove its set. An unread folder, an unread opening, a session ID with several transcripts and a listing from saved openings each prevent that proof. A failed discovery, a refresh that ends with no answer on its way, and any further scope change also release the hold until then. A release adds no post, so the next loading post shows the line.
+
+A new extension host starts without a hold. For other scope changes that add a root outside the held scope, Arc keeps the line hidden only after it finishes loading a catalog listed under those roots. Before the first completion, each post keeps its own pending state.

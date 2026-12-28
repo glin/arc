@@ -1,6 +1,8 @@
 // Decides what the session-list loading line publishes, and writes each change of the line to the diagnostics log.
 // The line stays hidden for the scope roots that completed it, across later refresh generations. Background work after that
-// point keeps running and only writes a log line when its blocking reason changes. Each repository scope decision is logged here too.
+// point keeps running and only writes a log line when its blocking reason changes. New linked worktrees join the hold
+// while each walk lists only sessions that a complete reply answered. Each repository scope decision is logged here
+// too.
 import { createHash } from 'node:crypto';
 import type { RepositoryScopeDecision } from './repositoryscope';
 
@@ -15,6 +17,10 @@ export type SessionLoadingReason =
   | 'discovery pending'
   | 'discovery complete'
   | 'newest turn loading';
+
+// How the sessions that a walk lists compare with the sessions that the last settled complete reply answered. `unsure`
+// means that the walk or the reply cannot prove its list.
+export type WorktreeMembership = 'equal' | 'changed' | 'unsure';
 
 export interface SessionLoadingBlocker {
   reason: SessionLoadingReason;
@@ -42,6 +48,10 @@ export class SessionLoadingLine {
   // The scope roots whose completed list holds the line hidden, or null before the first completion.
   private heldScope: string | null = null;
   private heldRoots: Set<string> | null = null;
+  // The scope roots with new linked worktrees that the hold covers until their list completes, or null. `compared`
+  // tells whether a walk of these roots listed the answered sessions. The hold keeps its own roots, because the host
+  // can still post with them.
+  addition: { readonly scope: string; compared: boolean } | null = null;
   // Whether the last published state showed the line. The panel starts with the line hidden.
   private shown = false;
   // The last withheld reason logged for each post path since the line was held.
@@ -57,24 +67,32 @@ export class SessionLoadingLine {
   constructor(
     private readonly write: (event: string, record: Record<string, unknown>) => void,
     limits: Partial<Record<LogBudget, number>> = {},
+    // Receives the result of each addition once, when it ends.
+    private readonly ended: (membership: WorktreeMembership) => void = () => {},
   ) {
     this.limits = { ...SESSION_LOADING_LOG_LIMITS, ...limits };
   }
 
-  // Whether the hold covers a scope: the held scope itself, or a scope whose every root the held scope holds. Removing roots needs
-  // no new loading, so a smaller scope stays held. A scope with no roots is never held.
+  // Whether the hold covers a scope: the held scope itself, the scope of a running addition, or a scope whose every
+  // root the held scope holds. Removing roots needs no new loading, so a smaller scope stays held. A scope with no
+  // roots is never held.
   held(scope: string): boolean {
     if (this.heldScope === null) return false;
     if (this.heldScope === scope) return true;
+    if (this.addition?.scope === scope) return true;
     const roots = rootsOf(scope);
     const heldRoots = this.heldRoots;
     return heldRoots !== null && roots !== null && roots.length > 0 && roots.every((root) => heldRoots.has(root));
   }
 
   // Holds the line hidden for a scope once its session list completes. A later completion of a scope the hold covers changes nothing,
-  // so the held roots stay those of the first completion until a release.
+  // so the held roots stay those of the first completion until a release. The completion of a running addition ends it,
+  // and its roots become the held roots.
   hold(scope: string, generation: number, path: SessionLoadingPath): void {
-    if (this.held(scope)) return;
+    if (this.addition?.scope === scope) {
+      this.addition = null;
+      this.ended('equal');
+    } else if (this.held(scope)) return;
     this.heldScope = scope;
     const roots = rootsOf(scope);
     this.heldRoots = roots ? new Set(roots) : null;
@@ -83,9 +101,13 @@ export class SessionLoadingLine {
     this.log('line', 'sessionLoadingHeld', { generation, path, ...scopeOf(scope) });
   }
 
-  // Ends the hold, so loading for new scope roots shows again.
-  release(cause: string): void {
+  // Ends the hold and a running addition, so loading for new scope roots shows again.
+  release(cause: string, membership: WorktreeMembership = 'unsure'): void {
     if (this.heldScope === null) return;
+    if (this.addition) {
+      this.addition = null;
+      this.ended(membership);
+    }
     const scope = this.heldScope;
     this.heldScope = null;
     this.heldRoots = null;
@@ -94,17 +116,36 @@ export class SessionLoadingLine {
     this.log('line', 'sessionLoadingReleased', { cause, ...scopeOf(scope) });
   }
 
-  // Keeps the hold for new scope roots that it covers, and releases it when they add a root outside the held scope.
+  // Keeps the hold for new scope roots that it covers, and releases it when they add a root outside the held scope. A
+  // running addition covers one scope change, so any further change releases.
   rescope(scope: string | null, cause: string): void {
     if (this.heldScope === null) return;
-    if (scope === null || !this.held(scope)) {
+    if (scope === null || this.addition || !this.held(scope)) {
       this.release(cause);
       return;
     }
+    this.kept(this.heldScope, scope, cause);
+  }
+
+  // Lets the hold cover scope roots that add linked worktrees, until their list completes or the line releases.
+  add(scope: string): void {
+    if (this.heldScope === null) return;
+    this.addition = { scope, compared: false };
+    this.kept(this.heldScope, scope, 'linked worktree');
+  }
+
+  // Takes the comparison of one walk under a running addition. Any result but `equal` releases the line.
+  compare(membership: WorktreeMembership): void {
+    if (!this.addition) return;
+    if (membership === 'equal') this.addition.compared = true;
+    else this.release(membership === 'changed' ? 'session list changed' : 'session list unsure', membership);
+  }
+
+  private kept(held: string, scope: string, cause: string): void {
     const next = scopeOf(scope);
     this.log('line', 'sessionLoadingKept', {
       cause,
-      ...scopeOf(this.heldScope),
+      ...scopeOf(held),
       nextRoots: next.roots,
       nextScope: next.scope,
     });

@@ -288,7 +288,7 @@ import {
   type CommitRepositoryRequest,
   type CommitRepositorySource,
 } from './codexhistory';
-import { RepositoryScope } from './repositoryscope';
+import { RepositoryScope, type RepositoryScopeChange } from './repositoryscope';
 import {
   CARD_ACTIONS,
   TurnCard,
@@ -866,7 +866,12 @@ import {
   readStartupArtifact,
   silentDiagnosticsLog,
 } from './diagnosticslog';
-import { SessionLoadingLine, type SessionLoadingBlocker, type SessionLoadingPath } from './sessionloadingline';
+import {
+  SessionLoadingLine,
+  type SessionLoadingBlocker,
+  type SessionLoadingPath,
+  type WorktreeMembership,
+} from './sessionloadingline';
 import {
   RailPayloadInput,
   PayloadRows,
@@ -2258,6 +2263,14 @@ export class PanelProvider implements vscode.Disposable {
   private enumeratedAmbiguousIds?: Set<string>;
   private enumeratedCollisions?: SessionCollisionEvidence;
   private enumeratedAdmissionComplete = false;
+  // The members that the last walk listed at the first discovery request since the last complete reply, or `unsure`
+  // when that walk could not prove its list. The worker keeps one epoch until a complete reply, also under new roots,
+  // so nothing else clears it.
+  private epochMembers?: ReadonlySet<string> | 'unsure';
+  // The members that the last accepted settled reply answered. Under new linked worktrees, the loading line stays
+  // hidden only while each walk lists exactly these members. A reply without a sure walk keeps the earlier set, because
+  // a reply answered each source.
+  private answeredMembers?: ReadonlySet<string>;
   // The latest search query that arrived during the cold pass. Only it is answered after.
   private waitingSearch?: WeakMap<PanelHost, object>;
   // Titles and activity times share a revisioned read. Size or mtime changes invalidate the entry.
@@ -2312,6 +2325,8 @@ export class PanelProvider implements vscode.Disposable {
     revisions?: Map<string, SessionFile>;
     // True when the reply ends discovery or reports settled membership.
     settled?: boolean;
+    // The members of the walk that preceded the epoch of a settled reply, when that walk was sure.
+    members?: ReadonlySet<string>;
   };
   // What the last settled complete reply covered, which a later walk compares with what it lists. A partial or unsettled reply
   // clears it, and a reply that carries no receipt revision leaves nothing to compare.
@@ -3424,7 +3439,11 @@ export class PanelProvider implements vscode.Disposable {
   // each change of the line and each repository scope decision to the diagnostics log. The first use creates it.
   private loadingLineState?: SessionLoadingLine;
   private get loadingLine(): SessionLoadingLine {
-    return (this.loadingLineState ??= new SessionLoadingLine((event, record) => this.diagnostics?.warn(event, record)));
+    return (this.loadingLineState ??= new SessionLoadingLine(
+      (event, record) => this.diagnostics?.warn(event, record),
+      undefined,
+      (membership) => this.performanceCounters?.recordWork?.(`worktreeMembership:${membership}`),
+    ));
   }
   // The latest accepted discovery checkpoint and the scope roots it belongs to. Pending loading statuses repeat its source count, so
   // a render or loading post that has no count of its own never replaces the counter the panel is showing. A scope change makes it stale.
@@ -6284,7 +6303,7 @@ export class PanelProvider implements vscode.Disposable {
   private createRepositoryScope(runner: GitRunner): RepositoryScope {
     return new RepositoryScope(
       runner,
-      () => this.repositoryScopeChanged(),
+      (change) => this.repositoryScopeChanged(change),
       Date.now,
       (decision) => this.loadingLine.scopeDecision(decision),
       () => {
@@ -6300,7 +6319,13 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Runs on first scope readiness and whenever the repository scope roots or the physical path of an open folder change.
-  private repositoryScopeChanged(): void {
+  private repositoryScopeChanged(change: RepositoryScopeChange): void {
+    // This reads the completion and the last walk of the previous roots before the change clears them.
+    const previous = JSON.stringify(this.repositoryScopeRoots);
+    const joined =
+      change === 'linked worktrees' && this.loadingLine.held(previous)
+        ? { complete: this.completeCatalogScope === previous, membership: this.worktreeMembership() }
+        : undefined;
     this.clearEmptyCatalog();
     this.panelAgentRunCatalog = undefined;
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'scope-changed');
@@ -6328,7 +6353,25 @@ export class PanelProvider implements vscode.Disposable {
       this.repositoryScopeRoots = scope.ready ? scope.roots : [];
       this.publishWindowState();
     }
-    this.loadingLine.rescope(scope.ready ? JSON.stringify(scope.roots) : null, 'repository scope');
+    const roots = scope.ready ? JSON.stringify(scope.roots) : null;
+    // New linked worktrees keep the line hidden while the complete list of the previous roots leaves no listed session
+    // unanswered. A hold that covers the new roots needs no comparison.
+    const added = joined && roots !== null && !this.loadingLine.held(roots) ? joined : undefined;
+    if (
+      roots !== null &&
+      added?.complete &&
+      added.membership === 'equal' &&
+      !this.loadingLine.addition &&
+      this.authoritativeCatalog?.length
+    )
+      this.loadingLine.add(roots);
+    else {
+      if (added)
+        this.performanceCounters?.recordWork?.(
+          `worktreeMembership:${added.membership === 'changed' ? 'changed' : 'unsure'}`,
+        );
+      this.loadingLine.rescope(roots, 'repository scope');
+    }
     // A discovery continuation in flight finishes its request. Unless that request completes the epoch, the next request
     // continues the epoch under the new roots.
     this.abandonCatalogRefresh(true);
@@ -15092,10 +15135,13 @@ export class PanelProvider implements vscode.Disposable {
         const coverageStarted = performance.now();
         all = this.acceptSessionCoverage(all, catalogScope);
         recordBuildStep?.('coverage', performance.now() - coverageStarted);
+        // Prompt admission can fall and a compressed row can join after the last comparison.
+        if (this.loadingLine.addition?.scope === catalogScope) this.loadingLine.compare(this.worktreeMembership());
         // A reply over the saved openings cannot complete the list. It waits for the refresh that lists the walk of the pass.
         const reply = this.discoveryComplete;
         const answered = !this.codexListingSeeded && reply?.scope === catalogScope ? reply.files : undefined;
         if (this.holdAuthoritativeCatalog(all, catalogScope, answered)) {
+          if (reply?.members) this.answeredMembers = reply.members;
           const revisions = this.discoveryComplete?.revisions;
           this.sessionReadProofCatalog = undefined;
           this.sessionReadDiscoveryRevision =
@@ -15995,6 +16041,12 @@ export class PanelProvider implements vscode.Disposable {
       console.warn('Arc: session reading failed.', error);
     } finally {
       refreshEnded();
+      // The current refresh ends a running addition that no walk compared, or whose answer nothing is left to bring.
+      if (!selectedOnly && this.loadingLine.addition && controller && generation === this.refreshGeneration) {
+        if (!this.loadingLine.addition.compared) this.loadingLine.release('no session listing');
+        else if (!this.dispatchDiscoveryPending && this.discoveryComplete === undefined)
+          this.loadingLine.release('no complete reply');
+      }
       if (!selectedOnly && noBasis && (refreshReason === 'poll' || refreshReason?.startsWith('poll:')))
         this.performanceCounters.recordWork(`poll:noBasis:${noBasis}`);
       // A refresh that ends before its enrichment pass leaves no turn starts that it carried. An entry that holds the turn
@@ -20265,6 +20317,8 @@ export class PanelProvider implements vscode.Disposable {
         sourceEnumerations.codex.status === 'complete' &&
         !claudeOpeningUnavailable,
     };
+    if (this.loadingLine.addition?.scope === this.walkedCatalog.scope)
+      this.loadingLine.compare(this.worktreeMembership());
     if (heldClaude) {
       // The walked rows list every Claude parent, and the held catalog lists only the parents that prompt admission kept.
       const held = build('order', () => {
@@ -20286,6 +20340,29 @@ export class PanelProvider implements vscode.Disposable {
     this.catalogWalked = true;
     this.performanceCounters?.recordWork('catalogWalk');
     return walkedSessions;
+  }
+
+  // The members that the last walk listed under the current roots, or undefined when that walk cannot prove its list. A
+  // folder or an opening that it could not read, a session ID with several sources, and a listing from saved openings
+  // each prevent the proof.
+  private sureMembers(): ReadonlySet<string> | undefined {
+    const enumerations = this.sourceEnumerations;
+    return this.walkedCatalog?.scope === JSON.stringify(this.repositoryScopeRoots) &&
+      enumerations?.claude.status === 'complete' &&
+      enumerations.codex.status === 'complete' &&
+      this.enumeratedAdmissionComplete &&
+      !this.enumeratedAmbiguousIds?.size &&
+      !this.codexListingSeeded
+      ? this.enumeratedMembers
+      : undefined;
+  }
+
+  // Compares the members of the last walk with the members that a settled complete reply answered.
+  private worktreeMembership(): WorktreeMembership {
+    const members = this.sureMembers();
+    const answered = this.answeredMembers;
+    if (!members || !answered) return 'unsure';
+    return members.size === answered.size && [...members].every((member) => answered.has(member)) ? 'equal' : 'changed';
   }
 
   // Catalog membership selects dispatch edges consistently for headings, spend sources, and refresh keys.
@@ -20363,6 +20440,12 @@ export class PanelProvider implements vscode.Disposable {
     humanPromptWork: DiscoveryWork = { bytes: 0, sources: 0, reads: 0, unknown: new Set<string>() },
     continuation = false,
   ): Promise<boolean> {
+    if (this.loadingLine.addition?.scope === JSON.stringify(this.repositoryScopeRoots))
+      this.loadingLine.compare(this.worktreeMembership());
+    if (this.epochMembers === undefined) {
+      const members = this.sureMembers();
+      this.epochMembers = members ? new Set(members) : 'unsure';
+    }
     if (!signal.aborted && generation === this.refreshGeneration) {
       this.sessionQueryDiscoveryPending = true;
       this.publishSessionQueryContext();
@@ -20533,6 +20616,7 @@ export class PanelProvider implements vscode.Disposable {
             scope,
             blocker,
           );
+          if (this.loadingLine.addition) this.publishSessionQueryContext();
         } else {
           const { completed, known } = this.sourceCountOf(checkpoint);
           this.loadingLine.present(
@@ -20773,7 +20857,9 @@ export class PanelProvider implements vscode.Disposable {
       files: new Set(sessions.map((session) => session.file)),
       revisions: new Map(sessions.map((session) => [session.file, { ...session }])),
       settled: membersSettled,
+      members: membersSettled && this.epochMembers !== 'unsure' ? this.epochMembers : undefined,
     };
+    this.epochMembers = undefined;
     this.settledDiscovery = undefined;
     const offeredBefore = this.newSessionSpendSources.offered;
     this.updateSessionSpendSources(codex, sessions);
@@ -22162,6 +22248,8 @@ export class PanelProvider implements vscode.Disposable {
   private failSessionLoading(generation: number, signal: AbortSignal): void {
     if (signal.aborted || generation !== this.refreshGeneration) return;
     this.startupFailureGeneration = generation;
+    // A failed pass brings no answer for new linked worktrees. The hold of a completed list stays.
+    if (this.loadingLine.addition) this.loadingLine.release('discovery failure');
     // A work failure decides the state alone, so this walks no sessions.
     this.sendSessionLoading(
       { generation, complete: false, ...this.firstProjectStamp(), failed: true },

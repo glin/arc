@@ -19,6 +19,7 @@ import {
   REPOSITORY_SCOPE_REFRESH_MS,
   REPOSITORY_SCOPE_RESOLVE_LIMIT,
   REPOSITORY_SCOPE_RESOLVE_MS,
+  type RepositoryScopeChange,
   type RepositoryScopeDecision,
 } from './repositoryscope.ts';
 
@@ -1252,3 +1253,137 @@ test.each([
     }
   }),
 );
+
+// The changes that a scope reports over a script of Git answers. Each step holds the worktree list of every open
+// folder, main checkout first, or null for a failed read. A folder resolves to its path in `physical`, or to itself.
+async function reportedChanges(
+  steps: Record<string, string[] | null>[],
+  physical: Record<string, string>[] = [],
+): Promise<RepositoryScopeChange[]> {
+  let now = 0;
+  let at = 0;
+  const changes: RepositoryScopeChange[] = [];
+  const scope = new RepositoryScope(
+    {
+      run: async (folder) => {
+        const roots = steps[at][folder];
+        return roots ? porcelain(roots) : null;
+      },
+    },
+    (change) => changes.push(change),
+    () => now,
+    () => {},
+    () => {},
+    async (folder) => physical[at]?.[folder] ?? folder,
+  );
+  for (; at < steps.length; at++) {
+    scope.snapshot(Object.keys(steps[at]));
+    await settle();
+    now += REPOSITORY_SCOPE_REFRESH_MS;
+  }
+  scope.dispose();
+  return changes;
+}
+
+test.each<[string, RepositoryScopeChange[], Parameters<typeof reportedChanges>]>([
+  [
+    'an added linked worktree',
+    ['other', 'linked worktrees'],
+    [[{ '/repo': ['/repo'] }, { '/repo': ['/repo', '/trees/a'] }]],
+  ],
+  [
+    'an added worktree beside a linked checkout that sorts before the main one',
+    ['other', 'linked worktrees'],
+    [[{ '/repo': ['/repo', '/a'] }, { '/repo': ['/repo', '/a', '/trees/b'] }]],
+  ],
+  [
+    'an added worktree of a bare repository',
+    ['other', 'linked worktrees'],
+    [[{ '/repo': ['/bare.git', '/repo'] }, { '/repo': ['/bare.git', '/repo', '/trees/a'] }]],
+  ],
+  [
+    'an added worktree while the read of another folder fails',
+    ['other', 'linked worktrees'],
+    [
+      [
+        { '/repo': ['/repo'], '/z': ['/z'] },
+        { '/repo': ['/repo', '/trees/a'], '/z': null },
+      ],
+    ],
+  ],
+  [
+    'the first answer after another folder opens',
+    ['other', 'other'],
+    [[{ '/repo': ['/repo', '/trees/a'] }, { '/repo': ['/repo', '/trees/a'], '/z': ['/z'] }]],
+  ],
+  [
+    'a first list after a failed first read',
+    ['other', 'other'],
+    [[{ '/repo': null }, { '/repo': ['/repo', '/trees/a'] }]],
+  ],
+  [
+    'an added worktree beside a new removal',
+    ['other', 'other'],
+    [[{ '/repo': ['/repo', '/trees/a'] }, { '/repo': ['/repo', '/trees/b'] }]],
+  ],
+  [
+    'an added worktree while the removal of a failed folder waits',
+    ['other', 'other'],
+    [
+      [
+        { '/repo': ['/repo'], '/z': ['/z', '/trees/z'] },
+        { '/repo': ['/repo'], '/z': ['/z'] },
+        { '/repo': ['/repo', '/trees/a'], '/z': null },
+      ],
+    ],
+  ],
+  [
+    'an added worktree beside a confirmed removal',
+    ['other', 'other'],
+    [[{ '/repo': ['/repo', '/repo/nested'] }, { '/repo': ['/repo'] }, { '/repo': ['/repo', '/trees/a'] }]],
+  ],
+  [
+    'an added worktree that encloses a listed one',
+    ['other', 'other'],
+    [[{ '/repo': ['/repo', '/trees/a'] }, { '/repo': ['/repo', '/trees/a', '/trees', '/b'] }]],
+  ],
+  [
+    'a folder whose physical path moves to an added worktree',
+    ['other', 'other'],
+    [
+      [{ '/link': ['/repo'] }, { '/link': ['/repo', '/trees/a'] }],
+      [{ '/link': '/repo' }, { '/link': '/trees/a' }],
+    ],
+  ],
+  [
+    'an added worktree of another main checkout',
+    ['other', 'other'],
+    [[{ '/repo': ['/repo'] }, { '/repo': ['/repo/other', '/repo', '/trees/a'] }]],
+  ],
+])('the scope names the change for %s', (_name, expected, script) =>
+  withScopeTimers(async () => {
+    assert.deepEqual(await reportedChanges(...script), expected);
+  }),
+);
+
+for (const platform of ['win32', 'darwin', 'linux'] as const) {
+  test(`the scope compares the main checkout by the letter case rules of ${platform}`, () =>
+    withScopeTimers(async () => {
+      vi.stubGlobal('process', { ...process, platform });
+      try {
+        assert.deepEqual(
+          await reportedChanges([{ '/Repo': ['/Repo', '/Trees/A'] }, { '/Repo': ['/Repo', '/Trees/A', '/Trees/B'] }]),
+          ['other', 'linked worktrees'],
+        );
+        assert.deepEqual(
+          await reportedChanges([
+            { '/Repo': ['/Repo/Main', '/Repo'] },
+            { '/Repo': ['/Repo/main', '/Repo/Main', '/Repo', '/Trees/A'] },
+          ]),
+          ['other', platform === 'win32' ? 'linked worktrees' : 'other'],
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }));
+}
