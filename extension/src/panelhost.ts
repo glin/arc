@@ -15039,22 +15039,23 @@ export class PanelProvider implements vscode.Disposable {
       if (this.catalogWalkRunning?.folds === false && walks(merged) && !walks(pending))
         this.performanceCounters.recordWork('catalogWalk:followUp:pass');
       // The merged reason loses the requester names when they differ.
+      // Forced enrichment stays in the background so the first dispatch scan keeps its slot.
       this.pendingRefresh = {
         ...merged,
         backgroundOnly:
-          !merged.force &&
           (!pending || pending.backgroundOnly === true) &&
           (this.refreshBackgroundOnly ??
-            this.refreshReason
-              ?.split('+')
-              .every(
-                (reason) =>
-                  reason === 'transcript' ||
-                  reason === 'enrichment' ||
-                  reason === 'poll' ||
-                  reason === 'activity-fallback' ||
-                  reason.startsWith('child:'),
-              )),
+            ((!force || this.refreshReason === 'enrichment') &&
+              this.refreshReason
+                ?.split('+')
+                .every(
+                  (reason) =>
+                    reason === 'transcript' ||
+                    reason === 'enrichment' ||
+                    reason === 'poll' ||
+                    reason === 'activity-fallback' ||
+                    reason.startsWith('child:'),
+                ))),
       };
       this.performanceCounters.recordRefreshStage('coalesced');
       if (this.discoveryRunTimer !== undefined && !this.pendingRefresh.backgroundOnly) this.endDiscoveryRun('request');

@@ -345,6 +345,7 @@ import {
   railInputChanges,
   railMessage,
   railPayload,
+  renderPayload,
   PayloadRows,
   RailPayloadRows,
   railWordingDay,
@@ -7259,7 +7260,7 @@ function completeDiscoveryHarness(
     const shortenTo = (line, limit, ellipsis) => line.length <= limit ? line : line.slice(0, Math.max(0, limit - ellipsis.length)) + ellipsis;
     const RAIL_NAME_LIMIT = 200; const COMPRESSED_ROWS_APPLY_MS = 2_000;
     const TRANSCRIPT_TURN_LIMIT = 40; const TRANSCRIPT_TAIL_BYTES = 1024;
-    const renderPayload = (value) => ({ type: 'render', ...value, ...value.rail }); const olderHistoryPossible = () => false;
+    const renderPayload = ${scope.realRenderPayload ? 'realRenderPayload' : "(value) => ({ type: 'render', ...value, ...value.rail })"}; const olderHistoryPossible = () => false;
     const olderHistoryControl = () => null; const syntheticDraftRows = ${scope.rowDrafts ? 'rowDrafts' : "(drafts) => drafts.map((draft) => ({ ...draft, id: draft.draftId, label: 'New session' }))"};
     const prunePlaces = (trail) => trail; const visitPlace = (trail) => trail;
     let railPayload = () => ({ rail: [], labels: [], views: [], railFilters: [], stats: {} });
@@ -41680,11 +41681,6 @@ test('the first dispatch scan makes progress while a transcript grows every seco
   try {
     const { provider, healthy } = await publishedDiscoveryHarness();
     const sliceMs = 1_500;
-    const respondAfter = <T>(ms: number, respond: () => Promise<T>) =>
-      new Promise<T>((resolve, reject) => {
-        setTimeout(() => void respond().then(resolve, reject), ms);
-      });
-
     const run = provider.progressiveWorker.run;
     let requests = 0;
     let discoveryHeldSince: number | undefined;
@@ -41776,6 +41772,12 @@ function holdDiscoveryReply(provider: any): () => void {
     assert.ok(reply, 'the discovery continuation sent no request');
     reply();
   };
+}
+
+function respondAfter<T>(ms: number, respond: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    setTimeout(() => void respond().then(resolve, reject), ms);
+  });
 }
 
 async function untilDiscoveryStep(condition: () => boolean, message: string): Promise<void> {
@@ -41947,7 +41949,7 @@ test('the first dispatch scan yields once at its time limit and runs the waiting
     const continuation = provider.continueDiscovery();
     provider.refreshFrom('transcript', false, true);
     provider.refreshFrom('poll', false, true);
-    provider.refreshFrom('enrichment', false, true);
+    provider.refreshFrom('enrichment', true, true);
     await vi.advanceTimersByTimeAsync(14_999);
     assert.equal(yieldDiscovery.mock.calls.length, 0, 'the merged background request interrupted the scan');
     await vi.advanceTimersByTimeAsync(1);
@@ -41960,6 +41962,169 @@ test('the first dispatch scan yields once at its time limit and runs the waiting
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(counters.snapshot().work['pendingRun:coalesced'], 1, 'the merged refresh never ran');
     assert.equal(counters.snapshot().work['discoveryRunEnd:time'], 1);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('enrichment that changes titles during the first dispatch scan does not redraw the list after each slice', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, discovery, healthy, second } = exhaustedLoadingHarness(
+      ['browserPainted', 'publishCachedLinks', 'sessionLabel', 'claudeName', 'glanceAt', 'unreadCounts'],
+      {
+        realRenderPayload: renderPayload,
+        realStoredSessionName: storedSessionName,
+        newCounts,
+        projectAgentRead,
+        turnKey,
+      },
+    );
+    const counters = caseCounters(new PanelPerformanceCounters(1000));
+    provider.performanceCounters = counters;
+    provider.cachedLinksOffered = true;
+    provider.carriedNames = new Map();
+    provider.readFacts = () => () => null;
+    provider.saved = { ...provider.saved, read: [], readTo: {}, since: 0, agentRead: [] };
+    provider.dispatchFiguresRevision = 0;
+    provider.drawnDispatchFiguresRevision = 0;
+    provider.metadataRevision = 0;
+    provider.drawnMetadataRevision = 0;
+    provider.useRailPayload(railPayload);
+    provider.useRefreshGate(refreshWanted);
+    provider.useListingSignature(listingSignature);
+    provider.sendToHost = (_host: unknown, message: any) => {
+      provider.messages.push(message.type === 'render' ? provider.expandRows(message) : message);
+      return Promise.resolve(true);
+    };
+    provider.titles.set(healthy.file, { ...provider.titles.get(healthy.file), nameSource: 'custom' });
+    const selectedCard = toCard(
+      turn({ sessionId: second.sessionId, agent: 'codex', prompt: 'Review the selected session' }),
+      true,
+      Date.now(),
+      provider.folders(),
+    );
+    provider.cache.set(second.file, {});
+    provider.collect = (sessions: SessionFile[]) =>
+      sessions.some((session) => session.file === second.file) ? [selectedCard] : [];
+
+    const sliceMs = 1_500;
+    const starts = () => counters.snapshot().refreshStages.started;
+    // Slices must remain after the waiting refresh so it redraws before the complete reply.
+    let remaining = 14;
+    const slicesRemain = () => remaining > 0;
+    let firstReply = true;
+    let yielded = false;
+    let yields = 0;
+    let completeReply: { starts: number; messageIndex: number } | undefined;
+    const run = provider.progressiveWorker.run;
+    provider.progressiveWorker.yieldDiscovery = () => {
+      yielded = true;
+      yields++;
+    };
+    provider.progressiveWorker.run = async (request: ProgressiveRequest, generation: number, signal: AbortSignal) => {
+      if (request.kind === 'claude-children') {
+        if (firstReply) {
+          firstReply = false;
+        } else {
+          while (slicesRemain()) {
+            // Offset the worker's slice boundaries from the host's time limit.
+            const duration = remaining === 13 ? sliceMs + 250 : sliceMs;
+            await respondAfter(duration, async () => {
+              remaining--;
+            });
+            if (request.sliceReply || yielded) break;
+          }
+          if (!slicesRemain()) completeReply ??= { starts: starts(), messageIndex: provider.messages.length };
+        }
+        discovery.pending = slicesRemain();
+        yielded = false;
+      }
+      return run(request, generation, signal);
+    };
+    let passes = 0;
+    provider.prepareRailEnrichment = async () => {
+      if (firstReply || !provider.railPaintArrived || passes >= 16) return { changed: false, stale: [] };
+      const label = `Enriched title ${++passes}`;
+      provider.titles.set(healthy.file, {
+        ...provider.titles.get(healthy.file),
+        label,
+        fullLabel: label,
+        foldedLabel: label.toLowerCase(),
+        starts: { starts: Array.from({ length: passes }, (_, index) => index + 1), whole: true },
+      });
+      return { changed: true, stale: [] };
+    };
+
+    const refresh = provider.refresh.bind(provider);
+    let requestedAt: number | undefined;
+    let waitingRefresh: { at: number; force: boolean; messageIndex: number } | undefined;
+    provider.refresh = (force = false, reuseCatalog = false, metadataAfterRender = false, selectedOnly = false) => {
+      if (provider.refreshReason === 'enrichment') {
+        if (provider.refreshController && force && completeReply === undefined) requestedAt ??= Date.now();
+        if (!provider.refreshController)
+          waitingRefresh ??= { at: Date.now(), force, messageIndex: provider.messages.length };
+      }
+      return refresh(force, reuseCatalog, metadataAfterRender, selectedOnly);
+    };
+    const renders = () => provider.messages.filter((message: { type: string }) => message.type === 'render');
+    const rowIn = (message: any) =>
+      message?.rail.find((row: ReturnType<typeof railPayload>['rail'][number]) => row.id === healthy.sessionId);
+    const host = provider.hosts[0];
+    await provider.refresh(true);
+    assert.ok(provider.authoritativeCatalog?.some((session: SessionFile) => session.file === healthy.file));
+    assert.equal(rowIn(renders()[0])?.label, 'Session', 'the first list did not render the held title');
+    assert.equal(rowIn(renders()[0])?.unread, false, 'the first list did not show the row as read');
+    provider.browserPainted(host, provider.refreshGeneration, 'railReady', true);
+    assert.equal(provider.railPaintArrived, true);
+
+    const startedBeforePoll = starts();
+    provider.refreshFrom('poll', false, true);
+    const enrichmentRequested = () => requestedAt !== undefined;
+    for (let step = 0; step < 3 && !enrichmentRequested(); step++) await vi.advanceTimersByTimeAsync(sliceMs);
+    assert.ok(requestedAt !== undefined, 'production queued no forced enrichment before the complete reply');
+    assert.ok(counters.snapshot().work['coalesced:enrichment'], 'the forced enrichment never waited for the slot');
+
+    const beforeSelection = provider.messages.length;
+    const selection = () =>
+      provider.messages
+        .slice(beforeSelection)
+        .find(
+          (message: { type: string; showing?: string }) =>
+            message.type === 'selection' && message.showing === second.sessionId,
+        );
+    provider.show(second.sessionId);
+    await untilDiscoveryStep(() => selection() !== undefined, 'the selected session posted no selection message');
+    const selected = selection();
+    const scanStayedOpen =
+      provider.pendingRefresh?.reason === 'enrichment' &&
+      provider.discoveryRunTimer !== undefined &&
+      yields === 0 &&
+      completeReply === undefined;
+
+    const scanCompleted = () => completeReply !== undefined;
+    for (let step = 0; step < 24 && !scanCompleted(); step++) await vi.advanceTimersByTimeAsync(sliceMs);
+    assert.ok(completeReply !== undefined, 'the scan never completed');
+    const started = completeReply.starts - startedBeforePoll;
+    assert.ok(started <= 2, `${started} catalog refreshes started before the complete reply`);
+    assert.ok(scanStayedOpen, 'selecting a session did not keep the waiting refresh behind the open scan');
+    assert.equal(selected?.showing, second.sessionId);
+    assert.deepEqual(
+      selected?.cards.map((card: { key: string }) => card.key),
+      [selectedCard.key],
+    );
+
+    assert.ok(waitingRefresh, 'the waiting enrichment refresh never started');
+    const wait = waitingRefresh.at - requestedAt;
+    // When a run reaches its time limit, the waiting refresh starts after at most one more slice.
+    assert.ok(wait <= 15_000 + sliceMs, `the enrichment refresh waited ${wait} ms`);
+    assert.equal(waitingRefresh.force, true, 'the waiting enrichment refresh lost its force');
+    const redraw = provider.messages
+      .slice(waitingRefresh.messageIndex, completeReply.messageIndex)
+      .find((message: { type: string }) => message.type === 'render');
+    assert.equal(rowIn(redraw)?.label, 'Enriched title 1', 'the waiting refresh did not draw the corrected title');
+    assert.equal(rowIn(redraw)?.unread, true, 'the waiting refresh did not draw the unread mark');
   } finally {
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -42012,35 +42177,41 @@ test('a transcript refresh waiting at the time limit runs after dispatch discove
   }
 });
 
-test('a partial reply after the first complete scan leaves transcript refreshes free to yield discovery', async () => {
-  vi.useFakeTimers();
-  try {
-    const { provider, counters, discovery } = await publishedDiscoveryHarness();
-    discovery.pending = false;
-    await provider.continueDiscovery();
-    await vi.advanceTimersByTimeAsync(0);
-    assert.equal(counters.snapshot().refreshes['dispatch-discovery']?.count, 1, 'the complete reply did not refresh');
-    assert.equal(provider.discoveryComplete, undefined, 'the complete reply still awaited acceptance');
+test.each([
+  ['transcript', 'transcript', false],
+  ['forced enrichment', 'enrichment', true],
+] as const)(
+  'a partial reply after the first complete scan leaves %s refreshes free to yield discovery',
+  async (_name, reason, force) => {
+    vi.useFakeTimers();
+    try {
+      const { provider, counters, discovery } = await publishedDiscoveryHarness();
+      discovery.pending = false;
+      await provider.continueDiscovery();
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(counters.snapshot().refreshes['dispatch-discovery']?.count, 1, 'the complete reply did not refresh');
+      assert.equal(provider.discoveryComplete, undefined, 'the complete reply still awaited acceptance');
 
-    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
-    discovery.pending = true;
-    await provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal);
-    assert.equal(provider.dispatchDiscoveryPending, true, 'the later partial reply did not request discovery');
-    assert.equal(provider.railPaintArrived, true, 'the session list paint was lost');
-    const release = holdDiscoveryReply(provider);
-    const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
-    const continuation = provider.continueDiscovery();
-    await provider.refreshFrom('transcript', false, true);
-    const yields = yieldDiscovery.mock.calls.length;
-    discovery.pending = false;
-    release();
-    await continuation;
-    assert.equal(yields, 1, 'the later transcript refresh did not yield discovery immediately');
-  } finally {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  }
-});
+      await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
+      discovery.pending = true;
+      await provider.prepareClaudeChildren(provider.refreshGeneration, new AbortController().signal);
+      assert.equal(provider.dispatchDiscoveryPending, true, 'the later partial reply did not request discovery');
+      assert.equal(provider.railPaintArrived, true, 'the session list paint was lost');
+      const release = holdDiscoveryReply(provider);
+      const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
+      const continuation = provider.continueDiscovery();
+      await provider.refreshFrom(reason, force, true);
+      const yields = yieldDiscovery.mock.calls.length;
+      discovery.pending = false;
+      release();
+      await continuation;
+      assert.equal(yields, 1, `the later ${reason} refresh did not yield discovery immediately`);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('a partial reply before the new workspace catalog is accepted records no discovery abort', async () => {
   vi.useFakeTimers();
@@ -42108,6 +42279,7 @@ test.each([
     const reply = holdDiscoveryReply(provider);
     const yieldDiscovery = (provider.progressiveWorker.yieldDiscovery = vi.fn<() => void>());
     const continuation = provider.continueDiscovery();
+    provider.refreshFrom('enrichment', true, true);
     provider.refreshFrom('transcript', false, true);
     provider.refreshFrom('poll', false, true);
     assert.equal(yieldDiscovery.mock.calls.length, 0, 'the merged background request interrupted the scan');
@@ -42121,6 +42293,33 @@ test.each([
     assert.equal(counters.snapshot().work['discoveryRunEnd:request'], 1);
     assert.equal(counters.snapshot().work['discoveryRunEnd:time'], undefined, 'the ended run left its timer armed');
     assert.equal(yieldDiscovery.mock.calls.length, 1, 'the ended run yielded again');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+test('a manual refresh that waits first keeps its place when a forced enrichment joins it', async () => {
+  vi.useFakeTimers();
+  try {
+    const { provider, counters } = await publishedDiscoveryHarness();
+    let releaseEnrichment: (() => void) | undefined;
+    provider.prepareRailEnrichment = async () => {
+      if (releaseEnrichment) return { changed: false, stale: [] };
+      await new Promise<void>((resolve) => (releaseEnrichment = resolve));
+      return { changed: true, stale: [] };
+    };
+    const poll = provider.refreshAs('poll', false, true, null, false, false);
+    await untilDiscoveryStep(() => releaseEnrichment !== undefined, 'the poll never reached enrichment');
+    provider.refreshFrom('panel-refresh', false, true);
+    releaseEnrichment!();
+    await poll;
+    assert.equal(
+      counters.snapshot().work['pendingRun:coalesced'],
+      1,
+      'the waiting foreground request lost its place when forced enrichment joined it',
+    );
+    assert.equal(counters.snapshot().work.discoveryRun, undefined, 'the continuation took the slot first');
   } finally {
     vi.clearAllTimers();
     vi.useRealTimers();
