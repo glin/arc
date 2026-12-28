@@ -368,23 +368,26 @@ test('the compaction itself arms no other attempt', async () => {
 
 test('a request reads and changes the choice only for a session that can compact when idle', async () => {
   const saved = new Map<string, boolean>();
+  const applied: boolean[] = [];
   const ports = {
     terms: (session: string) => (session === SESSION ? idleCompactTerms('codex') : null),
     on: (session: string) => saved.get(session) === true,
-    choose: async (session: string, on: boolean) => void saved.set(session, on),
+    save: async (session: string, on: boolean) => void saved.set(session, on),
+    apply: (session: string) => void applied.push(saved.get(session) === true),
   };
   const ask = (idleCompact: 'on' | 'off' | 'status', sessionId = SESSION) =>
     idleCompactRequest(ports, { sessionId, idleCompact });
   assert.equal((await ask('status')).status, 'off');
   const on = await ask('on');
   assert.equal(on.status, 'on');
-  assert.match(on.reason, /27 minutes after its last reply.*at least 175k tokens/);
+  assert.match(on.reason, /about 27 minutes pass.*at least 175k tokens/);
   assert.equal((await ask('status')).status, 'on');
   assert.equal((await ask('off')).status, 'off');
   assert.equal((await ask('on', 'agent-run')).status, 'refused');
   assert.deepEqual([...saved], [[SESSION, false]]);
-  ports.choose = async () => {
+  ports.save = async () => {
     throw new Error('disk full');
   };
-  await assert.rejects(ask('on'), /disk full/, 'a failed save must not report the choice as on');
+  await assert.rejects(ask('on'), /disk full/);
+  assert.deepEqual(applied, [true, false], 'the wait changes after each save and never after a failed one');
 });

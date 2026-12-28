@@ -1562,6 +1562,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (!drawDebt) return;
     view.setTimeout(() => {
       if (!drawDebt || drawDebt.anchor !== anchor || pop.hidden || options.selectionWithin?.(pop)) return;
+      // The release of another key leaves the button pressed.
+      if (pop.querySelector('button:active')) return;
       drawDebt = null;
       show(anchor);
     });

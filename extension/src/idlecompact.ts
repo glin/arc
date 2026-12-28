@@ -34,12 +34,15 @@ export interface IdleCompactReply {
   reason: string;
 }
 
-// Answers `arc compact idle`. A save that fails rejects, so the caller never reads a choice that a reload loses.
+// Answers `arc compact idle`. A save that fails rejects and leaves the choice and the wait as they were.
 export async function idleCompactRequest(
   ports: {
     terms(session: string): ReturnType<typeof idleCompactTerms> | null;
     on(session: string): boolean;
-    choose(session: string, on: boolean): Promise<void>;
+    // Saves the choice, then updates what `on` returns.
+    save(session: string, on: boolean): Promise<void>;
+    // Shows the saved choice, and arms or ends the wait.
+    apply(session: string): void;
   },
   { sessionId: session, idleCompact }: IdleCompactParams,
 ): Promise<IdleCompactReply> {
@@ -51,14 +54,17 @@ export async function idleCompactRequest(
       status: 'refused',
       reason: 'This window does not list the session, or an agent runs it. Nothing changed.',
     };
-  if (idleCompact !== 'status') await ports.choose(session, idleCompact === 'on');
+  if (idleCompact !== 'status') {
+    await ports.save(session, idleCompact === 'on');
+    ports.apply(session);
+  }
   const on = ports.on(session);
   return {
     version: 1,
     session,
     status: on ? 'on' : 'off',
     reason: on
-      ? `Compact when idle is on. Arc compacts the session ${terms.minutes} minutes after its last reply, if no input arrives first and it holds at least ${formatTokens(terms.minimum)} tokens.`
+      ? `Compact when idle is on. After a turn ends, Arc compacts the session once if about ${terms.minutes} minutes pass without input and it holds at least ${formatTokens(terms.minimum)} tokens.`
       : 'Compact when idle is off.',
   };
 }

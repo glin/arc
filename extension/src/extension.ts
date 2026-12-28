@@ -3225,14 +3225,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => idle.dispose() });
   panel.dispatchedHere = (session) => dispatch.hasSession(session);
   panel.onUnsentEdit = (session) => idle.onReaderInput(session);
-  const chooseIdleCompact = (session: string, on: boolean): Promise<void> => {
-    const settings = sessionSettings(settingBook(), session);
-    const saved = persistSessionSettings(session, { ...settings, compactWhenIdle: on || undefined });
+  const applyIdleChoice = (session: string) => {
     panel.setPicks(settingBook());
     idle.onChoice(session);
-    return saved;
   };
-  panel.onCompactWhenIdle = (session, on) => void chooseIdleCompact(session, on).catch(() => {});
+  panel.onCompactWhenIdle = (session, on) => {
+    const settings = sessionSettings(settingBook(), session);
+    void persistSessionSettings(session, { ...settings, compactWhenIdle: on || undefined }).catch(() => {});
+    applyIdleChoice(session);
+  };
   // A loop that waits for a finished turn's cache facts checks again when the panel publishes them.
   const keepaliveRowsRefreshed = panel.onSessionRowsRefreshed;
   panel.onSessionRowsRefreshed = () => {
@@ -3259,7 +3260,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       {
         terms: (session) => panel.idleCompactTermsOf(session),
         on: (session) => sessionSettings(settingBook(), session).compactWhenIdle === true,
-        choose: chooseIdleCompact,
+        save: (session, on) => commitSessionSetting(session, { compactWhenIdle: on || undefined }),
+        apply: applyIdleChoice,
       },
       params,
     ),

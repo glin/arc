@@ -813,6 +813,7 @@ const definitions: readonly Command[] = [
       output: [
         'JSON: version, session, status, reason, and requestId for --on or --off. Status is on, off, refused, or unknown.',
         'On confirms the saved choice, not a compaction. The choice stays on after each compaction.',
+        'The choice changes in the selected window. Another open window that shows the session keeps its own choice until it reloads.',
         'After unknown, retry only the same request ID in the same window.',
       ],
       refusals: [

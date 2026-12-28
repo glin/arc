@@ -162,9 +162,16 @@ test('a late saved state never moves the Compact when idle choice back', async (
     // A turn that runs changes the used context, which draws the popover again.
     await page.keyboard.down('Space');
     context.used = (context.used as number) + 1_000;
+    const text = () => pop.innerText();
+    const before = await text();
     await answer(false, sent[2].press + 1);
+    await page.keyboard.press('Shift');
+    await page.evaluate(SETTLED);
     await page.keyboard.up('Space');
     assert.equal(await shown(), 'true', 'a redraw during the press lost it');
+    await vi.waitFor(async () =>
+      assert.notEqual(await text(), before, 'the update that the press held back never drew'),
+    );
   } finally {
     await browser.close();
   }

@@ -621,8 +621,7 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
       const print = JSON.stringify([shape, staging]);
       compactsWhenIdle = view?.context?.idle?.on === true;
       if (print === slotsPrint) {
-        const line = composerBox.querySelector<HTMLElement>('.cnextturn');
-        if (line && nextTurnFigure) writeNextTurn(line, nextTurnFigure, Date.now());
+        tickNextTurn(Date.now());
         measure();
         composer.drawSlash(true);
         queueLive.update(view);
