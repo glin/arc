@@ -2263,9 +2263,9 @@ export class PanelProvider implements vscode.Disposable {
   private enumeratedAmbiguousIds?: Set<string>;
   private enumeratedCollisions?: SessionCollisionEvidence;
   private enumeratedAdmissionComplete = false;
-  // The members that the last walk listed at the first discovery request since the last complete reply, or `unsure`
-  // when that walk could not prove its list. The worker keeps one epoch until a complete reply, also under new roots,
-  // so nothing else clears it.
+  // The members that the last walk listed at the first discovery request since the last complete reply. `unsure` means
+  // that the walk did not prove its list. The worker can keep its epoch under new roots, so only a complete reply
+  // clears these members.
   private epochMembers?: ReadonlySet<string> | 'unsure';
   // The members that the last accepted settled reply answered. Under new linked worktrees, the loading line stays
   // hidden only while each walk lists exactly these members. A reply without a sure walk keeps the earlier set, because
@@ -2325,7 +2325,8 @@ export class PanelProvider implements vscode.Disposable {
     revisions?: Map<string, SessionFile>;
     // True when the reply ends discovery or reports settled membership.
     settled?: boolean;
-    // The members of the walk that preceded the epoch of a settled reply, when that walk was sure.
+    // The members that a settled reply answered. The first request since the last complete reply listed them, and so
+    // did the request of this reply. Undefined when the walk of the first request was not sure.
     members?: ReadonlySet<string>;
   };
   // What the last settled complete reply covered, which a later walk compares with what it lists. A partial or unsettled reply
@@ -16041,7 +16042,8 @@ export class PanelProvider implements vscode.Disposable {
       console.warn('Arc: session reading failed.', error);
     } finally {
       refreshEnded();
-      // The current refresh ends a running addition that no walk compared, or whose answer nothing is left to bring.
+      // The current refresh ends a running addition when its last walk brought no listing to compare. It also ends one
+      // when no answer is on its way.
       if (!selectedOnly && this.loadingLine.addition && controller && generation === this.refreshGeneration) {
         if (!this.loadingLine.addition.compared) this.loadingLine.release('no session listing');
         else if (!this.dispatchDiscoveryPending && this.discoveryComplete === undefined)
@@ -19460,6 +19462,8 @@ export class PanelProvider implements vscode.Disposable {
     supplied?: SourceEnumeration,
     serving?: OwedWalkServe | null,
   ): Promise<SessionFile[] | null> {
+    // Each walk under a running addition needs its own comparison, also after an equal one.
+    if (this.loadingLine.addition) this.loadingLine.addition.compared = false;
     const stats = new CompressedRowStats<CompressedFactDisplay>(() => performance.now());
     this.compressedRowStats = stats;
     try {
@@ -20342,9 +20346,9 @@ export class PanelProvider implements vscode.Disposable {
     return walkedSessions;
   }
 
-  // The members that the last walk listed under the current roots, or undefined when that walk cannot prove its list. A
-  // folder or an opening that it could not read, a session ID with several sources, and a listing from saved openings
-  // each prevent the proof.
+  // The members that the last walk listed under the current roots, or undefined when that walk cannot prove its list.
+  // An unread folder, an unread opening, a session ID with several sources, and a listing from saved openings each
+  // prevent the proof.
   private sureMembers(): ReadonlySet<string> | undefined {
     const enumerations = this.sourceEnumerations;
     return this.walkedCatalog?.scope === JSON.stringify(this.repositoryScopeRoots) &&
@@ -20446,6 +20450,8 @@ export class PanelProvider implements vscode.Disposable {
       const members = this.sureMembers();
       this.epochMembers = members ? new Set(members) : 'unsure';
     }
+    // A later walk installs a new set, so this reference keeps the set of this request.
+    const requested = this.enumeratedMembers;
     if (!signal.aborted && generation === this.refreshGeneration) {
       this.sessionQueryDiscoveryPending = true;
       this.publishSessionQueryContext();
@@ -20852,12 +20858,18 @@ export class PanelProvider implements vscode.Disposable {
     }
     const codex = roots.filter((session) => session.agent === 'codex');
     const sessions = orderSessionCatalog([...roots, ...this.claudeChildren], (session) => this.activityFor(session));
+    // The worker can drop the epoch of the first request, so a member counts only when this request also listed it. The
+    // worker settles only a reply whose parents equal the parents of its request.
+    const epochMembers = this.epochMembers === 'unsure' ? undefined : this.epochMembers;
     this.discoveryComplete = {
       scope: JSON.stringify(this.repositoryScopeRoots),
       files: new Set(sessions.map((session) => session.file)),
       revisions: new Map(sessions.map((session) => [session.file, { ...session }])),
       settled: membersSettled,
-      members: membersSettled && this.epochMembers !== 'unsure' ? this.epochMembers : undefined,
+      members:
+        membersSettled && epochMembers && requested
+          ? new Set([...epochMembers].filter(Set.prototype.has, requested))
+          : undefined,
     };
     this.epochMembers = undefined;
     this.settledDiscovery = undefined;

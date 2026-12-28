@@ -500,9 +500,9 @@ export class RepositoryScope {
     );
   }
 
-  // Whether the next roots keep every previous root and add only linked worktrees. Git lists the main checkout first,
-  // so each new root must follow the first entry of an answer whose first entry the stored list of the same folder
-  // holds.
+  // Whether the next roots keep every previous root and add only linked worktrees. Git lists the main checkout first.
+  // Each new root must follow the first entry of an answer. The stored list of the same folder must hold that first
+  // entry.
   private addsLinkedWorktrees(
     previous: readonly string[],
     next: readonly string[],

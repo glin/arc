@@ -1,8 +1,8 @@
 // Decides what the session-list loading line publishes, and writes each change of the line to the diagnostics log.
 // The line stays hidden for the scope roots that completed it, across later refresh generations. Background work after that
 // point keeps running and only writes a log line when its blocking reason changes. New linked worktrees join the hold
-// while each walk lists only sessions that a complete reply answered. Each repository scope decision is logged here
-// too.
+// while each walk lists exactly the sessions and subagents that a settled complete reply answered. Each repository
+// scope decision is logged here too.
 import { createHash } from 'node:crypto';
 import type { RepositoryScopeDecision } from './repositoryscope';
 
@@ -49,8 +49,8 @@ export class SessionLoadingLine {
   private heldScope: string | null = null;
   private heldRoots: Set<string> | null = null;
   // The scope roots with new linked worktrees that the hold covers until their list completes, or null. `compared`
-  // tells whether a walk of these roots listed the answered sessions. The hold keeps its own roots, because the host
-  // can still post with them.
+  // tells whether the last walk of these roots listed exactly the answered sessions. The start of a walk clears it. The
+  // hold keeps its own roots, because the host can still post with them.
   addition: { readonly scope: string; compared: boolean } | null = null;
   // Whether the last published state showed the line. The panel starts with the line hidden.
   private shown = false;
@@ -73,8 +73,8 @@ export class SessionLoadingLine {
     this.limits = { ...SESSION_LOADING_LOG_LIMITS, ...limits };
   }
 
-  // Whether the hold covers a scope: the held scope itself, the scope of a running addition, or a scope whose every
-  // root the held scope holds. Removing roots needs no new loading, so a smaller scope stays held. A scope with no
+  // Whether the hold covers a scope. It covers the held scope, the scope of a running addition, and each scope whose
+  // roots are all held roots. Removing roots needs no new loading, so a smaller scope stays held. A scope with no
   // roots is never held.
   held(scope: string): boolean {
     if (this.heldScope === null) return false;

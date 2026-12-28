@@ -39201,10 +39201,11 @@ test('a worktree list that adds one root and drops another releases the hold', a
 // when a test asks for it.
 function linkedWorktreeHarness() {
   const trees: string[] = [];
-  const source: { status: string; admitted: boolean; census: SessionFile[] } = {
+  const source: { status: string; admitted: boolean; census: SessionFile[]; replaced: () => string[] } = {
     status: 'complete',
     admitted: true,
     census: [],
+    replaced: () => [],
   };
   const harness = savedFiguresHarness(
     (fixture) => {
@@ -39214,6 +39215,7 @@ function linkedWorktreeHarness() {
     {
       RepositoryScope,
       physicalFolder: async (folder: string) => folder,
+      replacedCatalogFiles: async () => source.replaced(),
       enumerateSessionFilesFor: () => ({
         sessions: [...harness.claudeWalk],
         files: harness.claudeWalk.map(({ file }) => file),
@@ -39424,9 +39426,9 @@ test.each(['open', 'ended'] as const)(
   },
 );
 
-// Each case names what the walks or the worker report, whether the line first stays hidden for the new worktree, the
-// counters at the end, and what the line shows after. A failed pass and a reply that completes the list hide the line
-// without a hold.
+// Each case names what the walks or the worker report. It also names whether the line first stays hidden for the new
+// worktree, the counters at the end, and what the line shows after. A failed pass and a reply that completes the list
+// hide the line without a hold.
 const UNPROVEN_WORKTREES: {
   name: string;
   starts: boolean;
@@ -39461,6 +39463,23 @@ const UNPROVEN_WORKTREES: {
     counts: { changed: 1 },
     run: async (host) => {
       host.claudeWalk.push(host.session('unanswered'));
+      await host.scan();
+      await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a session that was absent from the request that settled and returns before a reply answers it',
+    starts: false,
+    counts: { changed: 1 },
+    run: async (host) => {
+      const returning = host.session('returning');
+      host.claudeWalk.push(returning);
+      await host.scan();
+      await host.answer({ kind: 'stale' });
+      host.claudeWalk.pop();
+      await host.scan();
+      await host.complete();
+      host.claudeWalk.push(returning);
       await host.scan();
       await host.addWorktree('worktree');
     },
@@ -39535,6 +39554,32 @@ const UNPROVEN_WORKTREES: {
     run: async (host) => {
       host.provider.walkCatalog = async () => null;
       await host.addWorktree('worktree');
+    },
+  },
+  {
+    name: 'a second walk of one refresh that ends without a listing after an equal walk',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host) => {
+      const { provider, claude } = host;
+      await host.scan();
+      await host.partial();
+      const collect = provider.collectCatalogWalk;
+      let walks = 0;
+      provider.collectCatalogWalk = function (this: any, ...args: unknown[]) {
+        return ++walks === 2 ? Promise.resolve(null) : collect.apply(this, args);
+      };
+      provider.codexStats.markChanged = () => {};
+      let equalFirst = false;
+      host.source.replaced = () => {
+        host.source.replaced = () => [];
+        equalFirst = host.held() && provider.loadingLine.addition?.compared === true;
+        return [claude.file];
+      };
+      await host.addWorktree('worktree');
+      await vi.waitFor(() => assert.equal(walks, 2, 'the replaced file started no second walk'));
+      await host.run();
+      assert.equal(equalFirst, true, 'the first walk of the new roots did not compare equal');
     },
   },
   {
@@ -39638,6 +39683,39 @@ test.each(UNPROVEN_WORKTREES.map((row) => [row.name, row] as const))(
     }
   },
 );
+
+test('a removed worktree takes its session out of the comparison for the next new worktree', async () => {
+  vi.useFakeTimers({ toFake: [...LINKED_WORKTREE_TIMERS.toFake] });
+  try {
+    const host = linkedWorktreeHarness();
+    const { provider, sent, stream } = host;
+    host.trees.push('removed');
+    host.claudeWalk.push(host.session('removed', { cwd: 'removed' }));
+    await host.load();
+    await host.scan();
+    const requests = sent.length;
+    host.trees.length = 0;
+    host.claudeWalk.pop();
+    await host.readGit();
+    await host.readGit(REPOSITORY_SCOPE_CONFIRM_MS);
+    assert.deepEqual(provider.repositoryScopeRoots, ['project'], 'the removal changed no root');
+    await vi.waitFor(() => assert.ok(sent.length > requests, 'the smaller scope sent no discovery request'));
+    await host.complete();
+    const addedAt = stream.length;
+    await host.addWorktree('worktree');
+    await vi.waitFor(() => assert.deepEqual(sent.at(-1)!.request.repositoryRoots, ['project', 'worktree']));
+    await host.complete();
+    assert.deepEqual(host.membership(), { equal: 1 }, 'the session of the removed worktree stayed in the comparison');
+    assert.deepEqual(
+      stream.slice(addedAt).filter((entry) => entry.visible),
+      [],
+      'the loading line showed for a worktree without a session',
+    );
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
 
 test('a dispatched session in a new worktree shows loading, then its row, its parent and its cost', async () => {
   vi.useFakeTimers({ toFake: [...LINKED_WORKTREE_TIMERS.toFake] });
