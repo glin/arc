@@ -3621,7 +3621,7 @@ body.vscode-high-contrast-light #composer {
 .cctx.ctx-nearly-full .cctxpct {
   color: var(--full);
 }
-/* Model, effort, and how much the agent asks. One press apiece on the input surface. */
+/* The model with its effort and speed, and how much the agent asks. */
 .cpicks {
   display: flex;
   flex-wrap: wrap;
@@ -3711,7 +3711,7 @@ button.cctx:hover {
 .cpick.cremote.is-glyph .cremotelabel {
   display: none;
 }
-/* A speed after the model name. The name gives up width first. */
+/* An effort and a speed after the model name. The name gives up width first. */
 .cpick.has-speed {
   display: inline-flex;
   align-items: center;
@@ -5577,6 +5577,48 @@ button.sbread:hover {
   max-height: calc(100vh - 12px);
   padding-bottom: 0.333em;
   overflow-y: auto;
+}
+/* The Model menu: the View menu's sections and pills, with one scroll area for the model rows. */
+.modelpop {
+  width: min(23em, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  padding-bottom: 0.333em;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modelpop > .railfiltersection {
+  flex: none;
+}
+.modelpop > .railfiltersection:last-child {
+  border-bottom: 0;
+}
+.modelpop > .modelmodels {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+.modellist {
+  min-height: 0;
+  overflow-y: auto;
+}
+/* The chosen row takes the ink and the border of a chosen option pill. */
+.modelpop .railfilterchoice[aria-checked='true'] {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.modelfold {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+.modelfold svg {
+  flex: none;
+  width: 1em;
+  height: 1em;
 }
 /* The Settings dialog borrows the View menu's head, sections and option pills. */
 #layoutpop {

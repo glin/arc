@@ -513,7 +513,7 @@ test('a repaint leaves the open setup form and its focus alone', { timeout: 60_0
       await page.evaluate(`({
       kept: window.__row.isConnected,
       focused: document.activeElement === window.__row,
-      hidden: document.getElementById('composer-model-list').hidden,
+      hidden: document.getElementById('composer-model-menu').hidden,
     })`),
       { kept: true, focused: true, hidden: false },
       'a figure moving elsewhere in the foot rebuilds the composer menu under the reader',
@@ -548,7 +548,7 @@ test('new-session controls share the panel picker typography', { timeout: 60_000
     await page.click('.cpick');
     await page.evaluate(SETTLED);
     const picker = (await page.evaluate(`(() => {
-      const node = document.querySelector('#composer-model-list .pickrow');
+      const node = document.querySelector('#composer-model-menu .launchrow');
       if (!node) return null;
       const style = getComputedStyle(node);
       return { family: style.fontFamily, size: style.fontSize };

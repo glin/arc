@@ -92,6 +92,8 @@ import {
   claudeFastReasonRefusal,
   FAST_UNCHECKED,
   FAST_UNRESOLVED,
+  CODEX_SPEEDS,
+  type SpeedChoice,
   type SpeedSelection,
   type SpeedState,
   type FastToggleResult,
@@ -4182,10 +4184,14 @@ export interface SessionFastToggleSteps {
   published: () => void;
 }
 
-// A typed /fast on a saved session. `recordedModel` answers for a launch that omits its model. The model is
-// resolved inside the settings turn, so a model pick queued ahead of the command decides which speeds apply.
+// A typed /fast, or a press on `speed`, on a saved session. `recordedModel` answers for a launch that omits its model.
+// The model is resolved inside the settings turn, so a model pick queued ahead of the command decides which speeds apply.
 export function sessionFastToggle(steps: SessionFastToggleSteps) {
-  const claude = async (session: string, cwd: string | null): Promise<FastToggleResult> => {
+  const claude = async (
+    session: string,
+    cwd: string | null,
+    target?: 'fast' | 'standard',
+  ): Promise<FastToggleResult> => {
     let before: SpeedSelection = {};
     let saved: SpeedSelection | null = null;
     const own = steps.claude;
@@ -4196,6 +4202,7 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
     const holder = () => (started && !started.state().exited ? started : child());
     const result = await toggleClaudeFast({
       changed: FAST_UNRESOLVED,
+      target,
       // After `/clear` the process follows a new session ID, so this ID no longer names the reader's session.
       state: () => {
         const state = started?.state();
@@ -4249,13 +4256,15 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
     cwd: string | null,
     recordedModel: () => string,
     agent: AgentName = 'codex',
+    speed?: SpeedChoice,
   ): Promise<FastToggleResult> =>
     steps.turns(session, async () => {
-      if (agent === 'claude') return await claude(session, cwd);
+      if (agent === 'claude') return await claude(session, cwd, speed && (speed === 'standard' ? 'standard' : 'fast'));
       const model = sessionLaunchModel(steps.read(), session, steps.models.get('codex')) || recordedModel();
       const child = () => steps.host.find('codex', session);
       const result = await toggleFastSelection({
         session,
+        target: speed && CODEX_SPEEDS[speed],
         read: steps.read,
         commit: (serviceTier) => steps.commit(session, serviceTier),
         evidence: async () => {

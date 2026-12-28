@@ -463,6 +463,10 @@ import {
   FAST_UNRESOLVED,
   fastTierRefusal,
   fastUnresolved,
+  CODEX_SPEEDS,
+  isSpeedChoice,
+  selectedTier,
+  type SpeedChoice,
   toggleFastSelection,
   toggleClaudeFast,
   draftSpeedAfter,
@@ -2557,13 +2561,15 @@ export class PanelProvider implements vscode.Disposable {
     | ((owner: string, agent: string, control: string, draft: NewSessionDraft | null, cwd: string | null) => void)
     | null = null;
   public onDraftRemoved: ((draft: NewSessionDraft) => void) | null = null;
-  // Runs a typed /fast for a session outside a draft. The extension owns the settings book and the running child.
+  // Runs a typed /fast, or a press on a speed, for a session outside a draft. The extension owns the settings book and
+  // the running child.
   public onFastToggle:
     | ((
         session: string,
         cwd: string | null,
         recordedModel: () => string,
         agent?: AgentKind,
+        speed?: SpeedChoice,
       ) => Promise<FastToggleResult>)
     | undefined;
   // Asks Claude whether the account can run a model fast. Answers with the refusal, or null.
@@ -8029,7 +8035,7 @@ export class PanelProvider implements vscode.Disposable {
     // Only provisional drafts receive an agent menu.
     const menus: Record<string, unknown> = {};
     if (state) {
-      for (const control of ['agent', 'model', 'effort', 'askmode', 'mcp']) {
+      for (const control of ['agent', 'model', 'effort', 'speed', 'askmode', 'mcp']) {
         const menu = pickMenu(control, state);
         if (menu) {
           menus[control] = menu;
@@ -13841,18 +13847,7 @@ export class PanelProvider implements vscode.Disposable {
     const session = state.sessionId;
     const draft = this.newDrafts[session];
     if ((this.draftRevisions?.get(session) ?? 0) <= revision) this.typedRenames.set(session, revision);
-    this.fastToggles ??= new Map();
-    this.fastToggles.set(session, (this.fastToggles.get(session) ?? 0) + 1);
-    let result: FastToggleResult;
-    try {
-      result = await this.runFastToggle(state);
-    } catch {
-      result = { outcome: 'refused', notice: FAST_SAVE_FAILED };
-    } finally {
-      const remaining = (this.fastToggles.get(session) ?? 1) - 1;
-      if (remaining > 0) this.fastToggles.set(session, remaining);
-      else this.fastToggles.delete(session);
-    }
+    const result = await this.countedFastToggle(state);
     const untouched = this.typedRenames.get(session) === revision;
     if (untouched) this.typedRenames.delete(session);
     if (result.outcome === 'refused') {
@@ -13867,7 +13862,34 @@ export class PanelProvider implements vscode.Disposable {
     this.flushQueue(session);
   }
 
-  private async runFastToggle(state: ComposerState): Promise<FastToggleResult> {
+  // Runs a press on a speed in the Model menu on the path of a typed /fast. A refusal has no typed text to restore.
+  private async pickSpeed(state: ComposerState, speed: string): Promise<void> {
+    const session = state.sessionId;
+    if (!isSpeedChoice(speed) || (state.profile && draftStarted(this.live[session] ?? []))) return;
+    // A change that still runs can end on another speed, so only a settled selection makes this press repeat it.
+    const selected = selectedTier(state);
+    if (!this.fastToggles?.has(session) && (selected === speed || selected === CODEX_SPEEDS[speed])) return;
+    const result = await this.countedFastToggle(state, speed);
+    if (result.outcome === 'refused') void vscode.window.showInformationMessage(`Arc: ${result.notice}`);
+    this.flushQueue(session);
+  }
+
+  private async countedFastToggle(state: ComposerState, speed?: SpeedChoice): Promise<FastToggleResult> {
+    const session = state.sessionId;
+    this.fastToggles ??= new Map();
+    this.fastToggles.set(session, (this.fastToggles.get(session) ?? 0) + 1);
+    try {
+      return await this.runFastToggle(state, speed);
+    } catch {
+      return { outcome: 'refused', notice: FAST_SAVE_FAILED };
+    } finally {
+      const remaining = (this.fastToggles.get(session) ?? 1) - 1;
+      if (remaining > 0) this.fastToggles.set(session, remaining);
+      else this.fastToggles.delete(session);
+    }
+  }
+
+  private async runFastToggle(state: ComposerState, speed?: SpeedChoice): Promise<FastToggleResult> {
     const session = state.sessionId;
     const delivering = this.readerDeliveries?.has(session) || this.assetHandoffs.has(session);
     if (fastUnresolved(state) || delivering || this.queueHandoffInProgress(state))
@@ -13885,6 +13907,7 @@ export class PanelProvider implements vscode.Disposable {
           return now.settings.confirmedModel || now.defaults?.base?.model || '';
         },
         state.agent,
+        speed,
       );
     }
     const model =
@@ -13904,6 +13927,7 @@ export class PanelProvider implements vscode.Disposable {
     if (state.agent === 'claude')
       return await toggleClaudeFast({
         changed: FAST_DRAFT_CHANGED,
+        target: speed && (speed === 'standard' ? 'standard' : 'fast'),
         // Setup changes, removal and adoption replace the draft object while the account check runs.
         state: () => (this.newDrafts[session] === draft ? this.draftSpeedState(draft) : null),
         check: async (checked) =>
@@ -13915,6 +13939,7 @@ export class PanelProvider implements vscode.Disposable {
     // A draft has no Codex child and no durable session. Its speed reaches the launch through the draft itself.
     return await toggleFastSelection({
       session,
+      target: speed && CODEX_SPEEDS[speed],
       read: () => this.picks,
       commit: async (serviceTier) => commit({ serviceTier }),
       evidence: async () => (await this.onReadFastEvidence?.(cwd, model)) ?? null,
@@ -25377,6 +25402,10 @@ export class PanelProvider implements vscode.Disposable {
           const aimed = this.stateFor(msg.session);
           if (!aimed) {
             return;
+          }
+          if (msg.control === 'speed') {
+            if (!aimed.profile) this.onReaderInput?.(msg.session);
+            return this.pickSpeed(aimed, msg.value);
           }
           // Apply draft setup choices locally. MCP choices reach the agent-process callback.
           if (aimed.profile && msg.control !== 'mcp') {

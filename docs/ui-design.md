@@ -79,7 +79,7 @@ Give every new or changed control that a reader can press a change under the poi
 
 A hover ground or border stays inside the surface that holds the control, including at a rounded corner.
 
-Start a new or changed menu with a visible heading that names the setting when its trigger shows only the current value and no visible label names it. The Model, Effort, and Permissions menus of the prompt box are examples.
+Start a new or changed menu with a visible heading that names the setting when its trigger shows only the current value and no visible label names it. The Permissions menu of the prompt box is an example. A menu with several named sections, such as the Model menu, starts with the name of its first section.
 
 ### Button kinds
 

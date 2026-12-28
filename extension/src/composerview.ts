@@ -1,5 +1,6 @@
 import {
   modelPicks,
+  newestFirst,
   selectedModelPick,
   resolvedChoice,
   effortPicks,
@@ -499,8 +500,8 @@ export interface ComposerPick {
   // Identifies the control across renders.
   control: string;
   label: string;
-  // A model control's speed other than Standard, drawn after the label. The name already says it. So does the usual detail.
-  speed?: string;
+  // The effort, then a speed other than Standard, drawn after the label of the model control. The name says both.
+  suffix?: string;
   // The accessible name includes the control's purpose and selected value.
   name: string;
   // The button's accessible description. A button without `hint` also shows it on hover.
@@ -509,8 +510,7 @@ export interface ComposerPick {
   hint?: string;
   // The sentence under that title, for what neither the button nor its open menu says. Empty in ordinary states.
   hintDetail?: string;
-  // Keep the control visible but disable it. Models without effort settings retain
-  // the effort control's position.
+  // Keep the control visible but disable it.
   disabled: boolean;
   // Set on a control that is disabled only because its draft is starting. The panel gives it its normal look.
   starting?: boolean;
@@ -537,6 +537,8 @@ export interface MenuItem {
   caution: boolean;
   // The row's accessible name.
   name: string;
+  // On a model row, whether the list also holds a newer version of the same model.
+  older?: boolean;
 }
 
 export interface Menu {
@@ -768,6 +770,8 @@ export interface FastToggleSteps {
   read(): SessionSettingBook;
   // Durably stores the selection for this session, then updates what `read` returns.
   commit(tier: ServiceTier): Promise<void>;
+  // The speed that the reader pressed. A typed /fast names none and moves from the current one.
+  target?: ServiceTier;
   // The agent's report of the speed in use when the session names none.
   evidence(): Promise<ServiceTierEvidence | null>;
   // Checks the speed. A live child returns the function that publishes it, and a session without a child returns null.
@@ -781,14 +785,14 @@ export interface FastToggleSteps {
 export async function toggleFastSelection(steps: FastToggleSteps): Promise<FastToggleResult> {
   const refused = (notice: string): FastRefusal => ({ outcome: 'refused', notice });
   let current = sessionSettings(steps.read(), steps.session).serviceTier;
-  if (current === undefined) {
+  if (current === undefined && steps.target === undefined) {
     const evidence = await steps.evidence().catch(() => null);
     if (!evidence) return refused(FAST_UNREADABLE);
     if (evidence.status !== 'absent' && evidence.status !== 'known')
       return refused(FAST_EVIDENCE_REFUSALS[evidence.status]);
     current = evidence.status === 'known' ? evidence.tier : 'default';
   }
-  const tier = nextFastSelection(current);
+  const tier = steps.target ?? nextFastSelection(current ?? 'default');
   let adopt: (() => boolean) | null;
   try {
     adopt = await steps.stage(tier);
@@ -817,6 +821,8 @@ export type SpeedState = Pick<ComposerState, 'agent' | 'models' | 'settings' | '
 export interface ClaudeFastToggleSteps {
   // The session's or draft's current state. Null means that it changed and the command no longer has a target.
   state(): SpeedState | null;
+  // The speed that the reader pressed. A typed /fast names none and moves from the current one.
+  target?: 'fast' | 'standard';
   // Asks Claude whether the account can run this model fast. Null accepts, and text refuses.
   check(model: string): Promise<string | null>;
   commit(speed: SpeedSelection): Promise<void>;
@@ -834,7 +840,9 @@ export async function toggleClaudeFast(steps: ClaudeFastToggleSteps): Promise<Fa
   const refused = (notice: string): FastRefusal => ({ outcome: 'refused', notice });
   const state = steps.state();
   if (!state) return refused(steps.changed);
-  const fastModel = selectedTier(state) === 'fast' ? null : nextFastModel(state);
+  const { target } = steps;
+  const wanted = target ?? (selectedTier(state) === 'fast' ? 'standard' : 'fast');
+  const fastModel = wanted === 'standard' ? null : nextFastModel(state);
   const fastMode = fastModel !== null;
   if (fastModel !== null) {
     const refusal = await steps.check(fastModel);
@@ -842,7 +850,8 @@ export async function toggleClaudeFast(steps: ClaudeFastToggleSteps): Promise<Fa
     // A command inside the session can change its model or session ID while the check runs.
     const now = steps.state();
     if (!now || nextFastModel(now) !== fastModel) return refused(steps.changed);
-  } else if (!state.settings.fastMode && !state.settings.childFast) return refused(claudeFastModelRefusal(state));
+  } else if (target ? target === 'fast' : !state.settings.fastMode && !state.settings.childFast)
+    return refused(claudeFastModelRefusal(state));
   let refusal: string | null = null;
   const result = await saveThenApply(fastMode ? 'fast' : 'standard', {
     commit: () => steps.commit({ fastMode, ...(fastModel ? { fastModel } : {}), fastPickedAt: Date.now() }),
@@ -1375,7 +1384,7 @@ export interface ComposerView {
   // The next-turn cost estimate above the Prompt box. Null omits the line when
   // context or pricing is unavailable.
   nextTurn: ComposerNextTurn | null;
-  // Model, effort, and permission controls in that order, followed by Servers
+  // Model and permission controls in that order, followed by Servers
   // when the session reports configured servers.
   picks: ComposerPick[];
   // The Remote Control item after the picks. Null unless the agent reported a connected state.
@@ -1663,7 +1672,7 @@ function startedDefault(state: ComposerState): AppliedDefaults | null {
     : null;
 }
 
-// The applied default that the session started on, and the model whose effort choices its Effort control offers.
+// The applied default that the session started on, and the model whose effort choices its Model menu offers.
 function effortBasis(state: ComposerState): { started: AppliedDefaults | null; model: ModelChoice | null } {
   const started = startedDefault(state);
   const model = settledModel(state) ?? (started ? resolvedChoice(state.models, '', state.defaults) : null);
@@ -2805,13 +2814,14 @@ function modelMenu(state: ComposerState, name: string): Menu {
     session: state.sessionId,
     head: 'Model',
     // Model rows use no caution styling.
-    items: modelPicks(state.models, state.defaults, true).map((model) =>
-      menuItem(
+    items: newestFirst(modelPicks(state.models, state.defaults, true)).map((model) => ({
+      ...menuItem(
         model,
         model.identity === chosen?.identity ||
           model.aliases.includes(settledModel(state)?.value || state.settings.selectedModel),
       ),
-    ),
+      older: model.older,
+    })),
     empty: state.models.length === 0 ? modelEmpty(name) : '',
   };
 }
@@ -2840,6 +2850,87 @@ function effortMenu(state: ComposerState, name: string, { started, model } = eff
         ? effortEmpty(model, name, Boolean(state.settings.selectedEffort || state.settings.confirmedEffort))
         : '',
   };
+}
+
+export type SpeedChoice = 'standard' | 'fast' | 'ultrafast';
+
+const SPEED_LABELS: Record<SpeedChoice, string> = { standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast' };
+// Each speed in Codex's own names.
+export const CODEX_SPEEDS: Record<SpeedChoice, ServiceTier> = {
+  standard: 'default',
+  fast: 'priority',
+  ultrafast: 'ultrafast',
+};
+const SPEED_CHOICES = Object.keys(SPEED_LABELS) as SpeedChoice[];
+
+export function isSpeedChoice(value: string): value is SpeedChoice {
+  return Object.hasOwn(SPEED_LABELS, value);
+}
+
+// The Codex speed that its settings name for a session that has neither a selection nor a recorded speed.
+function settingsSpeed(state: ComposerState): SpeedChoice | null {
+  const { serviceTier, selectedModel, confirmedSpeed, confirmedServiceTier } = state.settings;
+  if (state.agent !== 'codex' || serviceTier !== undefined || confirmedSpeed || confirmedServiceTier) return null;
+  const reading = defaultsForModel(state.models, selectedModel, state.defaults)?.serviceTier;
+  return reading?.status === 'known' ? (SPEED_CHOICES.find((one) => CODEX_SPEEDS[one] === reading.tier) ?? null) : null;
+}
+
+// The speed of the next turn as far as Arc knows: the selection, the last recorded speed, then the agent's settings.
+function nextSpeed(state: ComposerState): SpeedChoice {
+  const tier = selectedTier(state);
+  if (tier !== undefined) return SPEED_CHOICES.find((one) => one === tier || CODEX_SPEEDS[one] === tier) ?? 'standard';
+  const { confirmedSpeed, confirmedProvider, confirmedServiceTier } = state.settings;
+  const recorded = modelPending(state)
+    ? null
+    : confirmedSpeed === undefined
+      ? speedName(confirmedProvider, confirmedServiceTier)
+      : confirmedSpeed;
+  return SPEED_CHOICES.find((one) => SPEED_LABELS[one] === recorded) ?? settingsSpeed(state) ?? 'standard';
+}
+
+// The model whose reported speeds apply to the next Codex turn.
+function nextCodexModel(state: ComposerState): ModelChoice | null {
+  return (
+    chosenModel(state.models, state.settings.selectedModel) ??
+    recordedModel(state) ??
+    resolvedChoice(state.models, '', state.defaults) ??
+    state.models.find((item) => item.isDefault) ??
+    null
+  );
+}
+
+// The speeds that the next turn's model offers. A selected speed stays in the menu when that model does not offer it, so
+// the reader can leave it. The menu is empty when Standard is the only speed.
+function speedMenu(state: ComposerState): Menu {
+  const chosen = nextSpeed(state);
+  const model = state.agent === 'codex' ? nextCodexModel(state) : null;
+  const offered = (speed: SpeedChoice) =>
+    speed === 'standard' ||
+    speed === chosen ||
+    (state.agent === 'claude'
+      ? speed === 'fast' && nextFastModel(state) !== null
+      : tierOffered(model, CODEX_SPEEDS[speed]) === true);
+  const speeds = SPEED_CHOICES.filter(offered);
+  return {
+    control: 'speed',
+    agent: state.agent,
+    session: state.sessionId,
+    head: 'Speed',
+    items:
+      speeds.length > 1
+        ? speeds.map((speed) =>
+            menuItem({ value: speed, label: SPEED_LABELS[speed], description: '' }, speed === chosen),
+          )
+        : [],
+    empty: '',
+  };
+}
+
+// The settings that the Model menu shows. Its button names them in the hover.
+function modelMenuSections(efforts: Menu, speeds: Menu): string {
+  if (efforts.items.length && speeds.items.length) return 'Model, effort and speed';
+  if (efforts.items.length) return 'Model and effort';
+  return speeds.items.length ? 'Model and speed' : 'Model';
 }
 
 // Build permission choices from the supplied agent and stored value for either a draft or a live session.
@@ -2890,7 +2981,10 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
     session: state.sessionId,
     head: 'Model',
     // The applied default can select a catalog row or a synthesized row by identity.
-    items: rows.map((model) => menuItem(model, model.identity === chosen?.identity)),
+    items: newestFirst(rows).map((model) => ({
+      ...menuItem(model, model.identity === chosen?.identity),
+      older: model.older,
+    })),
     empty: rows.length === 0 ? modelEmpty(name) : '',
   };
 }
@@ -2928,6 +3022,9 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
     if (control === 'effort') {
       return draftEffortMenu(state, profile, drafted);
     }
+    if (control === 'speed') {
+      return speedMenu(state);
+    }
     if (control === 'askmode') {
       return askModeMenu(profile.agent, profile.permissionMode, state.sessionId);
     }
@@ -2943,6 +3040,9 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
   }
   if (control === 'effort') {
     return effortMenu(state, name);
+  }
+  if (control === 'speed') {
+    return speedMenu(state);
   }
   if (control === 'askmode') {
     return askModeMenu(state.agent, state.askMode, state.sessionId, state.effectiveMode, true);
@@ -2966,6 +3066,26 @@ function recordedModelName(state: ComposerState, labels: ModelLabels): string {
 // Standard is the unmarked speed.
 function speedBesideModel(speed: string | null): string | null {
   return speed === 'Standard' ? null : speed;
+}
+
+// One name for the values that a control's button shows and its accessible name says.
+function namedSetup(label: string, effort: EffortReading, speed: string | null): string {
+  const effortWords = effort.value ? `effort ${effort.value}` : effort.unknown.toLowerCase();
+  return [`Model: ${label}`, effortWords, speed && `speed ${speed}`].filter(Boolean).join(', ');
+}
+
+const setupSuffix = (effort: EffortReading, speed: string | null): string =>
+  [effort.value, speed].filter(Boolean).join(' ');
+
+// The effort that the model control shows, in the menu's words.
+interface EffortReading {
+  // Empty when the model takes no effort or Arc does not know the effort.
+  value: string;
+  // The state in place of a value that Arc does not know yet. Empty otherwise.
+  unknown: string;
+  // Why the effort cannot change, when the menu has no Effort section and the model can still take one.
+  note: string;
+  pending: boolean;
 }
 
 // Disable the model control when its menu has no rows.
@@ -3031,7 +3151,10 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
     turnConfirmsPick(standardTurnStartedAt, fastPickedAt);
   // The button has no room for a mix of speeds, so it names only a selected one. The hint names that one and the recorded mix.
   const selectedSpeed = tier === undefined ? null : speedName(provider, tier);
-  const shownSpeed = speedBesideModel(speed === MIXED_SPEEDS ? selectedSpeed : speed);
+  const settings = settingsSpeed(state);
+  const shownSpeed = speedBesideModel(
+    speed === MIXED_SPEEDS ? selectedSpeed : (speed ?? (settings && SPEED_LABELS[settings])),
+  );
   const speedDetail = !speed
     ? ''
     : fellBack
@@ -3039,21 +3162,28 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
       : forNextTurn
         ? `${speed} selected for the next turn.`
         : `${speed === MIXED_SPEEDS && shownSpeed ? `${shownSpeed} is selected. ` : ''}Recorded speed: ${speed}.`;
-  const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran on' : '';
+  const speedNote = fellBack || forNextTurn || speed === MIXED_SPEEDS ? speedDetail : '';
+  const effort = effortReading(state, name);
+  const suffix = setupSuffix(effort, shownSpeed);
+  const waits = [pending && 'Model', effort.pending && 'effort'].filter(Boolean).join(' and ');
   return {
     control: 'model',
     label,
-    ...(shownSpeed && { speed: shownSpeed }),
-    hint: 'Model',
+    ...(suffix && { suffix }),
+    hint: modelMenuSections(effortMenu(state, name), speedMenu(state)),
     // A single recorded speed stays off the hover.
-    hintDetail: [fellBack || forNextTurn || speed === MIXED_SPEEDS ? speedDetail : '', waiting ? menu.empty : '']
+    hintDetail: [speedNote, waiting ? menu.empty : effort.note || (effort.unknown && `${effort.unknown}.`)]
       .filter(Boolean)
       .join(' '),
-    name: waiting
-      ? // A selected speed can bill, and a shown speed is visible, so each is named when no model can be picked.
-        `Model: ${label}. ${(tier !== undefined || shownSpeed) && speedDetail ? `${speedDetail} ` : ''}${menu.empty}`
-      : `Model: ${label}${application}. ${speedDetail}${speedDetail ? ' ' : ''}` +
-        'Press to run this session on another model.',
+    name: [
+      `${namedSetup(label, effort, shownSpeed)}.`,
+      waits && `${waits.charAt(0).toUpperCase()}${waits.slice(1)} selected for the next turn.`,
+      speedNote,
+      waiting ? menu.empty : effort.note,
+      waiting ? '' : 'Press to change it.',
+    ]
+      .filter(Boolean)
+      .join(' '),
     detail:
       !pending && read && !(child && selected)
         ? tierPending
@@ -3066,56 +3196,24 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
   };
 }
 
-function effortPick(state: ComposerState, name: string): ComposerPick {
+function effortReading(state: ComposerState, name: string): EffortReading {
   const basis = effortBasis(state);
   const { started, model } = basis;
   const menu = effortMenu(state, name, basis);
-  if (!model || menu.items.length === 0) {
-    // An effort stays readable when its model matches no catalog row. The menu stays closed.
-    const pending = effortPending(state);
-    const read =
-      (!state.settings.selectedEffort || (!pending && state.settings.pendingEffort !== null)) &&
-      Boolean(state.settings.confirmedEffort);
-    const named = model ? '' : read ? state.settings.confirmedEffort : state.settings.selectedEffort || started?.effort;
-    const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran at' : '';
-    return {
-      control: 'effort',
-      label: named || NO_EFFORT_LABEL,
-      name: named ? `Effort: ${named}${application}. ${menu.empty}` : `Effort: none to set. ${menu.empty}`,
-      detail: menu.empty,
-      hint: 'Effort',
-      hintDetail: menu.empty,
-      disabled: true,
-      caution: false,
-    };
-  }
-  const rows = effortPicks(state.models, model.value, state.defaults);
-  const selected = menu.items.find((option) => option.checked)?.value;
-  const chosen = rows.find((item) => item.value === selected);
-  // Unset effort values are empty strings, so label fallbacks use `||`.
+  const { selectedEffort, confirmedEffort, pendingEffort } = state.settings;
   const pending = effortPending(state);
-  const read =
-    (!state.settings.selectedEffort || (!pending && state.settings.pendingEffort !== null)) &&
-    Boolean(state.settings.confirmedEffort);
-  const label = read
-    ? rows.find((item) => item.value === state.settings.confirmedEffort)?.readingLabel ||
-      state.settings.confirmedEffort ||
-      DEFAULT_EFFORT_LABEL
-    : chosen?.readingLabel || state.settings.selectedEffort || DEFAULT_EFFORT_LABEL;
-  const application = pending ? ', selected for the next turn' : read ? ', which is what the last turn ran at' : '';
-  return {
-    control: 'effort',
-    label,
-    name: `Effort: ${label}${application}. Press to change it.`,
-    detail:
-      !pending && read
-        ? 'What the last turn in this session ran at. Nothing has been picked for it yet.'
-        : chosen?.description || 'Effort',
-    hint: 'Effort',
-    hintDetail: '',
-    disabled: false,
-    caution: false,
-  };
+  const read = (!selectedEffort || (!pending && pendingEffort !== null)) && Boolean(confirmedEffort);
+  if (!model || menu.items.length === 0) {
+    // An effort stays readable when its model matches no catalog row. The menu then has no effort choices.
+    const value = (model ? '' : read ? confirmedEffort : selectedEffort || started?.effort) || '';
+    return { value, unknown: '', note: model ? '' : menu.empty, pending: Boolean(value) && pending };
+  }
+  const label = (level: string | null | undefined) =>
+    effortPicks(state.models, model.value, state.defaults).find((item) => item.value === level)?.readingLabel || level;
+  const chosen = menu.items.find((option) => option.checked)?.value;
+  // Unset effort values are empty strings, so label fallbacks use `||`.
+  const value = label(read ? confirmedEffort : chosen || selectedEffort) || '';
+  return { value, unknown: value ? '' : DEFAULT_EFFORT_LABEL, note: '', pending };
 }
 
 function askModePick(state: ComposerState): ComposerPick {
@@ -4811,11 +4909,10 @@ export function draftStarted(presses: readonly LivePress[]): boolean {
 // Explain why setup controls are disabled after draft submission.
 const DRAFT_STARTING = 'This draft is starting and its setup cannot change now.';
 
-// Build the draft's agent, model, effort, and permission controls from its profile.
+// Build the draft's agent, model, and permission controls from its profile. The model control holds the effort and speed.
 function draftProfilePicks(state: ComposerState, profile: SessionProfile): ComposerPick[] {
   const name = agentName(profile.agent);
   const model = selectedModelPick(state.models, profile.model, state.defaults);
-  const effort = model?.efforts.find((one) => one.value === profile.effort);
   const mode = profileAskMode(profile.agent, profile.permissionMode);
   const agents = draftAgentMenu(state, profile);
   const models = draftModelMenu(state, profile, name);
@@ -4848,11 +4945,21 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
   const tier = selectedTier(state);
   const draftSpeed = tier === undefined ? null : speedName(profile.agent === 'codex' ? 'openai' : null, tier);
   const speedNote = tier === undefined ? '' : `${draftSpeed} selected for the next turn.`;
-  const shownSpeed = speedBesideModel(draftSpeed);
+  const settings = settingsSpeed(state);
+  const shownSpeed = speedBesideModel(draftSpeed ?? (settings && SPEED_LABELS[settings]));
   const noEffortToSet =
     noEffort &&
     !!resolvedChoice(state.models, profile.model, state.defaults) &&
     (!applied || (applied.status === 'ready' && !applied.effortStatus && applied.effort === null));
+  const level = profile.effort || (applied?.status === 'ready' && applied.effort);
+  const effort: EffortReading = {
+    value: level ? effortLabel : '',
+    unknown: level || noEffortToSet || effortLabel === NO_EFFORT_LABEL ? '' : effortLabel,
+    note: noEffort && !noEffortToSet ? applied?.reason || efforts.empty : '',
+    pending: false,
+  };
+  const suffix = setupSuffix(effort, shownSpeed);
+  const reason = state.defaults?.base?.reason;
   return [
     {
       control: 'agent',
@@ -4864,34 +4971,19 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
     {
       control: 'model',
       label: modelLabel,
-      ...(shownSpeed && { speed: shownSpeed }),
+      ...(suffix && { suffix }),
       name: draftName(
-        [`Model: ${modelLabel}${DRAFT_SCOPE}`, speedNote].filter(Boolean).join(' '),
-        'Press to start it on another model.',
+        [`${namedSetup(modelLabel, effort, shownSpeed)}${DRAFT_SCOPE}`, speedNote].filter(Boolean).join(' '),
+        'Press to change it.',
         models.empty,
       ),
-      hint: 'Model',
+      hint: modelMenuSections(efforts, speedMenu(state)),
       ...setupState(
         models,
-        [speedNote, state.defaults?.base?.reason || model?.description].filter(Boolean).join(' ') || 'Model',
-        [speedNote, state.defaults?.base?.reason, models.empty].filter(Boolean).join(' '),
-      ),
-      caution: false,
-    },
-    {
-      control: 'effort',
-      // Display an explicit label when the model has no effort setting.
-      label: noEffortToSet ? NO_EFFORT_LABEL : effortLabel,
-      name: draftName(
-        `Effort: ${noEffortToSet ? 'none to set' : effortLabel}${DRAFT_SCOPE}`,
-        'Press to start it at another effort.',
-        efforts.empty,
-      ),
-      hint: 'Effort',
-      ...setupState(
-        efforts,
-        noEffort ? applied?.reason || efforts.empty : effort?.description || 'Effort',
-        noEffort ? applied?.reason || efforts.empty : '',
+        [speedNote, reason || model?.description].filter(Boolean).join(' ') || 'Model',
+        [...new Set([speedNote, reason, models.empty || effort.note || (effort.unknown && `${effort.unknown}.`)])]
+          .filter(Boolean)
+          .join(' '),
       ),
       caution: false,
     },
@@ -4934,7 +5026,7 @@ export function composerView(state: ComposerState | null, now: number = Date.now
   const labels = state.modelLabels ?? modelLabels([state.models]);
   const picks = state.profile
     ? draftProfilePicks(state, state.profile)
-    : [modelPick(state, name, labels), effortPick(state, name), askModePick(state)];
+    : [modelPick(state, name, labels), askModePick(state)];
   // Append the MCP control after the setup controls when server state is available.
   const servers = mcpControl(state);
   if (servers) {
@@ -5874,11 +5966,7 @@ function fastCommandOffered(state: ComposerState): boolean {
   if (state.agent !== 'codex') return false;
   const selected = state.settings.serviceTier;
   if (selected === 'priority') return true;
-  const model =
-    chosenModel(state.models, state.settings.selectedModel) ??
-    recordedModel(state) ??
-    state.models.find((item) => item.isDefault);
-  if (tierOffered(model, 'priority') === true) return true;
+  if (tierOffered(nextCodexModel(state), 'priority') === true) return true;
   if (selected !== undefined) return false;
   const reading = defaultsForModel(state.models, state.settings.selectedModel, state.defaults)?.serviceTier;
   return reading?.status === 'known' && reading.tier === 'priority';

@@ -258,3 +258,41 @@ export function effortAfterPick(
   const current = effort || defaultsForModel(models, model, context)?.effort;
   return current === row.value ? effort : row.configuredDefault ? '' : row.value;
 }
+
+// The version in a model's name, as `6.3` in `GPT-6.3-Astra`. A number that letters follow is a size or a part of the
+// name, as in `gpt-oss-120b` and `GPT-4o`, so it is no version.
+const MODEL_VERSION = /\d+(?:\.\d+)*(?![\d.]*\p{L})/u;
+
+function versionedName(label: string): { name: string; version: number[] } | null {
+  const found = MODEL_VERSION.exec(label);
+  if (!found) return null;
+  const rest = `${label.slice(0, found.index)} ${label.slice(found.index + found[0].length)}`;
+  return {
+    name: rest
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim(),
+    version: found[0].split('.').map(Number),
+  };
+}
+
+function versionAfter(left: readonly number[], right: readonly number[]): boolean {
+  for (let at = 0; at < Math.max(left.length, right.length); at++) {
+    const step = (left[at] ?? 0) - (right[at] ?? 0);
+    if (step) return step > 0;
+  }
+  return false;
+}
+
+// The newest version of each model, then the older ones. Both parts keep the agent's order. Two labels name one model
+// when only their version differs. A label without a version is never older.
+export function newestFirst<T extends { readingLabel: string }>(rows: readonly T[]): (T & { older: boolean })[] {
+  const named = rows.map((row) => ({ row, model: versionedName(row.readingLabel) }));
+  const marked = named.map(({ row, model }) => ({
+    ...row,
+    older: named.some(
+      (other) => model && other.model?.name === model.name && versionAfter(other.model.version, model.version),
+    ),
+  }));
+  return [...marked.filter((row) => !row.older), ...marked.filter((row) => row.older)];
+}

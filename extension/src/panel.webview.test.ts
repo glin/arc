@@ -10583,7 +10583,7 @@ test('a command the panel answers itself opens a menu instead of going to the ag
   );
   sourceMatch(
     composerControlsSource,
-    /type: 'openControl', control: pick\.control, session: props\.view!\.sessionId/,
+    /'data-control': pick\.control,[\s\S]{0,900}if \(opening\) \{\s*openControl\(pick\.control\);/,
     "pressing Servers opens cached rows without asking for the selected owner's live state",
   );
 
@@ -19021,7 +19021,7 @@ test('a draft switched to Claude names the saved model and effort before discove
   fixture.provider.savedDefaults = saved;
   fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
   assert.equal(fixture.order[0], 'usage', 'the new agent waited behind session discovery');
-  assert.deepEqual(fixture.labels(), ['Model: Haiku (default), for this draft', 'Effort: medium, for this draft']);
+  assert.deepEqual(fixture.labels(), ['Model: Haiku (default), effort medium, for this draft']);
   assert.deepEqual(
     fixture.reads.filter(([agent]) => agent === 'claude'),
     [['claude', cwd, '']],
@@ -19035,7 +19035,7 @@ test('a host activated in one folder draws the saved reading of a draft in anoth
   await saved.save('claude', draftFolder, '', SAVED_HAIKU);
   fixture.provider.savedDefaults = saved;
   fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
-  assert.deepEqual(fixture.labels(), ['Model: Haiku (default), for this draft', 'Effort: medium, for this draft']);
+  assert.deepEqual(fixture.labels(), ['Model: Haiku (default), effort medium, for this draft']);
 });
 
 test('a launcher lookup posts a saved reading once, before the fresh read answers', async () => {
@@ -19145,12 +19145,12 @@ test('fresh defaults replace carried ones, and a watched settings change keeps t
   });
   try {
     fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
-    assert.deepEqual(fixture.labels(), ['Model: Haiku (default), for this draft', 'Effort: medium, for this draft']);
+    assert.deepEqual(fixture.labels(), ['Model: Haiku (default), effort medium, for this draft']);
     await vi.waitFor(() => assert.ok(asks.some(({ plan }) => plan.agent === 'claude')));
     const sonnet = { status: 'ready', model: 'claude-sonnet-5', effort: 'high', reason: '' } as const;
     asks.find(({ plan }) => plan.agent === 'claude')!.resolve(sonnet);
     await vi.waitFor(() =>
-      assert.deepEqual(fixture.labels(), ['Model: Sonnet (default), for this draft', 'Effort: high, for this draft']),
+      assert.deepEqual(fixture.labels(), ['Model: Sonnet (default), effort high, for this draft']),
     );
     assert.deepEqual(new SavedDefaults(globalState, path).get('claude', cwd, ''), sonnet);
     const before = asks.length;
@@ -19161,7 +19161,7 @@ test('fresh defaults replace carried ones, and a watched settings change keeps t
     // Another window evicted the saved reading. The held value still draws until the fresh answer arrives.
     globalState.values.clear();
     watchers.find(({ pattern }) => pattern.pattern === 'settings*.json').change({});
-    assert.deepEqual(fixture.labels(), ['Model: Sonnet (default), for this draft', 'Effort: high, for this draft']);
+    assert.deepEqual(fixture.labels(), ['Model: Sonnet (default), effort high, for this draft']);
     await vi.waitFor(() => assert.equal(asks.length, before + held.length));
     assert.deepEqual(
       asks
@@ -19176,10 +19176,7 @@ test('fresh defaults replace carried ones, and a watched settings change keeps t
       .find(({ plan }) => plan.agent === 'claude')!
       .resolve(unavailable);
     await vi.waitFor(() =>
-      assert.deepEqual(fixture.labels(), [
-        'Model: Claude default, for this draft',
-        'Effort: Effort not reported, for this draft',
-      ]),
+      assert.deepEqual(fixture.labels(), ['Model: Claude default, effort not reported, for this draft']),
     );
     assert.deepEqual(new SavedDefaults(globalState, path).get('claude', cwd, ''), unavailable);
     const composer = fixture.posts.filter((message) => message.type === 'usage').at(-1).usage.composer;
@@ -57289,6 +57286,53 @@ test('a draft runs one /fast at a time, so two presses read one starting speed',
   assert.equal(reads.length, 1, 'a second press read the speed again');
   assert.equal(provider.newDrafts[session].serviceTier, 'priority');
   assert.deepEqual(sent, []);
+});
+
+test('a press on a speed selects that speed, and a refusal shows its reason and leaves the prompt alone', async () => {
+  const notices: string[] = [];
+  const original = vscode.window.showInformationMessage;
+  Object.assign(vscode.window, { showInformationMessage: (message: string) => void notices.push(message) });
+  try {
+    const typed = typedFastProvider(async () => ({ outcome: 'refused', notice: 'Speed not changed. No credits.' }));
+    const asked: unknown[] = [];
+    typed.provider.drafts[typed.session] = 'half a prompt';
+    typed.provider.onReaderInput = () => {};
+    const refuse = typed.provider.onFastToggle;
+    typed.provider.onFastToggle = async (session: string, ...rest: unknown[]) => {
+      asked.push(rest.slice(-2));
+      return await refuse(session);
+    };
+    runHandler(typed.provider, 'pick', { session: typed.session, control: 'speed', value: 'ultrafast', model: '' });
+    await vi.waitFor(() => assert.deepEqual(notices, ['Arc: Speed not changed. No credits.']));
+    assert.deepEqual(asked, [['codex', 'ultrafast']]);
+    assert.equal(typed.provider.drafts[typed.session], 'half a prompt');
+    assert.deepEqual(typed.restored(), []);
+
+    const { provider, session, reads, settled } = draftFastProvider();
+    const held = provider.stateFor;
+    provider.stateFor = (id: string) => ({
+      ...held.call(provider, id),
+      profile: provider.draftProfiles[session],
+      models: provider.models.codex,
+      settings: { ...held.call(provider, id).settings, ...provider.picks[session] },
+    });
+    const press = async (value: string) => {
+      runHandler(provider, 'pick', { session, control: 'speed', value, model: '' });
+      await settled();
+      return provider.newDrafts[session].serviceTier;
+    };
+    assert.equal(await press('fast'), 'priority');
+    assert.equal(provider.newDrafts[session].handChanged, true);
+    // A second press on Fast is no toggle.
+    assert.equal(await press('fast'), 'priority');
+    assert.equal(await press('ultrafast'), 'priority', 'a model without Ultrafast accepted it');
+    assert.match(notices.at(-1)!, /^Arc: Speed not changed\. Codex does not offer service tier ultrafast/);
+    assert.equal(await press('standard'), 'default');
+    assert.equal(await press('turbo'), 'default');
+    assert.equal(reads.length, 0, 'a press read the current speed that it replaces');
+  } finally {
+    Object.assign(vscode.window, { showInformationMessage: original });
+  }
 });
 
 test('a draft setup change during the speed reading leaves the speed unchanged', async () => {

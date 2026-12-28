@@ -3701,21 +3701,26 @@ test('the servers menu opens inside the panel, with every row of it on screen', 
       const modelRow = page.locator(`[data-control="model:${modelItem.value}"]`);
       assert.equal(
         await modelRow.getAttribute('role'),
-        'option',
+        'radio',
         `a model choice is not announced as one choice from a set ${where}`,
       );
       assert.equal(
-        await modelRow.getAttribute('aria-selected'),
+        await modelRow.getAttribute('aria-checked'),
         String(modelItem.checked),
         `a model choice does not announce its current state ${where}`,
       );
       await modelRow.click();
       await page.evaluate(SETTLED);
-      assert.equal(await page.locator('#pickpop').isHidden(), true, `choosing a model left its menu open ${where}`);
+      assert.equal(
+        await page.locator('#composer-model-menu').isVisible(),
+        true,
+        `choosing a model closed the menu that also holds its effort ${where}`,
+      );
+      await page.keyboard.press('Escape');
       assert.equal(
         await page.evaluate(`document.activeElement && document.activeElement.dataset.control`),
         'model',
-        `choosing a model did not return focus to its control ${where}`,
+        `closing the model menu did not return focus to its control ${where}`,
       );
       // Require a menu taller than 200px so placement must account for available space.
 

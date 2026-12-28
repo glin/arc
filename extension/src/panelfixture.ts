@@ -1425,7 +1425,7 @@ export function renderPayload(
       // Build settings and server menus from the prompt box state.
       // Remove empty menus, including the server menu when no servers exist.
       menus: Object.fromEntries(
-        ['model', 'effort', 'askmode', 'mcp']
+        ['model', 'effort', 'speed', 'askmode', 'mcp']
           .map((c) => [c, pickMenu(c, { ...COMPOSER, mcpServers: servers })])
           .filter(([, m]) => m),
       ),
@@ -2124,7 +2124,7 @@ export function draftRenderPayload(): Record<string, unknown> {
     usage: {
       ...usage,
       menus: Object.fromEntries(
-        ['agent', 'model', 'effort', 'askmode', 'mcp']
+        ['agent', 'model', 'effort', 'speed', 'askmode', 'mcp']
           .map((c) => [c, pickMenu(c, DRAFT_COMPOSER)])
           .filter(([, m]) => m),
       ),

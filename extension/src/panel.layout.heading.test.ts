@@ -84,11 +84,11 @@ test('a draft draws its tag over four enabled pickers and no window figure', { t
           `${Math.round(at.prompt.top)}, so one is drawn over the other`,
       );
 
-      // A draft exposes four enabled setup controls in this order.
+      // A draft exposes three enabled setup controls in this order.
 
       assert.deepEqual(
         at.picks.map((p) => p.control),
-        ['agent', 'model', 'effort', 'askmode'],
+        ['agent', 'model', 'askmode'],
         `the draft row drew ${JSON.stringify(at.picks.map((p) => p.control))} ${where}`,
       );
       assert.deepEqual(

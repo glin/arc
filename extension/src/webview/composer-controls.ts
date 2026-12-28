@@ -3,6 +3,7 @@ import type { ContextDetailView } from './context-detail.ts';
 import { contextUnavailableReason, type ContextDetail } from '../domain/context-detail.ts';
 import { placeFloat } from './dom.ts';
 import { ChoicePicker, initializeChoicePickers } from './choice-picker.ts';
+import { ModelPicker } from './model-picker.ts';
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { UsageBar } from '../view/usage.ts';
@@ -223,9 +224,6 @@ function PickRow(props: {
     children,
   );
 }
-
-// The prompt box menus that start with a visible heading, whose button shows only the current value.
-const HEADED_PICKS = new Set(['model', 'effort', 'askmode']);
 
 // A phone outline, the device a Remote Control session is driven from. Hidden from the accessible name.
 function RemoteGlyph(): ComponentChildren {
@@ -510,46 +508,62 @@ function ControlsView(props: {
   if (!props.view) {
     return null;
   }
+  const openControl = (control: string) =>
+    props.options.sendToHost({ type: 'openControl', control, session: props.view!.sessionId });
+  const choose = (menu: Menu, value: string) =>
+    props.options.sendToHost({
+      type: 'pick',
+      control: menu.control,
+      agent: menu.agent,
+      session: menu.session ?? '',
+      model: menu.model ?? '',
+      value,
+    });
   return h('div', { class: 'cpicks', ref: row }, [
-    ...props.view.picks.map((pick) =>
-      pick.control !== 'mcp'
+    ...props.view.picks.map((pick) => {
+      if (pick.control === 'model')
+        return h(ModelPicker, {
+          key: pick.control,
+          pick,
+          models: props.menus.model,
+          efforts: props.menus.effort,
+          speeds: props.menus.speed,
+          open: props.openPick === 'model',
+          setOpen(open) {
+            props.setOpenPick(open ? 'model' : null);
+            if (open) openControl('model');
+          },
+          choose(menu, item) {
+            // The chosen speed can be the one that the agent's settings name, so a press on it still selects it.
+            if (!item.checked || menu.control === 'speed') choose(menu, item.value);
+          },
+        });
+      return pick.control !== 'mcp'
         ? h(ChoicePicker, {
             key: pick.control,
             id: `composer-${pick.control}`,
             owner: `${props.view!.sessionId}:${props.menus[pick.control]?.agent ?? ''}:${props.menus[pick.control]?.model ?? ''}:${props.menus[pick.control]?.revision ?? 0}`,
             control: pick.control,
             label: pick.label,
-            suffix: pick.speed,
             name: pick.name,
             detail: pick.detail,
             hint: pick.hint,
             hintDetail: pick.hintDetail,
-            className: `cpick${pick.speed ? ' has-speed' : ''}${pick.caution ? ' caution' : ''}${pick.starting ? ' starting' : ''}`,
+            className: `cpick${pick.caution ? ' caution' : ''}${pick.starting ? ' starting' : ''}`,
             options: props.menus[pick.control]?.items.filter((item) => item.kind === 'radio') ?? [],
             selected: props.menus[pick.control]?.items.find((item) => item.checked)?.value ?? null,
-            head: HEADED_PICKS.has(pick.control) ? props.menus[pick.control]?.head : undefined,
+            // Its button shows only the current value. The Agent control of a draft names itself in its hover.
+            head: pick.control === 'askmode' ? props.menus[pick.control]?.head : undefined,
             disabled: pick.disabled,
             open: props.openPick === pick.control,
             setOpen(open: boolean) {
               props.setOpenPick(open ? pick.control : null);
-              if (open)
-                props.options.sendToHost({
-                  type: 'openControl',
-                  control: pick.control,
-                  session: props.view!.sessionId,
-                });
+              if (open) openControl(pick.control);
             },
             commit(value: string) {
               const menu = props.menus[pick.control];
               if (!menu || menu.items.find((item) => item.value === value)?.checked) return;
-              props.options.sendToHost({
-                type: 'pick',
-                control: menu.control,
-                agent: menu.agent,
-                session: menu.session ?? '',
-                model: menu.model ?? '',
-                value,
-              });
+              choose(menu, value);
             },
           })
         : h(
@@ -572,11 +586,7 @@ function ControlsView(props: {
                 const opening = props.openPick !== pick.control;
                 props.setOpenPick(opening ? pick.control : null);
                 if (opening) {
-                  props.options.sendToHost({
-                    type: 'openControl',
-                    control: pick.control,
-                    session: props.view!.sessionId,
-                  });
+                  openControl(pick.control);
                   (
                     props.pickPopover.querySelector<HTMLElement>('button.pickrow:not([disabled])') ?? props.pickPopover
                   ).focus();
@@ -587,19 +597,15 @@ function ControlsView(props: {
                 event.preventDefault();
                 event.stopPropagation();
                 props.setOpenPick(pick.control);
-                props.options.sendToHost({
-                  type: 'openControl',
-                  control: pick.control,
-                  session: props.view!.sessionId,
-                });
+                openControl(pick.control);
                 const rows = [...props.pickPopover.querySelectorAll<HTMLElement>('button.pickrow:not([disabled])')];
                 (event.key === 'ArrowUp' ? rows.at(-1) : rows[0])?.focus();
                 if (!rows.length) props.pickPopover.focus();
               },
             },
             [pick.label, pick.disabled ? null : h('span', { class: 'cchev' }, menuCaretIcon())],
-          ),
-    ),
+          );
+    }),
     // Not a pick: it has no menu, and a press opens its popover through the stat-detail renderer.
     // The stable key keeps one element while connected, so the popover's mount survives redraws.
     props.view.remoteControl
@@ -625,6 +631,9 @@ function ControlsView(props: {
     h('span', { style: { display: 'contents' }, ref: extras }),
   ]);
 }
+
+// Whether a node is in a menu that a prompt box control draws outside the prompt box.
+const inPicker = (node: unknown): boolean => node instanceof Element && !!node.closest('.choicepop, .modelpop');
 
 export function createComposerControlsRenderer(options: ControlsOptions): ComposerControlsRenderer {
   initializeChoicePickers(options.document);
@@ -870,7 +879,8 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       }),
       options.mount,
     );
-    if (held) {
+    // The Model menu takes the focus as it opens.
+    if (held && !inPicker(options.document.activeElement)) {
       const again = (hidden ? [statusBar, usagePopover] : [options.composer, statusBar, usagePopover, pickPopover])
         .map((root) => found(root, held))
         .find(Boolean);
@@ -953,13 +963,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
     const event = raw as PointerEvent;
     const target = event.target as Node | null;
     const anchor = openPick ? found(options.composer, openPick) : null;
-    if (
-      openPick &&
-      target &&
-      !pickPopover.contains(target) &&
-      !(target instanceof Element && target.closest('.choicepop')) &&
-      !anchor?.contains(target)
-    ) {
+    if (openPick && target && !pickPopover.contains(target) && !inPicker(target) && !anchor?.contains(target)) {
       openPick = null;
       draw();
     }
@@ -1026,15 +1030,10 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       draw();
     },
     ownsPickerFocus(node) {
-      return pickPopover.contains(node) || (node instanceof Element && !!node.closest('.choicepop') && !!openPick);
+      return pickPopover.contains(node) || (inPicker(node) && !!openPick);
     },
     contains(node) {
-      return (
-        statusBar.contains(node) ||
-        usagePopover.contains(node) ||
-        pickPopover.contains(node) ||
-        (node instanceof Element && !!node.closest('.choicepop'))
-      );
+      return statusBar.contains(node) || usagePopover.contains(node) || pickPopover.contains(node) || inPicker(node);
     },
     update(nextBar, nextView, nextMenus) {
       bar = nextBar;
@@ -1101,7 +1100,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       draw();
       place();
       if (control === 'mcp') (menuRows()[0] ?? pickPopover).focus();
-      else found(options.composer, control)?.focus();
+      else if (control !== 'model') found(options.composer, control)?.focus();
     },
   };
 }

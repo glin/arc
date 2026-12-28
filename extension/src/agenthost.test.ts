@@ -19002,6 +19002,17 @@ test('two Claude /fast commands run in order, and a session that moved during th
   await Promise.all([press(), press()]);
   assert.deepEqual(log, ['save one true', 'apply true', 'save one false', 'apply false']);
   log.length = 0;
+  // A pressed speed is no toggle.
+  for (const speed of ['fast', 'fast', 'standard'] as const) await toggle('one', '/work', () => '', 'claude', speed);
+  assert.deepEqual(log, [
+    'save one true',
+    'apply true',
+    'save one true',
+    'apply true',
+    'save one false',
+    'apply false',
+  ]);
+  log.length = 0;
   during = () => {
     sessionId = 'two';
   };

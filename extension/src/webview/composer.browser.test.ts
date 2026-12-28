@@ -1263,14 +1263,14 @@ test('collapsed prompt box suppresses completion and settings across redraws', {
     assert.equal(await page.locator('#slashpop').isHidden(), true, 'a delayed path reply reopened completion');
     await post(page, { type: 'setComposerHidden', hidden: false });
     await page.locator('[data-control="model"]').click();
-    assert.equal(await page.locator('.choicepop:visible').count(), 1);
+    assert.equal(await page.locator('.modelpop:visible').count(), 1);
     await post(page, { type: 'setComposerHidden', hidden: true });
-    assert.equal(await page.locator('.choicepop:visible').count(), 0, 'collapse left a settings picker visible');
+    assert.equal(await page.locator('.modelpop:visible').count(), 0, 'collapse left a settings picker visible');
     assert.equal(await page.evaluate('document.activeElement?.id'), 'composer-restore');
     await post(page, { type: 'openPick', control: 'model' });
     await post(page, payload);
     assert.equal(
-      await page.locator('.choicepop:visible').count(),
+      await page.locator('.modelpop:visible').count(),
       0,
       'a hidden settings open or payload reopened its picker',
     );
@@ -2036,13 +2036,13 @@ test('Escape dismisses the model picker before stopping a running session', { ti
     assert.ok(running);
     await post(page, { type: 'usage', usage: usageWith(payload, running) });
     await page.locator('[data-control="model"]').click();
-    await page.locator('#composer-model-list').waitFor({ state: 'visible' });
+    await page.locator('#composer-model-menu').waitFor({ state: 'visible' });
     await page.evaluate(`window.__posted = []`);
 
     await page.keyboard.press('Escape');
     await page.evaluate(SETTLED);
 
-    assert.equal(await page.locator('#composer-model-list').isHidden(), true, 'Escape left the model picker open');
+    assert.equal(await page.locator('#composer-model-menu').isHidden(), true, 'Escape left the model picker open');
     assert.equal(
       await page.evaluate(`window.__posted.some((message) => message.type === 'stopTurn')`),
       false,
@@ -2360,8 +2360,7 @@ test('composer controls keep hints while context inspection opens one detail', {
       );
       assert.equal(hoverDescribed, settingPick?.detail, `${control} lost its description`);
     };
-    await plainHover('model', 'Model');
-    await plainHover('effort', 'Effort');
+    await plainHover('model', 'Model and effort');
     await plainHover('askmode', 'Permissions');
     const dontAskView = composerView(
       { ...(COMPOSER as unknown as ComposerState), askMode: '', effectivePermissionMode: 'dontAsk' },
@@ -7336,140 +7335,183 @@ test('Servers menu keyboard controls retain actions through host updates', { tim
   }
 });
 
-test('Composer choices keep DOM focus and commit only when accepted', { timeout: 60_000 }, async (t) => {
+test('the Permissions picker keeps DOM focus and commits only when accepted', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('no browser');
     return;
   }
   try {
-    for (const agent of ['claude', 'codex'] as const) {
-      const page = await browser.newPage();
-      await page.setContent(themed(pageHtml(), 'dark'));
-      const models = Array.from({ length: 24 }, (_, index) => ({
-        value: `model-${index}`,
-        label: `Model ${index}`,
-        description: `Choice ${index}`,
-        efforts: [
-          { value: 'low', label: 'low', description: 'Less reasoning' },
-          { value: 'high', label: 'high', description: 'More reasoning' },
-        ],
-      }));
-      const state = {
-        ...COMPOSER,
-        agent,
-        models,
-        settings: { ...COMPOSER.settings, selectedModel: 'model-0', selectedEffort: 'high' },
-      };
-      const payload = renderPayload();
-      payload.usage = {
-        ...(payload.usage as object),
-        composer: composerView(state),
-        menus: Object.fromEntries(['model', 'effort', 'askmode'].map((control) => [control, pickMenu(control, state)])),
-      };
-      await post(page, payload);
-      const model = page.locator('[data-control="model"]');
-      await model.focus();
-      await model.press('ArrowDown');
-      await model.press('PageDown');
-      assert.equal(await model.evaluate((node) => node === document.activeElement), true);
-      const active = await model.getAttribute('aria-activedescendant');
-      assert.ok(active);
-      assert.equal(await page.locator(`[id="${active}"]`).getAttribute('role'), 'option');
-      assert.equal(await page.locator(`[id="${active}"]`).getAttribute('aria-selected'), 'false');
-      assert.deepEqual(
-        await page
-          .locator('#composer-model-list [role="option"]')
-          .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).tabIndex)),
-        models.map(() => -1),
-      );
-      assert.equal(await page.evaluate('window.__posted.filter((message) => message.type === "pick").length'), 0);
-      await model.press('Escape');
-      assert.equal(await model.getAttribute('aria-activedescendant'), null);
-      assert.equal(await model.evaluate((node) => node === document.activeElement), true);
-      await model.press('z');
-      await model.press('Tab');
-      assert.equal(await page.evaluate('window.__posted.filter((message) => message.type === "pick").length'), 0);
-      await model.focus();
-      await model.press('ArrowDown');
-      await page.locator('#composer-model-list [role="option"]').last().hover();
-      await page.locator('#prompt').click();
-      assert.equal(await page.evaluate('window.__posted.filter((message) => message.type === "pick").length'), 0);
-      await model.focus();
-      await model.press('Space');
-      // The heading stands outside the list, names it, and is not read a second time.
-      assert.equal(await page.getByRole('listbox', { name: 'Model', exact: true }).count(), 1);
-      assert.equal(await page.locator('#composer-model-head').textContent(), 'Model');
-      assert.equal(await page.locator('#composer-model-head').getAttribute('aria-hidden'), 'true');
-      assert.equal(await page.locator('#composer-model-list > :not([role="option"])').count(), 0);
-      await model.press('End');
-      const last = page.locator('#composer-model-list [role="option"]').last();
-      assert.equal(
-        await last.evaluate((node) => {
-          const row = node.getBoundingClientRect();
-          const box = node.parentElement!.getBoundingClientRect();
-          return row.bottom <= box.bottom + 1;
-        }),
-        true,
-      );
-      await model.press('Tab');
-      assert.equal(
-        await page.locator('[data-control="effort"]').evaluate((node) => node === document.activeElement),
-        true,
-      );
-      assert.deepEqual(
-        await page.evaluate(
-          'window.__posted.filter((message) => message.type === "pick").map((message) => message.value)',
-        ),
-        ['model-23'],
-      );
-      const effort = page.locator('[data-control="effort"]');
-      const delayed = {
-        ...state,
-        models: models.map((item, index) => (index === 23 ? { ...item, efforts: [] } : item)),
-        settings: { ...state.settings, selectedModel: 'model-23', selectedEffort: '' },
-      };
-      await post(page, {
-        type: 'usage',
-        usage: {
-          ...(payload.usage as object),
-          composer: composerView(delayed),
-          menus: Object.fromEntries(
-            ['model', 'effort', 'askmode'].map((control) => [control, pickMenu(control, delayed)]),
-          ),
-        },
-      });
-      await page.waitForFunction(() => document.activeElement?.getAttribute('data-control') === 'askmode');
-      assert.equal(await effort.isDisabled(), true);
-      await post(page, { type: 'usage', usage: payload.usage });
-      await effort.focus();
-      await effort.press('Home');
-      await effort.press('Shift+Tab');
-      assert.equal(await model.evaluate((node) => node === document.activeElement), true);
-      assert.deepEqual(
-        await page.evaluate(
-          'window.__posted.filter((message) => message.type === "pick").map((message) => message.value)',
-        ),
-        ['model-23', 'low'],
-      );
-      await model.press('ArrowDown');
-      await model.press('m');
-      await model.press('m');
-      assert.notEqual(await model.getAttribute('aria-activedescendant'), 'composer-model-option-model-0');
-      await model.press('Escape');
-      await model.press('ArrowDown');
-      const usage = payload.usage as { composer: { sessionId: string }; menus: Record<string, { session: string }> };
-      usage.composer.sessionId = 'another-session';
-      for (const menu of Object.values(usage.menus)) menu.session = 'another-session';
-      await post(page, { type: 'usage', usage });
-      assert.equal(await page.locator('#composer-model-list').isHidden(), true);
-      assert.equal(await model.getAttribute('aria-activedescendant'), null);
-      await page.close();
-    }
+    const page = await browser.newPage();
+    await page.setContent(themed(pageHtml(), 'dark'));
+    const state = { ...COMPOSER, askMode: 'manual' };
+    const payload = renderPayload();
+    const menus = () => Object.fromEntries(['model', 'askmode'].map((control) => [control, pickMenu(control, state)]));
+    const usage = { ...(payload.usage as object), composer: composerView(state), menus: menus() };
+    payload.usage = usage;
+    await post(page, payload);
+    const picks = () => page.evaluate('window.__posted.filter((m) => m.type === "pick").map((m) => m.value)');
+    const permissions = page.locator('[data-control="askmode"]');
+    const list = page.locator('#composer-askmode-list');
+    const focused = () => permissions.evaluate((node) => node === document.activeElement);
+    await permissions.focus();
+    await permissions.press('ArrowDown');
+    await permissions.press('End');
+    assert.equal(await focused(), true);
+    const active = await permissions.getAttribute('aria-activedescendant');
+    assert.ok(active);
+    assert.equal(await page.locator(`[id="${active}"]`).getAttribute('role'), 'option');
+    assert.equal(await page.locator(`[id="${active}"]`).getAttribute('aria-selected'), 'false');
+    assert.deepEqual(await picks(), []);
+    await permissions.press('Escape');
+    assert.equal(await permissions.getAttribute('aria-activedescendant'), null);
+    assert.equal(await focused(), true);
+    await permissions.press('Space');
+    // The heading stands outside the list, names it, and is not read a second time.
+    assert.equal(await page.getByRole('listbox', { name: 'Permissions', exact: true }).count(), 1);
+    assert.equal(await page.locator('#composer-askmode-head').getAttribute('aria-hidden'), 'true');
+    assert.equal(await page.locator('#composer-askmode-list > :not([role="option"])').count(), 0);
+    await list.locator('[role="option"]').last().hover();
+    await page.mouse.click(5, 5);
+    assert.deepEqual(await picks(), [], 'the pointer over a row chose it');
+    await permissions.focus();
+    await permissions.press('ArrowDown');
+    await permissions.press('End');
+    await permissions.press('Shift+Tab');
+    assert.equal(await page.evaluate('document.activeElement?.id'), 'composer-model');
+    assert.equal(((await picks()) as string[]).length, 1);
+    // The Model control hands its focus on when it can no longer open.
+    const empty = { ...state, models: [] };
+    await post(page, {
+      type: 'usage',
+      usage: { ...usage, composer: composerView(empty), menus: { model: pickMenu('model', empty) } },
+    });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-control') !== 'model');
+    assert.equal(
+      await page.evaluate(`document.querySelector('#composer').contains(document.activeElement)`),
+      true,
+      'the disabled control dropped the focus',
+    );
   } finally {
     await browser.close();
   }
 });
+
+test(
+  'the Model menu chooses only on a press and keeps the focus while it stays open',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no browser');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await page.setViewportSize({ width: 340, height: 420 });
+      await page.setContent(themed(pageHtml(), 'dark'));
+      const levels = ['low', 'high'].map((value) => ({ value, label: value, description: '' }));
+      const labels = ['Astra 6.3', 'Astra 6.2', 'Sol 6.2', 'Terra 6.1', 'Sol 6', 'Luna 6', 'Nova 6'];
+      const models = labels.map((label) => ({
+        value: label,
+        label,
+        description: `${label} description`,
+        efforts: levels,
+        serviceTiers: label === 'Luna 6' ? [] : ['default', 'priority'],
+      }));
+      const at = (model: string, effort = 'high', serviceTier?: 'priority'): ComposerState => ({
+        ...(COMPOSER as unknown as ComposerState),
+        agent: 'codex',
+        models,
+        settings: {
+          ...(COMPOSER as unknown as ComposerState).settings,
+          selectedModel: model,
+          selectedEffort: effort,
+          effortModel: model,
+          ...(serviceTier && { serviceTier }),
+        },
+      });
+      const payload = renderPayload();
+      const send = async (state: ComposerState, session = 's1') => {
+        const own = { ...state, sessionId: session };
+        const menus = Object.fromEntries(
+          ['model', 'effort', 'speed', 'askmode'].map((control) => [control, pickMenu(control, own)]),
+        );
+        payload.usage = { ...(payload.usage as object), composer: composerView(own), menus };
+        await post(page, payload);
+      };
+      const focused = () => page.evaluate(`document.activeElement?.dataset.control ?? document.activeElement?.id`);
+      const picks = () =>
+        page.evaluate('window.__posted.filter((m) => m.type === "pick").map((m) => [m.control, m.value])');
+      const menu = page.locator('#composer-model-menu');
+      await send(at('Astra 6.3'));
+      await page.locator('#composer-model').focus();
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await focused(), 'model:Astra 6.3');
+      assert.equal(await page.getByRole('dialog', { name: 'Model, effort and speed' }).count(), 1);
+      // The rows scroll in a low window, and the pills under them stay in view.
+      assert.deepEqual(
+        await menu.evaluate((node) => {
+          const list = node.querySelector('.modellist')!;
+          const pills = [...node.querySelectorAll('.railfiltermatch')].map((row) => row.getBoundingClientRect().bottom);
+          const box = node.getBoundingClientRect();
+          const control = document.querySelector('#composer-model')!.getBoundingClientRect();
+          return [
+            list.scrollHeight > list.clientHeight,
+            pills.every((bottom) => bottom <= box.bottom),
+            box.top >= 0 && box.bottom <= control.top,
+          ];
+        }),
+        [true, true, true],
+      );
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await focused(), 'model:Sol 6.2');
+      await page.keyboard.press('n');
+      assert.equal(await focused(), 'model:Nova 6', 'a letter did not reach the model that it names');
+      assert.deepEqual(await picks(), [], 'moving the focus chose a model');
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(), 'model-older');
+      assert.equal((await page.locator('.modelfold').textContent())?.trim(), '2 older models');
+      await page.keyboard.press('Enter');
+      assert.equal(await focused(), 'model-older', 'the fold line lost the focus as it opened');
+      await page.locator('[data-control="model:Sol 6"]').click();
+      await send(at('Sol 6'));
+      assert.deepEqual([await focused(), await menu.isVisible()], ['model:Sol 6', true]);
+      assert.equal((await page.locator('.modelfold').textContent())?.trim(), '1 older model');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Space');
+      await send(at('Sol 6', 'low'));
+      assert.equal(await focused(), 'effort:low');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await picks(), [
+        ['model', 'Sol 6'],
+        ['effort', 'low'],
+        ['speed', 'fast'],
+      ]);
+      // A model without speeds takes the Speed section away, and the focus moves to the section above it.
+      await send(at('Luna 6', 'low'));
+      assert.equal(await focused(), 'effort:low', 'the section that left took the focus with it');
+      await page.keyboard.press('Tab');
+      assert.deepEqual([await focused(), await menu.isHidden()], ['askmode', true]);
+      await page.locator('#composer-model').click();
+      await page.keyboard.press('Shift+Tab');
+      assert.deepEqual([await focused(), await menu.isHidden()], ['model', true]);
+      // A chosen older model stays in view while the fold is closed.
+      await send(at('Sol 6'));
+      await page.locator('#composer-model').click();
+      assert.equal(await focused(), 'model:Sol 6');
+      assert.equal(await page.locator('.modelfold').getAttribute('aria-expanded'), 'false');
+      await send(at('Sol 6'), 's2');
+      assert.equal(await menu.isHidden(), true, 'the menu of one session stayed open over another');
+      assert.equal(await focused(), 'model');
+    } finally {
+      await browser.close();
+    }
+  },
+);
 
 function recoveryPage(browserState: unknown, hostState: unknown = {}, failWrite = false): string {
   return themed(

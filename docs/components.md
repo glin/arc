@@ -33,6 +33,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/choice-picker.ts` | Shared select-only combobox with tentative selection, non-tabbable options, keyboard navigation, and owned popup dismissal | no |
 | `webview/chrome.ts` | Preact renderer for the compact controls and the New session menu, with its setup list, custom fields and field pin, composing the compact Project cost face | no |
 | `webview/clock.ts` | The panel's one-second tick, subscriptions, and in-place age and duration updates outside the session list | no |
+| `webview/model-picker.ts` | The Model control and its menu of models, efforts, and speeds, with the fold of older models, placement, and focus | no |
 | `webview/composer-controls.ts` | Preact owner for usage, Prompt box picker controls, permissions, MCP menus, context-detail demand, the Remote Control item with its measured glyph-only state and link popover, and their page-lifetime popover state | no |
 | `webview/composer-presentation.ts` | Typed owner for Prompt box body mounts, slots, next-turn presentation, shared-clock updates, footer measurement, box floor, session list-relative placement, and transient divider gesture hysteresis | no |
 | `webview/composer.ts` | Preact Prompt box owner for the stable shell, live prompt text field, native-menu selection highlight, inline skill and Claude-command detail controls, host-activation focus recovery, drafts, submitted-prompt recall, editing history, completion, the page-level send chord, and later-owner slots | no |
@@ -245,7 +246,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/cost.ts` | Browser-safe money wording for a cost estimate | no |
 | `domain/model-catalog.ts` | Browser-safe model and effort catalog types | no |
 | `domain/codex-commands.ts` | Browser-safe Codex built-in command definitions shared by discovery, attachment precedence, and prompt completion | no |
-| `view/model-picks.ts` | Model and effort reading labels, open-option default annotations, and saved-value transitions | no |
+| `view/model-picks.ts` | Model and effort reading labels, open-option default annotations, the order of the model menu, and saved-value transitions | no |
 | `view/fileicons.ts` | Browser-safe fallback file-type badge, and the icon choice of a linked file | no |
 | `view/launcher.ts` | Browser-safe launcher contracts, compact CLI setup projection from exact supported launch choices, and accessible names for Create draft and the field pin | no |
 | `view/panel-usage-keys.ts` | Browser-safe closed lists of the panel usage category keys, and the usage category of a session list query | no |

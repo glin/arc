@@ -16,7 +16,12 @@ function settleStops(pop: HTMLElement): void {
   }
 }
 
-export function wireRadioPopover(pop: HTMLElement, close: (returnFocus: boolean) => void): void {
+export function wireRadioPopover(
+  pop: HTMLElement,
+  close: (returnFocus: boolean) => void,
+  // Runs when Tab leaves at either end. Without it the popover closes and the browser moves the focus on.
+  leave: (event: KeyboardEvent) => void = () => close(false),
+): void {
   pop.addEventListener('focusin', () => settleStops(pop));
   pop.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
@@ -30,7 +35,7 @@ export function wireRadioPopover(pop: HTMLElement, close: (returnFocus: boolean)
       const stops = Array.from(pop.querySelectorAll<HTMLElement>('button:not([tabindex="-1"])'));
       const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
       if (event.target === edge || (event.shiftKey && event.target === pop)) {
-        close(false);
+        leave(event);
       }
       return;
     }

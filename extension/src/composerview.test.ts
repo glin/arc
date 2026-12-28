@@ -2264,18 +2264,13 @@ test('an unknown post-compaction level removes the meter until a new level arriv
   assert.equal(restored.context?.percent, 12);
 });
 
-test('the controls row is model, then effort, then how much the agent asks', () => {
+test('the controls row is the model with its effort, then how much the agent asks', () => {
   assert.deepEqual(
-    drawn().picks.map((p) => p.control),
-    ['model', 'effort', 'askmode'],
-  );
-  assert.deepEqual(
-    drawn().picks.map((p) => p.label),
-    ['Opus 5', 'high', 'Claude default'],
-  );
-  assert.deepEqual(
-    drawn().picks.map((p) => p.disabled),
-    [false, false, false],
+    drawn().picks.map((p) => [p.control, p.label, p.suffix, p.disabled]),
+    [
+      ['model', 'Opus 5', 'high', false],
+      ['askmode', 'Claude default', undefined, false],
+    ],
   );
 });
 
@@ -2287,7 +2282,7 @@ test('every control says both what it is and what it is set to', () => {
     assert.ok(pick.name.includes(pick.label), `${pick.control} does not say what it is set to`);
     assert.ok(pick.detail, `${pick.control} has nothing to say on hover`);
   }
-  const asking = drawn({ agent: 'codex', askMode: 'never' }).picks[2];
+  const asking = drawn({ agent: 'codex', askMode: 'never' }).picks[1];
   const fullAccess = askMode('codex', 'never');
   assert.ok(fullAccess);
   assert.ok(asking.name.startsWith(ASK_MODE_HEAD));
@@ -2300,7 +2295,7 @@ test('every control says both what it is and what it is set to', () => {
   assert.ok(asking.name.includes(fullAccess.description), 'the accessible name drops the sentence the hover carries');
   // Claude's accessible name includes its mode description too.
 
-  const claudeAsking = drawn({ agent: 'claude', askMode: 'manual' }).picks[2];
+  const claudeAsking = drawn({ agent: 'claude', askMode: 'manual' }).picks[1];
   assert.ok(claudeAsking.name.startsWith(ASK_MODE_HEAD));
   assert.ok(
     claudeAsking.name.includes(askMode('claude', 'manual').description),
@@ -2322,7 +2317,7 @@ test('no model list means no menu is opened on an empty list', () => {
   assert.equal(stored.picks[0].disabled, true);
   // Permission choices remain available before model metadata arrives.
 
-  assert.equal(waiting.picks[2].disabled, false);
+  assert.equal(waiting.picks[1].disabled, false);
 });
 
 test('a pick nobody has made is the empty string, and it draws the default rather than nothing', () => {
@@ -2332,18 +2327,18 @@ test('a pick nobody has made is the empty string, and it draws the default rathe
     const fresh = drawn({ models, model: '', effort: '' });
     assert.equal(fresh.picks[0].label, 'Model not reported', 'the model control is drawn with no words in it');
     assert.ok(fresh.picks[0].name.includes('Model not reported'));
-    assert.ok(fresh.picks[1].label, 'the effort control is drawn with no words in it');
+    assert.equal(fresh.picks[0].suffix, undefined);
   }
   // An available catalog enables model selection without a prior choice.
   assert.equal(drawn({ models: MODELS, model: '', effort: '' }).picks[0].disabled, false);
 });
 
-test('a model that takes no effort setting says so instead of offering an empty menu', () => {
+test('a model that takes no effort setting shows none and offers none', () => {
   const quick = drawn({ model: 'haiku-5', effort: undefined });
   assert.deepEqual(effortChoices(MODELS, 'haiku-5'), []);
-  assert.equal(quick.picks[1].disabled, true);
-  assert.equal(quick.picks[1].label, 'No effort setting');
-  assert.ok(quick.picks[1].name.includes('Haiku 5'), 'the reader is told which model takes none');
+  assert.equal(quick.picks[0].suffix, undefined);
+  assert.equal(quick.picks[0].hint, 'Model');
+  assert.equal(quick.picks[0].name, 'Model: Haiku 5. Press to change it.');
   // The model control stays enabled when the selected model has no effort setting.
 
   assert.equal(quick.picks[0].disabled, false);
@@ -2359,16 +2354,20 @@ test('the effort control offers the chosen model own efforts and nobody else eff
 
   assert.equal(chosenModel(MODELS, undefined), null);
   assert.deepEqual(effortChoices(MODELS, undefined), []);
-  assert.equal(drawn({ model: undefined, effort: undefined }).picks[1].disabled, true);
+  assert.equal(drawn({ model: undefined, effort: undefined }).picks[0].hint, 'Model');
   // A model absent from the catalog has no effort choices.
   assert.equal(chosenModel(MODELS, 'opus-4'), null);
   assert.deepEqual(effortChoices(MODELS, 'opus-4'), []);
 });
 
 test('an effort nobody has chosen is the model default rather than a blank control', () => {
-  assert.equal(drawn({ effort: undefined }).picks[1].label, 'Effort not reported');
-  assert.equal(drawn({ effort: undefined }).picks[1].disabled, false);
-  assert.equal(drawn({ effort: 'low' }).picks[1].label, 'low');
+  const unset = drawn({ effort: undefined }).picks[0];
+  assert.deepEqual(
+    [unset.suffix, unset.hint, unset.hintDetail],
+    [undefined, 'Model and effort', 'Effort not reported.'],
+  );
+  assert.equal(unset.name, 'Model: Opus 5, effort not reported. Press to change it.');
+  assert.equal(drawn({ effort: 'low' }).picks[0].suffix, 'low');
 });
 
 // The server fixtures include one connected server and one failed server.
@@ -2383,9 +2382,9 @@ test('an agent with no servers is drawn no servers control at all', () => {
 
   assert.deepEqual(
     drawn().picks.map((p) => p.control),
-    ['model', 'effort', 'askmode'],
+    ['model', 'askmode'],
   );
-  assert.equal(drawn({ mcpServers: [] }).picks.length, 3);
+  assert.equal(drawn({ mcpServers: [] }).picks.length, 2);
   // Typing `/mcp` can still open an empty server menu.
 
   const menu = pickMenu('mcp', composerState());
@@ -2393,15 +2392,15 @@ test('an agent with no servers is drawn no servers control at all', () => {
   assert.deepEqual(menu.items, [], 'a menu with no servers drew a row anyway');
 });
 
-test('the servers control sits after the three settings the next turn runs under', () => {
+test('the servers control sits after the settings the next turn runs under', () => {
   const view = drawn({ mcpServers: SERVERS });
   assert.deepEqual(
     view.picks.map((p) => p.control),
-    ['model', 'effort', 'askmode', 'mcp'],
+    ['model', 'askmode', 'mcp'],
   );
-  // The optional servers control follows the three settings.
+  // The optional servers control follows the settings.
 
-  const servers = view.picks[3];
+  const servers = view.picks[2];
   assert.ok(servers.label.includes('2 MCP servers'), 'the control says how many servers there are');
   assert.ok(servers.name.startsWith('MCP servers: 2'), 'the control does not say what it is set to');
   assert.equal(servers.detail, 'Manage MCP servers');
@@ -2415,17 +2414,17 @@ test('a server that has failed tones the control, and nothing else on the row is
   const failing = drawn({ mcpServers: SERVERS });
   // Server failures set the control's caution flag.
 
-  assert.equal(failing.picks[3].caution, true, 'a server that is down does not reach the button');
+  assert.equal(failing.picks[2].caution, true, 'a server that is down does not reach the button');
   assert.deepEqual(
-    failing.picks.slice(0, 3).map((p) => p.caution),
-    [false, false, false],
+    failing.picks.slice(0, 2).map((p) => p.caution),
+    [false, false],
     'a setting the reader chose is not a warning',
   );
   // Connected servers leave the control without caution.
 
   const healthy = drawn({ mcpServers: [SERVERS[0]] });
-  assert.equal(healthy.picks[3].caution, false);
-  assert.equal(healthy.picks[3].label, '1 MCP server');
+  assert.equal(healthy.picks[2].caution, false);
+  assert.equal(healthy.picks[2].label, '1 MCP server');
 });
 
 // Require an open menu for these assertions.
@@ -2529,7 +2528,7 @@ test('the Codex permission control names its effective preset or custom behavior
     agent: 'codex',
     askMode: undefined,
     effectiveMode: { approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'dangerFullAccess' },
-  }).picks[2];
+  }).picks[1];
   assert.equal(configured.label, 'Full Access');
   assert.ok(configured.name.includes('Full Access'));
 
@@ -2537,7 +2536,7 @@ test('the Codex permission control names its effective preset or custom behavior
     agent: 'codex',
     askMode: undefined,
     effectiveMode: { approvalPolicy: 'untrusted', approvalsReviewer: 'user', sandbox: 'workspaceWrite' },
-  }).picks[2];
+  }).picks[1];
   assert.equal(custom.label, 'Ask for approval · Workspace access');
   assert.ok(custom.name.includes('Ask for approval · Workspace access'));
 
@@ -2545,7 +2544,7 @@ test('the Codex permission control names its effective preset or custom behavior
     agent: 'codex',
     askMode: undefined,
     effectiveMode: { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'dangerFullAccess' },
-  }).picks[2];
+  }).picks[1];
   assert.equal(hybrid.label, 'Ask for approval · Full system access');
   assert.deepEqual(
     menu('askmode', {
@@ -2562,7 +2561,7 @@ test('the Codex permission control names its effective preset or custom behavior
     agent: 'codex',
     askMode: 'never',
     effectiveMode: { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'dangerFullAccess' },
-  }).picks[2];
+  }).picks[1];
   assert.equal(overridden.label, 'Full Access');
   assert.deepEqual(
     menu('askmode', {
@@ -2578,10 +2577,10 @@ test('the Codex permission control names its effective preset or custom behavior
 
 test('a default-selected Claude session names its reported mode while its menu checks the default', () => {
   const state = composerState({ askMode: undefined });
-  assert.equal(composerView(state)?.picks[2].label, 'Claude default');
+  assert.equal(composerView(state)?.picks[1].label, 'Claude default');
 
   state.effectivePermissionMode = 'plan';
-  assert.equal(composerView(state)?.picks[2].label, 'Plan');
+  assert.equal(composerView(state)?.picks[1].label, 'Plan');
   assert.deepEqual(
     pickMenu('askmode', state)
       ?.items.filter((row) => row.checked)
@@ -2590,11 +2589,11 @@ test('a default-selected Claude session names its reported mode while its menu c
   );
 
   state.effectivePermissionMode = 'default';
-  assert.equal(composerView(state)?.picks[2].label, 'Manual');
+  assert.equal(composerView(state)?.picks[1].label, 'Manual');
   state.effectivePermissionMode = 'bypassPermissions';
-  assert.equal(composerView(state)?.picks[2].label, 'Bypass permissions');
+  assert.equal(composerView(state)?.picks[1].label, 'Bypass permissions');
   state.effectivePermissionMode = 'dontAsk';
-  assert.equal(composerView(state)?.picks[2].label, "Don't ask");
+  assert.equal(composerView(state)?.picks[1].label, "Don't ask");
 });
 
 test('no ask-mode row is ever drawn as a caution', () => {
@@ -2698,9 +2697,7 @@ test('a live Claude session offers the same effort rows Codex does', () => {
     live.items.map((row) => row.kind),
     menu('effort', { agent: 'codex' }).items.map((row) => row.kind),
   );
-  const pick = drawn({ agent: 'claude' }).picks[1];
-  assert.equal(pick.name, 'Effort: high. Press to change it.');
-  assert.equal(pick.detail, 'Thinks for longer before it answers');
+  assert.equal(drawn({ agent: 'claude' }).picks[0].name, 'Model: Opus 5, effort high. Press to change it.');
 });
 
 test('a control that cannot be pressed is exactly a control with nothing behind it', () => {
@@ -3696,7 +3693,7 @@ test('the composer keeps everything it drew before the box arrived', () => {
   assert.ok(view.targetName.includes('Embedded agent input'));
   assert.deepEqual(
     view.picks.map((p) => p.control),
-    ['model', 'effort', 'askmode'],
+    ['model', 'askmode'],
   );
   assert.equal(view.context?.percent, 41);
   assert.equal(view.agent, 'claude');
@@ -3893,12 +3890,11 @@ test('an effort nobody has picked is the default, for the empty string the panel
   // The fixture selects a model so the empty-effort fallback is reachable.
 
   const settled = drawn({ models: MODELS, model: 'opus-5', effort: '' });
-  assert.equal(settled.picks[1].label, 'Effort not reported', 'the effort control is drawn with no words in it');
-  assert.equal(settled.picks[1].disabled, false);
-  assert.ok(settled.picks[1].name.includes('Effort not reported'));
+  assert.equal(settled.picks[0].suffix, undefined);
+  assert.ok(settled.picks[0].name.includes('effort not reported'), 'the control says nothing about the effort');
   // Stored effort values remain visible when absent from the catalog.
 
-  assert.equal(drawn({ models: MODELS, model: 'opus-5', effort: 'ludicrous' }).picks[1].label, 'ludicrous');
+  assert.equal(drawn({ models: MODELS, model: 'opus-5', effort: 'ludicrous' }).picks[0].suffix, 'ludicrous');
 });
 test('the controls say what the session is running on when the reader picked nothing', () => {
   // Unselected controls display the model and effort recorded on the last turn.
@@ -3906,17 +3902,15 @@ test('the controls say what the session is running on when the reader picked not
   const ran = { model: 'claude-opus-5-20260115', effort: 'high' };
   const live = drawn({ models: MODELS, model: '', effort: '', ran });
   assert.equal(live.picks[0].label, 'Opus 5', 'the model control calls a running Opus the default');
-  assert.equal(live.picks[1].label, 'high', 'the effort control says there is no effort to set');
-  assert.equal(live.picks[1].disabled, false, 'the effort menu cannot be opened on a running model');
-  // Accessible names distinguish last-turn readings from explicit choices.
+  assert.equal(live.picks[0].suffix, 'high', 'the control names no effort for a running model');
+  // Accessible descriptions distinguish last-turn readings from explicit choices.
 
-  assert.ok(live.picks[0].name.includes('last turn'), 'a reading is announced as a pick');
-  assert.ok(live.picks[1].name.includes('last turn'));
+  assert.ok(live.picks[0].detail.includes('last turn'), 'a reading is announced as a pick');
   assert.ok(live.picks[0].detail.includes('Nothing has been picked'));
   // An explicit model choice takes precedence over the last turn.
   const picked = drawn({ models: MODELS, model: 'haiku-5', effort: '', ran });
   assert.equal(picked.picks[0].label, 'Haiku 5');
-  assert.ok(!picked.picks[0].name.includes('last turn'), 'the reader own pick is called a reading');
+  assert.ok(!picked.picks[0].detail.includes('last turn'), 'the reader own pick is called a reading');
 });
 
 test('a recorded model id is matched to the list only when one alias names it', () => {
@@ -3961,15 +3955,14 @@ test('the settled model is the pick, then what ran, and the effort menu follows 
     'opus-5',
     'the legal effort loses the transcript-inferred model before it reaches validation',
   );
-  // Models without an effort setting retain that explanation.
+  // A model without an effort setting shows no effort.
   const quick = drawn({
     models: MODELS,
     model: '',
     effort: '',
     ran: { model: 'claude-haiku-5-20251001', effort: null },
   });
-  assert.equal(quick.picks[1].label, 'No effort setting');
-  assert.equal(quick.picks[1].disabled, true);
+  assert.deepEqual([quick.picks[0].suffix, quick.picks[0].hint], [undefined, 'Model']);
 });
 
 test('pending Codex settings become transcript-confirmed readings', () => {
@@ -3985,8 +3978,10 @@ test('pending Codex settings become transcript-confirmed readings', () => {
       confirmedEffort: 'low',
     },
   });
-  assert.ok(pending.picks[0].name.includes('next turn'));
-  assert.ok(pending.picks[1].name.includes('next turn'));
+  assert.equal(
+    pending.picks[0].name,
+    'Model: Opus 5, effort high. Model and effort selected for the next turn. Press to change it.',
+  );
 
   const confirmed = drawn({
     agent: 'codex',
@@ -4000,10 +3995,8 @@ test('pending Codex settings become transcript-confirmed readings', () => {
       confirmedEffort: 'high',
     },
   });
-  assert.ok(confirmed.picks[0].name.includes('last turn'));
-  assert.ok(confirmed.picks[1].name.includes('last turn'));
+  assert.ok(confirmed.picks[0].detail.includes('last turn'));
   assert.ok(!confirmed.picks[0].name.includes('next turn'));
-  assert.ok(!confirmed.picks[1].name.includes('next turn'));
 });
 
 test('the context figure names inspection and keeps compaction capability in the detail', () => {
@@ -4168,7 +4161,7 @@ test('a stored pick outlives a reload, and the hover never denies a pick that wa
   // An unselected control uses the last-turn model when the catalog resolves it.
 
   const fresh = drawn({ models: MODELS, model: '', ran }).picks[0];
-  assert.ok(fresh.name.includes('the last turn'), 'a control with no pick says nothing about what ran');
+  assert.ok(fresh.detail.includes('the last turn'), 'a control with no pick says nothing about what ran');
   assert.ok(fresh.detail.includes('Nothing has been picked'));
 });
 
@@ -4742,24 +4735,24 @@ test('a session that started on the defaults offers the effort its draft named',
     const defaults = { base: { status: 'ready' as const, model, effort: 'high', reason: '' } };
     const started = { agent, models, defaults, model: '', effort: '' };
     const effort = (over: ComposerStateInput) => {
-      const pick = drawn({ ...started, ...over }).picks.find((one) => one.control === 'effort')!;
+      const pick = drawn({ ...started, ...over }).picks.find((one) => one.control === 'model')!;
       const { model: aimed, items } = menu('effort', { ...started, ...over });
-      return [pick.label, pick.disabled, aimed, items.filter((item) => item.checked).map((item) => item.label)];
+      return [pick.suffix, aimed, items.filter((item) => item.checked).map((item) => item.label)];
     };
-    const named = ['HIGH', false, 'listed', ['HIGH (default)']];
+    const named = ['HIGH', 'listed', ['HIGH (default)']];
     assert.deepEqual(effort({ profile: draftProfile({ agent, model: '' }) }), named, 'the draft');
     assert.deepEqual(effort({}), named, 'the session');
     const retained = { [model]: { status: 'ready' as const, model, effort: 'low', reason: '' } };
     assert.deepEqual(effort({ defaults: { ...defaults, models: retained } }), named, 'a retained reading');
-    const unset = ['No effort setting', true, '', []];
+    const unset = [undefined, '', []];
     const loading = { base: { status: 'loading' as const, model: null, effort: null, reason: '' } };
     assert.deepEqual(effort({ defaults: loading }), unset);
-    // Before the model list arrives, the control names the default and its menu stays closed, as in the draft.
-    assert.deepEqual(effort({ models: [] }), ['high', true, '', []]);
+    // Before the model list arrives, the control names the default and the menu has no efforts, as in the draft.
+    assert.deepEqual(effort({ models: [] }), ['high', '', []]);
     assert.equal(
       drawn({ ...started, models: [], profile: draftProfile({ agent, model: '' }) }).picks.find(
-        (one) => one.control === 'effort',
-      )?.label,
+        (one) => one.control === 'model',
+      )?.suffix,
       'high',
     );
     // An answered session keeps the model it ran, which the default does not name.
@@ -6286,8 +6279,8 @@ test('a draft and its create action expose the complete snapshotted profile', ()
     effort: 'high',
   });
   assert.deepEqual(
-    draft.picks.map((pick) => pick.label),
-    ['Codex', 'GPT-5.6', 'High', 'Full Access'],
+    draft.picks.map((pick) => [pick.label, pick.suffix].filter(Boolean).join(' ')),
+    ['Codex', 'GPT-5.6 High', 'Full Access'],
   );
   // Draft settings remain editable before launch.
   assert.ok(
@@ -6316,7 +6309,7 @@ test('a neutral Codex draft names and checks its default row', () => {
     effort: 'high',
     profile,
   });
-  assert.equal(composerView(state)?.picks[3].label, 'Codex default');
+  assert.equal(composerView(state)?.picks[2].label, 'Codex default');
   assert.deepEqual(
     pickMenu('askmode', state)
       ?.items.filter((row) => row.checked)
@@ -6619,15 +6612,15 @@ test('a draft wears its setup controls followed by its agent servers', () => {
   const view = draftDrawn();
   assert.deepEqual(
     view.picks.map((pick) => pick.control),
-    ['agent', 'model', 'effort', 'askmode'],
+    ['agent', 'model', 'askmode'],
   );
   assert.deepEqual(
-    view.picks.map((pick) => pick.label),
-    ['Claude', 'Opus 5', 'high', 'Auto'],
+    view.picks.map((pick) => [pick.label, pick.suffix].filter(Boolean).join(' ')),
+    ['Claude', 'Opus 5 high', 'Auto'],
   );
   assert.deepEqual(
     view.picks.map((pick) => pick.disabled),
-    [false, false, false, false],
+    [false, false, false],
   );
   // Draft control names identify the setting, selected value, and target draft.
 
@@ -6635,21 +6628,20 @@ test('a draft wears its setup controls followed by its agent servers', () => {
     view.picks.map((pick) => pick.name),
     [
       'Agent: Claude, for this draft. Press to start it with another agent.',
-      'Model: Opus 5, for this draft. Press to start it on another model.',
-      'Effort: high, for this draft. Press to start it at another effort.',
+      'Model: Opus 5, effort high, for this draft. Press to change it.',
       'Permissions: Auto, for this draft. ' +
         'Claude acts without routine prompts, and a separate model reviews actions before they run. ' +
         'Press to change it.',
     ],
   );
   // The draft permission tooltip includes the selected mode description.
-  assert.equal(view.picks[3].detail, askMode('claude', 'auto').description);
+  assert.equal(view.picks[2].detail, askMode('claude', 'auto').description);
   const withServers = draftDrawn({ mcpServers: SERVERS });
   assert.deepEqual(
     withServers.picks.map((pick) => pick.control),
-    ['agent', 'model', 'effort', 'askmode', 'mcp'],
+    ['agent', 'model', 'askmode', 'mcp'],
   );
-  assert.equal(withServers.picks[4].label, '2 MCP servers, 1 failed');
+  assert.equal(withServers.picks[3].label, '2 MCP servers, 1 failed');
   const servers = pickMenu('mcp', composerState({ profile: draftProfile(), mcpServers: SERVERS }));
   assert.equal(servers?.control, 'mcp');
   assert.equal(servers?.session, 'session-1');
@@ -6667,12 +6659,8 @@ test('a draft reads its own setup and never the session it was copied from', () 
     { model: 'opus-5', effort: 'low', permissionMode: 'plan' },
   );
   assert.deepEqual(
-    view.picks.map((pick) => pick.label),
-    ['Claude', 'Opus 5', 'low', 'Plan'],
-  );
-  assert.ok(
-    view.picks[2].name.endsWith('Press to start it at another effort.'),
-    'the draft effort control offers to start a second session from one that does not exist',
+    view.picks.map((pick) => [pick.label, pick.suffix].filter(Boolean).join(' ')),
+    ['Claude', 'Opus 5 low', 'Plan'],
   );
 });
 
@@ -6681,20 +6669,19 @@ test('a draft control with nothing behind it cannot be pressed and says why', ()
   assert.equal(waiting.picks[1].label, 'Claude default');
   assert.equal(
     waiting.picks[1].name,
-    'Model: Claude default, for this draft. Claude has not said yet which models it runs.',
+    'Model: Claude default, effort not reported, for this draft. Claude has not said yet which models it runs.',
   );
   const quick = draftDrawn({}, { model: 'haiku-5', effort: '' });
-  assert.equal(quick.picks[2].label, 'No effort setting');
-  assert.equal(quick.picks[2].name, 'Effort: none to set, for this draft. Haiku 5 takes no effort setting.');
+  assert.equal(quick.picks[1].name, 'Model: Haiku 5, for this draft. Press to change it.');
   assert.deepEqual(
     quick.picks.map((pick) => pick.disabled),
-    [false, false, true, false],
+    [false, false, false],
   );
   // Agent and permission choices remain enabled while model metadata is unavailable.
 
   assert.deepEqual(
     waiting.picks.map((pick) => pick.disabled),
-    [false, true, true, false],
+    [false, true, false],
   );
 });
 
@@ -6880,7 +6867,7 @@ test('changing a draft agent resets everything that belonged to the agent it lef
     models: LAUNCH_MODELS.codex,
     profile: changed ?? undefined,
   });
-  assert.equal(composerView(state)?.picks[3].label, 'Approve for me');
+  assert.equal(composerView(state)?.picks[2].label, 'Approve for me');
   assert.deepEqual(
     pickMenu('askmode', state)
       ?.items.filter((row) => row.checked)
@@ -6991,42 +6978,41 @@ test('a draft whose first prompt has gone keeps its setup and refuses every pres
   const started = draftDrawn({ live: [press()] });
   assert.deepEqual(
     started.picks.map((pick) => pick.disabled),
-    [true, true, true, true],
+    [true, true, true],
   );
   // Disabled draft controls retain their values and explain that launch has started.
 
   assert.deepEqual(
-    started.picks.map((pick) => pick.label),
-    ['Claude', 'Opus 5', 'high', 'Auto'],
+    started.picks.map((pick) => [pick.label, pick.suffix].filter(Boolean).join(' ')),
+    ['Claude', 'Opus 5 high', 'Auto'],
   );
   assert.deepEqual(
     started.picks.map((pick) => [pick.starting, pick.detail]),
-    Array(4).fill([true, 'This draft is starting and its setup cannot change now.']),
+    Array(3).fill([true, 'This draft is starting and its setup cannot change now.']),
   );
   assert.deepEqual(
     started.picks.map((pick) => pick.name),
     [
       'Agent: Claude, for this draft.',
-      'Model: Opus 5, for this draft.',
-      'Effort: high, for this draft.',
+      'Model: Opus 5, effort high, for this draft.',
       'Permissions: Auto, for this draft. ' +
         'Claude acts without routine prompts, and a separate model reviews actions before they run.',
     ],
   );
   // A control with an empty menu keeps its reason and stays dimmed.
 
-  const quick = { model: 'haiku-5', effort: '' };
-  const empty = draftDrawn({ live: [press()] }, quick).picks[2];
+  const unlisted = { model: 'opus-5', effort: 'high' };
+  const empty = draftDrawn({ live: [press()], models: [] }, unlisted).picks[1];
   assert.equal(empty.disabled, true);
   assert.equal(empty.starting, undefined);
-  assert.equal(empty.name, 'Effort: none to set, for this draft. Haiku 5 takes no effort setting.');
-  assert.equal(empty.detail, draftDrawn({}, quick).picks[2].detail);
+  assert.equal(empty.name, 'Model: opus-5, effort high, for this draft. Claude has not said yet which models it runs.');
+  assert.equal(empty.detail, draftDrawn({ models: [] }, unlisted).picks[1].detail);
   // Failed delivery restores draft setup editing.
 
   const failed = draftDrawn({ live: [press({ failed: true })] });
   assert.deepEqual(
     failed.picks.map((pick) => pick.disabled),
-    [false, false, false, false],
+    [false, false, false],
   );
   assert.ok(failed.picks.every((pick) => !pick.starting && !pick.detail.includes('is starting')));
   assert.ok(failed.picks[0].name.endsWith('Press to start it with another agent.'));
@@ -7037,22 +7023,14 @@ test('a draft whose first prompt has gone keeps its setup and refuses every pres
   assert.equal(draftStarted([press({ failed: true }), press()]), true);
 });
 
-test('a draft with no model settled calls its effort the default rather than none', () => {
+test('a draft with no model settled says that its effort is unknown rather than none', () => {
   // An absent draft model reports unavailable effort without claiming the model has no effort setting.
 
   const fresh = draftDrawn({}, { model: '', effort: '' });
   assert.equal(fresh.draftTag?.detail, 'Claude · Claude default · Effort not reported · Auto');
-  assert.equal(fresh.picks[2].label, 'Effort not reported');
-  assert.equal(
-    fresh.picks[2].name,
-    'Effort: Effort not reported, for this draft. Effort choices are unavailable until Arc knows the model.',
-  );
-  // The effort control remains disabled until a model resolves.
-  assert.equal(fresh.picks[2].disabled, true);
-  // A model with no effort setting receives a distinct explanation.
-  const quick = draftDrawn({}, { model: 'haiku-5', effort: '' });
-  assert.equal(quick.picks[2].label, 'No effort setting');
-  assert.equal(quick.picks[2].name, 'Effort: none to set, for this draft. Haiku 5 takes no effort setting.');
+  assert.equal(fresh.picks[1].suffix, undefined);
+  assert.equal(fresh.picks[1].name, 'Model: Claude default, effort not reported, for this draft. Press to change it.');
+  assert.equal(fresh.picks[1].hintDetail, 'Effort choices are unavailable until Arc knows the model.');
 });
 
 test('a setup the reader changed by hand keeps a draft the way their typing does', () => {
@@ -8515,8 +8493,8 @@ function finishedTurnLabels(models: ModelChoice[], modelId: string | null, model
       confirmedEffort: runtime.confirmedEffort,
     },
   })!;
-  const label = (control: string) => view.picks.find((item) => item.control === control)?.label;
-  return [label('model'), label('effort')];
+  const pick = view.picks.find((item) => item.control === 'model');
+  return [pick?.label, pick?.suffix];
 }
 
 test('a finished Opus 1M turn keeps its catalog label and effort when the catalog lists no 1M rows', () => {
@@ -8528,15 +8506,16 @@ test('a finished Opus 1M turn keeps its catalog label and effort when the catalo
 test('an effort whose model is not listed reads the saved pick and never claims no model', () => {
   const base = composerState({ models: CLAUDE_CATALOG, model: 'claude-retired-1', effort: 'max' });
   const settings = { ...base.settings, confirmedModel: 'claude-retired-1', confirmedEffort: 'high' };
-  const effort = composerView({ ...base, settings })!.picks.find((item) => item.control === 'effort')!;
-  assert.equal(effort.label, 'max');
-  assert.ok(effort.disabled);
-  for (const text of [effort.name, effort.detail]) assert.ok(!text.includes('no model settled'), text);
-  const ran = composerView({ ...base, settings: { ...settings, selectedEffort: '' } })!.picks.find(
-    (item) => item.control === 'effort',
-  )!;
-  assert.equal(ran.label, 'high');
-  assert.ok(ran.name.startsWith('Effort: high, which is what the last turn ran at.'), ran.name);
+  const pick = composerView({ ...base, settings })!.picks[0];
+  assert.equal(pick.suffix, 'max');
+  assert.equal(pick.hint, 'Model');
+  assert.ok(
+    pick.name.includes('The effort cannot change until Claude lists the model this session runs on.'),
+    pick.name,
+  );
+  for (const text of [pick.name, pick.detail]) assert.ok(!text.includes('no model settled'), text);
+  const ran = composerView({ ...base, settings: { ...settings, selectedEffort: '' } })!.picks[0];
+  assert.equal(ran.suffix, 'high');
 });
 
 // The model control label before any turn, when the applied default is the given id.
@@ -8765,7 +8744,7 @@ test('a saved default model value names the model it resolves to whatever the ap
   )!;
   const next = waiting.picks.find((item) => item.control === 'model')!;
   assert.equal(next.label, 'Opus 5.5');
-  assert.ok(next.name.startsWith('Model: Opus 5.5, selected for the next turn.'), next.name);
+  assert.ok(next.name.startsWith('Model: Opus 5.5, effort high. Model selected for the next turn.'), next.name);
   // A saved model id that the default row shares with a named row reads as the named row.
   const pinned = composerView(
     composerState({
@@ -8885,7 +8864,7 @@ test('native Claude window defaults give omitted drafts the catalog efforts and 
     menu.items.filter((item) => item.checked).map((item) => item.value),
     ['high'],
   );
-  assert.equal(composerView(state)?.picks.find((item) => item.control === 'effort')?.label, 'high');
+  assert.equal(composerView(state)?.picks.find((item) => item.control === 'model')?.suffix, 'high');
   assert.equal(defaultsForModel(NATIVE_WINDOW_MODELS, 'opus', NATIVE_WINDOW_DEFAULTS)?.effort, 'medium');
   assert.equal(
     effortPicks(NATIVE_WINDOW_MODELS, 'opus', NATIVE_WINDOW_DEFAULTS).find((item) => item.configuredDefault)?.value,
@@ -9028,11 +9007,11 @@ test('omitted model summaries name the agent default without changing saved setu
         assert.ok(neutral.words.primaryDetail.includes(label));
         const draft = composerView(state)!;
         assert.equal(draft.picks[1].label, label);
-        assert.ok(draft.picks[1].name.startsWith(`Model: ${label}, for this draft.`));
+        assert.ok(draft.picks[1].name.startsWith(`Model: ${label}, `), draft.picks[1].name);
         assert.ok(draft.draftTag?.detail.includes(`${name} · ${label} ·`));
         assert.deepEqual(
           draft.picks.map((pick) => pick.disabled),
-          [false, false, status !== 'ready', false],
+          [false, false, false],
         );
         if (status === 'unavailable') assert.equal(draft.picks[1].detail, 'Settings unavailable');
         for (const [list, key] of [
@@ -9172,7 +9151,7 @@ test('omitted models keep supported effort through metadata changes and adoption
       ran: { model: 'model-identity', effort: 'high' },
       defaults: { base: { status: 'ready', model: 'model-identity', effort: 'high', reason: '' } },
     });
-    assert.equal(composerView(live)?.picks.find((pick) => pick.control === 'effort')?.label, 'High');
+    assert.equal(composerView(live)?.picks.find((pick) => pick.control === 'model')?.suffix, 'High');
   }
 });
 
@@ -9187,9 +9166,9 @@ test('uncataloged applied effort remains known or unavailable while selection is
         base: { status: 'ready', model: 'model[1m]', effort: effortStatus ? null : 'high', effortStatus, reason: '' },
       },
     });
-    const pick = composerView(state)?.picks.find((one) => one.control === 'effort');
-    assert.equal(pick?.disabled, true);
-    assert.equal(pick?.label, effortStatus ? 'Effort not reported' : 'high');
+    const pick = composerView(state)?.picks.find((one) => one.control === 'model');
+    assert.equal(pick?.suffix, effortStatus ? undefined : 'high');
+    assert.ok(pick?.name.includes(effortStatus ? ', effort not reported,' : ', effort high,'), pick?.name);
   }
 });
 
@@ -9938,7 +9917,9 @@ function speedShown(state: ComposerState) {
     'Standard selected for the next turn.',
     'Recorded speed: Fast.',
     'Recorded speed: Standard.',
-  ].filter((text) => model.detail.includes(text) && model.name.includes(text));
+  ].filter((text) => model.detail.includes(text));
+  // The name says the speed itself, and adds only a speed that the last turn did not run at.
+  for (const text of speed) assert.equal(model.name.includes(text), !text.startsWith('Recorded'), model.name);
   const { warm, cold } = view.nextTurn ?? {};
   return [speed.join(' '), warm?.price ?? null, cold?.price ?? null, view.live[0]?.speed ?? null];
 }
@@ -9987,41 +9968,44 @@ test('a stored Claude speed names and prices the next turn, uncached while it di
 });
 
 test('the model button names a speed other than Standard beside the model', () => {
-  const picked = (state: ComposerState) => composerView(state, AT)!.picks.find((pick) => pick.control === 'model')!;
+  const picked = (state: ComposerState) =>
+    composerView({ ...state, settings: { ...state.settings, selectedEffort: '' } }, AT)!.picks.find(
+      (pick) => pick.control === 'model',
+    )!;
   // Claude, with Fast selected after a turn that ran at Standard.
   const fellBack = picked(claudeSpeedState('standard', { fastMode: true, fastPickedAt: AT - 1 }));
-  assert.equal(fellBack.speed, 'Fast');
+  assert.equal(fellBack.suffix, 'Fast');
   assert.ok(fellBack.detail.includes('Fast is selected. The last turn did not run fast.'));
-  assert.equal(picked(claudeSpeedState('fast', {})).speed, 'Fast');
+  assert.equal(picked(claudeSpeedState('fast', {})).suffix, 'Fast');
   // A mix of recorded speeds leaves the button with the selected speed, or with nothing.
   const mixed = (fastMode?: boolean) =>
     picked(claudeSpeedState('fast', { fastMode, confirmedSpeed: 'Mixed speeds', fastPickedAt: AT }));
-  assert.equal(mixed(true).speed, 'Fast');
+  assert.equal(mixed(true).suffix, 'Fast');
   assert.ok(mixed(true).name.includes('Fast is selected. Recorded speed: Mixed speeds.'));
-  assert.equal(mixed(false).speed, undefined);
-  assert.equal(mixed().speed, undefined);
+  assert.equal(mixed(false).suffix, undefined);
+  assert.equal(mixed().suffix, undefined);
   assert.ok(mixed().detail.includes('Recorded speed: Mixed speeds.'));
-  assert.equal(picked(claudeSpeedState('standard', {})).speed, undefined);
-  assert.equal(picked(claudeSpeedState('fast', { fastMode: false, fastPickedAt: AT })).speed, undefined);
+  assert.equal(picked(claudeSpeedState('standard', {})).suffix, undefined);
+  assert.equal(picked(claudeSpeedState('fast', { fastMode: false, fastPickedAt: AT })).suffix, undefined);
   const codex = (serviceTier?: ComposerState['settings']['serviceTier']) => {
     const state = composerState({ agent: 'codex' });
     return picked({ ...state, settings: { ...state.settings, ...(serviceTier && { serviceTier }) } });
   };
-  assert.equal(codex('priority').speed, 'Fast');
-  assert.equal(codex('ultrafast').speed, 'Ultrafast');
-  assert.equal(codex('default').speed, undefined);
-  assert.equal(codex().speed, undefined, 'an unknown speed names nothing');
+  assert.equal(codex('priority').suffix, 'Fast');
+  assert.equal(codex('ultrafast').suffix, 'Ultrafast');
+  assert.equal(codex('default').suffix, undefined);
+  assert.equal(codex().suffix, undefined, 'an unknown speed names nothing');
   // A draft has run no turn, so only its selection names a speed.
   const draftState = (speed: Partial<ComposerState['settings']>) => {
     const state = composerState({
-      profile: draftProfile({ model: 'claude-opus-5' }),
+      profile: draftProfile({ model: 'claude-opus-5', effort: '' }),
       model: 'claude-opus-5',
       models: CLAUDE_SPEED_MODELS,
     });
     return { ...state, settings: { ...state.settings, fastModel: 'claude-opus-5', ...speed } };
   };
-  assert.equal(picked(draftState({ fastMode: true })).speed, 'Fast');
-  assert.equal(picked(draftState({ fastMode: false })).speed, undefined);
+  assert.equal(picked(draftState({ fastMode: true })).suffix, 'Fast');
+  assert.equal(picked(draftState({ fastMode: false })).suffix, undefined);
 });
 
 test('a Claude API service tier other than fast counts as the selected Standard', () => {
@@ -10040,19 +10024,18 @@ test('a Claude API service tier other than fast counts as the selected Standard'
 });
 
 test('a prompt box hover names its setting and keeps only what the button and its menu do not say', () => {
-  const hovers = (view: ComposerView) => view.picks.slice(0, 3).map((pick) => [pick.hint, pick.hintDetail]);
+  const hovers = (view: ComposerView) => view.picks.slice(0, 2).map((pick) => [pick.hint, pick.hintDetail]);
   const model = (state: ComposerState) => composerView(state, AT)!.picks[0];
   const ordinary = drawn({ askMode: 'auto' });
   assert.deepEqual(hovers(ordinary), [
-    ['Model', ''],
-    ['Effort', ''],
+    ['Model and effort', ''],
     ['Permissions', ''],
   ]);
   // The accessible description keeps what the hover leaves out.
   const ran = model(claudeSpeedState('standard', {}));
   assert.equal(ran.hintDetail, '');
   assert.match(ran.detail, /What the last turn.*Recorded speed: Standard\./);
-  assert.equal(ordinary.picks[2].detail, askMode('claude', 'auto').description);
+  assert.equal(ordinary.picks[1].detail, askMode('claude', 'auto').description);
   const kept = (speed: Partial<ComposerState['settings']>, sentence: string) => {
     const pick = model(claudeSpeedState('standard', speed));
     assert.equal(pick.hintDetail, sentence);
@@ -10062,18 +10045,11 @@ test('a prompt box hover names its setting and keeps only what the button and it
   kept({ fastMode: true, fastPickedAt: AT - 1 }, 'Fast is selected. The last turn did not run fast.');
   kept({ confirmedSpeed: 'Mixed speeds' }, 'Recorded speed: Mixed speeds.');
   // A control that takes no press says why.
-  const unlisted = drawn({ models: [] });
-  for (const at of [0, 1]) {
-    const pick = unlisted.picks[at];
-    assert.equal(pick.disabled, true);
-    assert.ok(pick.hintDetail, pick.control);
-    assert.ok(pick.name.includes(pick.hintDetail), pick.name);
-  }
-  assert.equal(unlisted.picks[1].hintDetail, unlisted.picks[1].detail);
-  assert.deepEqual(hovers(draftDrawn()).slice(1), [
-    ['Model', ''],
-    ['Effort', ''],
-  ]);
+  const [unlisted] = drawn({ models: [] }).picks;
+  assert.equal(unlisted.disabled, true);
+  assert.ok(unlisted.hintDetail);
+  assert.ok(unlisted.name.includes(unlisted.hintDetail!), unlisted.name);
+  assert.deepEqual(hovers(draftDrawn()).slice(1), [['Model and effort', '']]);
   const starting = draftDrawn({ live: [press()] });
   assert.equal(starting.picks[0].hint, undefined);
   for (const pick of starting.picks.slice(1)) {
@@ -10082,10 +10058,10 @@ test('a prompt box hover names its setting and keeps only what the button and it
   }
   // A reported mode without a menu row keeps its sentence.
   const reported = drawn({ askMode: undefined });
-  assert.equal(reported.picks[2].hintDetail, '');
+  assert.equal(reported.picks[1].hintDetail, '');
   const state = composerState({ askMode: '' });
   state.effectivePermissionMode = 'dontAsk';
-  const asking = composerView(state)!.picks[2];
+  const asking = composerView(state)!.picks[1];
   assert.equal(asking.hintDetail, 'Claude denies anything that would ask for permission.');
   assert.equal(asking.detail, asking.hintDetail);
 });
@@ -10811,4 +10787,108 @@ test('a Codex session words its Remote Control item, Send control and notices fo
       remoteControlNotice({ outcome: 'arguments' }).text,
     ],
   );
+});
+
+test('the model menu lists the newest version of each model first and marks the older ones', () => {
+  const order = (labels: string[], over: ComposerStateInput = {}) => {
+    const models = labels.map((label) => ({ value: label, label, description: '', efforts: [] }));
+    return pickMenu('model', composerState({ models, model: labels[0], ...over }))!.items.map((item) =>
+      item.older ? `older ${item.value}` : item.value,
+    );
+  };
+  assert.deepEqual(
+    order([
+      'GPT-6.3-Astra',
+      'GPT-6.2-Astra',
+      'GPT-6.2-Sol',
+      'GPT-6.1 Terra',
+      'GPT-6-Sol',
+      'GPT-6-Luna',
+      'GPT-5.6-Luna',
+    ]),
+    [
+      'GPT-6.3-Astra',
+      'GPT-6.2-Sol',
+      'GPT-6.1 Terra',
+      'GPT-6-Luna',
+      'older GPT-6.2-Astra',
+      'older GPT-6-Sol',
+      'older GPT-5.6-Luna',
+    ],
+  );
+  // The context size is a part of the name, and a longer version is compared part by part as numbers.
+  assert.deepEqual(order(['Opus 5.9', 'Opus 5.10', 'Opus 5.9 with 1M context', 'Default (recommended)']), [
+    'Opus 5.10',
+    'Opus 5.9 with 1M context',
+    'Default (recommended)',
+    'older Opus 5.9',
+  ]);
+  // A size is no version, so a name that the rule cannot place stays among the newest.
+  const unplaced = ['gpt-oss-120b', 'gpt-oss-20b', 'GPT-4o', 'claude-opus-5-5', 'claude-opus-5-6', 'Nova'];
+  assert.deepEqual(order(unplaced), unplaced);
+  // The mark of the default is no part of the name.
+  const defaults = { base: { status: 'ready' as const, model: 'Sol 6', effort: null, reason: '' } };
+  assert.deepEqual(order(['Sol 6', 'Sol 6.2'], { defaults }), ['Sol 6.2', 'older Sol 6']);
+  const draft = { profile: draftProfile({ model: 'Sol 6' }) };
+  assert.deepEqual(order(['Sol 6', 'Sol 6.2'], draft), ['Sol 6.2', 'older Sol 6']);
+});
+
+test('the speed menu lists what the next model offers and never hides the speed in use', () => {
+  const speeds = (state: ComposerState) =>
+    pickMenu('speed', state)!.items.map((item) => (item.checked ? `${item.label} chosen` : item.label));
+  const codex = (serviceTiers: string[] | undefined, over: Partial<ComposerState['settings']> = {}, rest = {}) => {
+    const models = [{ value: 'sol', label: 'Sol', description: '', efforts: [], serviceTiers }];
+    const state = composerState({ agent: 'codex', models, model: 'sol', ...rest });
+    return { ...state, settings: { ...state.settings, ...over } };
+  };
+  assert.deepEqual(speeds(codex(['default', 'priority', 'ultrafast'])), ['Standard chosen', 'Fast', 'Ultrafast']);
+  assert.deepEqual(speeds(codex(['default', 'priority'], { serviceTier: 'priority' })), ['Standard', 'Fast chosen']);
+  assert.deepEqual(speeds(codex(['default'])), []);
+  assert.deepEqual(speeds(codex(undefined)), [], 'a catalog that names no speeds offers one');
+  assert.deepEqual(speeds(codex(['default'], { serviceTier: 'priority' })), ['Standard', 'Fast chosen']);
+  // Codex settings name the speed of a session that has chosen and recorded none.
+  const reading = { status: 'known' as const, tier: 'priority' as const };
+  const base = { status: 'ready' as const, model: 'sol', effort: null, reason: '', serviceTier: reading };
+  const configured = codex(['default', 'priority'], {}, { defaults: { base }, model: '' });
+  assert.deepEqual(speeds(configured), ['Standard', 'Fast chosen']);
+  assert.ok(composerView(configured)!.picks[0].suffix?.endsWith('Fast'));
+  const recorded = { confirmedProvider: 'openai', confirmedServiceTier: 'default' };
+  assert.deepEqual(speeds({ ...configured, settings: { ...configured.settings, ...recorded } }), [
+    'Standard chosen',
+    'Fast',
+  ]);
+  const claude = (model: string, speed: Partial<ComposerState['settings']> = {}) =>
+    claudeSpeedState('standard', { selectedModel: model, ...speed });
+  assert.deepEqual(speeds(claude('claude-opus-5')), ['Standard chosen', 'Fast']);
+  assert.deepEqual(speeds(claude('claude-opus-5', { fastMode: true })), ['Standard', 'Fast chosen']);
+  assert.deepEqual(speeds(claude('claude-opus-4-8')), []);
+});
+
+test('a pressed speed is selected as pressed, on the path of /fast', async () => {
+  for (const [target, speed, log] of [
+    ['fast', { fastMode: true }, ['check claude-opus-5', 'commit true', 'apply true']],
+    ['standard', {}, ['commit false', 'apply false']],
+  ] as const) {
+    const claude = claudeToggle(speed);
+    assert.deepEqual(await toggleClaudeFast({ ...claude.steps, target }), { outcome: 'changed', tier: target });
+    assert.deepEqual(claude.log, log);
+  }
+  const refused = claudeToggle({ fastMode: true, fastModel: 'claude-opus-5' }, 'claude-opus-4-8');
+  assert.equal((await toggleClaudeFast({ ...refused.steps, target: 'fast' })).outcome, 'refused');
+  assert.deepEqual(refused.log, []);
+  const run = async (target: 'default' | 'priority' | 'ultrafast') => {
+    const log: string[] = [];
+    const outcome = await toggleFastSelection({
+      session: 's',
+      target,
+      read: () => ({ s: { ...sessionSettings({}, 's'), serviceTier: 'priority' } }),
+      commit: async (tier) => void log.push(`commit ${tier}`),
+      evidence: async () => null,
+      stage: async (tier) => (log.push(`stage ${tier}`), null),
+      retire: async () => {},
+    });
+    return [outcome, ...log];
+  };
+  for (const tier of ['priority', 'ultrafast', 'default'] as const)
+    assert.deepEqual(await run(tier), [{ outcome: 'changed', tier }, `stage ${tier}`, `commit ${tier}`]);
 });

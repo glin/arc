@@ -2188,7 +2188,9 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
     usage: {
       composer: composerView(composer, CAPTURE_TIME),
       menus: Object.fromEntries(
-        ['model', 'effort', 'askmode'].map((kind) => [kind, pickMenu(kind, composer)]).filter(([, menu]) => menu),
+        ['model', 'effort', 'speed', 'askmode']
+          .map((kind) => [kind, pickMenu(kind, composer)])
+          .filter(([, menu]) => menu),
       ),
       launcher: sessionLauncherView(composer, [], DEMO_MODELS, DEMO_PINNED_SETUPS, DEMO_DEFAULTS),
       bar: usageBar(README_USAGE, CAPTURE_TIME),
@@ -2420,7 +2422,9 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     usage: {
       bar: scene === 'usage' || scene === 'next-turn' ? usageBar(README_USAGE, CAPTURE_TIME) : null,
       menus: Object.fromEntries(
-        ['model', 'effort', 'askmode'].map((kind) => [kind, pickMenu(kind, composer)]).filter(([, menu]) => menu),
+        ['model', 'effort', 'speed', 'askmode']
+          .map((kind) => [kind, pickMenu(kind, composer)])
+          .filter(([, menu]) => menu),
       ),
       composer: composerView(composer, CAPTURE_TIME),
       launcher: sessionLauncherView(composer, [], { claude: [claudeModel], codex: [codexModel] }),

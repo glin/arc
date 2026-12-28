@@ -3,16 +3,51 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { menuCaretIcon } from './icons.ts';
 
 interface PickerEvents {
-  place(): void;
+  place(event: Event): void;
   outside(event: PointerEvent): void;
 }
 const pickerOwners = new WeakMap<Document, Set<PickerEvents>>();
+
+// Registers one popup for the page's outside presses, resizes and scrolls. Returns its removal.
+export function ownPicker(doc: Document, events: PickerEvents): () => void {
+  const owners = pickerOwners.get(doc)!;
+  owners.add(events);
+  return () => void owners.delete(events);
+}
+
+export interface NameSearch {
+  text: string;
+  at: number;
+}
+
+// Finds the row that typed letters name, from the row at `at`. One letter pressed again moves to the next such row.
+export function searchNames(search: NameSearch, key: string, names: readonly string[], at: number): number {
+  const now = Date.now();
+  search.text = (now - search.at < 750 ? search.text : '') + key.toLocaleLowerCase();
+  search.at = now;
+  const repeated = Array.from(search.text).every((letter) => letter === search.text[0]);
+  const prefix = repeated ? search.text[0] : search.text;
+  const order = names.map((_, index) => (repeated ? (at + 1 + index) % names.length : index));
+  return order.find((index) => names[index].toLocaleLowerCase().startsWith(prefix)) ?? -1;
+}
+
+// Moves the focus from a control that became disabled to the next enabled one, or back when none follows.
+export function focusNextControl(trigger: HTMLElement): void {
+  const root = trigger.closest('#launcher, #composer');
+  const controls = [...(root?.querySelectorAll<HTMLElement>('button, input, select, textarea') ?? [])];
+  const at = controls.indexOf(trigger);
+  const next = [...controls.slice(at + 1), ...controls.slice(0, at).reverse()].find(
+    (node) => node.tabIndex >= 0 && node.checkVisibility() && !('disabled' in node && node.disabled),
+  );
+  next?.focus();
+}
+
 export function initializeChoicePickers(doc: Document): void {
   if (pickerOwners.has(doc)) return;
   const owners = new Set<PickerEvents>();
   pickerOwners.set(doc, owners);
   doc.addEventListener('pointerdown', (event) => owners.forEach((owner) => owner.outside(event)), true);
-  const place = () => owners.forEach((owner) => owner.place());
+  const place = (event: Event) => owners.forEach((owner) => owner.place(event));
   doc.defaultView?.addEventListener('resize', place);
   doc.addEventListener('scroll', place, true);
 }
@@ -29,8 +64,6 @@ export interface ChoicePickerProps {
   owner: string;
   control: string;
   label: string;
-  // Quieter text after the label. The label truncates before it does.
-  suffix?: string;
   name: string;
   detail?: string;
   // A hover title and sentence that replace `detail` on hover. `detail` stays the accessible description.
@@ -95,22 +128,11 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
   useLayoutEffect(() => {
     const button = trigger.current;
     if (!button) return undefined;
-    const doc = button.ownerDocument;
-    const owners = pickerOwners.get(doc)!;
-    owners.add(events.current);
-    return () => {
-      owners.delete(events.current);
-    };
+    return ownPicker(button.ownerDocument, events.current);
   }, [props.id]);
   useLayoutEffect(() => {
     if ((props.disabled || !props.options.length) && focused.current && trigger.current) {
-      const root = trigger.current.closest('#launcher, #composer');
-      const controls = [...(root?.querySelectorAll<HTMLElement>('button, input, select, textarea') ?? [])];
-      const at = controls.indexOf(trigger.current);
-      const next = [...controls.slice(at + 1), ...controls.slice(0, at).reverse()].find(
-        (node) => node.tabIndex >= 0 && node.checkVisibility() && !('disabled' in node && node.disabled),
-      );
-      next?.focus();
+      focusNextControl(trigger.current);
       focused.current = false;
     }
     if (owner.current !== props.owner || props.disabled || !props.options.length) {
@@ -252,14 +274,9 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
         setActive(props.options[Math.max(0, Math.min(next, props.options.length - 1))]?.value ?? null);
       }
     } else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      const now = Date.now();
-      const text = (now - search.current.at < 750 ? search.current.text : '') + key.toLocaleLowerCase();
-      search.current = { text, at: now };
-      const repeated = Array.from(text).every((letter) => letter === text[0]);
-      const prefix = repeated ? text[0] : text;
       const at = props.options.findIndex((item) => item.value === (props.open ? active : props.selected));
-      const rows = repeated ? [...props.options.slice(at + 1), ...props.options.slice(0, at + 1)] : props.options;
-      const match = rows.find((item) => item.label.toLocaleLowerCase().startsWith(prefix));
+      const names = props.options.map((item) => item.label);
+      const match = props.options[searchNames(search.current, key, names, at)];
       if (!props.open) {
         setActive(props.selected ?? props.options[0]?.value ?? null);
         props.setOpen(true);
@@ -311,7 +328,6 @@ export function ChoicePicker(props: ChoicePickerProps): ComponentChildren {
     [
       h('span', { class: 'choice-label' }, props.label),
       ' ',
-      props.suffix ? [h('span', { class: 'choice-suffix', 'aria-hidden': 'true' }, props.suffix), ' '] : null,
       h('span', { class: 'cchev', 'aria-hidden': 'true' }, menuCaretIcon()),
     ],
   );
