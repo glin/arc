@@ -10915,6 +10915,25 @@ test('the chosen effort stays while the agent reports the default of a picked mo
     { value: 'b', label: 'B', description: '', efforts: levels(['low', 'medium']) },
     { value: 'c', label: 'C', description: '', efforts: levels(['low', 'max']), defaultReasoningEffort: 'max' },
   ];
+  // Without an effort in the settings, each Codex model starts at its own listed default.
+  const listed = [
+    { ...models[0], defaultReasoningEffort: 'medium' },
+    { ...models[1], defaultReasoningEffort: 'low' },
+  ];
+  const unset = composerState({
+    agent: 'codex',
+    models: listed,
+    model: 'b',
+    effort: '',
+    defaults: { base: ready('a', 'medium') },
+  });
+  assert.deepEqual(
+    pickMenu('effort', unset)!.items.map((item) => [item.value, item.checked]),
+    [
+      ['low', true],
+      ['medium', false],
+    ],
+  );
   for (const agent of ['claude', 'codex'] as const) {
     const shown = (
       model: string,
@@ -10938,6 +10957,9 @@ test('the chosen effort stays while the agent reports the default of a picked mo
       assert.deepEqual(shown('c', { c: loading }, draft), ['max', ['low', '*max (default)']], 'the listed default');
       assert.deepEqual(shown('b', { b: ready('b', 'low') }, draft), ['low', ['*low (default)', 'medium']]);
       const failed = { status: 'unavailable' as const, model: null, effort: null, reason: 'x' };
+      // A stored window variant has its own reading, and the list has only the plain row.
+      const [, wide] = shown('b[1m]', { 'b[1m]': ready('b[1m]', 'low') }, draft);
+      assert.deepEqual(wide, ['*low (default)', 'medium'], 'the guess outlived the reading');
       assert.deepEqual(shown('b', { b: failed }, draft)[1], ['low', 'medium'], 'a failed reading named a default');
     }
   }

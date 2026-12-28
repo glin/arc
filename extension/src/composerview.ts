@@ -2925,26 +2925,28 @@ function modelMenu(state: ComposerState, name: string): Menu {
   };
 }
 
-// The applied defaults, with an expected effort for each listed model whose own reading has not answered yet. An agent's
+// The applied defaults, with an expected effort for the given model while its own reading has not answered. An agent's
 // settings name one effort for most models, so the reading rarely changes the choice that the menu and the control show.
-// Only these show the expected effort. A launch leaves a default out, and the agent applies its own.
-function expectedDefaults(state: ComposerState): DefaultContext {
+// `selected` is the stored value, which can name another window than the listed row and has a reading of its own.
+// Only the menu and the control show the expected effort. A launch leaves a default out, and the agent applies its own.
+function expectedDefaults(state: ComposerState, model: ModelChoice | null, selected: string): DefaultContext {
   const context = state.defaults ?? {};
   const { base } = context;
-  if (base?.status !== 'ready') return context;
-  const models = { ...context.models };
-  for (const { value, efforts, defaultReasoningEffort } of state.models) {
-    const own = defaultsForModel(state.models, value, context);
-    if (own && own.status !== 'loading') continue;
-    const effort = [base.effort, defaultReasoningEffort].find((level) => efforts.some((one) => one.value === level));
-    if (effort) models[value] = { status: 'ready', model: value, effort, reason: '' };
-  }
-  return { ...context, models };
+  if (!model || base?.status !== 'ready') return context;
+  const own = context.models?.[selected] ?? defaultsForModel(state.models, model.value, context);
+  if (own && own.status !== 'loading') return { ...context, models: { ...context.models, [model.value]: own } };
+  // A base effort that is only the listed default of the base model says nothing about another model.
+  const listed = resolvedChoice(state.models, '', context)?.defaultReasoningEffort;
+  const levels = [base.effort === listed ? null : base.effort, model.defaultReasoningEffort, base.effort];
+  const effort = levels.find((level) => model.efforts.some((one) => one.value === level));
+  if (!effort) return context;
+  const expected = { status: 'ready' as const, model: model.value, effort, reason: '' };
+  return { ...context, models: { ...context.models, [model.value]: expected } };
 }
 
 function effortMenu(held: ComposerState, name: string): Menu {
-  const state = { ...held, defaults: expectedDefaults(held) };
-  const { started, model } = effortBasis(state);
+  const { started, model } = effortBasis(held);
+  const state = { ...held, defaults: expectedDefaults(held, model, held.settings.selectedModel) };
   // Select the effort from the reader's choice, recorded level, then applied default. The default that a draft started on
   // is the base reading, so a reading held for that model stays out.
   const context = started ? { ...state.defaults, models: undefined } : state.defaults;
@@ -3139,7 +3141,8 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
 }
 
 function draftEffortMenu(held: ComposerState, profile: SessionProfile, name: string): Menu {
-  const state = { ...held, defaults: expectedDefaults(held) };
+  const row = resolvedChoice(held.models, profile.model, held.defaults);
+  const state = { ...held, defaults: expectedDefaults(held, row, profile.model) };
   const model = selectedModelPick(state.models, profile.model, state.defaults);
   const rows = effortPicks(state.models, profile.model, state.defaults);
   const at = profile.effort || defaultsForModel(state.models, profile.model, state.defaults)?.effort;
@@ -5142,7 +5145,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
   const efforts = menuOf('effort');
   const modes = menuOf('askmode');
   // Use shared profile labels so draft controls and setup summaries use the same fallbacks.
-  const expected = expectedDefaults(state);
+  const expected = expectedDefaults(state, resolvedChoice(state.models, profile.model, state.defaults), profile.model);
   const [, modelFact, effortLabel] = profileFacts(profile, state.models, expected);
   // The menu marks the default. The control names the model alone, as it does in a session.
   const modelLabel = modelFact.endsWith(DEFAULT_MARK) ? modelFact.slice(0, -DEFAULT_MARK.length) : modelFact;
