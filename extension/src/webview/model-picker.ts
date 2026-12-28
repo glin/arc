@@ -25,14 +25,13 @@ export interface ModelPickerProps {
   choose(menu: Menu, item: Item): void;
 }
 
-// A model that the fold line showed takes one line. Its description is cut at the edge and whole in its hover.
+// A model takes the row of the Permissions menu.
 function ModelRow({ item, press }: { item: Item; press(): void }) {
-  const short = !!item.older && !item.checked;
   return h(
     'button',
     {
       type: 'button',
-      class: `launchrow railfilterchoice${short ? ' modelolder' : ''}`,
+      class: 'pickrow',
       role: 'radio',
       'aria-checked': String(item.checked),
       tabIndex: item.checked ? 0 : -1,
@@ -40,13 +39,14 @@ function ModelRow({ item, press }: { item: Item; press(): void }) {
       onClick: press,
     },
     [
-      h('span', { class: 'launchname' }, [
-        item.label,
-        item.byDefault ? [' ', h('span', { class: 'modeldefault' }, 'default')] : null,
+      h('span', { class: 'picktick', 'aria-hidden': 'true' }, item.checked ? '\u2713' : ''),
+      h('span', { class: 'pickbody' }, [
+        h('span', { class: 'pickname' }, [
+          item.label,
+          item.byDefault ? [' ', h('span', { class: 'modeldefault' }, 'default')] : null,
+        ]),
+        item.description ? [' ', h('span', { class: 'pickwhy' }, item.description)] : null,
       ]),
-      item.description
-        ? [' ', h('span', { class: 'launchdetail', title: short ? item.description : undefined }, item.description)]
-        : null,
     ],
   );
 }
@@ -98,7 +98,7 @@ function ModelMenu(props: {
     // The agent can hide every model that it lists and still offer efforts for the one in use.
     models.items.length
       ? h('div', { class: 'railfiltersection modelmodels', key: 'models' }, [
-          h('div', { class: 'railfiltersectionname', id: `${ID}-name` }, models.head),
+          h('div', { class: 'pickhead', id: `${ID}-name` }, models.head),
           h('div', { class: 'modellist', role: 'radiogroup', 'aria-labelledby': `${ID}-name` }, [
             ...newest.map(row),
             ...(unfolded ? [] : older.filter((item) => item.checked).map(row)),
@@ -108,16 +108,16 @@ function ModelMenu(props: {
                   {
                     key: 'model-older',
                     type: 'button',
-                    class: 'launchrow railfilterchoice modelfold',
+                    class: 'pickrow modelfold',
                     'aria-expanded': String(unfolded),
                     'data-control': 'model-older',
                     onClick: props.fold,
                   },
                   [
-                    foldMark(unfolded),
+                    h('span', { class: 'picktick' }, foldMark(unfolded)),
                     h(
                       'span',
-                      { class: 'launchdetail' },
+                      { class: 'pickwhy' },
                       `${folded.length} older ${folded.length === 1 ? 'model' : 'models'}`,
                     ),
                   ],
@@ -190,7 +190,7 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
       if (!list || event.key.length !== 1 || event.key === ' ' || event.ctrlKey || event.metaKey || event.altKey)
         return;
       const rows = [...list.querySelectorAll<HTMLElement>('[role="radio"]')];
-      const names = rows.map((row) => row.querySelector('.launchname')?.textContent ?? '');
+      const names = rows.map((row) => row.querySelector('.pickname')?.textContent ?? '');
       const at = rows.indexOf(event.target as HTMLElement);
       rows[searchNames(search.current, event.key, names, at)]?.focus();
       event.preventDefault();

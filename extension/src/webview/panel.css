@@ -5589,9 +5589,9 @@ button.sbread:hover {
   padding-bottom: 0.333em;
   overflow-y: auto;
 }
-/* The Model menu: the View menu's sections and pills, with one scroll area for the model rows. */
+/* The Model menu: the rows of the Permissions menu in one scroll area, over the View menu's sections and pills. */
 .modelpop {
-  width: min(23em, calc(100vw - 12px));
+  width: min(25em, calc(100vw - 12px));
   max-height: calc(100vh - 12px);
   padding-bottom: 0.333em;
   display: flex;
@@ -5609,22 +5609,26 @@ button.sbread:hover {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-bottom: 0;
+  padding: 0;
+}
+.modelpop .pickhead {
+  flex: none;
+  line-height: 1.35;
 }
 .modellist {
   min-height: 0;
-  padding: 0 4px 4px;
   overflow-y: auto;
 }
-/* A model row stands inside the menu with corners, so a chosen row and a chosen pill read as one kind. Its words keep the
-   left edge of the section names. */
-.modellist .launchrow {
-  padding-left: 6px;
-  padding-right: 6px;
-  border-radius: 4px;
+/* The chosen model takes the ground of the chosen Permissions row, and keeps it while the focus is on a pill. */
+.modellist .pickrow[aria-checked='true'] {
+  background: var(--vscode-list-focusBackground, var(--vscode-list-hoverBackground));
 }
-.modellist .launchrow + .launchrow {
-  margin-top: 2px;
+.modellist .pickrow[aria-checked='true'] .picktick {
+  color: var(--vscode-foreground);
+}
+.modellist .pickrow:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
 }
 /* The default of the agent's settings, as a quiet word after the name. */
 .modeldefault {
@@ -5632,29 +5636,6 @@ button.sbread:hover {
   color: var(--idle);
   font-size: var(--t-small);
   font-weight: 400;
-}
-/* A model that the fold line showed: its name whole, and its description cut at the edge. */
-.modellist .modelolder {
-  flex-direction: row;
-  align-items: baseline;
-  gap: 8px;
-}
-.modelolder .launchname {
-  flex: none;
-}
-.modelolder .launchdetail {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--t-small);
-}
-/* A keyboard reader has no hover, so the focused row shows its description whole. */
-.modelolder:focus-visible {
-  flex-wrap: wrap;
-}
-.modelolder:focus-visible .launchdetail {
-  white-space: normal;
 }
 /* Pills that need two lines share them evenly, so no pill stands alone on the last line. */
 .modelpop .railfiltermatch {
@@ -5677,40 +5658,11 @@ button.sbread:hover {
 .modelpop.is-low .modellist {
   overflow: visible;
 }
-/* The chosen row takes the ink and the border of a chosen option pill. */
-.modelpop .railfilterchoice[aria-checked='true'] {
-  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-  box-shadow: inset 0 0 0 1px var(--chosen-edge);
-}
-/* The quiet tone is made for the menu's ground, not for the ground of a selection. */
-.modelpop .railfilterchoice[aria-checked='true'] .modeldefault,
-.modelpop .railfilterchoice[aria-checked='true'] .launchdetail {
-  color: inherit;
-}
-/* Forced colors drop the shadow, so the row takes the system's selection colors there. */
-@media (forced-colors: active) {
-  .modelpop .railfilterchoice[aria-checked='true'] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-  }
-}
-/* The focus line stands inside that border with a gap, so a chosen row still shows the focus. */
-.modelpop .railfilterchoice:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder, #0078d4);
-  outline-offset: -3px;
-}
-.modelfold {
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
-}
-/* The mark has air inside its box. It moves left by that much, so its shape starts at the edge of the names. */
+/* The fold mark stands in the column of the ticks. */
 .modelfold svg {
-  flex: none;
   width: 1em;
   height: 1em;
-  margin-left: -3px;
+  vertical-align: -0.15em;
 }
 /* The Settings dialog borrows the View menu's head, sections and option pills. */
 #layoutpop {
