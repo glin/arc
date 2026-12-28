@@ -6315,7 +6315,7 @@ test('manual CLI compaction rebuilds generation 38 at unchanged EOF and preserve
   assert.equal(fs.statSync(file).mtimeMs, before.mtimeMs);
 });
 
-test('a ledger saved inside an idle Claude compaction still names it automatic', () => {
+test('a ledger saved inside an idle Claude compaction still names it idle', () => {
   const directory = dir();
   const file = path.join(directory, 'idle.jsonl');
   const lines = claudeCompactCommandRecords(0, idleCompactionUuid()).map((record) => JSON.stringify(record) + '\n');
@@ -6331,7 +6331,7 @@ test('a ledger saved inside an idle Claude compaction still names it automatic',
   fs.appendFileSync(file, lines.slice(2).join(''));
   const next = indexSpendFile(open, file, 'w', createClaudeUsageLineReducer, 2);
   assert.equal(next.rebuilt, false);
-  assert.equal(label(save(next.record)), 'Automatic');
+  assert.equal(label(save(next.record)), 'When idle');
 });
 
 test('an older parser generation rebuilds an unchanged source once', () => {
