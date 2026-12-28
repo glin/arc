@@ -5604,11 +5604,25 @@ button.sbread:hover {
   min-height: 0;
   overflow-y: auto;
 }
+/* In a panel too low for the pills and one model row, the whole menu scrolls. */
+.modelpop.is-low {
+  overflow-y: auto;
+}
+.modelpop.is-low > .modelmodels {
+  flex: none;
+}
+.modelpop.is-low .modellist {
+  overflow: visible;
+}
 /* The chosen row takes the ink and the border of a chosen option pill. */
 .modelpop .railfilterchoice[aria-checked='true'] {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: -1px;
+  box-shadow: inset 0 0 0 1px var(--vscode-focusBorder);
+}
+/* The focus line stands inside that border with a gap, so a chosen row still shows the focus. */
+.modelpop .railfilterchoice:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: -3px;
 }
 .modelfold {
   flex-direction: row;

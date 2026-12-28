@@ -464,6 +464,11 @@ import {
   fastTierRefusal,
   fastUnresolved,
   CODEX_SPEEDS,
+  type AnsweredPicks,
+  type Menu,
+  type ModelMenuControl,
+  effortModelOf,
+  effortRefusal,
   isSpeedChoice,
   selectedTier,
   type SpeedChoice,
@@ -2925,6 +2930,8 @@ export class PanelProvider implements vscode.Disposable {
   public onCompactWhenIdle: ((session: string, on: boolean) => void) | null = null;
   // The number of the last Compact when idle press that this window handled, by session.
   private readonly idleCompactPresses = new Map<string, number>();
+  // The last press on each setting of the Model menu that this host applied or refused, by session.
+  private answeredPicks?: Map<string, AnsweredPicks>;
   // Whether a dispatch in this window runs the session.
   public dispatchedHere: ((session: string) => boolean) | null = null;
   // Whether Arc wrote input to the session's agent in this window without a confirmed outcome. Accepted reader
@@ -3008,6 +3015,9 @@ export class PanelProvider implements vscode.Disposable {
   private typedRenames = new Map<string, number>();
   // Typed Fast toggles in progress, by session. Prompt admission waits for the count to reach zero.
   private fastToggles = new Map<string, number>();
+  // The last change of a draft's speed, and the presses in its Model menu that wait behind it. The next
+  // prompt waits for both.
+  private draftSettingTurns?: Map<string, Promise<void>>;
   // Pending prompt and compaction activity by session, ordered oldest first. `pressesAfter` reconciles it with recorded turns.
   private live: Record<string, LivePress[]> = {};
   private readerCompactions?: Map<
@@ -8033,7 +8043,7 @@ export class PanelProvider implements vscode.Disposable {
   private usagePayloadFromState(state: ComposerState | null): unknown {
     // Build menus from the same prompt box state as their controls and include them in the payload.
     // Only provisional drafts receive an agent menu.
-    const menus: Record<string, unknown> = {};
+    const menus: Record<string, Menu> = {};
     if (state) {
       for (const control of ['agent', 'model', 'effort', 'speed', 'askmode', 'mcp']) {
         const menu = pickMenu(control, state);
@@ -8044,7 +8054,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     return {
       bar: usageBar(this.usage, Date.now(), this.usageRefresh),
-      composer: composerView(state),
+      composer: composerView(state, undefined, menus),
       menus,
       launcher: sessionLauncherView(
         state,
@@ -8342,6 +8352,7 @@ export class PanelProvider implements vscode.Disposable {
         confirmedSpeed: runtime?.confirmedSpeed ?? null,
         standardTurnStartedAt: runtime?.standardTurnStartedAt ?? null,
       },
+      answeredPicks: this.answeredPicks?.get(row.id),
       askMode: permissionMode,
       effectiveMode: this.codexEffectiveModes?.[row.id] ?? null,
       effectivePermissionMode: this.claudeEffectiveModes?.[row.id] ?? null,
@@ -8436,6 +8447,12 @@ export class PanelProvider implements vscode.Disposable {
       },
       defaults: held?.defaults ?? this.defaultContext?.('claude', cwd ?? '', settings.selectedModel),
     };
+  }
+
+  // The model that an effort press on this session applies to, under its saved settings. Null without a panel row.
+  public effortModelFor(session: string, settings: SessionSettingSelection): string | null {
+    const state = this.stateFor(session, true);
+    return state && effortModelOf(state, settings);
   }
 
   // A launch can wait for an earlier process to exit, so the speed comes from the draft as it is now, or from `adopted`,
@@ -9172,7 +9189,7 @@ export class PanelProvider implements vscode.Disposable {
       },
       draftId,
       this.newDrafts[draftId]?.handChanged,
-      this.staging.has(draftId) || (this.fastToggles?.has(draftId) ?? false),
+      this.staging.has(draftId) || this.fastToggles?.has(draftId) || (this.draftSettingTurns?.has(draftId) ?? false),
     );
     if (!next) {
       return false;
@@ -9360,15 +9377,16 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Rebuild the frozen draft with its changed profile. Child launch reads this same profile.
-  private pickOnDraft(session: string, control: string, value: string): void {
+  // False means that the draft cannot take the value.
+  private pickOnDraft(session: string, control: string, value: string): boolean {
     const profile = this.draftProfiles[session];
     const draft = this.newDrafts[session];
     if (!profile || !draft) {
-      return;
+      return false;
     }
     // Reject setup changes after the first prompt starts delivery. The launch callback already holds its profile.
     if (draftStarted(this.live[session] ?? [])) {
-      return;
+      return false;
     }
     // `draftProfileAfterPick` validates values against the available prompt settings.
     const next = draftProfileAfterPick(
@@ -9379,17 +9397,17 @@ export class PanelProvider implements vscode.Disposable {
       this.defaultContext?.(profile.agent, draft.cwd, profile.model),
     );
     if (!next) {
-      return;
+      return false;
     }
     const unsupported =
       next.agent !== profile.agent ? unsupportedPromptAsset(next.agent, this.assets[session] ?? []) : null;
     if (unsupported) {
       this.setAttachmentNotice(session, attachmentRefusal('unsupported', unsupported.name));
-      return;
+      return true;
     }
     if (next.agent !== profile.agent && claudePdfOverBudget(next.agent, this.assets[session] ?? []) !== null) {
       this.setAttachmentNotice(session, attachmentRefusal('pdf-total'));
-      return;
+      return true;
     }
     this.draftProfiles[session] = next;
     // Retain a draft after an actual setup change. Selecting the current value leaves `handChanged` unchanged.
@@ -9434,9 +9452,10 @@ export class PanelProvider implements vscode.Disposable {
       );
       void this.post({ type: 'usage', usage: this.usagePayload() });
       this.refreshFrom('draft-agent', true);
-      return;
+      return true;
     }
     void this.post({ type: 'usage', usage: this.usagePayload() });
+    return true;
   }
 
   // Replace published prompt commands for the slash menu.
@@ -10862,7 +10881,11 @@ export class PanelProvider implements vscode.Disposable {
     if (membership === 'absent' || !facts.current || !state)
       return 'This window lists no session with that ID. Select the window that holds its folder.';
     if (facts.archived) return 'The session is archived. The reader can unarchive it in Arc.';
-    if (state.clearing || this.clearSettlements.has(session) || (form === 'send' && this.fastToggles?.has(session)))
+    if (
+      state.clearing ||
+      this.clearSettlements.has(session) ||
+      (form === 'send' && (this.fastToggles?.has(session) || this.draftSettingTurns?.has(session)))
+    )
       return 'The session is changing. Use a fresh request ID after the change ends.';
     if (live === 'none' && closedUse !== 'open') {
       const closed =
@@ -11338,7 +11361,13 @@ export class PanelProvider implements vscode.Disposable {
       }
       return;
     }
-    if (state.running || state.clearing || !state.queued.length || this.fastToggles?.has(session)) {
+    if (
+      state.running ||
+      state.clearing ||
+      !state.queued.length ||
+      this.fastToggles?.has(session) ||
+      this.draftSettingTurns?.has(session)
+    ) {
       return;
     }
     const next = state.queued.find(queueEntryBlocksLater);
@@ -12331,7 +12360,7 @@ export class PanelProvider implements vscode.Disposable {
       void this.fastFromComposer(state, text, browserSession, revision);
       return;
     }
-    if (this.fastToggles?.has(state.sessionId)) {
+    if (this.fastToggles?.has(state.sessionId) || this.draftSettingTurns?.has(state.sessionId)) {
       void this.post({ type: 'restoreDraft', session: browserSession, text, revision, notice: sendRefusal('speed') });
       return;
     }
@@ -13847,7 +13876,10 @@ export class PanelProvider implements vscode.Disposable {
     const session = state.sessionId;
     const draft = this.newDrafts[session];
     if ((this.draftRevisions?.get(session) ?? 0) <= revision) this.typedRenames.set(session, revision);
-    const result = await this.countedFastToggle(state);
+    const toggled = this.countedFastToggle(state);
+    // A press in the Model menu waits for the command, because either one replaces the draft that the other one read.
+    if (draft) void this.inDraftSettingTurn(session, () => toggled.then(() => {}));
+    const result = await toggled;
     const untouched = this.typedRenames.get(session) === revision;
     if (untouched) this.typedRenames.delete(session);
     if (result.outcome === 'refused') {
@@ -13862,13 +13894,60 @@ export class PanelProvider implements vscode.Disposable {
     this.flushQueue(session);
   }
 
+  // Runs the presses of one draft in order. Work starts at once unless an earlier change still runs.
+  private inDraftSettingTurn(session: string, work: () => Promise<void> | void): Promise<void> | void {
+    const turns = (this.draftSettingTurns ??= new Map());
+    const before = turns.get(session);
+    const started = before ? before.then(work) : work();
+    if (!started) return;
+    const turn = started
+      .catch(() => {})
+      .then(() => {
+        if (turns.get(session) !== turn) return;
+        turns.delete(session);
+        this.flushQueue(session);
+      });
+    turns.set(session, turn);
+    return turn;
+  }
+
+  // Applies one press in the Model menu of a draft. The draft can have changed its agent, started or closed while the
+  // press waited.
+  private pickInDraftMenu(session: string, agent: string, control: ModelMenuControl, value: string, press?: number) {
+    return this.inDraftSettingTurn(session, () => {
+      const state = this.stateFor(session);
+      if (!state?.profile || state.agent !== agent) return this.answerPick(session, control, press);
+      if (control === 'speed')
+        return this.pickSpeed(state, value).finally(() => this.answerPick(session, control, press));
+      if (!this.pickOnDraft(session, control, value) && !draftStarted(this.live[session] ?? []))
+        void vscode.window.showInformationMessage(
+          control === 'effort'
+            ? `Arc: ${effortRefusal(state.models, state.profile.model, value, state.defaults)}`
+            : `Arc: Model not changed. ${AGENT_NAMES[state.agent]} no longer lists ${value}.`,
+        );
+      this.answerPick(session, control, press);
+    });
+  }
+
+  // Tells the Model menu that a press applied or failed, so the menu shows the real value again. A press without a
+  // number needs no answer.
+  private answerPick(session: string, control: ModelMenuControl, press: number | undefined): void {
+    if (press === undefined) return;
+    const answered = (this.answeredPicks ??= new Map());
+    const held = answered.get(session);
+    answered.set(session, { ...held, [control]: Math.max(press, held?.[control] ?? 0) });
+    void this.post({ type: 'usage', usage: this.usagePayload() });
+  }
+
   // Runs a press on a speed in the Model menu on the path of a typed /fast. A refusal has no typed text to restore.
   private async pickSpeed(state: ComposerState, speed: string): Promise<void> {
     const session = state.sessionId;
     if (!isSpeedChoice(speed) || (state.profile && draftStarted(this.live[session] ?? []))) return;
-    // A change that still runs can end on another speed, so only a settled selection makes this press repeat it.
+    // A speed or model change that still runs can end on another speed, so only a settled selection makes this press
+    // repeat it.
     const selected = selectedTier(state);
-    if (!this.fastToggles?.has(session) && (selected === speed || selected === CODEX_SPEEDS[speed])) return;
+    const settled = !this.fastToggles?.has(session) && !this.settlingPicks?.has(session);
+    if (settled && (selected === speed || selected === CODEX_SPEEDS[speed])) return;
     const result = await this.countedFastToggle(state, speed);
     if (result.outcome === 'refused') void vscode.window.showInformationMessage(`Arc: ${result.notice}`);
     this.flushQueue(session);
@@ -25403,9 +25482,13 @@ export class PanelProvider implements vscode.Disposable {
           if (!aimed) {
             return;
           }
-          if (msg.control === 'speed') {
-            if (!aimed.profile) this.onReaderInput?.(msg.session);
-            return this.pickSpeed(aimed, msg.value);
+          const control =
+            msg.control === 'model' || msg.control === 'effort' || msg.control === 'speed' ? msg.control : null;
+          if (aimed.profile && control)
+            return this.pickInDraftMenu(msg.session, msg.agent, control, msg.value, msg.press);
+          if (control === 'speed') {
+            this.onReaderInput?.(msg.session);
+            return this.pickSpeed(aimed, msg.value).finally(() => this.answerPick(msg.session, control, msg.press));
           }
           // Apply draft setup choices locally. MCP choices reach the agent-process callback.
           if (aimed.profile && msg.control !== 'mcp') {
@@ -25422,7 +25505,9 @@ export class PanelProvider implements vscode.Disposable {
             msg.model,
             this.ownCwdForSession(aimed.agent, msg.session),
           );
-          if (picked && (msg.control === 'model' || msg.control === 'effort')) this.trackPick(msg.session, picked);
+          if (!control) return;
+          if (picked) this.trackPick(msg.session, picked);
+          void Promise.resolve(picked).then(() => this.answerPick(msg.session, control, msg.press));
         },
         // Update draft text for the session named by the typing message.
         draft: (msg) => {

@@ -13,6 +13,7 @@ import {
 // Host and panel messages use discriminated unions. Each parser returns a message variant or null.
 // Parsers reject malformed fields and normalize supported omissions before dispatch.
 import type {
+  AnsweredPicks,
   ComposerAnnotations,
   ComposerDraftTag,
   ComposerFile,
@@ -21,6 +22,7 @@ import type {
   ComposerOrigin,
   ComposerView,
   Menu,
+  ModelMenuControl,
   NextTurnFace,
   NextTurnWords,
   PathEntry,
@@ -146,6 +148,7 @@ export type AskAnswer =
   | { decision: 'answer'; answers: Record<string, AskQuestionAnswer> };
 
 export type {
+  AnsweredPicks,
   ComposerAnnotations,
   ComposerDraftTag,
   ComposerFile,
@@ -154,6 +157,7 @@ export type {
   ComposerOrigin,
   ComposerView,
   Menu,
+  ModelMenuControl,
   NextTurnFace,
   NextTurnWords,
   PathEntry,
@@ -481,7 +485,8 @@ export type PanelToHost =
   | { type: 'refreshUsage'; agent: string | null; force: boolean }
   | { type: 'openControl'; control: string; session: string }
   | { type: 'requestDefaults'; agent: 'claude' | 'codex'; model: string }
-  | { type: 'pick'; control: string; agent: string; session: string; model: string; value: string }
+  // `press` numbers a press in the Model menu. The host returns it in `answeredPicks` once the press applied or failed.
+  | { type: 'pick'; control: string; agent: string; session: string; model: string; value: string; press?: number }
   | { type: 'draft'; text: string; keep: string; session: string; revision?: number }
   | { type: 'pathCompletion'; session: string; request: number; token: string; caret: number }
   | { type: 'answerAsk'; session: string; id: string; answer: AskAnswer }
@@ -1384,6 +1389,7 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
             session: m.session,
             model: textOr(m.model, ''),
             value: m.value,
+            ...(isFiniteNumber(m.press) && { press: m.press }),
           }
         : null;
     case 'draft':

@@ -260,8 +260,10 @@ export function effortAfterPick(
 }
 
 // The version in a model's name, as `6.3` in `GPT-6.3-Astra`. A number that letters follow is a size or a part of the
-// name, as in `gpt-oss-120b` and `GPT-4o`, so it is no version.
-const MODEL_VERSION = /\d+(?:\.\d+)*(?![\d.]*\p{L})/u;
+// name, as in `gpt-oss-120b` and `GPT-4o`, so it is no version. Neither is a number that a hyphen or a space joins to a
+// unit, as in `4-bit`.
+const MODEL_VERSION =
+  /\d+(?:\.\d+)*(?![\d.]*(?:\p{L}|[-\u2010\u2011 ](?:bits?|bytes?|tokens?|steps?|[kmgt]i?b?|b)(?![\p{L}\p{N}])))/iu;
 
 function versionedName(label: string): { name: string; version: number[] } | null {
   const found = MODEL_VERSION.exec(label);
@@ -282,6 +284,17 @@ function versionAfter(left: readonly number[], right: readonly number[]): boolea
     if (step) return step > 0;
   }
   return false;
+}
+
+// The settings that the Model menu shows, which name its dialog and the hover of its button.
+export function modelMenuSections(
+  models: readonly unknown[],
+  efforts: readonly unknown[],
+  speeds: readonly unknown[],
+): string {
+  const names = [models.length && 'model', efforts.length && 'effort', speeds.length && 'speed'].filter(Boolean);
+  const words = names.join(', ').replace(/, (\w+)$/, ' and $1') || 'model';
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
 // The newest version of each model, then the older ones. Both parts keep the agent's order. Two labels name one model

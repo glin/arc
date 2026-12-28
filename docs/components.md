@@ -33,6 +33,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/choice-picker.ts` | Shared select-only combobox with tentative selection, non-tabbable options, keyboard navigation, and owned popup dismissal | no |
 | `webview/chrome.ts` | Preact renderer for the compact controls and the New session menu, with its setup list, custom fields and field pin, composing the compact Project cost face | no |
 | `webview/clock.ts` | The panel's one-second tick, subscriptions, and in-place age and duration updates outside the session list | no |
+| `webview/model-menu-picks.ts` | Presses in the Model menu that the host has not answered, and the menus as those presses leave them | no |
 | `webview/model-picker.ts` | The Model control and its menu of models, efforts, and speeds, with the fold of older models, placement, and focus | no |
 | `webview/composer-controls.ts` | Preact owner for usage, Prompt box picker controls, permissions, MCP menus, context-detail demand, the Remote Control item with its measured glyph-only state and link popover, and their page-lifetime popover state | no |
 | `webview/composer-presentation.ts` | Typed owner for Prompt box body mounts, slots, next-turn presentation, shared-clock updates, footer measurement, box floor, session list-relative placement, and transient divider gesture hysteresis | no |

@@ -4,6 +4,8 @@ import { act } from 'preact/test-utils';
 import { test } from 'vitest';
 import type { UsageBar, UsageGroup } from '../view/usage.ts';
 import { UsageOpenView } from './composer-controls.ts';
+import { createModelMenuPicks, type ModelMenus } from './model-menu-picks.ts';
+import type { Menu } from './protocol.ts';
 import { usageBar } from '../usageview.ts';
 
 class FakeText {
@@ -183,4 +185,73 @@ test('usage rows retain empty reset columns and identify credit caps', async () 
   assert.equal(resets[1].attributes.get('title'), 'Monday 6:00 PM');
   assert.equal(root.byClass('sbbar')[0].attributes.get('aria-hidden'), 'true');
   assert.equal(rows[0].attributes.get('title'), line.name);
+});
+
+test('the Model menu shows the last press on each setting until the host answers it', () => {
+  const pill = (value: string, checked = false) => ({ value, label: value, checked });
+  const item = (value: string, checked = false) => ({
+    ...pill(value, checked),
+    name: value,
+    description: '',
+    caution: false,
+    kind: 'radio' as const,
+  });
+  const menu = (control: string, items: Menu['items'], agent: string): Menu => ({
+    control,
+    agent,
+    session: 's',
+    head: control,
+    items,
+    empty: '',
+  });
+  // The host's state on model A. Model B has the effort max, and no Fast.
+  const onA = (agent = 'codex'): ModelMenus => ({
+    model: menu(
+      'model',
+      [
+        item('a', true),
+        {
+          ...item('b'),
+          picked: { effort: [pill('low', true), pill('max')], speed: [pill('standard', true), pill('fast')] },
+        },
+      ],
+      agent,
+    ),
+    effort: menu('effort', [item('low', true), item('high')], agent),
+    speed: menu('speed', [item('standard', true), item('fast')], agent),
+  });
+  const chosen = (menus: ModelMenus) =>
+    [menus.model, menus.effort, menus.speed].map((one) => one?.items.find((row) => row.checked)?.value);
+  const picks = createModelMenuPicks(() => 100);
+  assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard']);
+  const first = picks.press('model', 'b');
+  assert.deepEqual(
+    picks.shown(onA()).effort!.items.map((row) => row.value),
+    ['low', 'max'],
+  );
+  assert.equal(picks.shown(onA()).effort!.model, 'b');
+  picks.press('effort', 'max');
+  assert.deepEqual(chosen(picks.shown(onA())), ['b', 'max', 'standard']);
+  // Back to A before the host answers. The answer to the first press does not move the row.
+  const last = picks.press('model', 'a');
+  assert.ok(last > first);
+  picks.settle({ model: first });
+  assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard'], 'A does not offer the pressed effort');
+  // A refusal answers the press without a changed state.
+  const refused = picks.press('model', 'b');
+  picks.settle({ model: refused, effort: refused });
+  assert.deepEqual(chosen(picks.shown(onA())), ['a', 'low', 'standard']);
+
+  // A Claude model pick turns off Fast, and a later press turns it on again.
+  for (const [agent, speed] of [
+    ['codex', 'fast'],
+    ['claude', 'standard'],
+  ]) {
+    picks.clear();
+    picks.press('speed', 'fast');
+    picks.press('model', 'b');
+    assert.deepEqual(chosen(picks.shown(onA(agent))), ['b', 'low', speed], agent);
+    picks.press('speed', 'fast');
+    assert.deepEqual(chosen(picks.shown(onA(agent))), ['b', 'low', 'fast'], agent);
+  }
 });

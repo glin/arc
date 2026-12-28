@@ -1,4 +1,6 @@
 import {
+  type ModelPick,
+  modelMenuSections,
   modelPicks,
   newestFirst,
   selectedModelPick,
@@ -539,7 +541,17 @@ export interface MenuItem {
   name: string;
   // On a model row, whether the list also holds a newer version of the same model.
   older?: boolean;
+  // On a model row that is not chosen, the efforts and speeds that the menu shows once the reader picks the row.
+  picked?: { effort: PickedChoice[]; speed: PickedChoice[] };
 }
+
+export type PickedChoice = Pick<MenuItem, 'value' | 'label' | 'checked'>;
+
+// The settings of the Model menu.
+export type ModelMenuControl = 'model' | 'effort' | 'speed';
+
+// The reader's last press on each setting of the Model menu that the host applied or refused, by its number.
+export type AnsweredPicks = Partial<Record<ModelMenuControl, number>>;
 
 export interface Menu {
   revision?: number;
@@ -785,7 +797,9 @@ export interface FastToggleSteps {
 export async function toggleFastSelection(steps: FastToggleSteps): Promise<FastToggleResult> {
   const refused = (notice: string): FastRefusal => ({ outcome: 'refused', notice });
   let current = sessionSettings(steps.read(), steps.session).serviceTier;
-  if (current === undefined && steps.target === undefined) {
+  // A pressed Standard needs no evidence. It names its result, and Standard adds no charge, whatever speed was in use. A
+  // toggle cannot tell whether it must turn Fast on or off, and any other pressed speed can bill.
+  if (current === undefined && steps.target !== 'default') {
     const evidence = await steps.evidence().catch(() => null);
     if (!evidence) return refused(FAST_UNREADABLE);
     if (evidence.status !== 'absent' && evidence.status !== 'known')
@@ -1133,6 +1147,7 @@ export interface ComposerState {
   contextGeneration?: number;
   // The figures of the Compact when idle button. Null for a session that an agent runs.
   idleCompact?: Omit<IdleCompactChoice, keyof IdleChoice> | null;
+  answeredPicks?: AnsweredPicks;
   // The session's connected Remote Control and its checked link, kept in host memory only.
   // Absent or null while Remote Control is off, connecting, or unknown.
   remoteControl?: { url: string | null; reconnecting?: true } | null;
@@ -1387,6 +1402,8 @@ export interface ComposerView {
   // Model and permission controls in that order, followed by Servers
   // when the session reports configured servers.
   picks: ComposerPick[];
+  // Absent before the first press in the Model menu.
+  answeredPicks?: AnsweredPicks;
   // The Remote Control item after the picks. Null unless the agent reported a connected state.
   remoteControl: ComposerRemoteControl | null;
   // Prepared prompt entries. The browser matches current text locally so completion
@@ -1672,11 +1689,35 @@ function startedDefault(state: ComposerState): AppliedDefaults | null {
     : null;
 }
 
+// The catalog row of the running child's model when the selected row names another one.
+function childRow(state: ComposerState): ModelChoice | null {
+  const child = state.settings.childModel ? childModelBesideRow(state) : null;
+  return child && recordedModel(stateOnChildModel(state, child));
+}
+
 // The applied default that the session started on, and the model whose effort choices its Model menu offers.
 function effortBasis(state: ComposerState): { started: AppliedDefaults | null; model: ModelChoice | null } {
   const started = startedDefault(state);
-  const model = settledModel(state) ?? (started ? resolvedChoice(state.models, '', state.defaults) : null);
+  const model =
+    childRow(state) ?? settledModel(state) ?? (started ? resolvedChoice(state.models, '', state.defaults) : null);
   return { started, model };
+}
+
+// The model that an effort press on a session applies to, under the given settings. Empty when Arc does not know it.
+export function effortModelOf(state: ComposerState, settings: SessionSettingSelection): string {
+  return effortBasis({ ...state, settings: { ...state.settings, ...settings } }).model?.value ?? '';
+}
+
+// The notice for a pressed effort that the model does not offer.
+export function effortRefusal(
+  models: readonly ModelChoice[],
+  model: string,
+  effort: string,
+  defaults?: DefaultContext,
+): string {
+  const name = selectedModelPick(models, model, defaults)?.readingLabel || model || 'The model';
+  const level = models.flatMap((item) => item.efforts).find((item) => item.value === effort)?.label ?? effort;
+  return `Effort not changed. ${name} does not offer ${level}.`;
 }
 
 // The launch value of the settled model. A recorded window survives a row listed in another window, so a 1M session inherits `opus[1m]` from `opus`.
@@ -2800,13 +2841,42 @@ function effortEmpty(model: ModelChoice | null, name: string, named = false): st
       : 'Effort choices are unavailable until Arc knows the model.';
 }
 
+// The efforts and speeds of the Model menu in the given state, without the words that its pills do not draw.
+function pickedChoices(efforts: Menu, speeds: Menu): NonNullable<MenuItem['picked']> {
+  const choices = (menu: Menu) => menu.items.map(({ value, label, checked }) => ({ value, label, checked }));
+  return { effort: choices(efforts), speed: choices(speeds) };
+}
+
+// The session's state once the agent accepts a pick of this model.
+function stateAfterModelPick(state: ComposerState, model: ModelPick): ComposerState {
+  const { selectedEffort, childFast } = state.settings;
+  const effort = model.efforts.some((one) => one.value === selectedEffort) ? selectedEffort : '';
+  return {
+    ...state,
+    settings: {
+      ...state.settings,
+      selectedModel: model.value,
+      selectedEffort: effort,
+      effortModel: effort ? model.value : '',
+      // A running Claude child takes the model at once.
+      pendingModel: state.agent === 'claude' && childFast !== undefined ? null : model.value,
+      childModel: null,
+      ...(state.agent === 'claude' &&
+        pickLeavesFast(state, model.value) && {
+          fastMode: false,
+          ...(childFast !== undefined && { childFast: false }),
+        }),
+    },
+  };
+}
+
 function modelMenu(state: ComposerState, name: string): Menu {
-  const chosen = selectedModelPick(
-    state.models,
-    settledModel(state)?.value || state.settings.selectedModel,
-    state.defaults,
-    true,
-  );
+  const child = state.settings.childModel ? childModelBesideRow(state) : null;
+  const value = settledModel(state)?.value || state.settings.selectedModel;
+  // The chosen row names the model on the button. A child that runs a model without a row has no chosen row.
+  const chosen = child
+    ? selectedModelPick(state.models, childRow(state)?.value ?? child.model, state.defaults, true)
+    : selectedModelPick(state.models, value, state.defaults, true);
   return {
     revision: state.defaults?.revision,
     control: 'model',
@@ -2814,19 +2884,22 @@ function modelMenu(state: ComposerState, name: string): Menu {
     session: state.sessionId,
     head: 'Model',
     // Model rows use no caution styling.
-    items: newestFirst(modelPicks(state.models, state.defaults, true)).map((model) => ({
-      ...menuItem(
-        model,
-        model.identity === chosen?.identity ||
-          model.aliases.includes(settledModel(state)?.value || state.settings.selectedModel),
-      ),
-      older: model.older,
-    })),
+    items: newestFirst(modelPicks(state.models, state.defaults, true)).map((model) => {
+      const checked = model.identity === chosen?.identity || (!child && model.aliases.includes(value));
+      if (checked) return { ...menuItem(model, true), older: model.older };
+      const after = stateAfterModelPick(state, model);
+      return {
+        ...menuItem(model, false),
+        older: model.older,
+        picked: pickedChoices(effortMenu(after, name), speedMenu(after)),
+      };
+    }),
     empty: state.models.length === 0 ? modelEmpty(name) : '',
   };
 }
 
-function effortMenu(state: ComposerState, name: string, { started, model } = effortBasis(state)): Menu {
+function effortMenu(state: ComposerState, name: string): Menu {
+  const { started, model } = effortBasis(state);
   // Select the effort from the reader's choice, recorded level, then applied default. The default that a draft started on
   // is the base reading, so a reading held for that model stays out.
   const context = started ? { ...state.defaults, models: undefined } : state.defaults;
@@ -2903,14 +2976,18 @@ function nextCodexModel(state: ComposerState): ModelChoice | null {
 // the reader can leave it. The menu is empty when Standard is the only speed.
 function speedMenu(state: ComposerState): Menu {
   const chosen = nextSpeed(state);
-  const model = state.agent === 'codex' ? nextCodexModel(state) : null;
-  const offered = (speed: SpeedChoice) =>
-    speed === 'standard' ||
-    speed === chosen ||
-    (state.agent === 'claude'
-      ? speed === 'fast' && nextFastModel(state) !== null
-      : tierOffered(model, CODEX_SPEEDS[speed]) === true);
-  const speeds = SPEED_CHOICES.filter(offered);
+  const tiers = state.agent === 'codex' ? (nextCodexModel(state)?.serviceTiers ?? []) : [];
+  const claudeFast = state.agent === 'claude' && nextFastModel(state) !== null;
+  const speeds =
+    chosen === 'standard' && !tiers.length && !claudeFast
+      ? []
+      : SPEED_CHOICES.filter(
+          (speed) =>
+            speed === 'standard' ||
+            speed === chosen ||
+            (speed === 'fast' && claudeFast) ||
+            tiers.includes(CODEX_SPEEDS[speed]),
+        );
   return {
     control: 'speed',
     agent: state.agent,
@@ -2924,13 +3001,6 @@ function speedMenu(state: ComposerState): Menu {
         : [],
     empty: '',
   };
-}
-
-// The settings that the Model menu shows. Its button names them in the hover.
-function modelMenuSections(efforts: Menu, speeds: Menu): string {
-  if (efforts.items.length && speeds.items.length) return 'Model, effort and speed';
-  if (efforts.items.length) return 'Model and effort';
-  return speeds.items.length ? 'Model and speed' : 'Model';
 }
 
 // Build permission choices from the supplied agent and stored value for either a draft or a live session.
@@ -2971,6 +3041,25 @@ function draftAgentMenu(state: ComposerState, profile: SessionProfile): Menu {
   };
 }
 
+// The draft's state once a pick of this model applies.
+function draftAfterModelPick(
+  state: ComposerState,
+  profile: SessionProfile,
+  model: ModelPick,
+): ComposerState & { profile: SessionProfile } {
+  const { models, defaults, settings } = state;
+  const next = { ...profile, ...modelAfterPick(models, profile.model, profile.effort, model.value, defaults) };
+  return {
+    ...state,
+    profile: next,
+    settings: {
+      ...settings,
+      ...sessionSettingsForProfile(next, models, defaults),
+      ...draftSpeedAfter(settings, profile, next, models),
+    },
+  };
+}
+
 function draftModelMenu(state: ComposerState, profile: SessionProfile, name: string): Menu {
   const rows = modelPicks(state.models, state.defaults);
   const chosen = selectedModelPick(state.models, profile.model, state.defaults);
@@ -2981,10 +3070,15 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
     session: state.sessionId,
     head: 'Model',
     // The applied default can select a catalog row or a synthesized row by identity.
-    items: newestFirst(rows).map((model) => ({
-      ...menuItem(model, model.identity === chosen?.identity),
-      older: model.older,
-    })),
+    items: newestFirst(rows).map((model) => {
+      if (model.identity === chosen?.identity) return { ...menuItem(model, true), older: model.older };
+      const after = draftAfterModelPick(state, profile, model);
+      return {
+        ...menuItem(model, false),
+        older: model.older,
+        picked: pickedChoices(draftEffortMenu(after, after.profile, name), speedMenu(after)),
+      };
+    }),
     empty: rows.length === 0 ? modelEmpty(name) : '',
   };
 }
@@ -3088,8 +3182,8 @@ interface EffortReading {
   pending: boolean;
 }
 
-// Disable the model control when its menu has no rows.
-function modelPick(state: ComposerState, name: string, labels: ModelLabels): ComposerPick {
+// Disable the model control when its menu offers no choice.
+function modelPick(state: ComposerState, name: string, labels: ModelLabels, menuOf: MenuOf): ComposerPick {
   const selected = state.settings.selectedModel;
   const chosen = chosenModel(state.models, selected);
   // The running child's model replaces a selected row that names another one, and nothing then waits for the next turn.
@@ -3112,8 +3206,9 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
   // While the field shows the saved selection, a `default` value reads as its menu row. That row names the combined model, the resolved model id, or keeps the `default` label.
   const foldedDefault = !readConfirmed && chosen?.value === 'default' && projected?.aliases.includes(selected);
   const label = projected && (projected.configuredDefault || foldedDefault) ? projected.readingLabel : baseLabel;
-  const menu = modelMenu(state, name);
-  const waiting = menu.items.length === 0;
+  const [menu, efforts, speeds] = [menuOf('model'), menuOf('effort'), menuOf('speed')];
+  // A model that the list hides can still offer efforts and speeds.
+  const waiting = !menu.items.length && !efforts.items.length && !speeds.items.length;
   // Describe a recorded model only when the label uses confirmed state.
   const read = readConfirmed && (running !== null || recorded !== '');
   const tier = selectedTier(state);
@@ -3163,14 +3258,14 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
         ? `${speed} selected for the next turn.`
         : `${speed === MIXED_SPEEDS && shownSpeed ? `${shownSpeed} is selected. ` : ''}Recorded speed: ${speed}.`;
   const speedNote = fellBack || forNextTurn || speed === MIXED_SPEEDS ? speedDetail : '';
-  const effort = effortReading(state, name);
+  const effort = effortReading(state, efforts);
   const suffix = setupSuffix(effort, shownSpeed);
   const waits = [pending && 'Model', effort.pending && 'effort'].filter(Boolean).join(' and ');
   return {
     control: 'model',
     label,
     ...(suffix && { suffix }),
-    hint: modelMenuSections(effortMenu(state, name), speedMenu(state)),
+    hint: modelMenuSections(menu.items, efforts.items, speeds.items),
     // A single recorded speed stays off the hover.
     hintDetail: [speedNote, waiting ? menu.empty : effort.note || (effort.unknown && `${effort.unknown}.`)]
       .filter(Boolean)
@@ -3196,10 +3291,8 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels): Com
   };
 }
 
-function effortReading(state: ComposerState, name: string): EffortReading {
-  const basis = effortBasis(state);
-  const { started, model } = basis;
-  const menu = effortMenu(state, name, basis);
+function effortReading(state: ComposerState, menu: Menu): EffortReading {
+  const { started, model } = effortBasis(state);
   const { selectedEffort, confirmedEffort, pendingEffort } = state.settings;
   const pending = effortPending(state);
   const read = (!selectedEffort || (!pending && pendingEffort !== null)) && Boolean(confirmedEffort);
@@ -3216,8 +3309,7 @@ function effortReading(state: ComposerState, name: string): EffortReading {
   return { value, unknown: value ? '' : DEFAULT_EFFORT_LABEL, note: '', pending };
 }
 
-function askModePick(state: ComposerState): ComposerPick {
-  const menu = askModeMenu(state.agent, state.askMode, state.sessionId, state.effectiveMode, true);
+function askModePick(state: ComposerState, menu: Menu): ComposerPick {
   const mode = liveAskMode(state.agent, state.askMode, state.effectiveMode, state.effectivePermissionMode);
   // The accessible name includes the heading, selected mode, and mode description.
   const description = mode.description ? ` ${sentence(mode.description)}` : '';
@@ -4910,14 +5002,14 @@ export function draftStarted(presses: readonly LivePress[]): boolean {
 const DRAFT_STARTING = 'This draft is starting and its setup cannot change now.';
 
 // Build the draft's agent, model, and permission controls from its profile. The model control holds the effort and speed.
-function draftProfilePicks(state: ComposerState, profile: SessionProfile): ComposerPick[] {
+function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf: MenuOf): ComposerPick[] {
   const name = agentName(profile.agent);
   const model = selectedModelPick(state.models, profile.model, state.defaults);
   const mode = profileAskMode(profile.agent, profile.permissionMode);
-  const agents = draftAgentMenu(state, profile);
-  const models = draftModelMenu(state, profile, name);
-  const efforts = draftEffortMenu(state, profile, name);
-  const modes = askModeMenu(profile.agent, profile.permissionMode, state.sessionId);
+  const agents = menuOf('agent');
+  const models = menuOf('model');
+  const efforts = menuOf('effort');
+  const modes = menuOf('askmode');
   // Use shared profile labels so draft controls and setup summaries use the same fallbacks.
   const [, modelLabel, effortLabel] = profileFacts(profile, state.models, state.defaults);
   // Disable empty menus and all setup controls while the draft starts.
@@ -4928,7 +5020,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
     [lead, empty || (starting ? '' : offer)].filter(Boolean).join(' ');
   // A starting control with choices explains itself in its hover and its description.
   const setupState = (
-    menu: Menu,
+    menu: Pick<Menu, 'items'>,
     detail: string,
     hintDetail?: string,
   ): Pick<ComposerPick, 'detail' | 'hintDetail' | 'disabled' | 'starting'> =>
@@ -4960,6 +5052,8 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
   };
   const suffix = setupSuffix(effort, shownSpeed);
   const reason = state.defaults?.base?.reason;
+  const speeds = menuOf('speed');
+  const settable = { items: [...models.items, ...efforts.items, ...speeds.items] };
   return [
     {
       control: 'agent',
@@ -4975,11 +5069,11 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile): Compo
       name: draftName(
         [`${namedSetup(modelLabel, effort, shownSpeed)}${DRAFT_SCOPE}`, speedNote].filter(Boolean).join(' '),
         'Press to change it.',
-        models.empty,
+        settable.items.length ? '' : models.empty,
       ),
-      hint: modelMenuSections(efforts, speedMenu(state)),
+      hint: modelMenuSections(models.items, efforts.items, speeds.items),
       ...setupState(
-        models,
+        settable,
         [speedNote, reason || model?.description].filter(Boolean).join(' ') || 'Model',
         [...new Set([speedNote, reason, models.empty || effort.note || (effort.unknown && `${effort.unknown}.`)])]
           .filter(Boolean)
@@ -5013,8 +5107,16 @@ function draftTag(state: ComposerState, profile: SessionProfile): ComposerDraftT
   };
 }
 
-// Return no prompt box view when state or the session name is absent.
-export function composerView(state: ComposerState | null, now: number = Date.now()): ComposerView | null {
+// The menu of a control that the prompt box always has.
+type MenuOf = (control: 'agent' | 'askmode' | ModelMenuControl) => Menu;
+
+// Return no prompt box view when state or the session name is absent. A caller that also sends the menus of this state
+// passes them, so they are built once.
+export function composerView(
+  state: ComposerState | null,
+  now: number = Date.now(),
+  menus?: Readonly<Record<string, Menu>>,
+): ComposerView | null {
   if (!state) {
     return null;
   }
@@ -5024,9 +5126,10 @@ export function composerView(state: ComposerState | null, now: number = Date.now
   }
   const name = agentName(state.agent);
   const labels = state.modelLabels ?? modelLabels([state.models]);
+  const menuOf: MenuOf = (control) => menus?.[control] ?? pickMenu(control, state)!;
   const picks = state.profile
-    ? draftProfilePicks(state, state.profile)
-    : [modelPick(state, name, labels), askModePick(state)];
+    ? draftProfilePicks(state, state.profile, menuOf)
+    : [modelPick(state, name, labels, menuOf), askModePick(state, menuOf('askmode'))];
   // Append the MCP control after the setup controls when server state is available.
   const servers = mcpControl(state);
   if (servers) {
@@ -5065,6 +5168,7 @@ export function composerView(state: ComposerState | null, now: number = Date.now
     // Drafts display no next-turn estimate from their source session.
     nextTurn: state.profile ? null : nextTurnFigure(prospectiveNextTurn(state), labels),
     picks,
+    ...(state.answeredPicks && { answeredPicks: state.answeredPicks }),
     // Drafts and agent runs never hold a connection, so the host map has no entry for them.
     remoteControl: remoteControlControl(state),
     commands: promptEntries(state.agent, commands),

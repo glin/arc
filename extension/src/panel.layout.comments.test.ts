@@ -3334,11 +3334,11 @@ test(
       const view = composerView({ ...COMPOSER, mcpServers: MCP_SERVERS }, NOW);
       assert.ok(view, 'the reducer drew no composer, so there is nothing to measure');
       const servers = view.picks.filter((p) => p.control === 'mcp');
-      assert.equal(servers.length, 1, 'the composer drew no servers control, so this measures a three-control row');
+      assert.equal(servers.length, 1, 'the composer drew no servers control, so this measures a two-control row');
       assert.equal(
         view.picks.length,
-        4,
-        `the picker row was handed ${view.picks.length} controls, and this guard is about the fourth`,
+        3,
+        `the picker row was handed ${view.picks.length} controls, and this guard is about the third`,
       );
       assert.equal(
         servers[0].caution,
@@ -3354,7 +3354,7 @@ test(
         const where = `at ${width}px`;
         assert.deepEqual(failures, [], `the panel threw while drawing the picker row ${where}`);
 
-        assert.equal(at.picks.length, 4, `the picker row drew ${at.picks.length} controls ${where}`);
+        assert.equal(at.picks.length, 3, `the picker row drew ${at.picks.length} controls ${where}`);
         const drawn = at.picks.filter((p) => p.control === 'mcp')[0];
         assert.ok(drawn, `the servers control is not on the row ${where}`);
         assert.ok(

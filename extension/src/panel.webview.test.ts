@@ -2734,6 +2734,7 @@ import {
   retireDraftProfile,
   openDraftMcp,
   changeModelLeavingFast,
+  pickedEffort,
   pickedModel,
   freshHostKey,
   AgentSession,
@@ -3801,6 +3802,7 @@ import {
   draftProfileAfterPick,
   draftSpeedAfter,
   launchSpeed,
+  effortRefusal,
   pickLeavesFast,
   acceptedSessionSettings,
   type SpeedState,
@@ -24060,7 +24062,7 @@ test('awaiting session state and delayed panel actions use the adopted identity'
   );
   sourceMatch(
     panelHostSource,
-    /const state = this\.composerState\(webview\);[\s\S]*composer: composerView\(state\)/,
+    /const state = this\.composerState\(webview\);[\s\S]*composer: composerView\(state, undefined, menus\)/,
     'an awaiting selected session can still produce a usage payload without its composer',
   );
 
@@ -26057,6 +26059,7 @@ function routePick(
     pickOnDraft(...args: unknown[]) {
       took.push(['pickOnDraft', ...args]);
     },
+    answerPick() {},
     onPicked(...args: unknown[]) {
       took.push(['onPicked', ...args]);
     },
@@ -39142,7 +39145,7 @@ test('attachment compatibility and contents are checked at every handoff boundar
   );
   sourceMatch(
     pick,
-    /setAttachmentNotice[\s\S]*return;/,
+    /setAttachmentNotice[\s\S]*return true;/,
     'an incompatible agent switch neither explains the refusal nor stops the switch',
   );
 
@@ -57129,7 +57132,8 @@ function draftFastProvider(
   });
   provider.drafts[session] = '/fast';
   const restored = () => typed.posted.filter((message) => message.type === 'restoreDraft');
-  const settled = () => vi.waitFor(() => assert.equal(provider.fastToggles.has(session), false));
+  const settled = () =>
+    vi.waitFor(() => assert.ok(!provider.fastToggles?.has(session) && !provider.draftSettingTurns?.has(session)));
   return { ...typed, reads, restored, settled };
 }
 
@@ -57316,11 +57320,17 @@ test('a press on a speed selects that speed, and a refusal shows its reason and 
       models: provider.models.codex,
       settings: { ...held.call(provider, id).settings, ...provider.picks[session] },
     });
+    let evidence: unknown = { status: 'conflicting' };
     const press = async (value: string) => {
-      runHandler(provider, 'pick', { session, control: 'speed', value, model: '' });
+      runHandler(provider, 'pick', { session, agent: 'codex', control: 'speed', value, model: '' });
+      reads.pop()?.(evidence);
       await settled();
       return provider.newDrafts[session].serviceTier;
     };
+    // A speed that can bill meets the checks of /fast, so unclear evidence of the speed in use refuses it.
+    assert.equal(await press('fast'), undefined);
+    assert.match(notices.at(-1)!, /^Arc: Speed not changed\. Codex settings name different speeds/);
+    evidence = { status: 'absent' };
     assert.equal(await press('fast'), 'priority');
     assert.equal(provider.newDrafts[session].handChanged, true);
     // A second press on Fast is no toggle.
@@ -57329,10 +57339,125 @@ test('a press on a speed selects that speed, and a refusal shows its reason and 
     assert.match(notices.at(-1)!, /^Arc: Speed not changed\. Codex does not offer service tier ultrafast/);
     assert.equal(await press('standard'), 'default');
     assert.equal(await press('turbo'), 'default');
-    assert.equal(reads.length, 0, 'a press read the current speed that it replaces');
   } finally {
     Object.assign(vscode.window, { showInformationMessage: original });
   }
+});
+
+// A draft whose panel state follows its profile, on two models with different efforts and speeds.
+function modelMenuDraft() {
+  const effort = (value: string) => ({ value, label: value, description: '' });
+  const models = [
+    { value: 'model-a', label: 'A', description: '', efforts: [effort('low')], serviceTiers: ['priority'] },
+    { value: 'model-b', label: 'B', description: '', efforts: [effort('low'), effort('max')], serviceTiers: [] },
+  ];
+  const typed = draftFastProvider(models);
+  const { provider, session } = typed;
+  const held = provider.stateFor;
+  provider.stateFor = (id: string) => {
+    const state = held.call(provider, id);
+    const profile = provider.draftProfiles[session];
+    return { ...state, profile, models, settings: { ...state.settings, ...provider.picks[session] } };
+  };
+  const press = (control: string, value: string, number: number) =>
+    void runHandler(provider, 'pick', { session, agent: 'codex', control, value, model: '', press: number });
+  return { ...typed, press, answered: () => provider.answeredPicks?.get(session) };
+}
+
+test('presses in the Model menu of a draft apply in order while a speed change still runs', async () => {
+  const notices: string[] = [];
+  const original = vscode.window.showInformationMessage;
+  Object.assign(vscode.window, { showInformationMessage: (message: string) => void notices.push(message) });
+  try {
+    const { provider, session, reads, settled, press, answered } = modelMenuDraft();
+    press('speed', 'fast', 1);
+    await vi.waitFor(() => assert.equal(reads.length, 1));
+    press('model', 'model-b', 2);
+    press('effort', 'max', 3);
+    assert.equal(answered(), undefined, 'a press that waits was reported as done');
+    provider.sendPrompt('Go on', session, 1);
+    assert.equal(provider.newDrafts[session].profile.model, 'model-a', 'the draft changed under the speed reading');
+    reads[0]({ status: 'absent' });
+    await settled();
+    const { profile, serviceTier } = provider.newDrafts[session];
+    assert.deepEqual([profile.model, profile.effort, serviceTier], ['model-b', 'max', 'priority']);
+    assert.deepEqual(answered(), { speed: 1, model: 2, effort: 3 });
+    assert.deepEqual(notices, []);
+
+    // The model that applies after the earlier press does not offer this effort.
+    press('model', 'model-a', 4);
+    press('effort', 'max', 5);
+    assert.deepEqual(notices, ['Arc: Effort not changed. A does not offer max.']);
+    assert.deepEqual(answered(), { speed: 1, model: 4, effort: 5 });
+    assert.equal(provider.newDrafts[session].profile.effort, '');
+  } finally {
+    Object.assign(vscode.window, { showInformationMessage: original });
+  }
+});
+
+test('a pressed speed counts while a model change that can turn it off still runs', async () => {
+  const typed = typedFastProvider(async () => ({ outcome: 'changed', tier: 'priority' }));
+  const { provider, session } = typed;
+  const held = provider.stateFor;
+  provider.stateFor = (id: string) => {
+    const state = held.call(provider, id);
+    return { ...state, settings: { ...state.settings, serviceTier: 'priority' } };
+  };
+  provider.onReaderInput = () => {};
+  provider.invalidateContext = () => {};
+  provider.ownCwdForSession = () => null;
+  let finish = () => {};
+  provider.onPicked = () => new Promise<void>((resolve) => (finish = resolve));
+  const press = (control: string, value: string, number: number) =>
+    void runHandler(provider, 'pick', { session, agent: 'codex', control, value, model: '', press: number });
+  press('model', 'other', 1);
+  press('speed', 'fast', 2);
+  assert.deepEqual(typed.calls, [session], 'the press on the speed in use was dropped');
+  await vi.waitFor(() => assert.deepEqual(provider.answeredPicks?.get(session), { speed: 2 }));
+  finish();
+  await vi.waitFor(() => assert.deepEqual(provider.answeredPicks?.get(session), { speed: 2, model: 1 }));
+  press('speed', 'fast', 3);
+  assert.equal(typed.calls.length, 1, 'a press on the settled speed changed it again');
+});
+
+test('an effort press on a session is checked against the model that applies when its turn comes', async () => {
+  const effort = (value: string) => ({ value, label: value, description: '' });
+  const rows = [
+    { value: 'a', label: 'A', description: '', efforts: [effort('low')] },
+    { value: 'b', label: 'B', description: '', efforts: [effort('low'), effort('max')] },
+  ];
+  let book = withSessionSettings({}, 's', { ...sessionSettings({}, 's'), selectedModel: 'a', selectedEffort: 'low' });
+  const sent: string[] = [];
+  const scope = {
+    panel: { effortModelFor: (_session: string, settings: { selectedModel: string }) => settings.selectedModel },
+    pickedEffort,
+    effortRefusal,
+    models: new ModelBook({ claude: { models: rows, readAt: 0 } }),
+    host: {
+      find: () => ({ key: 'k' }),
+      withActivity: async (_key: string, work: (child: object) => Promise<void>) =>
+        await work({ setEffort: async (value: string) => void sent.push(value) }),
+    },
+    sessionSettings,
+    settingBook: () => book,
+    persistSettingBook: async (next: SessionSettingBook) => void (book = next),
+    acceptedSessionSettings,
+    publishPicks() {},
+  };
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const code = esbuild.transformSync(
+    `${statementFrom(source, source.indexOf('const setEffortFor ='))} return setEffortFor;`,
+    { loader: 'ts' },
+  ).code;
+  const setEffortFor = new Function(...Object.keys(scope), code)(...Object.values(scope));
+  // The menu showed model B, and Claude refused B before this press.
+  await assert.rejects(setEffortFor('claude', 's', 'max', 'b'), /Effort not changed\. A does not offer max\./);
+  assert.equal(sessionSettings(book, 's').selectedEffort, 'low');
+  // The menu still showed the efforts of model A, and the session now runs B.
+  book = withSessionSettings(book, 's', { ...sessionSettings(book, 's'), selectedModel: 'b' });
+  await setEffortFor('claude', 's', 'max', 'a');
+  assert.deepEqual([sessionSettings(book, 's').selectedEffort, sessionSettings(book, 's').effortModel], ['max', 'b']);
+  assert.deepEqual(sent, ['max']);
 });
 
 test('a draft setup change during the speed reading leaves the speed unchanged', async () => {

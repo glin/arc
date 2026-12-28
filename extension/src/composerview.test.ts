@@ -7806,13 +7806,17 @@ test("a running child's model names the prompt box, the live card and the price 
     const item = composerView(running)!.picks.find((one) => one.control === 'model')!;
     const shownModel = `${item.label} ${item.name} ${item.detail}`;
     assert.ok(!shownModel.includes(listed), `${at}: ${shownModel}`);
-    // The saved selection stays the alias in the open menu, in a setup that inherits it, and at launch.
-    const menu = pickMenu('model', running)!;
-    assert.deepEqual(
-      menu.items.filter((item) => item.checked).map((item) => item.value),
-      ['opus'],
-      at,
-    );
+    // No row of the menu names the child's model, so none is chosen. The saved selection stays the alias in a setup that
+    // inherits it, and at launch.
+    const chosen = (state: ComposerState) =>
+      pickMenu('model', state)!.items.flatMap((item) => (item.checked ? [item.label] : []));
+    assert.deepEqual(chosen(running), [], at);
+    assert.deepEqual(chosen(base), [`${listed} (default)`], at);
+    // A list that names the child's model in its own row chooses that row, which then never folds away.
+    const own = { value: ran, resolvedModel: ran, label: ranLabel, description: '', efforts: [] };
+    const both = { ...running, models: [...lists[list], own] };
+    assert.deepEqual(chosen(both), [composerView(both)!.picks[0].label], at);
+    assert.equal(pickMenu('effort', both)!.model, ran, at);
     assert.equal(sessionLauncherView(running, [], { claude: lists[list] }).primary?.profile.model, 'opus', at);
     assert.equal(pickMenu('effort', running)!.model, 'opus', at);
     // A turn in progress has no confirmed model until its first answer. The child still runs the same one.
@@ -10824,6 +10828,8 @@ test('the model menu lists the newest version of each model first and marks the 
     'older Opus 5.9',
   ]);
   // A size is no version, so a name that the rule cannot place stays among the newest.
+  assert.deepEqual(order(['Acme 4-bit', 'Acme 8-bit']), ['Acme 4-bit', 'Acme 8-bit']);
+  assert.deepEqual(order(['Acme 2 4-bit', 'Acme 3 4-bit']), ['Acme 3 4-bit', 'older Acme 2 4-bit']);
   const unplaced = ['gpt-oss-120b', 'gpt-oss-20b', 'GPT-4o', 'claude-opus-5-5', 'claude-opus-5-6', 'Nova'];
   assert.deepEqual(order(unplaced), unplaced);
   // The mark of the default is no part of the name.
@@ -10864,6 +10870,42 @@ test('the speed menu lists what the next model offers and never hides the speed 
   assert.deepEqual(speeds(claude('claude-opus-4-8')), []);
 });
 
+test('a model row carries the efforts and speeds that its pick leaves', () => {
+  const level = (value: string) => ({ value, label: value, description: '' });
+  const models: ModelChoice[] = [
+    { value: 'a', label: 'A', description: '', efforts: [level('low'), level('max')], serviceTiers: ['priority'] },
+    { value: 'b', label: 'B', description: '', efforts: [level('low'), level('high')] },
+    { value: 'c', label: 'C', description: '', efforts: [level('max')], serviceTiers: ['priority'] },
+  ];
+  const words = (items: readonly { label: string; checked: boolean }[] = []) =>
+    items.map((item) => (item.checked ? `${item.label} chosen` : item.label));
+  const picked = (state: ComposerState) =>
+    pickMenu('model', state)!.items.map((item) =>
+      item.checked ? `${item.label} chosen` : [item.label, words(item.picked?.effort), words(item.picked?.speed)],
+    );
+  const expected = ['A chosen', ['B', ['low', 'high'], []], ['C', ['max chosen'], ['Standard chosen', 'Fast']]];
+  const live = composerState({ agent: 'codex', models, model: 'a', effort: 'max' });
+  assert.deepEqual(picked(live), expected);
+  const profile = draftProfile({ agent: 'codex', model: 'a', effort: 'max' });
+  assert.deepEqual(picked({ ...live, profile }), expected);
+  // Fast stays with the Claude model that it was chosen on.
+  const claude = claudeSpeedState('standard', {
+    selectedModel: 'claude-opus-5',
+    fastMode: true,
+    fastModel: 'claude-opus-5',
+  });
+  for (const item of pickMenu('model', claude)!.items)
+    if (!item.checked) assert.ok(!words(item.picked!.speed).includes('Fast chosen'), item.label);
+});
+
+test('a session on a model that the list hides can still change its effort', () => {
+  const efforts = ['low', 'high'].map((value) => ({ value, label: value, description: '' }));
+  const models = [{ value: 'secret', label: 'Secret', description: '', efforts, hidden: true }];
+  const pick = composerView(composerState({ agent: 'codex', models, model: 'secret', effort: 'low' }))!.picks[0];
+  assert.deepEqual([pick.disabled, pick.hint], [false, 'Effort']);
+  assert.match(pick.name, /Press to change it\.$/);
+});
+
 test('a pressed speed is selected as pressed, on the path of /fast', async () => {
   for (const [target, speed, log] of [
     ['fast', { fastMode: true }, ['check claude-opus-5', 'commit true', 'apply true']],
@@ -10891,4 +10933,21 @@ test('a pressed speed is selected as pressed, on the path of /fast', async () =>
   };
   for (const tier of ['priority', 'ultrafast', 'default'] as const)
     assert.deepEqual(await run(tier), [{ outcome: 'changed', tier }, `stage ${tier}`, `commit ${tier}`]);
+  // Without a selection, a speed that can bill needs the evidence that /fast needs. Standard does not.
+  for (const status of ['conflicting', 'malformed', 'unsupported', null] as const) {
+    const saved: string[] = [];
+    const unknown = (target: 'default' | 'priority' | 'ultrafast') =>
+      toggleFastSelection({
+        session: 's',
+        target,
+        read: () => ({}),
+        commit: async (tier) => void saved.push(tier),
+        evidence: async () => status && { status },
+        stage: async () => null,
+        retire: async () => {},
+      });
+    for (const target of ['priority', 'ultrafast'] as const) assert.equal((await unknown(target)).outcome, 'refused');
+    assert.deepEqual(saved, [], `${status} evidence saved a speed that can bill`);
+    assert.deepEqual(await unknown('default'), { outcome: 'changed', tier: 'default' });
+  }
 });

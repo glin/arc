@@ -21,7 +21,7 @@ import { CAPTURE_TIME, DEMO_RAIL_FOLDS, demoParentEdges } from '../scripts/readm
 import { DEMO_DEFAULTS, DEMO_MODELS, codexDefaultContext } from '../scripts/demo-catalog.ts';
 import { defaultsSnapshot } from '../scripts/demo-catalog-check.ts';
 import { readDefaultConfiguration, readModels } from './codexwire.ts';
-import { modelPicks, effortPicks } from './view/model-picks.ts';
+import { modelPicks, newestFirst, effortPicks } from './view/model-picks.ts';
 import { railSections, RAIL_FOLDS } from './view/rail.ts';
 import { DEMO_HOST_POLICY, demoContextReply } from '../scripts/web-demo-host.ts';
 import { DEMO_DEFAULT_EXPIRY, DEMO_TURNS, demoContextSample, demoSessionCostParts } from '../scripts/readme-fixture.ts';
@@ -353,7 +353,7 @@ test('demo catalogs, permissions, groups and running children match production i
   for (const agent of ['claude', 'codex'] as const) {
     const sample = demoPayload(agent === 'claude' ? '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91' : 'arc-codex-read-state') as typeof main;
     const production = modelPicks(DEMO_MODELS[agent], DEMO_DEFAULTS[agent], true);
-    assert.deepEqual(sample.usage.menus.model.items.map((row) => row.value), production.map((row) => row.value));
+    assert.deepEqual(sample.usage.menus.model.items.map((row) => row.value), newestFirst(production).map((row) => row.value));
     const launcher = sample.usage.launcher.agents.find((row) => row.value === agent)!;
     assert.deepEqual(launcher.models.map((row) => [row.value, row.efforts.map((effort) => effort.value)]), production.map((row) => [row.value, row.efforts.map((effort) => effort.value)]));
     assert.deepEqual(sample.usage.menus.askmode.items.map((row) => row.value), launcher.permissions.map((row) => row.value));

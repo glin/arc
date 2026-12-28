@@ -3,6 +3,7 @@
 
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { modelMenuSections } from '../view/model-picks.ts';
 import { focusNextControl, ownPicker, searchNames } from './choice-picker.ts';
 import { foldMark, menuCaretIcon } from './icons.ts';
 import type { ComposerView, Menu } from './protocol.ts';
@@ -84,35 +85,38 @@ function ModelMenu(props: {
   // The chosen older model never folds away, so the fold line counts only the others.
   const folded = older.filter((item) => !item.checked);
   return [
-    h('div', { class: 'railfiltersection modelmodels', key: 'models' }, [
-      h('div', { class: 'railfiltersectionname', id: `${ID}-name` }, models.head),
-      h('div', { class: 'modellist', role: 'radiogroup', 'aria-labelledby': `${ID}-name` }, [
-        ...newest.map(row),
-        ...(unfolded ? [] : older.filter((item) => item.checked).map(row)),
-        folded.length
-          ? h(
-              'button',
-              {
-                key: 'model-older',
-                type: 'button',
-                class: 'launchrow railfilterchoice modelfold',
-                'aria-expanded': String(unfolded),
-                'data-control': 'model-older',
-                onClick: props.fold,
-              },
-              [
-                foldMark(unfolded),
-                h(
-                  'span',
-                  { class: 'launchdetail' },
-                  `${folded.length} older ${folded.length === 1 ? 'model' : 'models'}`,
-                ),
-              ],
-            )
-          : null,
-        ...(unfolded ? older.map(row) : []),
-      ]),
-    ]),
+    // The agent can hide every model that it lists and still offer efforts for the one in use.
+    models.items.length
+      ? h('div', { class: 'railfiltersection modelmodels', key: 'models' }, [
+          h('div', { class: 'railfiltersectionname', id: `${ID}-name` }, models.head),
+          h('div', { class: 'modellist', role: 'radiogroup', 'aria-labelledby': `${ID}-name` }, [
+            ...newest.map(row),
+            ...(unfolded ? [] : older.filter((item) => item.checked).map(row)),
+            folded.length
+              ? h(
+                  'button',
+                  {
+                    key: 'model-older',
+                    type: 'button',
+                    class: 'launchrow railfilterchoice modelfold',
+                    'aria-expanded': String(unfolded),
+                    'data-control': 'model-older',
+                    onClick: props.fold,
+                  },
+                  [
+                    foldMark(unfolded),
+                    h(
+                      'span',
+                      { class: 'launchdetail' },
+                      `${folded.length} older ${folded.length === 1 ? 'model' : 'models'}`,
+                    ),
+                  ],
+                )
+              : null,
+            ...(unfolded ? older.map(row) : []),
+          ]),
+        ])
+      : null,
     ...props.tails.map((menu) =>
       h(PillSection, { key: menu.control, menu, choose: (item: Item) => props.choose(menu, item) }),
     ),
@@ -139,6 +143,8 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
     const button = trigger.current;
     if (!node || !button || node.hidden) return;
     const list = node.querySelector<HTMLElement>('.modellist');
+    const scrolled = node.scrollTop;
+    node.classList.remove('is-low');
     const at = button.getBoundingClientRect();
     const view = button.ownerDocument.defaultView!;
     const below = view.innerHeight - EDGE - at.bottom - GAP;
@@ -147,6 +153,12 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
     const full = node.offsetHeight + (list ? list.scrollHeight - list.clientHeight : 0);
     const under = full <= below || below >= above;
     node.style.maxHeight = `${Math.max(0, under ? below : above)}px`;
+    // Without room for one model row above the pills, the whole menu scrolls instead of the model list.
+    const row = list?.querySelector<HTMLElement>('[role="radio"]');
+    if (!list || list.clientHeight < Math.min(list.scrollHeight, row?.offsetHeight ?? 0)) {
+      node.classList.add('is-low');
+      node.scrollTop = scrolled;
+    }
     node.style.left = `${Math.max(EDGE, Math.min(at.left, view.innerWidth - node.offsetWidth - EDGE))}px`;
     node.style.top = `${under ? at.bottom + GAP : at.top - GAP - node.offsetHeight}px`;
   };
@@ -222,8 +234,12 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
     }
     node.hidden = false;
     if (!opened.current) node.style.maxHeight = '';
-    node.setAttribute('aria-label', pick.hint ?? models.head);
     const tails = [props.efforts, props.speeds].filter((menu): menu is Menu => !!menu?.items.length);
+    // A pressed model can offer other sections than the one that the button still names.
+    node.setAttribute(
+      'aria-label',
+      modelMenuSections(models.items, props.efforts?.items ?? [], props.speeds?.items ?? []),
+    );
     keepRadioFocus(node, () =>
       render(h(ModelMenu, { models, tails, unfolded, fold: () => setUnfolded(!unfolded), choose: props.choose }), node),
     );
@@ -234,6 +250,7 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
       (
         node.querySelector<HTMLElement>('.modellist [aria-checked="true"]') ??
         node.querySelector<HTMLElement>('.modellist [role="radio"]') ??
+        node.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
         node
       ).focus();
     }

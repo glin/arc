@@ -4,11 +4,12 @@ import { contextUnavailableReason, type ContextDetail } from '../domain/context-
 import { placeFloat } from './dom.ts';
 import { ChoicePicker, initializeChoicePickers } from './choice-picker.ts';
 import { ModelPicker } from './model-picker.ts';
+import { createModelMenuPicks } from './model-menu-picks.ts';
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { UsageBar } from '../view/usage.ts';
 import { CONTEXT_CLASSES } from '../view/card-presentation.ts';
-import type { ComposerView, Menu, PanelToHost } from './protocol.ts';
+import type { ComposerView, Menu, ModelMenuControl, PanelToHost } from './protocol.ts';
 import { found } from './dom.ts';
 import { WarningSign } from './stat-chip.ts';
 import { inlineText } from './inline-text.ts';
@@ -271,6 +272,8 @@ function ControlsView(props: {
   setOpenPick(value: string | null): void;
   setUsagePinned(value: boolean): void;
   setUsageHovered(value: boolean): void;
+  // Holds a press in the Model menu until the host answers it, and returns its number.
+  holdPick(control: string, value: string): number;
   redraw(): void;
 }): ComponentChildren {
   const shown = props.usagePinned || props.usageHovered;
@@ -510,7 +513,7 @@ function ControlsView(props: {
   }
   const openControl = (control: string) =>
     props.options.sendToHost({ type: 'openControl', control, session: props.view!.sessionId });
-  const choose = (menu: Menu, value: string) =>
+  const choose = (menu: Menu, value: string, press?: number) =>
     props.options.sendToHost({
       type: 'pick',
       control: menu.control,
@@ -518,6 +521,7 @@ function ControlsView(props: {
       session: menu.session ?? '',
       model: menu.model ?? '',
       value,
+      ...(press !== undefined && { press }),
     });
   return h('div', { class: 'cpicks', ref: row }, [
     ...props.view.picks.map((pick) => {
@@ -535,7 +539,9 @@ function ControlsView(props: {
           },
           choose(menu, item) {
             // The chosen speed can be the one that the agent's settings name, so a press on it still selects it.
-            if (!item.checked || menu.control === 'speed') choose(menu, item.value);
+            if (item.checked && menu.control !== 'speed') return;
+            choose(menu, item.value, props.holdPick(menu.control, item.value));
+            props.redraw();
           },
         });
       return pick.control !== 'mcp'
@@ -722,6 +728,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       toJSON: () => ({ minutes, minimum }),
     } as ContextDetailView['idle'];
   };
+  const modelMenuPicks = createModelMenuPicks();
   const contextList = (): StatDetailList => ({
     actions: true,
     entries: [],
@@ -854,7 +861,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       h(ControlsView, {
         bar,
         view,
-        menus,
+        menus: { ...menus, ...modelMenuPicks.shown(menus) },
         openPick,
         usagePinned,
         usageHovered,
@@ -875,6 +882,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
           usageHovered = value;
           draw();
         },
+        holdPick: (control, value) => modelMenuPicks.press(control as ModelMenuControl, value),
         redraw: draw,
       }),
       options.mount,
@@ -1047,6 +1055,8 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       const replaced = view?.sessionId !== nextView?.sessionId;
       // The answer to a press during `/clear` can go to the session that the command opened, and never to this one.
       if (replaced) idlePress = null;
+      if (replaced) modelMenuPicks.clear();
+      modelMenuPicks.settle(nextView?.answeredPicks);
       const refreshed =
         view?.context?.generation !== nextView?.context?.generation ||
         view?.context?.used !== nextView?.context?.used ||

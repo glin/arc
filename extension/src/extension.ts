@@ -120,6 +120,7 @@ import {
   requestedIdleChoice,
   sessionSettings,
   launchSpeed,
+  effortRefusal,
   pickLeavesFast,
   FAST_UNCHECKED,
   sessionSettingsForProfile,
@@ -1393,11 +1394,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     effort: string,
     settledModel: string,
   ): Promise<void> => {
-    const value = pickedEffort(effort, models.get(agent), settledModel);
+    // An earlier press can have changed the model, or failed to, after the reader pressed this effort.
+    const held = sessionSettings(settingBook(), session);
+    const model = panel.effortModelFor(session, held) || settledModel;
+    // The menu can show a list that Arc saved earlier, so the check reads the list that the menu shows.
+    const rows = models.lists()[agent] ?? [];
+    const value = pickedEffort(effort, rows.length ? { models: rows, readAt: 0 } : null, model);
+    if (effort && !value) throw new Error(effortRefusal(rows, model, effort));
     const live = host.find(agent, session);
     const update = {
       selectedEffort: value,
-      effortModel: settledModel,
+      // The next launch runs the picked model, which can differ from the running child's.
+      effortModel: held.selectedModel || model,
       pendingEffort: value || null,
     };
     await acceptedSessionSettings(settingBook, persistSettingBook, session, update, async () => {

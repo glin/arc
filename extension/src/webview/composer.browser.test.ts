@@ -2210,19 +2210,19 @@ test('the Remote Control item drops its words only when the controls row would w
     await page.setContent(themed(pageHtml()));
     await post(page, withRemoteControl(renderPayload()));
     await page.waitForFunction(`document.getElementById('composer-remote')?.classList.contains('is-glyph')`);
-    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: true, label: false, boxes: 6, oneLine: true });
+    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: true, label: false, boxes: 5, oneLine: true });
 
     // A long model label wraps the row even with the glyph alone. The item stays.
     const long = withRemoteControl(renderPayload());
     const composer = (long.usage as { composer: { picks: { label: string }[] } }).composer;
     composer.picks[0].label = 'Claude Opus 4.1 with a long name';
     await post(page, long);
-    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: true, label: false, boxes: 6, oneLine: false });
+    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: true, label: false, boxes: 5, oneLine: false });
 
     await page.setViewportSize({ width: 1350, height: 900 });
     await post(page, withRemoteControl(renderPayload()));
     await page.waitForFunction(`!document.getElementById('composer-remote').classList.contains('is-glyph')`);
-    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: false, label: true, boxes: 6, oneLine: true });
+    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: false, label: true, boxes: 5, oneLine: true });
 
     // The session list sash narrows the prompt box with no window resize.
     const sash = (await page.evaluate(`(() => {
@@ -2242,7 +2242,7 @@ test('the Remote Control item drops its words only when the controls row would w
       { point: sash, by: sash.room - 340 },
     );
     await page.waitForFunction(`document.getElementById('composer-remote').classList.contains('is-glyph')`);
-    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: true, label: false, boxes: 6, oneLine: true });
+    assert.deepEqual(await page.evaluate(REMOTE_ROW), { glyph: true, label: false, boxes: 5, oneLine: true });
     assert.equal(page.viewportSize()?.width, 1350);
     assert.deepEqual(failures, []);
   } finally {
@@ -2311,10 +2311,7 @@ test('composer controls keep hints while context inspection opens one detail', {
     }>;
 
     assert.deepEqual(failures, []);
-    assert.ok(
-      pressable.length >= 5,
-      'the model, effort, ask mode, Remote Control and context chips were not all drawn',
-    );
+    assert.ok(pressable.length >= 4, 'the model, ask mode, Remote Control and context chips were not all drawn');
     assert.ok(
       pressable.some((chip) => chip.control === 'remote-control'),
       'the Remote Control item was not drawn',
@@ -7432,8 +7429,9 @@ test(
         },
       });
       const payload = renderPayload();
+      let answered: ComposerState['answeredPicks'];
       const send = async (state: ComposerState, session = 's1') => {
-        const own = { ...state, sessionId: session };
+        const own = { ...state, sessionId: session, answeredPicks: answered };
         const menus = Object.fromEntries(
           ['model', 'effort', 'speed', 'askmode'].map((control) => [control, pickMenu(control, own)]),
         );
@@ -7443,6 +7441,13 @@ test(
       const focused = () => page.evaluate(`document.activeElement?.dataset.control ?? document.activeElement?.id`);
       const picks = () =>
         page.evaluate('window.__posted.filter((m) => m.type === "pick").map((m) => [m.control, m.value])');
+      // The host answers every press that it has.
+      const answer = async (state: ComposerState) => {
+        answered = (await page.evaluate(
+          'Object.fromEntries(window.__posted.filter((m) => m.type === "pick").map((m) => [m.control, m.press]))',
+        )) as ComposerState['answeredPicks'];
+        await send(state);
+      };
       const menu = page.locator('#composer-model-menu');
       await send(at('Astra 6.3'));
       await page.locator('#composer-model').focus();
@@ -7475,13 +7480,13 @@ test(
       await page.keyboard.press('Enter');
       assert.equal(await focused(), 'model-older', 'the fold line lost the focus as it opened');
       await page.locator('[data-control="model:Sol 6"]').click();
-      await send(at('Sol 6'));
+      await answer(at('Sol 6'));
       assert.deepEqual([await focused(), await menu.isVisible()], ['model:Sol 6', true]);
       assert.equal((await page.locator('.modelfold').textContent())?.trim(), '1 older model');
       await page.keyboard.press('Tab');
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('Space');
-      await send(at('Sol 6', 'low'));
+      await answer(at('Sol 6', 'low'));
       assert.equal(await focused(), 'effort:low');
       await page.keyboard.press('Tab');
       await page.keyboard.press('ArrowRight');
@@ -7492,7 +7497,7 @@ test(
         ['speed', 'fast'],
       ]);
       // A model without speeds takes the Speed section away, and the focus moves to the section above it.
-      await send(at('Luna 6', 'low'));
+      await answer(at('Luna 6', 'low'));
       assert.equal(await focused(), 'effort:low', 'the section that left took the focus with it');
       await page.keyboard.press('Tab');
       assert.deepEqual([await focused(), await menu.isHidden()], ['askmode', true]);
@@ -7507,6 +7512,47 @@ test(
       await send(at('Sol 6'), 's2');
       assert.equal(await menu.isHidden(), true, 'the menu of one session stayed open over another');
       assert.equal(await focused(), 'model');
+
+      // Two presses before the host answers both reach it, and the menu keeps the last one.
+      const chosen = () =>
+        menu.evaluate((node) =>
+          [...node.querySelectorAll<HTMLElement>('[aria-checked="true"]')].map((one) => one.dataset.control),
+        );
+      await send(at('Astra 6.3'));
+      await page.locator('#composer-model').click();
+      const before = ((await picks()) as unknown[]).length;
+      await page.locator('[data-control="model:Luna 6"]').click();
+      assert.deepEqual(await chosen(), ['model:Luna 6', 'effort:high'], 'the menu did not follow the press');
+      await page.locator('[data-control="model:Astra 6.3"]').click();
+      await page.locator('[data-control="effort:low"]').click();
+      await page.locator('[data-control="effort:high"]').click();
+      assert.deepEqual(((await picks()) as unknown[]).slice(before), [
+        ['model', 'Luna 6'],
+        ['model', 'Astra 6.3'],
+        ['effort', 'low'],
+        ['effort', 'high'],
+      ]);
+      const last = ['model:Astra 6.3', 'effort:high', 'speed:standard'];
+      await send(at('Luna 6', 'low'));
+      assert.deepEqual(await chosen(), last, 'an older state moved the menu back');
+      await answer(at('Astra 6.3'));
+      assert.deepEqual(await chosen(), last);
+
+      // Without room for the pills and a model row, the whole menu scrolls, so the last pill comes into view.
+      await page.keyboard.press('Escape');
+      await page.setViewportSize({ width: 340, height: 230 });
+      await page.locator('#composer-model').press('Enter');
+      assert.equal(await focused(), 'model:Astra 6.3');
+      await page.locator('[data-control="speed:fast"]').focus();
+      assert.equal(
+        await menu.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const pill = node.querySelector('[data-control="speed:fast"]')!.getBoundingClientRect();
+          return pill.top >= box.top && pill.bottom <= box.bottom;
+        }),
+        true,
+        'a low panel clipped the last pill',
+      );
     } finally {
       await browser.close();
     }
