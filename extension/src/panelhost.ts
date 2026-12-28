@@ -2343,7 +2343,9 @@ export class PanelProvider implements vscode.Disposable {
   private waitingSearch?: WeakMap<PanelHost, object>;
   // Titles and activity times share a revisioned read. Size or mtime changes invalidate the entry.
   private titles = new Map<string, DerivedTitleEntry>();
+  // Keep the saved session list revisions from activation because a coverage event sets the live size to -1.
   private readonly savedMetadataRevisions = new Map<string, Pick<SessionFile, 'size' | 'mtimeMs'>>();
+  private readonly metadataExpiredByCoverage = new Set<string>();
   private metadataRevision = 0;
   private drawnMetadataRevision = 0;
   // Counts metadata reads that stored an entry whose drawn facts differ from the entry before the read.
@@ -6366,6 +6368,7 @@ export class PanelProvider implements vscode.Disposable {
     const held = this.titles.get(file);
     if (held) {
       this.titles.set(file, { ...held, size: -1 });
+      this.metadataExpiredByCoverage.add(file);
       this.noteChangedSession(file);
     }
     const covered = normalizeFsPath(file);
@@ -22334,22 +22337,30 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
+  private metadataReadPhase(workspace: string): 'before' | 'after' {
+    return !this.projectSpendStorageDir ||
+      !workspace ||
+      (this.projectSpendHydrated && this.projectSpendWorkspace === workspace)
+      ? 'after'
+      : 'before';
+  }
+
   private recordMetadataRead(
     session: SessionFile,
-    revision: 'unchanged' | 'changed' | 'new',
+    revision: 'unchanged' | 'changed' | 'new' | 'expired',
     reread: boolean,
-    spendHydrated: boolean,
-    repeatedMap?: 'map' | 'noMap',
+    phase: 'before' | 'after',
+    repeatedMap?: 'map' | 'noMap' | 'noMapSaved',
   ): void {
     const map =
       session.agent !== 'claude' ? 'codex' : session.size <= 256 * 1024 ? 'small' : (repeatedMap ?? 'unknown');
-    const phase = spendHydrated ? 'after' : 'before';
     const suffix = `${revision}:${map}:${phase}`;
     this.performanceCounters?.recordWork?.(`metadataRead:${suffix}`);
     if (reread) this.performanceCounters?.recordWork?.(`metadataReread:${suffix}`);
   }
 
   private async prepareMetadata(sessions: SessionFile[], generation: number, signal: AbortSignal): Promise<boolean> {
+    const workspace = projectSpendWorkspace(this.folders(), MULTI_ROOT_SPEND_WORKSPACE_PREFIX);
     let remaining = INITIAL_RAIL_READ_BYTES;
     for (const session of sessions) {
       if (isCompressedRollout(session.file)) continue;
@@ -22364,9 +22375,28 @@ export class PanelProvider implements vscode.Disposable {
       }
       remaining -= bytes;
       const saved = this.savedMetadataRevisions.get(session.file);
-      const revision = saved ? (sameSessionRevision(saved, session) ? 'unchanged' : 'changed') : 'new';
-      const reread = previous?.size === -1;
-      const spendHydrated = this.projectSpendHydrated;
+      const revision = !saved
+        ? 'new'
+        : saved.size === -1
+          ? 'expired'
+          : sameSessionRevision(saved, session)
+            ? 'unchanged'
+            : 'changed';
+      const reread = previous?.size === -1 && this.metadataExpiredByCoverage.has(session.file);
+      const phase = this.metadataReadPhase(workspace);
+      let hasSavedMap = false;
+      if (
+        phase === 'after' &&
+        this.projectSpendStorageDir &&
+        workspace &&
+        session.agent === 'claude' &&
+        session.size > 256 * 1024
+      ) {
+        // The lookup compares the listed path because resolving a spend record's path reads the disk.
+        const at = this.spendRecordsByFile.get(normalizeWorkspace(session.file));
+        const map = at === undefined ? undefined : this.projectSpendFiles[at]?.claudeRepeated;
+        hasSavedMap = Boolean(map && map.through > 0 && map.samples?.length);
+      }
       const result = await this.progressiveWorker
         .run(
           {
@@ -22378,12 +22408,13 @@ export class PanelProvider implements vscode.Disposable {
           signal,
         )
         .catch(() => null);
+      const repeatedMap = result?.value.kind === 'metadata' ? result.value.repeatedMap : undefined;
       this.recordMetadataRead(
         session,
         revision,
         reread,
-        spendHydrated,
-        result?.value.kind === 'metadata' ? result.value.repeatedMap : undefined,
+        phase,
+        repeatedMap === 'noMap' && hasSavedMap ? 'noMapSaved' : repeatedMap,
       );
       const currentRevision = this.revisionOf(session);
       this.noteSessionRead(session, 'metadata', result !== null, generation, signal);

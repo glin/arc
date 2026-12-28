@@ -6524,6 +6524,7 @@ function walkStepScope(scope: Record<string, unknown>): Record<string, unknown> 
 
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
       savedMetadataRevisions = new Map();
+      metadataExpiredByCoverage = new Set();
       arcTabs() { return []; }
       sessionScope(roots) { return (cwd) => isInside(cwd, roots); }
       publishCachedLinks() { return null; }
@@ -6623,7 +6624,7 @@ function guardedHarness<T extends object>(provider: T): T {
 // The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
-  if (out.includes('prepareMetadata')) out.push('recordMetadataRead');
+  if (out.includes('prepareMetadata')) out.push('metadataReadPhase', 'recordMetadataRead');
   if (out.includes('attach')) out.push('checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
   if (out.includes('dispose')) out.push('cancelOrphanTabCheck');
   if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
@@ -6941,6 +6942,8 @@ function completeDiscoveryHarness(
 ): any {
   scope = {
     publicPricingValidUntil,
+    normalizeSpendFile,
+    normalizeWorkspace,
     compressedSessionIdLookup,
     startingWorktree,
     QUIET_POLL_PROMPT_FILE_LIMIT,
@@ -7667,10 +7670,10 @@ function metadataHarness(
   assert.ok(owner);
   const method = owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'prepareMetadata');
   assert.ok(method);
-  const counter = owner.members.find(
-    (member) => ts.getNameOfDeclaration(member)?.getText(file) === 'recordMetadataRead',
+  const counters = owner.members.filter((member) =>
+    ['metadataReadPhase', 'recordMetadataRead'].includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''),
   );
-  assert.ok(counter);
+  assert.equal(counters.length, 2);
   const naming = ['observeStoredName', 'observeStoredEntry'];
   naming.push('titleEntryOf', 'compressedTitleOf', 'compressedCarriedNameOf');
   const real = owner.members.filter((member) => naming.includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''));
@@ -7721,11 +7724,12 @@ function metadataHarness(
         ${restore}
       }
       revisionOf(session) { return this.revision ?? { size: session.size, mtimeMs: session.mtimeMs, dev: 1, ino: 2 }; }
+      folders() { return []; }
       ${names}
       ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'storeTitleEntry')?.getText(file) ?? ''}
       ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'noteChangedSession')?.getText(file) ?? ''}
       ${drawing}
-      ${counter.getText(file)}
+      ${counters.map((member) => member.getText(file)).join('\n')}
       ${method.getText(file)}
     }`,
     { loader: 'ts', format: 'cjs' },
@@ -7756,6 +7760,9 @@ function metadataHarness(
     codexTitleFor,
     isCompressedRollout,
     compressedTitleCurrent,
+    projectSpendWorkspace,
+    MULTI_ROOT_SPEND_WORKSPACE_PREFIX,
+    normalizeWorkspace,
   };
   new Function('module', 'exports', ...Object.keys(scope), compiled)(module, module.exports, ...Object.values(scope));
   return guardedHarness(new module.exports.Harness(run, sessionNames, derivedCacheFile));
@@ -14210,8 +14217,8 @@ test('bounded startup metadata batches recover every Codex name and settle witho
   }
 });
 
-function metadataCounterLedger() {
-  const workspace = tempDir('metadata-counter-');
+function metadataCounterLedger(saveMap = true) {
+  const workspace = fs.realpathSync.native(tempDir('metadata-counter-'));
   const sessionId = 'b04ca120-72bd-4332-9028-ffea4bae9f56';
   const file = path.join(workspace, `${sessionId}.jsonl`);
   const at = Date.now();
@@ -14237,7 +14244,7 @@ function metadataCounterLedger() {
     maxMilliseconds: Infinity,
   });
   assert.ok(complete && record.claudeRepeated?.through === session.size && record.claudeRepeated.samples?.length);
-  saveSpendLedger(workspace, workspace, [record]);
+  saveSpendLedger(workspace, workspace, [saveMap ? record : { ...record, claudeRepeated: undefined }]);
   forgetClaudeRepeatedMaps();
   return { workspace, session };
 }
@@ -14281,6 +14288,7 @@ test('metadata counters at restart', async () => {
     });
     Object.assign(provider, {
       corpus: new Map(),
+      folders: () => [workspace],
       projectSpendWorkspace: workspace,
       projectSpendStorageDir: workspace,
       projectSpendRevision: 0,
@@ -14300,18 +14308,20 @@ test('metadata counters at restart', async () => {
     await provider.refresh(true);
     await vi.waitFor(
       () => {
-        assert.ok(coverage.length > 0, 'the worker did not complete its repeated-record map');
         assert.equal(provider.refreshController, null);
+        assert.equal(provider.projectSpendHydrated, true);
+        assert.ok(provider.projectSpendFiles[0]?.claudeRepeated?.samples?.length);
       },
       { timeout: 5_000 },
     );
-    assert.deepEqual(work, [
+    const expected = [
       'metadataRead:unchanged:noMap:before',
       'metadataRead:unchanged:map:after',
       'metadataReread:unchanged:map:after',
-    ]);
+    ];
+    await vi.waitUntil(() => work.length >= expected.length, { timeout: 5_000 }).catch(() => {});
+    assert.deepEqual(work, expected);
     assert.deepEqual(coverage, [session.file]);
-    assert.ok(provider.projectSpendFiles[0]?.claudeRepeated?.samples?.length);
   } finally {
     if (provider) {
       provider.abandonCatalogRefresh();
@@ -14330,9 +14340,18 @@ test.each([
   { name: 'small', saved: true, agent: 'claude', size: 256 * 1024, expected: 'changed:small:before' },
   { name: 'codex', saved: false, agent: 'codex', size: 300 * 1024, expected: 'new:codex:before' },
   { name: 'failed', saved: true, agent: 'claude', size: 300 * 1024, expected: 'changed:unknown:before' },
+  { name: 'no storage', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:after' },
+  { name: 'folder change', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:before' },
+  { name: 'ledger map', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMapSaved:after' },
+  { name: 'ledger without a map', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:after' },
 ] as const)('metadata counter control $name', async ({ name, saved, agent, size, expected }) => {
-  const session = { file: 'session.jsonl', sessionId: 'session', agent, size, mtimeMs: 2 };
-  const provider = metadataHarness(async (_request, generation) => {
+  const fixture =
+    name === 'folder change' || name === 'ledger map' || name === 'ledger without a map'
+      ? metadataCounterLedger(name !== 'ledger without a map')
+      : null;
+  const workspace = fixture?.workspace ?? 'project';
+  const session = fixture?.session ?? { file: 'session.jsonl', sessionId: 'session', agent, size, mtimeMs: 2 };
+  const run: Parameters<typeof metadataHarness>[0] = async (_request, generation) => {
     if (name === 'failed') {
       await Promise.resolve();
       provider.projectSpendHydrated = true;
@@ -14346,8 +14365,8 @@ test.each([
         ...(agent === 'claude' ? { repeatedMap: 'noMap' as const } : {}),
         coverage: { whole: false, windowBytes: 256 * 1024 },
         entry: {
-          size,
-          mtimeMs: 2,
+          size: session.size,
+          mtimeMs: session.mtimeMs,
           label: '',
           fullLabel: '',
           activityMs: null,
@@ -14357,30 +14376,124 @@ test.each([
         },
       },
     };
-  });
-  provider.revision = null;
-  provider.projectSpendHydrated = false;
-  if (saved) provider.savedMetadataRevisions.set(session.file, { size, mtimeMs: 1 });
-  const work: string[] = [];
-  provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
-  await provider.prepareMetadata([session], 1, new AbortController().signal);
-  assert.deepEqual(work, [`metadataRead:${expected}`]);
+  };
+  const provider =
+    name === 'folder change'
+      ? titlePublicationHarness([session], run, undefined, { methods: ['workspaceFoldersChanged'] })
+      : metadataHarness(run);
+  try {
+    let folders = [name === 'folder change' ? 'previous' : workspace];
+    const files = fixture ? loadSpendLedger(workspace, workspace).files : [];
+    if (fixture) assert.equal(files[0]?.file, normalizeSpendFile(session.file));
+    const work: string[] = [];
+    Object.assign(provider, {
+      folders: () => folders,
+      revision: null,
+      projectSpendStorageDir: name === 'no storage' ? undefined : workspace,
+      projectSpendWorkspace: folders[0],
+      projectSpendHydrated: fixture !== null,
+      projectSpendFiles: files,
+      spendRecordsByFile: new Map(files.map((record, index) => [record.file, index])),
+    });
+    provider.performanceCounters = { ...provider.performanceCounters, recordWork: (name: string) => work.push(name) };
+    if (saved) provider.savedMetadataRevisions.set(session.file, { size, mtimeMs: 1 });
+    if (name === 'folder change') {
+      Object.assign(provider, {
+        repositoryScope: { snapshot: () => ({ ready: true, roots: folders }) },
+        clearEmptyCatalog() {},
+        allowThemeFiles() {},
+        publishWindowState() {},
+        refreshFrom() {},
+      });
+      folders = [workspace];
+      provider.workspaceFoldersChanged();
+    }
+    await provider.prepareMetadata([session], provider.refreshGeneration, new AbortController().signal);
+    assert.deepEqual(work, [`metadataRead:${expected}`]);
+  } finally {
+    if (fixture) forgetClaudeRepeatedMaps();
+  }
 });
 
-test('metadata counter control loaded map', async () => {
+test('metadata counter control expired entry', async () => {
+  const workspace = tempDir('metadata-expired-');
+  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+  const session = {
+    file: path.join(workspace, 'session.jsonl'),
+    sessionId: 'session',
+    agent: 'claude' as const,
+    size: 11,
+    mtimeMs: 2,
+  };
+  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+  try {
+    saveDerivedCache(
+      cacheFile,
+      new Map([
+        [
+          session.file,
+          {
+            size: -1,
+            mtimeMs: session.mtimeMs,
+            label: 'Review this transcript',
+            fullLabel: 'Review this transcript',
+            activityMs: null,
+            agentRun: false,
+            outcome: null,
+            stats: null,
+          },
+        ],
+      ]),
+    );
+    const provider = metadataHarness(async () => null, new SessionNames(), cacheFile);
+    const work: string[] = [];
+    provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
+    await provider.prepareMetadata([session], 1, new AbortController().signal);
+    assert.deepEqual(work, ['metadataRead:expired:small:after']);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  { name: 'loaded map', append: false, loadIntoProvider: true, map: 'map' },
+  { name: 'short append with map in reader', append: true, loadIntoProvider: false, map: 'noMap' },
+  { name: 'short append with map in ledger and reader', append: true, loadIntoProvider: true, map: 'noMapSaved' },
+] as const)('metadata counter control $name', async ({ append, loadIntoProvider, map }) => {
   const { workspace, session } = metadataCounterLedger();
   const coverage: string[] = [];
   const worker = titleWorker('', (file) => coverage.push(file));
   try {
     const ledger = loadSpendLedger(workspace, workspace);
     assert.ok(ledger.files[0]?.claudeRepeated?.samples?.length);
+    if (append) {
+      fs.appendFileSync(
+        session.file,
+        JSON.stringify({
+          type: 'user',
+          sessionId: session.sessionId,
+          uuid: 'append',
+          timestamp: new Date(session.activity + 10).toISOString(),
+          message: { role: 'user', content: 'Check the new entry' },
+        }) + '\n',
+      );
+      Object.assign(session, revisionOf(fs.statSync(session.file, { bigint: true })));
+    }
     const provider = metadataHarness(worker.run.bind(worker));
-    provider.revision = session;
-    provider.projectSpendHydrated = true;
+    const files = loadIntoProvider ? ledger.files : [];
+    Object.assign(provider, {
+      folders: () => [workspace],
+      revision: session,
+      projectSpendStorageDir: workspace,
+      projectSpendWorkspace: workspace,
+      projectSpendHydrated: true,
+      projectSpendFiles: files,
+      spendRecordsByFile: new Map(files.map((record, index) => [record.file, index])),
+    });
     const work: string[] = [];
     provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
     await provider.prepareMetadata([session], 1, new AbortController().signal);
-    assert.deepEqual(work, ['metadataRead:new:map:after']);
+    assert.deepEqual(work, [`metadataRead:new:${map}:after`]);
 
     // The next file's coverage event follows any coverage event the loaded file queues.
     const file = path.join(workspace, 'without-map.jsonl');

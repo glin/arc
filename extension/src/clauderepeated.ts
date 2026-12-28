@@ -1279,7 +1279,7 @@ export interface ClaudeRepeatedMap {
   runs: number[];
   // Whether the map reaches every complete line before the requested end.
   covered: boolean;
-  // Whether a usable map already reached the requested end when the call began.
+  // Whether a usable held map reaches the lesser of the requested end and the file size.
   heldToEnd: boolean;
   // Bytes this call read, forward, in lookups, and in revision checks.
   readBytes: number;

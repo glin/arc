@@ -3697,6 +3697,8 @@ function metadataEnrichmentFixture(sessions: any[], source = getProgressiveWorke
   Object.assign(provider, {
     progressiveWorker: worker,
     titles: new Map(),
+    savedMetadataRevisions: new Map(),
+    metadataExpiredByCoverage: new Set(),
     metadataRevision: 0,
     drawnMetadataRevision: 0,
     codexMetas: Object.assign(new Map(), { savedOpening: () => null }),
@@ -16331,7 +16333,7 @@ test('verified Claude child titles remain in derived metadata cleanup', () => {
 
 test('Claude child mode reaches metadata, enrichment, selection, and search readers', () => {
   const workerEntry = fs.readFileSync(path.join(__dirname, 'progressiveworker-entry.ts'), 'utf8');
-  sourceMatch(workerEntry, /readSessionMeta\([^;]*session\.childTranscript === true, true\)/);
+  sourceMatch(workerEntry, /readSessionMeta\([^;]*session\.childTranscript === true,\s*true,\s*\(held\) =>/);
   sourceMatch(workerEntry, /readSessionTurnStarts\([^;]*session\.childTranscript === true\)/);
   sourceMatch(
     workerEntry,
@@ -30909,7 +30911,7 @@ test('the panel dates a session by what it recorded, not by its file being touch
   const workerEntry = fs.readFileSync(path.join(__dirname, 'progressiveworker-entry.ts'), 'utf8');
   sourceMatch(
     workerEntry,
-    /readSessionMeta\(session\.file, tailBytes, session\.sessionId, session\.childTranscript === true, true\)/,
+    /readSessionMeta\(\s*session\.file,\s*tailBytes,\s*session\.sessionId,\s*session\.childTranscript === true,\s*true,\s*\(held\) =>/,
     'the worker no longer obtains Claude rail facts from one bounded metadata tail',
   );
   sourceMatch(
@@ -30983,7 +30985,7 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
   );
   sourceMatch(
     metadata,
-    /readSessionMeta\(session\.file, tailBytes, session\.sessionId, session\.childTranscript === true, true\)/,
+    /readSessionMeta\(\s*session\.file,\s*tailBytes,\s*session\.sessionId,\s*session\.childTranscript === true,\s*true,\s*\(held\) =>/,
     'the worker Claude metadata read does not honor its bounded tail',
   );
   sourceMatch(
@@ -31111,7 +31113,7 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
       .replace(/sessionTitleOf\(\s*file,\s*read,\s*childTranscript,\s*fullHead,\s*readOnForName,\s*\)/, '')
       .replace('headOf(file, SESSION_HEAD_BYTES)', '')
       // The repeated-record map extends by at most the window's own bytes.
-      .replace('blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes)', '')
+      .replace('blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes, onHeldMap)', '')
       .match(/\bfile\b/g)?.length ?? 0,
     1,
     'Claude metadata passes the transcript file beyond its bounded tail read, which can scan history synchronously',

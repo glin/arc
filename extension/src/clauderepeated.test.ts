@@ -1037,11 +1037,12 @@ describe('bounded readers before the repeated-record map covers their window', (
       const clean = repeatedTranscript(false, true, [10, 22], { ending: 'prompt' });
       const covered = new Map<string, () => void>();
       const worker = new ProgressiveWorker(source, undefined, (file) => covered.get(file)?.());
-      const read = async (file: string, tailBytes: number) => {
+      const read = async (file: string, tailBytes: number, repeatedMap?: 'map' | 'noMap') => {
         const stat = fs.statSync(file);
         const session = { agent: 'claude' as const, sessionId: 's', file, size: stat.size, mtimeMs: stat.mtimeMs };
         const result = await worker.run({ kind: 'metadata', session, tailBytes }, 1, new AbortController().signal);
         assert.ok(result?.value.kind === 'metadata');
+        if (repeatedMap) assert.equal(result.value.repeatedMap, repeatedMap);
         return result.value.entry.stats?.turns.map((turn) => turn.startedAt) ?? [];
       };
       try {
@@ -1055,14 +1056,14 @@ describe('bounded readers before the repeated-record map covers their window', (
         forgetClaudeRepeatedMaps();
         assert.notDeepEqual(counted, expected, 'the run changes no counted value');
         const reached = new Promise<void>((resolve) => covered.set(repeating.file, resolve));
-        assert.notDeepEqual(await read(repeating.file, window), counted);
+        assert.notDeepEqual(await read(repeating.file, window, 'noMap'), counted);
         await reached;
-        assert.deepEqual(await read(repeating.file, window), expected);
+        assert.deepEqual(await read(repeating.file, window, 'map'), expected);
         // A map the extension host holds reaches the worker with the request.
         const published = repeatedTranscript(true, true, [10, 22], { ending: 'prompt' });
         forgetClaudeRepeatedMaps();
         claudeRepeatedMap(published.file, Number.MAX_SAFE_INTEGER);
-        assert.deepEqual(await read(published.file, window), expected);
+        assert.deepEqual(await read(published.file, window, 'map'), expected);
       } finally {
         worker.stop();
       }
