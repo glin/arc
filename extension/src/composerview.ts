@@ -541,11 +541,14 @@ export interface MenuItem {
   name: string;
   // On a model row, whether the list also holds a newer version of the same model.
   older?: boolean;
+  // On a model or effort row, whether the row is the default of the agent's settings. The label leaves the mark out,
+  // and the name keeps it.
+  byDefault?: boolean;
   // On a model row that is not chosen, the efforts and speeds that the menu shows once the reader picks the row.
   picked?: { effort: PickedChoice[]; speed: PickedChoice[] };
 }
 
-export type PickedChoice = Pick<MenuItem, 'value' | 'label' | 'checked'>;
+export type PickedChoice = Pick<MenuItem, 'value' | 'label' | 'checked' | 'byDefault'>;
 
 // The settings of the Model menu.
 export type ModelMenuControl = 'model' | 'effort' | 'speed';
@@ -2827,6 +2830,18 @@ function menuItem(choice: { value: string; label: string; description: string },
   return { ...row, name: rowName(row) };
 }
 
+// A row of the Model menu for a model or an effort. The menu draws the default mark apart from the label.
+function defaultMenuItem(
+  choice: { value: string; label: string; readingLabel: string; description: string; configuredDefault: boolean },
+  checked: boolean,
+): MenuItem {
+  return {
+    ...menuItem(choice, checked),
+    label: choice.readingLabel,
+    ...(choice.configuredDefault && { byDefault: true }),
+  };
+}
+
 // Explain an empty model menu.
 function modelEmpty(name: string): string {
   return `${name} has not said yet which models it runs.`;
@@ -2843,7 +2858,13 @@ function effortEmpty(model: ModelChoice | null, name: string, named = false): st
 
 // The efforts and speeds of the Model menu in the given state, without the words that its pills do not draw.
 function pickedChoices(efforts: Menu, speeds: Menu): NonNullable<MenuItem['picked']> {
-  const choices = (menu: Menu) => menu.items.map(({ value, label, checked }) => ({ value, label, checked }));
+  const choices = (menu: Menu) =>
+    menu.items.map(({ value, label, checked, byDefault }) => ({
+      value,
+      label,
+      checked,
+      ...(byDefault && { byDefault }),
+    }));
   return { effort: choices(efforts), speed: choices(speeds) };
 }
 
@@ -2886,10 +2907,10 @@ function modelMenu(state: ComposerState, name: string): Menu {
     // Model rows use no caution styling.
     items: newestFirst(modelPicks(state.models, state.defaults, true)).map((model) => {
       const checked = model.identity === chosen?.identity || (!child && model.aliases.includes(value));
-      if (checked) return { ...menuItem(model, true), older: model.older };
+      if (checked) return { ...defaultMenuItem(model, true), older: model.older };
       const after = stateAfterModelPick(state, model);
       return {
-        ...menuItem(model, false),
+        ...defaultMenuItem(model, false),
         older: model.older,
         picked: pickedChoices(effortMenu(after, name), speedMenu(after)),
       };
@@ -2917,7 +2938,7 @@ function effortMenu(state: ComposerState, name: string): Menu {
     session: state.sessionId,
     model: model?.value ?? '',
     head: 'Effort',
-    items: efforts.map((effort) => menuItem(effort, effort === chosen)),
+    items: efforts.map((effort) => defaultMenuItem(effort, effort === chosen)),
     empty:
       efforts.length === 0
         ? effortEmpty(model, name, Boolean(state.settings.selectedEffort || state.settings.confirmedEffort))
@@ -3071,10 +3092,10 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
     head: 'Model',
     // The applied default can select a catalog row or a synthesized row by identity.
     items: newestFirst(rows).map((model) => {
-      if (model.identity === chosen?.identity) return { ...menuItem(model, true), older: model.older };
+      if (model.identity === chosen?.identity) return { ...defaultMenuItem(model, true), older: model.older };
       const after = draftAfterModelPick(state, profile, model);
       return {
-        ...menuItem(model, false),
+        ...defaultMenuItem(model, false),
         older: model.older,
         picked: pickedChoices(draftEffortMenu(after, after.profile, name), speedMenu(after)),
       };
@@ -3094,7 +3115,7 @@ function draftEffortMenu(state: ComposerState, profile: SessionProfile, name: st
     session: state.sessionId,
     model: model?.value ?? '',
     head: 'Effort',
-    items: rows.map((effort) => menuItem(effort, effort.value === at)),
+    items: rows.map((effort) => defaultMenuItem(effort, effort.value === at)),
     empty: rows.length === 0 ? effortEmpty(model ? { ...model, label: model.readingLabel } : null, name) : '',
   };
 }

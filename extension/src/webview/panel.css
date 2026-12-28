@@ -90,6 +90,13 @@
   --del: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
   --mod: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
   --edge: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  /* The border of a chosen option. A theme can set a focus color close to its grounds, so the border takes half of the
+     ink of the chosen words. */
+  --chosen-edge: color-mix(
+    in srgb,
+    var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)) 50%,
+    var(--vscode-focusBorder, transparent)
+  );
   /* How far to the left of a card's body a comment mark hangs. Written once because two rules
      depend on it: the mark's own offset, and the room a bounded block has to keep clear on its
      left so the mark is not clipped away with the text under the cut. */
@@ -5602,7 +5609,52 @@ button.sbread:hover {
 }
 .modellist {
   min-height: 0;
+  padding: 0 4px 4px;
   overflow-y: auto;
+}
+/* A model row stands inside the menu with corners, so a chosen row and a chosen pill read as one kind. Its words keep the
+   left edge of the section names. */
+.modellist .launchrow {
+  padding-left: 6px;
+  padding-right: 6px;
+  border-radius: 4px;
+}
+.modellist .launchrow + .launchrow {
+  margin-top: 2px;
+}
+/* The default of the agent's settings, as a quiet word after the name. */
+.modeldefault {
+  margin-left: 0.4em;
+  color: var(--idle);
+  font-size: var(--t-small);
+  font-weight: 400;
+}
+/* A model that the fold line showed: its name whole, and its description cut at the edge. */
+.modellist .modelolder {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+.modelolder .launchname {
+  flex: none;
+}
+.modelolder .launchdetail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-small);
+}
+/* Pills that need two lines share them evenly, so no pill stands alone on the last line. */
+.modelpop .railfiltermatch {
+  display: block;
+  padding: 0 7px;
+  text-wrap: balance;
+}
+.modelpop .railfiltermatch .railfilterlabel {
+  display: inline-block;
+  margin: 2px 3px;
+  vertical-align: top;
 }
 /* In a panel too low for the pills and one model row, the whole menu scrolls. */
 .modelpop.is-low {
@@ -5617,7 +5669,7 @@ button.sbread:hover {
 /* The chosen row takes the ink and the border of a chosen option pill. */
 .modelpop .railfilterchoice[aria-checked='true'] {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-  box-shadow: inset 0 0 0 1px var(--vscode-focusBorder);
+  box-shadow: inset 0 0 0 1px var(--chosen-edge);
 }
 /* Forced colors drop the shadow, so the row takes the system's selection colors there. */
 @media (forced-colors: active) {
@@ -5637,10 +5689,12 @@ button.sbread:hover {
   align-items: center;
   gap: 4px;
 }
+/* The mark has air inside its box. It moves left by that much, so its shape starts at the edge of the names. */
 .modelfold svg {
   flex: none;
   width: 1em;
   height: 1em;
+  margin-left: -3px;
 }
 /* The Settings dialog borrows the View menu's head, sections and option pills. */
 #layoutpop {
@@ -6266,7 +6320,7 @@ body {
 .railfiltermatch .railfilterlabel[aria-checked='true']:hover:not(:disabled),
 .railfiltermatch .railfilterlabel[aria-pressed='true']:hover:not(:disabled) {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--chosen-edge);
   background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));
   font-weight: 600;
 }

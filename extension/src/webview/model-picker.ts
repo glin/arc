@@ -25,12 +25,14 @@ export interface ModelPickerProps {
   choose(menu: Menu, item: Item): void;
 }
 
+// A model that the fold line showed takes one line. Its description is cut at the edge and whole in its hover.
 function ModelRow({ item, press }: { item: Item; press(): void }) {
+  const short = !!item.older && !item.checked;
   return h(
     'button',
     {
       type: 'button',
-      class: 'launchrow railfilterchoice',
+      class: `launchrow railfilterchoice${short ? ' modelolder' : ''}`,
       role: 'radio',
       'aria-checked': String(item.checked),
       tabIndex: item.checked ? 0 : -1,
@@ -38,8 +40,13 @@ function ModelRow({ item, press }: { item: Item; press(): void }) {
       onClick: press,
     },
     [
-      h('span', { class: 'launchname' }, item.label),
-      item.description ? [' ', h('span', { class: 'launchdetail' }, item.description)] : null,
+      h('span', { class: 'launchname' }, [
+        item.label,
+        item.byDefault ? [' ', h('span', { class: 'modeldefault' }, 'default')] : null,
+      ]),
+      item.description
+        ? [' ', h('span', { class: 'launchdetail', title: short ? item.description : undefined }, item.description)]
+        : null,
     ],
   );
 }
@@ -62,6 +69,9 @@ function PillSection({ menu, choose }: { menu: Menu; choose(item: Item): void })
             'aria-checked': String(item.checked),
             tabIndex: item.checked ? 0 : -1,
             'data-control': `${menu.control}:${item.value}`,
+            // A pill has no room for the default mark, so its hover and its name carry it.
+            'aria-label': item.byDefault ? `${item.label}, default` : undefined,
+            'data-hint': item.byDefault ? `Default ${menu.head.toLowerCase()}` : undefined,
             onClick: () => choose(item),
           },
           item.label,
