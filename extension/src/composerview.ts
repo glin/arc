@@ -2859,7 +2859,7 @@ function modelEmpty(name: string): string {
 // Distinguish an unresolved model from a model without effort settings. A named effort keeps an unlisted model from reading as no model.
 function effortEmpty(model: ModelChoice | null, name: string, named = false): string {
   return model
-    ? `${model.label} takes no effort setting.`
+    ? `Effort is not available for ${model.label}.`
     : named
       ? `The effort cannot change until ${name} lists the model this session runs on.`
       : 'Effort choices are unavailable until Arc knows the model.';

@@ -107,9 +107,10 @@ function ModelMenu(props: {
   const folded = older.filter((item) => !kept.includes(item));
   // An open fold line stays when every older model would stay in view.
   const hides = folded.length || older.length;
-  const sets = (control: Menu['control']) => {
+  const sets = ({ control, items }: Menu) => {
     if (control !== 'effort' && control !== 'speed') return [];
     const all = [
+      items.map((item) => item.label),
       props.first[control],
       ...models.items.map((item) => (item.picked?.[control] ?? []).map((choice) => choice.label)),
     ];
@@ -145,7 +146,7 @@ function ModelMenu(props: {
         ])
       : null,
     ...props.tails
-      .map((menu) => ({ menu, sets: sets(menu.control) }))
+      .map((menu) => ({ menu, sets: sets(menu) }))
       .filter(({ menu, sets }) => menu.items.length || sets.length)
       .map(({ menu, sets }) =>
         h(PillSection, { key: menu.control, menu, sets, choose: (item: Item) => props.choose(menu, item) }),

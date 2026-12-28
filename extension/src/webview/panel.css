@@ -3711,7 +3711,8 @@ button.cctx:hover {
 .cpick.cremote.is-glyph .cremotelabel {
   display: none;
 }
-/* An effort and a speed after the model name. The name gives up width first. */
+/* An effort and a speed after the model name, as far apart as in a turn card. The name gives up width first. A theme can
+   give descriptions the ink of the prompt box, so the quiet tone comes from that ink. */
 .cpick.has-speed {
   display: inline-flex;
   align-items: center;
@@ -3719,8 +3720,12 @@ button.cctx:hover {
 }
 .cpick.has-speed .choice-suffix {
   flex: none;
-  margin-left: 0.2em;
-  color: var(--vscode-descriptionForeground);
+  margin-left: 0.5em;
+  color: color-mix(
+    in srgb,
+    var(--vscode-input-foreground, var(--vscode-foreground)) 72%,
+    var(--vscode-input-background, var(--vscode-editor-background))
+  );
 }
 .cpick.has-speed:hover:not([disabled]) .choice-suffix,
 .cpick.has-speed[aria-expanded='true'] .choice-suffix {
@@ -5585,8 +5590,11 @@ button.sbread:hover {
   overflow-y: auto;
 }
 /* The Model menu: the rows of the Permissions menu in one scroll area, over the View menu's sections and pills. */
+/* It grows until the longest set of pills fits on one line, as far as the panel allows. */
 .modelpop {
-  width: min(25em, calc(100vw - 12px));
+  width: max-content;
+  min-width: min(25em, calc(100vw - 12px));
+  max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
   padding-bottom: 0.333em;
   display: flex;
@@ -5614,6 +5622,10 @@ button.sbread:hover {
   min-height: 0;
   overflow-y: auto;
 }
+/* A long description wraps and does not widen the menu. */
+.modelpop > .modelmodels {
+  contain: inline-size;
+}
 /* The chosen model takes the ground of the chosen Permissions row, and keeps it while the focus is on a pill. */
 .modellist .pickrow[aria-checked='true']:not(:hover) {
   background: var(--vscode-list-focusBackground, var(--vscode-list-hoverBackground));
@@ -5635,6 +5647,10 @@ button.sbread:hover {
 }
 .modelroom {
   visibility: hidden;
+}
+/* Any of them can be the chosen one, so each keeps the width of semibold words. */
+.railfiltermatch.modelroom .railfilterlabel {
+  font-weight: 600;
 }
 .modelnone {
   padding: 4px 10px;

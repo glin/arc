@@ -137,6 +137,7 @@ These rules cover every label, hover, menu, message, and accessible name a reade
 - Name the thing or the action instead of explaining what it is for. A menu heading is a noun, not a question.
 - Call an agent vendor's feature by the name in the vendor's current UI, such as MCP servers or Accept edits.
 - Before writing a sentence, trace each state that reaches it, and keep it true in all of them. An empty list can also mean that no answer has arrived.
+- Never write that a thing takes, offers, names or gives no other thing, as in `Haiku 4.5 takes no effort setting`. Say what is missing in plain words, as in `Effort is not available for Haiku 4.5`.
 - Use the words a reader would say. When an exact label reads awkwardly, keep the short plain one and put its limits in the popover, as `no file changes` does.
 - Say it once. Drop a hint that repeats visible text, and a legend for a mark whose hover explains it.
 - When a control shows only its value and has no visible label, its hover names the setting. Add a sentence only for something that neither the control nor its open menu shows.
