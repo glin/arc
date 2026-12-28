@@ -10906,6 +10906,43 @@ test('a model row carries the efforts and speeds that its pick leaves', () => {
     if (!item.checked) assert.ok(!words(item.picked!.speed).includes('Fast chosen'), item.label);
 });
 
+test('the chosen effort stays while the agent reports the default of a picked model', () => {
+  const levels = (values: string[]) => values.map((value) => ({ value, label: value, description: '' }));
+  const ready = (model: string, effort: string) => ({ status: 'ready' as const, model, effort, reason: '' });
+  const loading = { status: 'loading' as const, model: null, effort: null, reason: '' };
+  const models: ModelChoice[] = [
+    { value: 'a', label: 'A', description: '', efforts: levels(['low', 'medium']) },
+    { value: 'b', label: 'B', description: '', efforts: levels(['low', 'medium']) },
+    { value: 'c', label: 'C', description: '', efforts: levels(['low', 'max']), defaultReasoningEffort: 'max' },
+  ];
+  for (const agent of ['claude', 'codex'] as const) {
+    const shown = (
+      model: string,
+      read: NonNullable<NonNullable<ComposerState['defaults']>['models']>,
+      draft: boolean,
+    ) => {
+      const defaults = { base: ready('a', 'medium'), models: read };
+      const profile = draft ? { profile: draftProfile({ agent, model, effort: '' }) } : {};
+      const state = composerState({ agent, models, model, effort: '', defaults, ...profile });
+      const pick = composerView(state)!.picks.find((one) => one.control === 'model')!;
+      return [
+        pick.suffix,
+        pickMenu('effort', state)!.items.map((item) => (item.checked ? `*${item.label}` : item.label)),
+      ];
+    };
+    for (const draft of [false, true]) {
+      const steady = ['medium', ['low', '*medium (default)']];
+      assert.deepEqual(shown('b', {}, draft), steady, `${agent} ${draft}`);
+      for (const read of [{ b: loading }, { b: ready('b', 'medium') }])
+        assert.deepEqual(shown('b', read, draft), steady, `${agent} ${draft}`);
+      assert.deepEqual(shown('c', { c: loading }, draft), ['max', ['low', '*max (default)']], 'the listed default');
+      assert.deepEqual(shown('b', { b: ready('b', 'low') }, draft), ['low', ['*low (default)', 'medium']]);
+      const failed = { status: 'unavailable' as const, model: null, effort: null, reason: 'x' };
+      assert.deepEqual(shown('b', { b: failed }, draft)[1], ['low', 'medium'], 'a failed reading named a default');
+    }
+  }
+});
+
 test('a session on a model that the list hides can still change its effort', () => {
   const efforts = ['low', 'high'].map((value) => ({ value, label: value, description: '' }));
   const models = [{ value: 'secret', label: 'Secret', description: '', efforts, hidden: true }];

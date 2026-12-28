@@ -101,12 +101,10 @@ function ModelMenu(props: {
   const row = (item: Item) => h(ModelRow, { key: item.value, item, press: () => props.choose(models, item) });
   const newest = models.items.filter((item) => !item.older);
   const older = models.items.filter((item) => item.older);
-  // The chosen older model never folds away, so the fold line counts only the others.
+  // The chosen older model never folds away, and the fold line keeps the count of all older models.
   // The model that was chosen when the menu opened stays too, so the rows do not move under the pointer.
   const kept = older.filter((item) => item.checked || item.value === props.first.model);
   const folded = older.filter((item) => !kept.includes(item));
-  // An open fold line stays when every older model would stay in view.
-  const hides = folded.length || older.length;
   const sets = ({ control, items }: Menu) => {
     if (control !== 'effort' && control !== 'speed') return [];
     const all = [
@@ -137,7 +135,7 @@ function ModelMenu(props: {
                   },
                   [
                     h('span', { class: 'picktick' }, foldMark(unfolded)),
-                    h('span', { class: 'pickwhy' }, `${hides} older ${hides === 1 ? 'model' : 'models'}`),
+                    h('span', { class: 'pickwhy' }, `${older.length} older ${older.length === 1 ? 'model' : 'models'}`),
                   ],
                 )
               : null,

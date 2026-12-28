@@ -7439,7 +7439,11 @@ test(
       await page.locator('[data-control="model:Sol 6"]').click();
       await answer(at('Sol 6'));
       assert.deepEqual([await focused(), await menu.isVisible()], ['model:Sol 6', true]);
-      assert.equal((await page.locator('.modelfold').textContent())?.trim(), '1 older model');
+      assert.equal(
+        (await page.locator('.modelfold').textContent())?.trim(),
+        '2 older models',
+        'a pick changed the count',
+      );
       await page.keyboard.press('Tab');
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('Space');

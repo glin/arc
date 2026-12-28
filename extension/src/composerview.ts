@@ -2925,7 +2925,25 @@ function modelMenu(state: ComposerState, name: string): Menu {
   };
 }
 
-function effortMenu(state: ComposerState, name: string): Menu {
+// The applied defaults, with an expected effort for each listed model whose own reading has not answered yet. An agent's
+// settings name one effort for most models, so the reading rarely changes the choice that the menu and the control show.
+// Only these show the expected effort. A launch leaves a default out, and the agent applies its own.
+function expectedDefaults(state: ComposerState): DefaultContext {
+  const context = state.defaults ?? {};
+  const { base } = context;
+  if (base?.status !== 'ready') return context;
+  const models = { ...context.models };
+  for (const { value, efforts, defaultReasoningEffort } of state.models) {
+    const own = defaultsForModel(state.models, value, context);
+    if (own && own.status !== 'loading') continue;
+    const effort = [base.effort, defaultReasoningEffort].find((level) => efforts.some((one) => one.value === level));
+    if (effort) models[value] = { status: 'ready', model: value, effort, reason: '' };
+  }
+  return { ...context, models };
+}
+
+function effortMenu(held: ComposerState, name: string): Menu {
+  const state = { ...held, defaults: expectedDefaults(held) };
   const { started, model } = effortBasis(state);
   // Select the effort from the reader's choice, recorded level, then applied default. The default that a draft started on
   // is the base reading, so a reading held for that model stays out.
@@ -3120,7 +3138,8 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
   };
 }
 
-function draftEffortMenu(state: ComposerState, profile: SessionProfile, name: string): Menu {
+function draftEffortMenu(held: ComposerState, profile: SessionProfile, name: string): Menu {
+  const state = { ...held, defaults: expectedDefaults(held) };
   const model = selectedModelPick(state.models, profile.model, state.defaults);
   const rows = effortPicks(state.models, profile.model, state.defaults);
   const at = profile.effort || defaultsForModel(state.models, profile.model, state.defaults)?.effort;
@@ -5123,7 +5142,8 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
   const efforts = menuOf('effort');
   const modes = menuOf('askmode');
   // Use shared profile labels so draft controls and setup summaries use the same fallbacks.
-  const [, modelFact, effortLabel] = profileFacts(profile, state.models, state.defaults);
+  const expected = expectedDefaults(state);
+  const [, modelFact, effortLabel] = profileFacts(profile, state.models, expected);
   // The menu marks the default. The control names the model alone, as it does in a session.
   const modelLabel = modelFact.endsWith(DEFAULT_MARK) ? modelFact.slice(0, -DEFAULT_MARK.length) : modelFact;
   // Disable empty menus and all setup controls while the draft starts.
@@ -5147,7 +5167,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
         }
       : { detail, ...(hintDetail !== undefined && { hintDetail }), disabled: menu.items.length === 0 };
   // Distinguish a resolved model with no effort setting from an unresolved effort default.
-  const applied = defaultsForModel(state.models, profile.model, state.defaults);
+  const applied = defaultsForModel(state.models, profile.model, expected);
   const tier = selectedTier(state);
   const draftSpeed = tier === undefined ? null : speedName(profile.agent === 'codex' ? 'openai' : null, tier);
   const speedNote = tier === undefined ? '' : `${draftSpeed} selected for the next turn.`;
