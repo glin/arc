@@ -686,6 +686,7 @@ function exportCompaction(
     ...(value.preparesTurnId === undefined ? {} : { preparesTurnId: value.preparesTurnId }),
     summary: value.summary,
     trigger: value.trigger,
+    ...(value.idle ? { idle: true as const } : {}),
     model: value.model,
     provider: value.provider,
     contextBefore: value.contextBefore ?? 0,

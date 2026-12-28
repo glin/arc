@@ -3963,12 +3963,17 @@ export function compactionTriggerLabel(trigger: string | null | undefined): stri
   return word ? `${word[0].toUpperCase()}${word.slice(1)}` : 'Unknown';
 }
 
+// The trigger that the reader sees. An idle compaction that Arc starts reads as automatic, because nobody asked for it.
+function shownCompactionTrigger<T extends string | null>(compaction: { trigger: T; idle?: true }): T | 'auto' {
+  return compaction.idle && compaction.trigger === 'manual' ? 'auto' : compaction.trigger;
+}
+
 export function sessionCompactionContextDetail(facts: readonly CompactionFact[]): SessionContextDetail | null {
   if (!facts.length) {
     return null;
   }
   const latest = facts.reduce((selected, fact) => (fact.ordinal > selected.ordinal ? fact : selected));
-  return { entries: [{ label: 'Latest compaction', value: compactionTriggerLabel(latest.trigger) }] };
+  return { entries: [{ label: 'Latest compaction', value: compactionTriggerLabel(shownCompactionTrigger(latest)) }] };
 }
 
 export function withSessionContextDetail(
@@ -4332,13 +4337,14 @@ export function orderTimelineEntries<
 }
 
 export function toCompactionCard(c: Compaction, now: number = Date.now(), labels?: ModelLabels): CompactionCard {
-  const trigger = compactionTriggerLabel(c.trigger);
+  const shown = shownCompactionTrigger(c);
+  const trigger = compactionTriggerLabel(shown);
   const why =
-    c.trigger === 'auto'
+    shown === 'auto'
       ? 'Compacted automatically.'
-      : c.trigger === 'manual'
+      : shown === 'manual'
         ? 'Compacted manually.'
-        : c.trigger === 'refusal'
+        : shown === 'refusal'
           ? 'Compacted after a refusal.'
           : trigger === 'Unknown'
             ? 'Compacted.'

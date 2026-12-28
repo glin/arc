@@ -6,7 +6,8 @@ import {
   linkPathText,
   parseLinkDestination,
 } from './domain/link-path';
-import { claudeLoopWake, claudeWakeupCall, claudeWakeupSequence } from './turnfixtures.ts';
+import { idleCompactionUuid } from './claudecompactionmark.ts';
+import { claudeCompactCommandRecords, claudeLoopWake, claudeWakeupCall, claudeWakeupSequence } from './turnfixtures.ts';
 import { beforeAll, describe, test, vi } from 'vitest';
 import { agentRunAnswer } from './turnrail';
 import {
@@ -12306,6 +12307,43 @@ function manualCompactRecords(reverse = false): object[] {
     userPrompt('<local-command-stdout>Compacted</local-command-stdout>', 14.099, { parentUuid: 'compact-wrapped' }),
   ];
 }
+
+test('only the compaction whose command carries the idle mark reads as idle, at every read seam', () => {
+  const ordinary = '0b1f6a52-3c0e-4d1a-9f57-6f0f7f3f9a10';
+  const compactions = (uuids: string[]) =>
+    uuids.flatMap((uuid, index) => claudeCompactCommandRecords(index * 60, uuid));
+  // A canceled idle compaction leaves a command record without a summary of its own.
+  const canceled = claudeCompactCommandRecords(120, idleCompactionUuid()).slice(2);
+  for (const [name, records, expected] of [
+    ['idle', compactions([idleCompactionUuid()]), [true]],
+    ['requested', compactions([ordinary]), [undefined]],
+    ['idle then requested', compactions([idleCompactionUuid(), ordinary]), [true, undefined]],
+    ['requested then idle', compactions([ordinary, idleCompactionUuid()]), [undefined, true]],
+    ['requested then canceled idle', [...compactions([ordinary]), ...canceled], [undefined]],
+  ] as const) {
+    const wanted = expected.map((idle) => ['manual', idle]);
+    const shape = (list: readonly { trigger: string | null; idle?: true }[]) =>
+      list.map((compaction) => [compaction.trigger, compaction.idle]);
+    assert.deepEqual(shape(readSession(writeTranscript([...records]), 'sess').compactions), wanted, name);
+    const lines = records.map((record) => JSON.stringify(record));
+    for (let seam = 0; seam <= lines.length; seam++) {
+      const usage = createClaudeUsageLineReducer();
+      const history = createClaudeSessionReducer('sess');
+      for (const line of lines.slice(0, seam)) {
+        usage.pushLine(line);
+        history.pushLine(line);
+      }
+      const resumedUsage = createClaudeUsageLineReducer(structuredClone(usage.snapshot()));
+      const resumedHistory = createClaudeSessionReducer('sess', {}, structuredClone(history.snapshot()));
+      for (const line of lines.slice(seam)) {
+        resumedUsage.pushLine(line);
+        resumedHistory.pushLine(line);
+      }
+      assert.deepEqual(shape(resumedUsage.recentCompactions()), wanted, `${name}: usage seam ${seam}`);
+      assert.deepEqual(shape(resumedHistory.read().compactions), wanted, `${name}: history seam ${seam}`);
+    }
+  }
+});
 
 test('an image sent without words opens its own turn in every reader', () => {
   const usage = { input_tokens: 100, output_tokens: 5 };

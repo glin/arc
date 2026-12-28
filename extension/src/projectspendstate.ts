@@ -419,7 +419,8 @@ function pendingCompaction(value: unknown, compactionCount: unknown): boolean {
       (value.ordinal === null ||
         (nonNegativeInteger(value.ordinal) && value.ordinal >= 1 && value.ordinal === compactionCount)) &&
       typeof value.boundary === 'boolean' &&
-      (value.evicted === null || reducerCompactions([value.evicted], undefined)))
+      (value.evicted === null || reducerCompactions([value.evicted], undefined)) &&
+      (value.promptId === undefined || nonEmptyText(value.promptId)))
   );
 }
 
@@ -931,6 +932,7 @@ function reducerCompactions(value: unknown, compactionCount: unknown): value is 
         item.ordinal >= 1 &&
         (item.at === null || timestamp(item.at)) &&
         nullableText(item.trigger) &&
+        (item.idle === undefined || item.idle === true) &&
         (item.requestUsage === null || turnUsage(item.requestUsage)) &&
         nullableText(item.requestModel) &&
         nullableText(item.requestProvider) &&
@@ -1085,6 +1087,7 @@ function compactionFact(value: unknown): CompactionFact | null {
     value.ordinal < 1 ||
     !(value.at === null || timestamp(value.at)) ||
     !nullableText(value.trigger) ||
+    !(value.idle === undefined || value.idle === true) ||
     !(value.contextBefore === null || nonNegativeInteger(value.contextBefore)) ||
     !(value.contextAfter === null || nonNegativeInteger(value.contextAfter)) ||
     !nonNegativeInteger(value.requestsAfter) ||
@@ -1106,6 +1109,7 @@ function compactionFact(value: unknown): CompactionFact | null {
     ordinal: value.ordinal,
     at: value.at,
     trigger: value.trigger,
+    ...(value.idle ? { idle: true as const } : {}),
     contextBefore: value.contextBefore,
     contextAfter: value.contextAfter,
     requestsAfter: value.requestsAfter,

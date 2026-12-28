@@ -25,6 +25,35 @@ import {
 import { type GitRunner, IDENTITY_ARGS, exactCommitArgs } from './gitcommits.ts';
 
 // A native compaction completes before Codex records the prompt it prepares.
+// The records of one `/compact` in the order that Claude writes them: the boundary, the summary, then the command.
+export function claudeCompactCommandRecords(second: number, uuid: string): Record<string, unknown>[] {
+  const at = (offset: number) => new Date(Date.parse('2026-06-01T08:00:00Z') + (second + offset) * 1000).toISOString();
+  const promptId = `prompt-${second}`;
+  const user = (offset: number, content: string, over: object) => ({
+    type: 'user',
+    timestamp: at(offset),
+    promptId,
+    message: { role: 'user', content },
+    ...over,
+  });
+  return [
+    {
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: `boundary-${second}`,
+      timestamp: at(9.02),
+      compactMetadata: { trigger: 'manual', preTokens: 60_000, postTokens: 4_000, durationMs: 9_000 },
+    },
+    user(9, `Summary of ${second}`, { uuid: `summary-${second}`, isCompactSummary: true }),
+    user(0, '<local-command-caveat>The command below was run directly.</local-command-caveat>', {
+      uuid: `caveat-${second}`,
+      isMeta: true,
+    }),
+    user(0, '<command-name>/compact</command-name>\n<command-message>compact</command-message>', { uuid }),
+    user(9.1, '<local-command-stdout>Compacted </local-command-stdout>', { uuid: `stdout-${second}` }),
+  ];
+}
+
 export function codexLeadingCompactionRecords(
   options: { prompt?: boolean; gapMinutes?: number; snapshotBeforeCompaction?: boolean; duplicateBill?: boolean } = {},
 ) {

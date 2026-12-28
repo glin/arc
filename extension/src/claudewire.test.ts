@@ -1,6 +1,7 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import { CONTEXT_FRAME_BYTES } from './contextframe';
+import { isIdleCompactionUuid } from './claudecompactionmark';
 import {
   ClaudeWire,
   claudePromptContent,
@@ -438,6 +439,26 @@ test('Claude withholds an idle compaction that its write check withdraws', async
   );
   assert.equal(await wire.compactForReader(reader, () => assert.fail('compaction was written')), 'canceled');
   assert.deepEqual([writes, wire.idleEvidence()], [[], true]);
+});
+
+test('Claude marks only an idle compaction in the UUID of its command', async () => {
+  for (const idle of [true, false]) {
+    const writes: any[] = [];
+    const wire = new ClaudeWire({ send: (line) => writes.push(JSON.parse(line)), emit() {}, sessionId: SESSION });
+    const say = (frame: object) => wire.receive(JSON.stringify({ session_id: SESSION, ...frame }));
+    const { signal } = new AbortController();
+    const reader = { signal, ending() {}, unknown() {}, ...(idle && { beforeWrite() {} }) };
+    const compacting = wire.compactForReader(reader, () => {});
+    const { uuid } = writes[0];
+    assert.equal(isIdleCompactionUuid(uuid), idle);
+    if (idle) assert.match(uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    say({ type: 'system', subtype: 'status', status: 'compacting' });
+    say({ type: 'system', subtype: 'status', status: null, compact_result: 'success' });
+    // A result that names no command settles the compaction, also when it names the command's own UUID.
+    say({ type: 'result', subtype: 'success', num_turns: 0, ...(uuid && { user_message_uuids: [uuid] }) });
+    assert.equal(await compacting, 'completed');
+    wire.close('finished');
+  }
 });
 
 test.each(['before write', 'before status', 'compacting', 'after end'] as const)(

@@ -1257,6 +1257,8 @@ export interface CompactionFact {
   // it. An older compaction in a long source keeps its other facts and reports no time.
   at: number | null;
   trigger: string | null;
+  // Arc started this compaction for an idle session. `trigger` is still `manual`.
+  idle?: true;
   // The input-side tokens the last request before this compaction sent, and the tokens the
   // first request after it sent. A usage record establishes no other context size.
   contextBefore: number | null;
@@ -1944,8 +1946,10 @@ export class CacheExpiryScan {
       facts: this.facts,
       compactions: listed.map((item) => {
         const held = byOrdinal.get(item.ordinal);
+        const { idle: _idle, ...fact } = item;
         return {
-          ...item,
+          ...fact,
+          ...(held?.idle ? { idle: true as const } : {}),
           at: held?.at ?? null,
           trigger: held?.trigger ?? null,
           requestUsage: held?.requestUsage ?? null,

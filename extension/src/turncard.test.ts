@@ -9954,6 +9954,16 @@ test('a compaction card names a refusal trigger and any other recorded trigger',
   );
 });
 
+test('an idle compaction reads as automatic and keeps its recorded trigger', () => {
+  const card = toCompactionCard(compaction({ trigger: 'manual', idle: true }), NOW);
+  assert.equal(card.headline, 'Compacted automatically. 629k of context became a 14k summary.');
+  assert.match(card.label, /Compacted automatically\./);
+  assert.equal(card.trigger, 'manual');
+  assert.deepEqual(sessionCompactionContextDetail([compactionFact({ trigger: 'manual', idle: true })]), {
+    entries: [{ label: 'Latest compaction', value: 'Automatic' }],
+  });
+});
+
 test('a compaction that ran because the context filled up says so', () => {
   const card = toCompactionCard(compaction({ trigger: 'auto' }), NOW);
   assert.equal(card.headline, 'Compacted automatically. 629k of context became a 14k summary.');

@@ -219,6 +219,8 @@ export interface ExportCompaction {
   preparesTurnId?: string;
   summary: string;
   trigger: string;
+  // Arc started this compaction for an idle session.
+  idle?: true;
   model: string | null;
   provider: string | null;
   contextBefore: number | null;

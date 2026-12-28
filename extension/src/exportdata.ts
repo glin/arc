@@ -765,6 +765,7 @@ export function projectCompaction(compaction: Compaction, key: string): ExportCo
     ...(compaction.preparesTurnId === undefined ? {} : { preparesTurnId: hash(compaction.preparesTurnId) }),
     summary: compaction.summary,
     trigger: compaction.trigger,
+    ...(compaction.idle ? { idle: true as const } : {}),
     model: compaction.model,
     provider: compaction.provider ?? null,
     contextBefore: compaction.contextBefore || null,

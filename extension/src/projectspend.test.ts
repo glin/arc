@@ -127,7 +127,16 @@ import {
   readClaudeSessionIncremental,
   readClaudeSessionIncrementalAsync,
 } from './claudehistory.ts';
-import { costDetail, sessionCostProjection, sessionCostUsageOf, toCompactionCard, turnCost } from './turncard.ts';
+import { idleCompactionUuid } from './claudecompactionmark.ts';
+import { claudeCompactCommandRecords } from './turnfixtures.ts';
+import {
+  costDetail,
+  sessionCompactionContextDetail,
+  sessionCostProjection,
+  sessionCostUsageOf,
+  toCompactionCard,
+  turnCost,
+} from './turncard.ts';
 import { dispatchedParents, sessionParentIndex } from './turnrail.ts';
 import {
   COMPACTION_SAMPLES,
@@ -6242,6 +6251,25 @@ test('manual CLI compaction rebuilds generation 38 at unchanged EOF and preserve
   );
   assert.equal(fs.statSync(file).size, before.size);
   assert.equal(fs.statSync(file).mtimeMs, before.mtimeMs);
+});
+
+test('a ledger saved inside an idle Claude compaction still names it automatic', () => {
+  const directory = dir();
+  const file = path.join(directory, 'idle.jsonl');
+  const lines = claudeCompactCommandRecords(0, idleCompactionUuid()).map((record) => JSON.stringify(record) + '\n');
+  fs.writeFileSync(file, lines.slice(0, 2).join(''));
+  const save = (record: SpendFileIndex) => {
+    saveSpendLedger(directory, 'w', [record]);
+    return loadSpendLedger(directory, 'w').files[0];
+  };
+  const label = (record: SpendFileIndex) =>
+    sessionCompactionContextDetail(record.cacheExpiry!.compactions)?.entries[0].value;
+  const open = save(indexSpendFile(undefined, file, 'w', createClaudeUsageLineReducer, 1).record);
+  assert.equal(label(open), 'Manual');
+  fs.appendFileSync(file, lines.slice(2).join(''));
+  const next = indexSpendFile(open, file, 'w', createClaudeUsageLineReducer, 2);
+  assert.equal(next.rebuilt, false);
+  assert.equal(label(save(next.record)), 'Automatic');
 });
 
 test('an older parser generation rebuilds an unchanged source once', () => {

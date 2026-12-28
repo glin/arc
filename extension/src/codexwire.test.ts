@@ -24,6 +24,7 @@ import * as path from 'node:path';
 import { sessionComponentsDiagnostics, type SessionComponentsWithheld } from './sessionskills';
 import { CODEX_COMMANDS } from './domain/codex-commands';
 import { tempDir } from './temproot';
+import { isIdleCompactionTraceId, isReaderCompactionTraceId } from './codexcompactiontrace';
 
 // App-server fixtures retain protocol fields, including request ID 0. A truthiness check must not discard that ID.
 
@@ -2034,9 +2035,9 @@ async function readerCodexCompaction(h: ReturnType<typeof harness>) {
         payload: { type: 'task_started', turn_id: turnId, trace_id: traceId },
       }) + '\n',
     );
-  const start = () => {
+  const start = (idle = false) => {
     const controller = new AbortController();
-    const reader = { signal: controller.signal, ending() {}, unknown() {} };
+    const reader = { signal: controller.signal, ending() {}, unknown() {}, ...(idle && { beforeWrite() {} }) };
     const compacting = h.wire.compact(undefined, reader);
     void compacting.catch(() => {});
     const request = h.parsed().at(-1);
@@ -2102,6 +2103,19 @@ test.each(['0.166.0', '0.165.0'])(
     );
   },
 );
+
+test('Codex marks only an idle compaction in its trace ID', async () => {
+  for (const idle of [true, false]) {
+    const h = harness();
+    const { start, recordStart, begin, end } = await readerCodexCompaction(h);
+    const { trace, compacting } = start(idle);
+    assert.deepEqual([isReaderCompactionTraceId(trace), isIdleCompactionTraceId(trace)], [true, idle]);
+    recordStart(TURN, trace);
+    begin(TURN);
+    end(TURN, 'completed');
+    assert.equal(await compacting, 'completed');
+  }
+});
 
 test.each([
   ['early press', 'canceled'],

@@ -18,7 +18,7 @@ Cancel before the provider write withdraws the command. After the write, Claude 
 
 Codex matches the reader request's trace ID to the native turn's start in the rollout before sending `turn/interrupt`. Without that match, Arc withholds the interrupt. An attributed turn settles from its native ending even if the start reply times out. A start refusal with an attributed turn leaves the outcome unknown. If Codex reports installed replacement history, the compaction stands and the context meter refreshes. Otherwise an accepted interrupt and an interrupted ending settle the compaction as canceled.
 
-The trace ID of a reader request starts with a fixed prefix from [`codexcompactiontrace.ts`](../extension/src/codexcompactiontrace.ts), and Codex copies it to the turn's `task_started` record. A canceled compaction leaves no other record that identifies it. When a turn with that prefix is interrupted without other work, rollout readers draw no card and count no turn. The context meter keeps the earlier turn's context unless Codex installed replacement history. An interrupted turn without the prefix keeps its card and its count when the session owns the turn.
+The trace ID of a reader request starts with a fixed prefix from [`codexcompactiontrace.ts`](../extension/src/codexcompactiontrace.ts), and Codex copies it to the turn's `task_started` record. A canceled compaction leaves no other record that identifies it. When a turn with that prefix is interrupted without other work, rollout readers draw no card and count no turn. The context meter keeps the earlier turn's context unless Codex installed replacement history. An interrupted turn without the prefix keeps its card and its count when the session owns the turn. The trace ID of an idle compaction extends that prefix, so these rules also hold for it.
 
 The canceled card stays until the next turn or five idle minutes. A refused or unanswered interrupt shows an unknown outcome on the card. Arc sends the interrupt once.
 
@@ -49,9 +49,16 @@ A dispatched session and an [agent run](glossary.md) have no switch and never co
 
 Arc repeats the check synchronously at the provider write, after Codex has waited for its skills. It does not read the process list again. A failed check withdraws the command and its card. After the write, the compaction behaves as a reader compaction. New prompts wait in the queue with their files, and the running card offers [Cancel](#canceling-a-reader-compaction) where the agent supports it. It is not reader input. It keeps the unknown-delivery block and the unread state. An attempt withdrawn before the write also keeps the last diagnostic of the process. A failure shows on the card and raises no notification.
 
+A recorded idle compaction reads `Compacted automatically` on its card and in an exported session, and `Automatic` as the `Latest compaction` of the session's figures, like a compaction that the agent starts by itself. A compaction that a reader or an agent asks for reads `Compacted manually`. Claude records an idle compaction as manual and Codex records no trigger, so Arc puts a mark in the request that the agent copies to its own record:
+
+- Claude writes the message UUID of `/compact` as the `uuid` of the command record. [`claudecompactionmark.ts`](../extension/src/claudecompactionmark.ts) owns its prefix. Claude writes that record after the boundary and the summary. The mark applies to the newest compaction only when its summary carries the same `promptId` as the command record.
+- Codex writes the trace ID on the turn's `task_started` record. A Codex version that cannot [cancel a reader compaction](#canceling-a-reader-compaction) gets no trace ID, so its idle compactions read `Compacted manually`.
+
+The trigger that Arc reads stays `manual`. Claude transcript readers use it to leave the `/compact` command out of the turns.
+
 ## Recorded Codex compactions
 
-Codex rollout compaction usage comes only from `latest_token_usage_record.usage`, with optional model and billing route from the following `thread_settings_applied`. Never derive it from cumulative counters. Codex records no trigger. Non-replayed ordinary work before the boundary indicates automatic compaction. A completed dedicated turn without ordinary work indicates manual compaction. Work recorded only after the boundary leaves the trigger unknown. Open turns and missing starts stay unknown. Billing records and context size supply no trigger evidence.
+Codex rollout compaction usage comes only from `latest_token_usage_record.usage`, with optional model and billing route from the following `thread_settings_applied`. Never derive it from cumulative counters. Codex records no trigger. Non-replayed ordinary work before the boundary indicates automatic compaction. A completed dedicated turn without ordinary work indicates manual compaction, also when its trace ID marks an [idle compaction](#compaction-of-an-idle-session). Work recorded only after the boundary leaves the trigger unknown. Open turns and missing starts stay unknown. Billing records and context size supply no trigger evidence.
 
 ## Codex compaction receipts
 

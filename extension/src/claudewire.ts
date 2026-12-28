@@ -137,6 +137,7 @@ export async function claudePromptContent(
 // `mcpview.ts` owns MCP server decoding and presentation.
 import { readMcpServers } from './mcpview';
 import { activityDetail } from './activitydetail';
+import { idleCompactionUuid } from './claudecompactionmark';
 import { contextFrameId, CONTEXT_FRAME_BYTES, CONTEXT_DEADLINE_MS, CONTEXT_PENDING_LIMIT } from './contextframe';
 import { sessionRenameTitle } from './sessionrename';
 
@@ -597,6 +598,8 @@ function claudeToolActivity(block: Json): WireActivity | null {
 
 interface PendingCompaction {
   reader: ReaderCompaction;
+  // The client UUID of an idle compaction's command. Any other compaction sends none.
+  uuid?: string;
   generation: number | null;
   session: string | null;
   phase: 'writing' | 'submitted' | 'compacting' | 'ending';
@@ -809,7 +812,8 @@ export class ClaudeWire {
   // Sends a prompt and rejects delivery if the wire closes or Stop cancels prompts during attachment preparation.
   // Every prompt carries a human origin. The transcript's `agentRunIn` rule uses it to identify reader-owned sessions across windows.
   // `received` runs once Claude replays the prompt, which it does when it reads the prompt. An ordinary
-  // prompt with `received` carries a fresh client UUID for that match. A guarded prompt uses its attempt's UUID.
+  // prompt with `received` carries a client UUID for that match, which is fresh without `clientUuid`. A guarded prompt
+  // uses its attempt's UUID.
   prompt(
     input: AgentPromptInput,
     guard?: GuardedAttempt,
@@ -818,6 +822,7 @@ export class ClaudeWire {
     received?: () => void,
     modelAccepted?: () => void,
     written?: (generation: number) => void,
+    clientUuid?: string,
   ): Promise<void> {
     if (this.closed) {
       throw new Error('the agent is no longer running');
@@ -841,7 +846,7 @@ export class ClaudeWire {
             type: 'user',
             message: { role: 'user', content: [{ type: 'text', text: prompt.text }] },
             origin: HUMAN_ORIGIN,
-            ...this.awaitReceipt(received, modelAccepted, prompt.text),
+            ...this.awaitReceipt(received, modelAccepted, prompt.text, clientUuid),
           },
           writeAttempted,
         );
@@ -862,7 +867,7 @@ export class ClaudeWire {
             type: 'user',
             message: { role: 'user', content },
             origin: HUMAN_ORIGIN,
-            ...this.awaitReceipt(received, modelAccepted, prompt.text),
+            ...this.awaitReceipt(received, modelAccepted, prompt.text, clientUuid),
           },
           writeAttempted,
         );
@@ -871,9 +876,14 @@ export class ClaudeWire {
   }
 
   // Registers the receipt of an ordinary prompt and returns the client UUID its frame carries.
-  private awaitReceipt(received: (() => void) | undefined, modelAccepted?: () => void, text = ''): { uuid?: string } {
-    if (!received && !modelAccepted) return {};
-    const uuid = randomUUID();
+  private awaitReceipt(
+    received: (() => void) | undefined,
+    modelAccepted?: () => void,
+    text = '',
+    clientUuid?: string,
+  ): { uuid?: string } {
+    if (!received && !modelAccepted) return clientUuid ? { uuid: clientUuid } : {};
+    const uuid = clientUuid ?? randomUUID();
     this.addReceipt(uuid, {
       session: this.session,
       generation: this.nativeGeneration,
@@ -1063,6 +1073,7 @@ export class ClaudeWire {
     void finished.catch(() => {});
     const pending: PendingCompaction = {
       reader,
+      ...(reader.beforeWrite && { uuid: idleCompactionUuid() }),
       finish,
       fail,
       generation: null,
@@ -1091,6 +1102,7 @@ export class ClaudeWire {
         (generation) => {
           pending.generation = generation;
         },
+        pending.uuid,
       );
       return await finished;
     } catch (error) {
@@ -1171,12 +1183,12 @@ export class ClaudeWire {
       return pending;
     }
     if (message.type !== 'result') return null;
+    const inputs = [message.user_message_uuid, ...arr(message.user_message_uuids)];
     const unnamedCommand =
       message.local_command === undefined &&
       pending.phase === 'ending' &&
       pending.generation === this.nativeGeneration &&
-      message.user_message_uuid === undefined &&
-      arr(message.user_message_uuids).length === 0 &&
+      inputs.every((uuid) => uuid === undefined || uuid === pending.uuid) &&
       (message.num_turns === 0 ||
         (message.num_turns === undefined && message.terminal_reason === 'completed' && message.result === ''));
     if (message.local_command !== 'compact' && !unnamedCommand) return null;

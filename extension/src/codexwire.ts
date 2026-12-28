@@ -1198,7 +1198,7 @@ export class CodexWire {
     }
     const pending = this.pendingCompaction(this.thread);
     pending.reader = reader;
-    if (reader) pending.traceId = readerCompactionTraceId();
+    if (reader) pending.traceId = readerCompactionTraceId(reader.beforeWrite !== undefined);
     this.compaction = pending;
     try {
       beforeWrite?.();

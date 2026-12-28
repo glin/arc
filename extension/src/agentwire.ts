@@ -368,8 +368,8 @@ export interface ReaderCompaction {
   enableCancel?(): void;
   ending(): void;
   unknown(): void;
-  // Present for a compaction that Arc starts for an idle session. Each wire runs it synchronously at the provider
-  // write, and it aborts `signal` to withdraw the command.
+  // Present only for a compaction that Arc starts for an idle session, which each wire then marks in the provider's
+  // record. The wire runs it synchronously at the provider write, and it aborts `signal` to withdraw the command.
   beforeWrite?(): void;
 }
 

@@ -36,6 +36,7 @@ import {
   claudeRepeatedClassifier,
   createClaudeRepeatedFilter,
 } from './clauderepeated';
+import { isIdleCompactionUuid } from './claudecompactionmark';
 import { createHash } from 'node:crypto';
 import {
   AgentSessionTargetLookup,
@@ -610,6 +611,8 @@ export interface ReducerCompaction {
   // When the record says the compaction happened, or null where it names no usable time.
   at: number | null;
   trigger: string | null;
+  // Arc started this compaction for an idle session. `trigger` is still `manual`.
+  idle?: true;
   // The compaction request's own usage, where the record carries it. Codex writes it on the
   // compacted record. Claude writes none, and leaves this null.
   requestUsage: TurnUsage | null;
@@ -1231,6 +1234,8 @@ export interface Compaction {
   droppedTokens: number; // cumulative across the session, 0 if unknown
   durationMs: number; // how long the summarising call took, 0 if unknown
   trigger: string; // 'manual', 'auto', another recorded trigger, or '' when unknown
+  // Arc started this compaction for an idle session. `trigger` is still `manual`.
+  idle?: true;
   model: string | null; // the model that ran, for pricing the summarising call
   summary: string; // the summary that carried over, as markdown
   // Compaction request usage when recorded. Claude records none.
@@ -9247,6 +9252,8 @@ export interface ClaudePendingCompaction {
   boundary: boolean;
   // The retained compaction that the summary pushed out of `recentCompactions`.
   evicted: ReducerCompaction | null;
+  // The prompt ID of the summary, which the `/compact` command record after it shares.
+  promptId?: string;
 }
 
 function copyPendingCompaction(value: ClaudePendingCompaction | null | undefined): ClaudePendingCompaction | null {
@@ -9343,14 +9350,25 @@ function noteClaudeCompactionSummary(
   state: ClaudeUsageReducerState,
   ordinal: number,
   evicted: ReducerCompaction | null,
+  promptId: string | null,
 ): void {
   const pending = state.pendingCompaction;
+  const summary = { ordinal, evicted, ...(promptId ? { promptId } : {}) };
   if (pending && pending.ordinal === null) {
-    pending.ordinal = ordinal;
-    pending.evicted = evicted;
+    Object.assign(pending, summary);
     return;
   }
-  state.pendingCompaction = { parents: [...(state.compactionParents ?? [])], ordinal, boundary: false, evicted };
+  state.pendingCompaction = { parents: [...(state.compactionParents ?? [])], boundary: false, ...summary };
+}
+
+// The prompt ID of the `/compact` command that Arc sends for an idle session, or null for any other record. Claude writes
+// this record after the boundary and the summary of its compaction, and gives it the prompt ID of that summary.
+function idleClaudeCompactionPromptId(record: Record<string, unknown>): string | null {
+  return isIdleCompactionUuid(record.uuid) ? claudePromptId(record) : null;
+}
+
+function claudePromptId(record: Record<string, unknown>): string | null {
+  return typeof record.promptId === 'string' && record.promptId ? record.promptId : null;
 }
 
 // The first main-chain typed prompt or new billed request after a compaction decides it. A
@@ -9589,7 +9607,7 @@ function reduceClaudeTurnRecord(
       requestServiceTier: null,
       requestContextWindow: null,
     });
-    noteClaudeCompactionSummary(state, state.compactionCount, evicted);
+    noteClaudeCompactionSummary(state, state.compactionCount, evicted, claudePromptId(record));
     state.pendingCompactionTrigger = null;
     const size = state.pendingCompactionSize ?? null;
     if (size && !withinCompactWindow(size.at, at)) {
@@ -9602,6 +9620,12 @@ function reduceClaudeTurnRecord(
       summaryChars: compactSummaryChars(record),
     };
     return;
+  }
+  const idlePromptId = record.type === 'user' ? idleClaudeCompactionPromptId(record) : null;
+  if (idlePromptId && state.pendingCompaction?.promptId === idlePromptId) {
+    const { ordinal } = state.pendingCompaction;
+    const compaction = state.recentCompactions.find((item) => item.ordinal === ordinal);
+    if (compaction) compaction.idle = true;
   }
   const loopWake = record.type === 'user' && isClaudeLoopWake(record, childTranscript);
   if (loopWake || (record.type === 'user' && isTypedPrompt(record, childTranscript))) {
@@ -11366,6 +11390,8 @@ export interface ClaudeSessionParserState {
     // Source range of the previous request, when retained in the checkpoint.
     previous?: { start: number; end: number } | null;
   }>;
+  // The prompt ID of the newest compaction summary, which the `/compact` command record after it shares.
+  compactionPromptId?: string | null;
   turnLimitReached: boolean;
   // The newest discarded prompt proves whether advancing the tail removed every overflow.
   turnLimitStart: number | null;
@@ -12724,6 +12750,7 @@ function reduceClaudeSessionLine(
       compaction.subagentContext = subagentContext;
     }
     state.compactions.push(compaction);
+    state.compactionPromptId = claudePromptId(o);
     state.compactionRanges.push({ start: sourceStart, end: sourceEnd });
     state.compactionMetadataRanges.push(null);
     state.compactionValueSources.push({
@@ -12748,6 +12775,11 @@ function reduceClaudeSessionLine(
     }
     boundClaudeCompactions(state, maxTurns);
     return;
+  }
+  const idlePromptId = isUser ? idleClaudeCompactionPromptId(o) : null;
+  if (idlePromptId && state.compactionPromptId === idlePromptId) {
+    const compaction = state.compactions.at(-1);
+    if (compaction) compaction.idle = true;
   }
 
   const loopWake = isUser && isClaudeLoopWake(o, opts.childTranscript);

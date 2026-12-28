@@ -144,7 +144,7 @@ import {
 import { ARC_IDENTITY } from './identity';
 import { codexHome } from './agentpaths';
 import { sessionScopeMatcher } from './sessionscope';
-import { isReaderCompactionTraceId } from './codexcompactiontrace';
+import { isIdleCompactionTraceId, isReaderCompactionTraceId } from './codexcompactiontrace';
 import { parseQuestionReply, type QuestionReply } from './codexreply';
 import { isCompressedRollout, isCompressedRolloutName } from './compressedrollouts';
 
@@ -1971,6 +1971,7 @@ export interface CodexUsageReducerState {
   recentCompactions: ReducerCompaction[];
   // A delayed turn context can identify an earlier turn as copied. Keep its compaction
   // ordinals so that correction removes both the count and the retained detail.
+  // The list of a turn that Arc started to compact an idle session starts with `IDLE_COMPACTION_ORDINAL`.
   compactionTurnOrdinals: Record<string, number[]>;
   // Following settings name the compaction's billing identity. Clear its ordinal when settings arrive or the turn closes.
   pendingCompactionBilling: number | null;
@@ -2374,6 +2375,16 @@ function retractCodexUsageCompactions(
   }
 }
 
+// Compaction ordinals start at one, so zero marks a turn. Saved states carry the mark in this list because an earlier
+// build rejects a ledger whose state has a new field.
+const IDLE_COMPACTION_ORDINAL = 0;
+
+function idleCodexCompaction(state: CodexUsageReducerState): boolean {
+  return (
+    state.currentTurnId !== null && state.compactionTurnOrdinals[state.currentTurnId]?.[0] === IDLE_COMPACTION_ORDINAL
+  );
+}
+
 function applyCodexTurnDate(state: CodexUsageReducerState, payload: Record<string, unknown>): void {
   const turnId = str(payload.turn_id);
   if (!turnId || (state.copiedTurnIds[turnId] && !state.pendingOwnership[turnId])) {
@@ -2384,7 +2395,9 @@ function applyCodexTurnDate(state: CodexUsageReducerState, payload: Record<strin
   }
   state.copiedTurnIds[turnId] = true;
   state.datedCopiedTurnIds[turnId] = true;
-  const compactionOrdinals = state.compactionTurnOrdinals[turnId] ?? [];
+  const compactionOrdinals = (state.compactionTurnOrdinals[turnId] ?? []).filter(
+    (ordinal) => ordinal !== IDLE_COMPACTION_ORDINAL,
+  );
   if (compactionOrdinals.length) {
     retractCodexUsageCompactions(state, compactionOrdinals, turnId);
   }
@@ -2835,6 +2848,9 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
     beginCodexTurn(state, payload, record.sourceStart);
     state.currentTurnDidSomething = false;
     state.currentTurnDidOrdinaryWork = isReaderCompactionTraceId(payload.trace_id) ? undefined : false;
+    if (state.currentTurnId && !state.currentTurnCopied && isIdleCompactionTraceId(payload.trace_id)) {
+      state.compactionTurnOrdinals[state.currentTurnId] = [IDLE_COMPACTION_ORDINAL];
+    }
     state.currentTurnCompleted = false;
     // A copied or replayed turn is not a new last turn. Its start and end are left alone so
     // the most recent real turn keeps standing for the session's span.
@@ -2883,6 +2899,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
           state.currentTurnCopied,
           state.currentTurnDidOrdinaryWork === true,
         ),
+        ...(idleCodexCompaction(state) ? { idle: true as const } : {}),
         requestUsage,
         requestModel: turnId ? (state.turnModels[turnId] ?? null) : null,
         requestProvider: state.provider,
@@ -7564,6 +7581,7 @@ function reduceCodexSessionLine(
         state.usageState.currentTurnCopied,
         state.usageState.currentTurnDidOrdinaryWork === true,
       ),
+      ...(idleCodexCompaction(state.usageState) ? { idle: true as const } : {}),
       model: exactUsage ? null : model,
       summary: '',
       ...(subagentContext ? { subagentContext } : {}),

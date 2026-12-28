@@ -36222,6 +36222,21 @@ test('a compaction card keeps the model and effort from its start', async () => 
   }
 });
 
+test('only an idle compaction gives the wire the write check that marks it', async () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const provider = liveProviderFixture(livePress({ agent })).provider as any;
+    const marked: boolean[] = [];
+    const deliver = async (reader: import('./agentwire').ReaderCompaction) => {
+      marked.push(reader.beforeWrite !== undefined);
+      return { delivered: true, reason: '', outcome: 'completed' as const };
+    };
+    provider.onCompact = (_agent: string, _session: string, _cwd: string, reader: never) => deliver(reader);
+    await provider.startCompaction(provider.stateFor('sess'));
+    await provider.compactWhenIdle('sess', () => null, deliver);
+    assert.deepEqual(marked, [false, true], agent);
+  }
+});
+
 // Catches a Cancel that a second press sends twice, or that stops the turn after the compaction ended.
 test('Cancel on an automatic compaction stops its turn once, and never after the compaction ended', async () => {
   for (const agent of ['claude', 'codex'] as const) {
