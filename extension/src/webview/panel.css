@@ -7114,6 +7114,11 @@ button.railfilterlabel:focus-visible {
   flex: 1;
   text-align: center;
 }
+.context-idle-own {
+  margin-top: 0.5em;
+  text-align: center;
+  color: var(--idle);
+}
 .context-notes {
   margin: 0.7em 0;
   padding-left: 1.2em;

@@ -696,8 +696,10 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
     const session = view.sessionId;
     const { minutes, minimum } = idle;
     if (idlePress?.session === session && (idle.press ?? 0) >= idlePress.press) idlePress = null;
+    // The host saves a press as the session's own choice only when it differs from the VS Code setting.
+    const pressed = (on: boolean) => ({ on, own: on !== view?.context?.idle?.setting });
     return {
-      on: idlePress?.session === session ? idlePress.on : idle.on,
+      ...(idlePress?.session === session ? pressed(idlePress.on) : { on: idle.on, own: idle.own }),
       minutes,
       minimum,
       toggle(on: boolean) {
@@ -705,6 +707,7 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
         const press = Math.max(Date.now(), (idlePress?.press ?? 0) + 1);
         idlePress = { session, press, on };
         options.sendToHost({ type: 'compactWhenIdle', session, on, press });
+        return pressed(on);
       },
       // The popover redraws when the text of its list changes. The choice changes the button without a redraw.
       toJSON: () => ({ minutes, minimum }),

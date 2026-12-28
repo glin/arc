@@ -15,6 +15,10 @@ const SETTINGS = {
   // Reload the window to apply a change.
   'diagnostics.log': false,
   agentIdleMinutes: 60,
+  // Whether sessions without a choice of their own compact shortly before their prompt cache expires.
+  'autoCompact.whenIdle': false,
+  // The smallest context, in tokens, that Arc compacts in an idle session.
+  'autoCompact.idleMinimum': 150_000,
   // How much memory, in MiB, keeps recently viewed sessions ready.
   sessionCacheMiB: 16,
   // How many days back Project cost reads transcripts. 0 reads all history.

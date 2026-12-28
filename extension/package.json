@@ -41,6 +41,17 @@
           "minimum": 1,
           "description": "How many idle minutes a session process stays open after a turn finishes. Archived sessions close as soon as their current work finishes."
         },
+        "arc.autoCompact.whenIdle": {
+          "type": "boolean",
+          "default": false,
+          "description": "Compact a session shortly before its prompt cache expires, if you sent and typed nothing after its last turn. Arc compacts at most once in each wait. You can turn this on or off for one session in its Context popover."
+        },
+        "arc.autoCompact.idleMinimum": {
+          "type": "integer",
+          "default": 150000,
+          "minimum": 50000,
+          "description": "The smallest context, in tokens, that Arc compacts when a session is idle. Arc leaves a smaller session as it is. This also applies to a session that you turned on in its Context popover."
+        },
         "arc.sessionCacheMiB": {
           "type": "integer",
           "default": 16,

@@ -203,7 +203,7 @@ arc compact idle SESSION_ID --status --window WINDOW_ID
 arc compact idle SESSION_ID --off --window WINDOW_ID
 ```
 
-[Session compaction](session-compaction.md#compaction-of-an-idle-session) defines when Arc compacts the session.
+The VS Code setting `arc.autoCompact.whenIdle` holds the choice for sessions without their own. [Session compaction](session-compaction.md#compaction-of-an-idle-session) defines when Arc compacts the session.
 
 ## Dispatch results
 

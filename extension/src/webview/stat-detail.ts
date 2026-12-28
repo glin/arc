@@ -841,7 +841,9 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       pop.setAttribute('aria-label', 'Context details');
       pop.tabIndex = -1;
       pop.removeAttribute('aria-describedby');
-      drawContextDetail(document, pop, listValue.context);
+      drawContextDetail(document, pop, listValue.context, () => {
+        if (anchor && !pop.hidden) place(anchor);
+      });
       const messages = pop.querySelector<HTMLDetailsElement>('.context-messages');
       if (messages) messages.open = contextMessagesOpen;
       return;
@@ -1321,8 +1323,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (anchor === node && !pop.hidden) {
       const value = resolve(detail, detailList);
       if (drawnPrint === value.print) {
-        drawDebt = null;
-        showIdleChoice(pop, value.detailList?.context);
+        drawDebt = showIdleChoice(pop, value.detailList?.context?.idle) ? null : { anchor: node, value };
         if (options.actionAnchor) place(node);
         return;
       }

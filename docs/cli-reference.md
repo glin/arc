@@ -288,7 +288,7 @@ A start refuses a session without a single live child in the window, an archived
 
 ## Compact when idle
 
-`arc compact idle ID (--on | --off | --status) [--window ID] [--request-id ID] [--json]` requires the `sessionIdleCompact` capability. Older windows refuse before transmission. Replies include `version`, `session`, `status`, and `reason`. `status` is `on`, `off`, or `refused`. A reply to `--on` or `--off` adds `requestId`. `on` confirms the saved choice, not a compaction. A change whose reply is lost returns `status` `unknown` with only `version`, `requestId`, `window`, and `reason`. Retry only that request ID in that window. [Compact when idle](window-channel.md#compact-when-idle) owns the refusals.
+`arc compact idle ID (--on | --off | --status) [--window ID] [--request-id ID] [--json]` requires the `sessionIdleCompact` capability. Older windows refuse before transmission. Replies include `version`, `session`, `status`, and `reason`. `status` is `on`, `off`, or `refused`, and it gives the choice that applies to the session. `on` and `off` add `followsSetting`, which is `true` while the session follows the VS Code setting `arc.autoCompact.whenIdle` and `false` while it has its own saved choice. `--on` or `--off` clears the saved choice when the setting already has that state. A reply to `--on` or `--off` adds `requestId`. `on` confirms the choice, not a compaction. A change whose reply is lost returns `status` `unknown` with only `version`, `requestId`, `window`, and `reason`. Retry only that request ID in that window. [Compact when idle](window-channel.md#compact-when-idle) owns the refusals.
 
 ## Compaction
 

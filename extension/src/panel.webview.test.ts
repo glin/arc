@@ -19334,6 +19334,11 @@ test('archive and turn-end wiring reaches the process lifecycle owner', () => {
     /affectsConfiguration\('arc\.agentIdleMinutes'\)[\s\S]{0,160}host\.setIdleDuration\(readSetting\('agentIdleMinutes'\) \* 60_000\)/,
     'an idle-duration setting change does not reschedule AgentHost',
   );
+  sourceMatch(
+    extensionSource,
+    /affectsConfiguration\(settingName\('autoCompact\.whenIdle'\)\) \|\|\s*change\.affectsConfiguration\(settingName\('autoCompact\.idleMinimum'\)\)\s*\)\s*applyIdleChoice\(\);/,
+    'a change of the Auto Compact settings does not reach the panel and the open waits',
+  );
 });
 
 test('a history-limit change restarts the project cost offer pass', () => {
@@ -21956,7 +21961,7 @@ test('agent-default sessions leave permission overrides out of resume and fork p
     'persistSessionSettings',
     'publishPicks',
     'forkSequence',
-    'const settingBook = () => ({}); const sessionSettings = () => ({ compactWhenIdle: true }); const policies = { read: () => undefined, readSaved: () => undefined }; const savePolicy = async () => {};' +
+    'const settingBook = () => ({}); const sessionSettings = () => ({ compactWhenIdle: false }); const policies = { read: () => undefined, readSaved: () => undefined }; const savePolicy = async () => {};' +
       forkCode,
   )(
     forkModule,
@@ -21991,7 +21996,7 @@ test('agent-default sessions leave permission overrides out of resume and fork p
     false,
     'a Codex fork of a session with no stored pick stored a pick of the Codex default',
   );
-  assert.equal(storedSettings.compactWhenIdle, true, 'a Codex fork dropped the Compact when idle choice');
+  assert.equal(storedSettings.compactWhenIdle, false, 'a Codex fork dropped the Compact when idle choice');
   book = withSessionSettings({}, 'source', { ...sessionSettings({}, 'source'), permissionMode: '' });
   await forkModule.exports.forkCodexSession('source', 'C:\\ws');
   assert.equal(storedSettings?.permissionMode, '', 'a Codex fork dropped the Codex default its source session chose');
@@ -32089,7 +32094,9 @@ test('the Compact when idle button needs its terms, and its hint changes at the 
       // The button stays when the popover shows no Compact button.
       compact: false,
       run() {},
-      ...(idle ? { idle: { on: false, minutes: 57, minimum: 150_000, toggle() {} } } : {}),
+      ...(idle
+        ? { idle: { on: false, own: false, minutes: 57, minimum: 150_000, toggle: (on: boolean) => ({ on, own: on }) } }
+        : {}),
     };
     drawContextDetail(document, host, view);
     const row = fakeFind(host as unknown as FakeElement, '.context-idle');
@@ -47611,6 +47618,7 @@ async function idleClaudeBehindPanel() {
   const ports = idleCompactHostPorts(
     {
       on: () => true,
+      minimum: () => 150_000,
       child: () => session,
       keeping: () => false,
       reserve: () => () => {},
@@ -47753,9 +47761,24 @@ test('only a session that the reader runs gets the Compact when idle button', as
   provider.idleCompactPresses = new Map();
   provider.onCompactWhenIdle = vi.fn<(session: string, on: boolean) => void>();
   const shown = () => composerView(provider.stateFor('source'))?.context?.idle;
-  assert.deepEqual(shown(), { on: false, minutes: 57, minimum: 150_000, press: undefined });
-  provider.picks = { source: { ...sessionSettings({}, 'source'), compactWhenIdle: true } };
-  assert.equal(shown()?.on, true);
+  const pick = (compactWhenIdle: boolean) =>
+    (provider.picks = { source: { ...sessionSettings({}, 'source'), compactWhenIdle } });
+  const { getConfiguration } = vscode.workspace;
+  const values: Record<string, unknown> = { 'autoCompact.whenIdle': false, 'autoCompact.idleMinimum': 150_000 };
+  Object.assign(vscode.workspace, { getConfiguration: () => ({ get: (key: string) => values[key] ?? null }) });
+  try {
+    const followed = { on: false, own: false, setting: false, minutes: 57, minimum: 150_000, press: undefined };
+    assert.deepEqual(shown(), followed);
+    Object.assign(values, { 'autoCompact.whenIdle': true, 'autoCompact.idleMinimum': 90_000 });
+    assert.deepEqual(shown(), { ...followed, on: true, setting: true, minimum: 90_000 });
+    assert.equal(provider.idleCompactTermsOf('source')?.minimum, 90_000);
+    pick(false);
+    assert.deepEqual([shown()?.on, shown()?.own], [false, true]);
+  } finally {
+    Object.assign(vscode.workspace, { getConfiguration });
+  }
+  pick(true);
+  assert.deepEqual([shown()?.on, shown()?.own], [true, true]);
   let press = 0;
   const choose = (on: boolean) =>
     provider.onMessage({ type: 'compactWhenIdle', session: 'source', on, press: ++press }, host);
@@ -47772,6 +47795,8 @@ test('only a session that the reader runs gets the Compact when idle button', as
     change();
     assert.equal(shown(), undefined);
     assert.notEqual(ports.held('source', session.key), null);
+    // A session that Arc has not classified can still turn out to be the reader's.
+    assert.equal(ports.on('source'), provider.sessionRows[0].agentRun === null);
     await choose(true);
   }
   assert.deepEqual(provider.onCompactWhenIdle.mock.calls, [['source', true]]);

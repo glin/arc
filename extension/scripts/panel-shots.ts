@@ -17,6 +17,7 @@ import type { Browser, Page } from 'playwright-core';
 import { startCodeHighlighting } from '../src/codehighlight.ts';
 import { composerView, sessionLauncherView, type LivePress } from '../src/composerview.ts';
 import { idleCompactTerms } from '../src/idlecompact.ts';
+import { settingDefault } from '../src/settings.ts';
 import {
   CARD_ACTIONS,
   RAIL_WIDTH_DEFAULT,
@@ -1812,7 +1813,9 @@ export async function shoot(
         : provider === 'codex'
           ? [110_000, 258_400]
           : [near ? 350_000 : 68_000, 1_000_000];
-    const idle = { ...idleCompactTerms(provider), on: shot.contextDetail === 'claude-idle-on' };
+    const on = shot.contextDetail === 'claude-idle-on';
+    const terms = idleCompactTerms(provider, settingDefault('autoCompact.idleMinimum'));
+    const idle = { ...terms, on, own: on, setting: false };
     composer.context = { ...composer.context, used, capacity, generation: 1, idle };
     await page.evaluate((message) => window.postMessage(message, '*'), payload);
     await page.evaluate(SETTLED);

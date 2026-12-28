@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import * as ts from '../test/source-parser.mjs';
 import { SECTION, SETTING_KEYS, settingName, settingDefault } from './settings.ts';
 import { HISTORY_BUDGET_MAX_MIB, HISTORY_BUDGET_MIN_MIB } from './historypages.ts';
+import { IDLE_COMPACT_MINIMUM_FLOOR } from './idlecompact.ts';
 import {
   CARD_LAYOUTS,
   PROMPT_POSITIONS,
@@ -48,6 +49,12 @@ test('every setting is contributed, with the default the code uses', () => {
       assert.equal(props[name].minimum, HISTORY_BUDGET_MIN_MIB, `${name}'s contributed minimum drifted from the clamp`);
       assert.equal(props[name].maximum, HISTORY_BUDGET_MAX_MIB, `${name}'s contributed maximum drifted from the clamp`);
     }
+    if (key === 'autoCompact.idleMinimum')
+      assert.equal(
+        props[name].minimum,
+        IDLE_COMPACT_MINIMUM_FLOOR,
+        `${name}'s contributed minimum drifted from the clamp`,
+      );
   }
 
   // Every contributed setting must appear in SETTING_KEYS.

@@ -116,6 +116,8 @@ import {
   sessionSettingStore,
   acceptedPermissionMode,
   SessionSettingBook,
+  idleChoice,
+  requestedIdleChoice,
   sessionSettings,
   launchSpeed,
   pickLeavesFast,
@@ -155,7 +157,7 @@ import {
 import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
 import { CompactHost, currentTokenChild, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
-import { IdleCompaction, idleCompactHostPorts, idleCompactRequest } from './idlecompact';
+import { IdleCompaction, idleCompactHostPorts, idleCompactMinimum, idleCompactRequest } from './idlecompact';
 import { KeepaliveLoops, endKeepaliveOnReaderInput, keepaliveHostPorts, keepaliveRequest } from './keepalive';
 import {
   GuardedSends,
@@ -2936,7 +2938,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
     const { serviceTier: tier, compactWhenIdle } = sessionSettings(settingBook(), sessionId);
     if (tier !== undefined) settings.serviceTier = tier;
-    if (compactWhenIdle) settings.compactWhenIdle = compactWhenIdle;
+    if (compactWhenIdle !== undefined) settings.compactWhenIdle = compactWhenIdle;
     // Leave a fork's permission unset when its source has no stored permission. An empty string explicitly selects the Codex default.
     if (picked === undefined) {
       delete settings.permissionMode;
@@ -3202,10 +3204,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const loops = new KeepaliveLoops(keepalivePorts);
   keepalive = loops;
   context.subscriptions.push({ dispose: () => loops.dispose() });
+  const idleSetting = () => readSetting('autoCompact.whenIdle');
   const idle = new IdleCompaction(
     idleCompactHostPorts(
       {
-        on: (session) => sessionSettings(settingBook(), session).compactWhenIdle === true,
+        on: (session) => idleChoice(sessionSettings(settingBook(), session), idleSetting()).on,
+        minimum: () => idleCompactMinimum(readSetting('autoCompact.idleMinimum')),
         child: soleChild,
         waiting: (session, child) => panel.idleCompactWaiting(session, messageBinding(child)),
         keeping: (session) => ['running', 'waiting'].includes(loops.status(session).status),
@@ -3225,13 +3229,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => idle.dispose() });
   panel.dispatchedHere = (session) => dispatch.hasSession(session);
   panel.onUnsentEdit = (session) => idle.onReaderInput(session);
-  const applyIdleChoice = (session: string) => {
+  const applyIdleChoice = (session?: string) => {
     panel.setPicks(settingBook());
     idle.onChoice(session);
   };
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((change) => {
+      if (
+        change.affectsConfiguration(settingName('autoCompact.whenIdle')) ||
+        change.affectsConfiguration(settingName('autoCompact.idleMinimum'))
+      )
+        applyIdleChoice();
+    }),
+  );
   panel.onCompactWhenIdle = (session, on) => {
     const settings = sessionSettings(settingBook(), session);
-    void persistSessionSettings(session, { ...settings, compactWhenIdle: on || undefined }).catch(() => {});
+    void persistSessionSettings(session, { ...settings, ...requestedIdleChoice(on, idleSetting()) }).catch(() => {});
     applyIdleChoice(session);
   };
   // A loop that waits for a finished turn's cache facts checks again when the panel publishes them.
@@ -3259,8 +3272,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     idleCompactRequest(
       {
         terms: (session) => panel.idleCompactTermsOf(session),
-        on: (session) => sessionSettings(settingBook(), session).compactWhenIdle === true,
-        save: (session, on) => commitSessionSetting(session, { compactWhenIdle: on || undefined }),
+        setting: idleSetting,
+        saved: (session) => sessionSettings(settingBook(), session),
+        save: commitSessionSetting,
         apply: applyIdleChoice,
       },
       params,

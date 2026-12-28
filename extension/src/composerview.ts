@@ -583,8 +583,8 @@ export interface SessionSettingSelection extends SpeedSelection {
   pendingEffort: string | null;
   // When the reader's last Claude model pick was accepted.
   modelPickedAt?: number;
-  // The reader turned Compact when idle on for this session. Absent means off.
-  compactWhenIdle?: true;
+  // The session's own Compact when idle choice. Absent means that the session follows the VS Code setting.
+  compactWhenIdle?: boolean;
 }
 
 // A model by its recorded API id, with the model attachment that names its window when the transcript has one.
@@ -639,6 +639,26 @@ export function withSessionSettings(
 export function sessionSettings(book: SessionSettingBook, session: string): SessionSettingSelection {
   const stored = book[session];
   return stored ? { ...EMPTY_SESSION_SETTINGS, ...stored } : { ...EMPTY_SESSION_SETTINGS };
+}
+
+export interface IdleChoice {
+  on: boolean;
+  // The session has a saved choice of its own, so it does not follow the VS Code setting.
+  own: boolean;
+}
+
+// The Compact when idle choice that applies to a session.
+export function idleChoice(
+  { compactWhenIdle }: Pick<SessionSettingSelection, 'compactWhenIdle'>,
+  setting: boolean,
+): IdleChoice {
+  return { on: compactWhenIdle ?? setting, own: compactWhenIdle !== undefined };
+}
+
+// What to save when the reader or `arc compact idle` asks for a state. A session that asks for the state of the VS Code
+// setting follows the setting again.
+export function requestedIdleChoice(on: boolean, setting: boolean): Pick<SessionSettingSelection, 'compactWhenIdle'> {
+  return { compactWhenIdle: on === setting ? undefined : on };
 }
 
 // Store settings only after the agent accepts the change. Rejection leaves the
@@ -1045,8 +1065,9 @@ export interface ComposerContext {
   idle?: IdleCompactChoice;
 }
 
-export interface IdleCompactChoice {
-  on: boolean;
+export interface IdleCompactChoice extends IdleChoice {
+  // The VS Code setting, which a session without its own choice follows.
+  setting: boolean;
   // The wait after the last model request, and the smallest context that Arc compacts.
   minutes: number;
   minimum: number;
@@ -1102,7 +1123,7 @@ export interface ComposerState {
   context: { used: number; max: number } | null;
   contextGeneration?: number;
   // The figures of the Compact when idle button. Null for a session that an agent runs.
-  idleCompact?: Omit<IdleCompactChoice, 'on'> | null;
+  idleCompact?: Omit<IdleCompactChoice, keyof IdleChoice> | null;
   // The session's connected Remote Control and its checked link, kept in host memory only.
   // Absent or null while Remote Control is off, connecting, or unknown.
   remoteControl?: { url: string | null; reconnecting?: true } | null;
@@ -4945,7 +4966,7 @@ export function composerView(state: ComposerState | null, now: number = Date.now
             ...figure,
             generation: state.contextGeneration ?? 0,
             ...(figure.compact && state.idleCompact
-              ? { idle: { ...state.idleCompact, on: state.settings.compactWhenIdle === true } }
+              ? { idle: { ...state.idleCompact, ...idleChoice(state.settings, state.idleCompact.setting) } }
               : {}),
           };
         })(),

@@ -28,7 +28,11 @@ The running card of a compaction that the agent starts by itself also offers `Ca
 
 ## Compaction of an idle session
 
-**Compact when idle** in the Context popover is a saved choice for one session, off by default. While it is on, Arc compacts the session once, shortly before its prompt cache expires, if the reader is still away. [`idlecompact.ts`](../extension/src/idlecompact.ts) owns the timer and both agents use the same decisions. `arc compact idle` reads and changes the same choice. The choice is a field of the session settings, beside the model and the effort. It survives a reload, a restart, a compaction, and a rename. A fork and the session that `/clear` opens inherit it with the other settings.
+**Compact when idle** is a VS Code setting, `arc.autoCompact.whenIdle`, which is off by default. The button in the Context popover changes it for one session. While it is on for a session, Arc compacts the session once, shortly before its prompt cache expires, if the reader is still away. [`idlecompact.ts`](../extension/src/idlecompact.ts) owns the timer and both agents use the same decisions. `arc compact idle` reads and changes the same choice as the button.
+
+A session follows the setting until it has its own choice. A press or a command asks for on or off. When that state differs from the setting, Arc saves it as the session's own choice. When it equals the setting, Arc clears the saved choice, so the session follows the setting again. A later change of the setting leaves a saved choice as it is. [`idleChoice`](../extension/src/composerview.ts) gives the choice that applies, and every reader uses it. The saved choice is a field of the session settings, beside the model and the effort. It survives a reload, a restart, a compaction, and a rename. A fork and the session that `/clear` opens inherit it with the other settings.
+
+A change of the setting applies at once in every open window. Turned on, it arms the last ended turn of each session that follows it. Turned off, it ends their waits.
 
 An attempt starts from a turn that this window saw end. The cache facts are those of the [keepalive loop](window-channel.md#keepalive), and their last request must fall inside that turn. The attempt is due three minutes before the provider's expiry, which is 57 minutes after the last Claude request and 27 minutes after the last Codex request. It is never due in the first ten minutes after the turn. Turning the choice on arms the last turn that ended. A reload arms nothing. An armed session holds one timer, and a session with the choice off holds none and reads nothing.
 
@@ -36,7 +40,7 @@ Reader input ends the attempt until another turn ends. An edit of the draft, its
 
 Arc drops an attempt that is blocked when it is due, and does not try again in that wait. Work that ends before the due time blocks nothing. These conditions block it:
 
-- The context is unknown or under the minimum, which is 150,000 tokens.
+- The context is unknown or under `arc.autoCompact.idleMinimum`, which is 150,000 tokens by default. Arc reads the setting at each check.
 - The cache lasts five minutes, is already cold, or belongs to another request. A computer that slept past the cold boundary compacts nothing on wake.
 - A turn, a question, queued input, unsent input, a requested self-compaction, or another delivery is open.
 - The session has background work, a keepalive loop, or an accepted `ScheduleWakeup` call that has not started its turn. A `stop: true` call ends that wait. A failed call changes nothing.
@@ -45,7 +49,7 @@ Arc drops an attempt that is blocked when it is due, and does not try again in t
 - Another process can write to a Claude session. Arc reads the [Claude process list](data-sources.md) once for each due attempt. The list must hold exactly the process that Arc started. An unreadable or empty list blocks the attempt. A launch command that is a wrapper hides the process ID, so its sessions never compact this way.
 - The process that ran the turn has closed. Arc never reopens it.
 
-A dispatched session and an [agent run](glossary.md) have no switch and never compact this way.
+A dispatched session and an [agent run](glossary.md) have no button, start no wait, and never compact this way, also while the setting is on.
 
 Arc repeats the check synchronously at the provider write, after Codex has waited for its skills. It does not read the process list again. A failed check withdraws the command and its card. After the write, the compaction behaves as a reader compaction. New prompts wait in the queue with their files, and the running card offers [Cancel](#canceling-a-reader-compaction) where the agent supports it. It is not reader input. It keeps the unknown-delivery block and the unread state. An attempt withdrawn before the write also keeps the last diagnostic of the process. A failure shows on the card and raises no notification.
 

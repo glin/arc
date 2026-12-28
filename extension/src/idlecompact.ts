@@ -1,9 +1,16 @@
 import type { AgentName } from './agenthost';
 import type { CompactionOutcome, ReaderCompaction } from './agentwire';
-import { failedCompactionDelivery, type CompactionDelivery } from './composerview';
+import {
+  failedCompactionDelivery,
+  idleChoice,
+  requestedIdleChoice,
+  type CompactionDelivery,
+  type SessionSettingSelection,
+} from './composerview';
 import { readKeepaliveFacts, type KeepaliveFacts, type KeepaliveFactsResult, type KeepalivePorts } from './keepalive';
 import { CACHE_LIFETIME_MS } from './pricing';
 import type { IdleCompactParams } from './sessionwrites';
+import { settingDefault } from './settings';
 import type { FileRevision } from './transcript';
 import { formatTokens } from './view/tokens';
 
@@ -15,23 +22,32 @@ const IDLE_COMPACT_REST_MS = 10 * MINUTE_MS;
 // The model request of a turn can carry a record time this long after the child reported the turn over.
 const RECORD_SLACK_MS = 5_000;
 
-// The smallest context that Arc compacts. A smaller session loses detail and becomes little smaller.
-const IDLE_COMPACT_MINIMUM = 150_000;
+// The lowest value of the minimum context setting. A smaller session loses detail and becomes little smaller.
+export const IDLE_COMPACT_MINIMUM_FLOOR = 50_000;
 // Each agent's wait after the last model request.
 const IDLE_COMPACT_WAIT_MS: Record<AgentName, number> = {
   claude: CACHE_LIFETIME_MS['1h'] - IDLE_COMPACT_LEAD_MS,
   codex: CACHE_LIFETIME_MS['30m'] - IDLE_COMPACT_LEAD_MS,
 };
 
+// The smallest context that Arc compacts. VS Code reports a limit of a setting to the reader and still passes the value.
+export function idleCompactMinimum(setting: unknown): number {
+  return typeof setting === 'number' && Number.isFinite(setting)
+    ? Math.max(IDLE_COMPACT_MINIMUM_FLOOR, setting)
+    : settingDefault('autoCompact.idleMinimum');
+}
+
 // The figures that the Compact when idle button names in its hint.
-export function idleCompactTerms(agent: AgentName): { minutes: number; minimum: number } {
-  return { minutes: Math.round(IDLE_COMPACT_WAIT_MS[agent] / MINUTE_MS), minimum: IDLE_COMPACT_MINIMUM };
+export function idleCompactTerms(agent: AgentName, minimum: number): { minutes: number; minimum: number } {
+  return { minutes: Math.round(IDLE_COMPACT_WAIT_MS[agent] / MINUTE_MS), minimum };
 }
 
 export interface IdleCompactReply {
   version: 1;
   session: string;
   status: 'on' | 'off' | 'refused';
+  // Whether the session follows the VS Code setting. Absent from a refusal.
+  followsSetting?: boolean;
   reason: string;
 }
 
@@ -39,9 +55,10 @@ export interface IdleCompactReply {
 export async function idleCompactRequest(
   ports: {
     terms(session: string): ReturnType<typeof idleCompactTerms> | null;
-    on(session: string): boolean;
-    // Saves the choice, then updates what `on` returns.
-    save(session: string, on: boolean): Promise<void>;
+    setting(): boolean;
+    saved(session: string): Pick<SessionSettingSelection, 'compactWhenIdle'>;
+    // Saves the choice, then updates what `saved` returns.
+    save(session: string, choice: Pick<SessionSettingSelection, 'compactWhenIdle'>): Promise<void>;
     // Shows the saved choice, and arms or ends the wait.
     apply(session: string): void;
   },
@@ -56,17 +73,19 @@ export async function idleCompactRequest(
       reason: 'This window does not list the session, or an agent runs it. Nothing changed.',
     };
   if (idleCompact !== 'status') {
-    await ports.save(session, idleCompact === 'on');
+    await ports.save(session, requestedIdleChoice(idleCompact === 'on', ports.setting()));
     ports.apply(session);
   }
-  const on = ports.on(session);
+  const { on, own } = idleChoice(ports.saved(session), ports.setting());
+  const state = `Compact when idle is ${on ? 'on' : 'off'}${own ? ' for this session' : ', as in the VS Code setting'}.`;
   return {
     version: 1,
     session,
     status: on ? 'on' : 'off',
+    followsSetting: !own,
     reason: on
-      ? `Compact when idle is on. Arc compacts the session about ${terms.minutes} minutes after the last model request of a turn, if no input arrives first and it holds at least ${formatTokens(terms.minimum)} tokens.`
-      : 'Compact when idle is off.',
+      ? `${state} Arc compacts the session about ${terms.minutes} minutes after the last model request of a turn, if no input arrives first and it holds at least ${formatTokens(terms.minimum)} tokens.`
+      : state,
   };
 }
 
@@ -80,8 +99,10 @@ export interface IdleChildState {
 }
 
 export interface IdleCompactPorts extends Pick<KeepalivePorts, 'now' | 'schedule' | 'facts' | 'busy' | 'admit'> {
-  // The reader's saved choice for the session.
+  // Whether the choice that applies to the session is on.
   on(session: string): boolean;
+  // The smallest context that Arc compacts now.
+  minimum(): number;
   // The reason that unsent input, other work, or the session's own kind holds the attempt, or null. The state of the
   // child's turn is not a reason here, because the attempt reads this again while its own command runs.
   held(session: string, child: string): string | null;
@@ -155,11 +176,12 @@ export class IdleCompaction {
     for (const turn of this.turns.values()) if (turn.session === session && turn.attempt) this.drop(turn);
   }
 
-  // Turning the choice on arms the last turn that ended. Turning it off cancels at once.
-  onChoice(session: string): void {
+  // Turning the choice on arms the last turn that ended. Turning it off cancels at once. A change of the VS Code setting
+  // names no session and applies to every one.
+  onChoice(session?: string): void {
     for (const turn of this.turns.values()) {
-      if (turn.session !== session) continue;
-      if (this.ports.on(session)) this.arm(turn);
+      if (session !== undefined && turn.session !== session) continue;
+      if (this.ports.on(turn.session)) this.arm(turn);
       else if (turn.attempt) {
         const { delivering } = turn.attempt;
         this.drop(turn);
@@ -228,7 +250,7 @@ export class IdleCompaction {
     const facts = await readKeepaliveFacts(this.ports, turn.session, reading);
     attempt.reading = null;
     if (attempt.canceled) return;
-    if (!compactable(turn, facts)) return this.drop(turn);
+    if (!compactable(turn, facts, this.ports.minimum())) return this.drop(turn);
     attempt.facts = facts;
     // Work that runs before the due time does not block the attempt.
     const due = facts.lastRequestAt + facts.lifetimeMs - IDLE_COMPACT_LEAD_MS;
@@ -247,10 +269,10 @@ export class IdleCompaction {
 
 // Whether the turn's own last request filled the cache, with a known context of at least the minimum. A five-minute
 // cache is always cold when the rest after the turn ends, so its attempt ends at the cold boundary.
-function compactable(turn: ChildTurn, facts: KeepaliveFactsResult): facts is KeepaliveFacts {
+function compactable(turn: ChildTurn, facts: KeepaliveFactsResult, minimum: number): facts is KeepaliveFacts {
   if (!facts || 'refusal' in facts || turn.endedAt === null) return false;
   if (facts.lastRequestAt < turn.startedAt || facts.lastRequestAt > turn.endedAt + RECORD_SLACK_MS) return false;
-  return (facts.contextTokens ?? 0) >= IDLE_COMPACT_MINIMUM;
+  return (facts.contextTokens ?? 0) >= minimum;
 }
 
 // The child as an attempt uses it. `AgentSession` implements it.
@@ -269,6 +291,7 @@ export interface IdleChild {
 // What the window supplies to its idle compactions.
 export interface IdleCompactHost<C extends IdleChild> {
   on(session: string): boolean;
+  minimum(): number;
   // The one live child of the session, as the keepalive ports resolve it.
   child(session: string): C | null;
   // The question, pending input, or observed background work of the session, or null. It does not count the state of a
@@ -283,6 +306,7 @@ export interface IdleCompactHost<C extends IdleChild> {
   sole(child: C): Promise<boolean>;
   panel: {
     idleCompactOffered(session: string): boolean;
+    idleCompactBarred(session: string): boolean;
     hasUnsentInput(session: string): boolean;
     guardedTargetFacts(session: string): { background: boolean | null } | null;
     keepaliveFactsCurrent(session: string, revision: FileRevision): boolean;
@@ -321,7 +345,9 @@ export function idleCompactHostPorts<C extends IdleChild>(
     facts: keepalive.facts,
     admit: keepalive.admit,
     busy: (session) => keepalive.busy(session) || host.panel.guardedTargetFacts(session)?.background === true,
-    on: (session) => host.on(session),
+    // The VS Code setting is also on for a session that has no choice, and such a session starts no wait.
+    on: (session) => host.on(session) && !host.panel.idleCompactBarred(session),
+    minimum: () => host.minimum(),
     held: (session, key) => {
       const child = armed(session, key);
       if (!child) return 'Another agent process holds the session.';

@@ -804,16 +804,18 @@ const definitions: readonly Command[] = [
       synopsis: 'arc compact idle ID (--on | --off | --status) [--window ID] [--request-id ID] [--json]',
       flags: [
         ['--on', 'Compact the session shortly before its prompt cache expires, if the reader is still away.'],
-        ['--off', 'Turn the choice off and end a wait that already runs.'],
-        ['--status', 'Print the saved choice.'],
+        ['--off', 'Turn the choice off for this session and end a wait that already runs.'],
+        ['--status', 'Print the choice that applies and whether it comes from the VS Code setting.'],
         windowFlag,
         requestFlag,
         readJsonFlag,
       ],
       output: [
-        'JSON: version, session, status, reason, and requestId for --on or --off. Status is on, off, refused, or unknown.',
-        'On confirms the saved choice, not a compaction. The choice stays on after each compaction.',
-        'The choice changes in the selected window. Another open window that shows the session keeps its own choice until it reloads.',
+        'JSON: version, session, status, followsSetting, reason, and requestId for --on or --off. Status is on, off, refused, or unknown.',
+        'followsSetting is true while the session follows the VS Code setting, and false while it has its own saved choice. Refused and unknown omit it.',
+        '--on or --off clears the saved choice when the VS Code setting already has that state.',
+        'On confirms the choice, not a compaction. The choice stays on after each compaction.',
+        'The choice changes in the selected window. Another open window that shows the session keeps the saved choice it holds until it reloads.',
         'After unknown, retry only the same request ID in the same window.',
       ],
       refusals: [

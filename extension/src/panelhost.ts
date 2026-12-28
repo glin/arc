@@ -640,7 +640,7 @@ import {
 } from './domain/read.ts';
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
 import { keepaliveFactsOf, type KeepaliveFactsResult } from './keepalive';
-import { idleCompactTerms } from './idlecompact';
+import { idleCompactMinimum, idleCompactTerms } from './idlecompact';
 import { RowDeltaSender, type RowLists } from './webview/row-deltas.ts';
 import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
 import {
@@ -8330,7 +8330,11 @@ export class PanelProvider implements vscode.Disposable {
       contextGeneration: this.contextGenerations?.get(row.id) ?? 0,
       context: runtime?.context?.window ? { used: runtime.context.tokens, max: runtime.context.window } : null,
       idleCompact: this.offersIdleCompact?.(row)
-        ? { ...idleCompactTerms(row.agentKey), press: this.idleCompactPresses?.get(row.id) }
+        ? {
+            ...this.idleCompactTermsFor(row),
+            setting: readSetting('autoCompact.whenIdle'),
+            press: this.idleCompactPresses?.get(row.id),
+          }
         : null,
       remoteControl: this.remoteControl?.get(row.id) ?? null,
       // The accepted runtime supplies estimated next-turn cost, retaining compaction precedence.
@@ -8351,6 +8355,16 @@ export class PanelProvider implements vscode.Disposable {
     return row.agentRun === false && this.dispatchedHere?.(row.id) !== true;
   }
 
+  // Whether the session is known to be one that never compacts when idle. A session that Arc has not classified is not
+  // barred yet.
+  public idleCompactBarred(session: string): boolean {
+    return this.dispatchedHere?.(session) === true || this.rowForSession(session)?.agentRun === true;
+  }
+
+  private idleCompactTermsFor(row: PromptBoxRow): ReturnType<typeof idleCompactTerms> {
+    return idleCompactTerms(row.agentKey, idleCompactMinimum(readSetting('autoCompact.idleMinimum')));
+  }
+
   public idleCompactOffered(session: string): boolean {
     return this.idleCompactTermsOf(session) !== null;
   }
@@ -8358,7 +8372,7 @@ export class PanelProvider implements vscode.Disposable {
   // The wait and the minimum context of the session's agent, or null for a session that cannot compact when idle.
   public idleCompactTermsOf(session: string): ReturnType<typeof idleCompactTerms> | null {
     const row = this.rowForSession(session);
-    return row !== null && this.offersIdleCompact(row) ? idleCompactTerms(row.agentKey) : null;
+    return row !== null && this.offersIdleCompact(row) ? this.idleCompactTermsFor(row) : null;
   }
 
   // The work that an idle compaction must not overtake: an open question, waiting or pending input, a requested

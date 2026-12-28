@@ -1364,11 +1364,12 @@ test('compact idle sends one choice and prints it as text and JSON', async () =>
     fixture.channel.setIdleCompactHandler((params) => {
       seen.push(params);
       const status = params.idleCompact === 'off' ? 'off' : 'on';
-      return { version: 1, session: params.sessionId, status, reason: `Compact when idle is ${status}.` };
+      const reason = `Compact when idle is ${status}.`;
+      return { version: 1, session: params.sessionId, status, followsSetting: status === 'off', reason };
     });
     assert.equal(await runManagement('compact-idle', ['session-1', '--on']), 'Compact when idle is on.');
     const off = JSON.parse(await runManagement('compact-idle', ['session-1', '--off', '--json']));
-    assert.equal(off.status, 'off');
+    assert.deepEqual([off.status, off.followsSetting], ['off', true]);
     assert.match(off.requestId, new RegExp(`^${fixture.channel.hostId}:`));
     assert.equal(await runManagement('compact-idle', ['session-1', '--status']), 'Compact when idle is on.');
     assert.deepEqual(

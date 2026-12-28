@@ -14,16 +14,35 @@ export interface ContextDetailView {
   // The Compact when idle button, absent where Arc offers none.
   idle?: {
     on: boolean;
+    // The session has its own choice, so it does not follow the VS Code setting.
+    own: boolean;
     minutes: number;
     minimum: number;
-    toggle(on: boolean): void;
+    // Gives the choice that the session has after the press.
+    toggle(on: boolean): { on: boolean; own: boolean };
   };
 }
 
-// Shows the current choice on the button of a drawn popover. A change of the choice alone redraws nothing, so the focus
-// and the hint stay on the button.
-export function showIdleChoice(host: ParentNode, value: ContextDetailView | undefined): void {
-  if (value?.idle) host.querySelector('.context-idle button')?.setAttribute('aria-pressed', String(value.idle.on));
+// Shows the current choice in a drawn popover, on the button and in the note under it. A change of the choice alone
+// redraws nothing, so the focus and the hint stay on the button. The note changes the height of the popover, which moves
+// the button. During a press the note stays as it is, and the result is false.
+export function showIdleChoice(host: ParentNode, idle: { on: boolean; own: boolean } | undefined): boolean {
+  const row = idle && host.querySelector('.context-idle');
+  if (!row) return true;
+  const button = row.querySelector('button')!;
+  button.setAttribute('aria-pressed', String(idle.on));
+  const words = idle.own ? `${idle.on ? 'On' : 'Off'} for this session` : '';
+  const shown = row.nextElementSibling;
+  if ((shown?.textContent ?? '') === words) return true;
+  if (button.matches(':active')) return false;
+  shown?.remove();
+  if (words) {
+    const note = row.ownerDocument.createElement('div');
+    note.className = 'context-idle-own';
+    note.textContent = words;
+    row.after(note);
+  }
+  return true;
 }
 
 const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
@@ -32,7 +51,13 @@ const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
     'Context that Arc cannot assign to a category, such as uncounted tool results and hidden inputs.',
 };
 
-export function drawContextDetail(document: Document, host: HTMLElement, value: ContextDetailView): void {
+// `resized` runs after a press that can change the height.
+export function drawContextDetail(
+  document: Document,
+  host: HTMLElement,
+  value: ContextDetailView,
+  resized?: () => void,
+): void {
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
     const node = document.createElement(tag);
     node.className = cls;
@@ -252,12 +277,11 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     toggle.dataset.hintDescription = `${hint}. ${detail}`;
     toggle.addEventListener('click', (event) => {
       event.stopPropagation();
-      const on = toggle.getAttribute('aria-pressed') !== 'true';
-      toggle.setAttribute('aria-pressed', String(on));
-      idle.toggle(on);
+      showIdleChoice(host, idle.toggle(toggle.getAttribute('aria-pressed') !== 'true'));
+      resized?.();
     });
     row.append(toggle);
     host.append(row);
-    showIdleChoice(host, value);
+    showIdleChoice(host, idle);
   }
 }

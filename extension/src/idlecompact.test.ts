@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import type { AgentName } from './agenthost';
 import type { CompactionOutcome, ReaderCompaction } from './agentwire';
-import { IdleCompaction, idleCompactHostPorts, idleCompactRequest, idleCompactTerms } from './idlecompact';
+import { idleChoice } from './composerview';
+import {
+  IdleCompaction,
+  idleCompactHostPorts,
+  idleCompactMinimum,
+  idleCompactRequest,
+  idleCompactTerms,
+} from './idlecompact';
 import type { KeepaliveFactsResult } from './keepalive';
 import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing';
 
@@ -19,11 +26,13 @@ function harness(agent: AgentName = 'claude') {
   const state = {
     now: START,
     on: true,
+    minimum: 150_000,
     busy: false,
     admit: null as string | null,
     keeping: false,
     reserved: false,
     offered: true,
+    barred: false,
     unsent: false,
     background: false as boolean | null,
     sole: true,
@@ -80,6 +89,7 @@ function harness(agent: AgentName = 'claude') {
     idleCompactHostPorts(
       {
         on: () => state.on,
+        minimum: () => state.minimum,
         child: () => (state.childKey === null ? null : state.childKey === child.key ? child : other),
         waiting: () => (state.waiting ? 'Waiting.' : null),
         keeping: () => state.keeping,
@@ -88,6 +98,7 @@ function harness(agent: AgentName = 'claude') {
         sole: async () => state.sole,
         panel: {
           idleCompactOffered: () => state.offered,
+          idleCompactBarred: () => state.barred,
           hasUnsentInput: () => state.unsent,
           guardedTargetFacts: () => ({ background: state.background }),
           keepaliveFactsCurrent: () => state.unchanged,
@@ -171,7 +182,7 @@ test.each([
   ['codex', 27],
 ] as const)('an idle %s session compacts once, %i minutes after its last request', async (agent, minutes) => {
   const h = harness(agent);
-  assert.equal(idleCompactTerms(agent).minutes, minutes);
+  assert.equal(idleCompactTerms(agent, 150_000).minutes, minutes);
   h.turn();
   const ended = h.state.now;
   await h.advance(5 * HOUR);
@@ -247,19 +258,60 @@ test.each<[string, (h: ReturnType<typeof harness>) => void]>([
   assert.equal(h.live(), 0);
 });
 
-test('both agents compact from 150,000 tokens', async () => {
-  for (const [agent, tokens, compacts] of [
-    ['claude', 149_999, 0],
-    ['claude', 150_000, 1],
-    ['codex', 149_999, 0],
-    ['codex', 150_000, 1],
+test('both agents compact from the minimum context that applies when the attempt is due', async () => {
+  for (const agent of ['claude', 'codex'] as const)
+    for (const minimum of [80_000, 150_000, 300_000])
+      for (const [tokens, compacts] of [
+        [minimum - 1, 0],
+        [minimum, 1],
+      ]) {
+        const h = harness(agent);
+        h.state.contextTokens = tokens;
+        h.turn();
+        h.state.minimum = minimum;
+        await h.advance(HOUR);
+        assert.equal(h.state.compacted.length, compacts, `${agent} at ${tokens} of ${minimum}`);
+      }
+});
+
+test('a minimum setting that Arc cannot use falls back to the lowest or the default one', () => {
+  assert.deepEqual(
+    [200_000, 50_000, 49_999, -1, null, '90000', NaN].map(idleCompactMinimum),
+    [200_000, 50_000, 50_000, 50_000, 150_000, 150_000, 150_000],
+  );
+});
+
+test('a change of the VS Code setting starts and ends the waits of the sessions that follow it', async () => {
+  for (const [saved, whileOff, whileOn] of [
+    [undefined, 0, 1],
+    [true, 1, 1],
+    [false, 0, 0],
   ] as const) {
-    const h = harness(agent);
-    h.state.contextTokens = tokens;
+    const h = harness();
+    const change = (setting: boolean) => {
+      h.state.on = idleChoice({ compactWhenIdle: saved }, setting).on;
+      h.idle.onChoice();
+    };
+    change(false);
     h.turn();
+    const ended = h.state.now;
+    for (const setting of [true, false, true]) {
+      change(setting);
+      assert.equal(h.live(), setting ? whileOn : whileOff, `saved ${saved}, setting ${setting}`);
+    }
     await h.advance(HOUR);
-    assert.equal(h.state.compacted.length, compacts, `${agent} at ${tokens}`);
+    assert.deepEqual(h.state.compacted, whileOn ? [ended + 57 * MINUTE] : [], `saved ${saved}`);
   }
+});
+
+test('a session that an agent runs starts no wait and no read while the setting is on', async () => {
+  const h = harness();
+  h.state.barred = true;
+  h.turn();
+  h.idle.onChoice();
+  assert.equal(h.live(), 0);
+  await h.advance(5 * HOUR);
+  assert.deepEqual([h.state.reads, h.state.compacted], [0, []]);
 });
 
 test('reader input ends the attempt until another turn ends', async () => {
@@ -368,13 +420,14 @@ test('the compaction itself arms no other attempt', async () => {
 });
 
 test('a request reads and changes the choice only for a session that can compact when idle', async () => {
-  const saved = new Map<string, boolean>();
-  const applied: boolean[] = [];
+  const saved = new Map<string, { compactWhenIdle?: boolean }>();
+  const applied: (boolean | undefined)[] = [];
   const ports = {
-    terms: (session: string) => (session === SESSION ? idleCompactTerms('codex') : null),
-    on: (session: string) => saved.get(session) === true,
-    save: async (session: string, on: boolean) => void saved.set(session, on),
-    apply: (session: string) => void applied.push(saved.get(session) === true),
+    terms: (session: string) => (session === SESSION ? idleCompactTerms('codex', 150_000) : null),
+    setting: () => false,
+    saved: (session: string) => saved.get(session) ?? {},
+    save: async (session: string, choice: { compactWhenIdle?: boolean }) => void saved.set(session, choice),
+    apply: (session: string) => void applied.push(saved.get(session)?.compactWhenIdle),
   };
   const ask = (idleCompact: 'on' | 'off' | 'status', sessionId = SESSION) =>
     idleCompactRequest(ports, { sessionId, idleCompact });
@@ -384,11 +437,41 @@ test('a request reads and changes the choice only for a session that can compact
   assert.match(on.reason, /about 27 minutes after the last model request.*at least 150k tokens/);
   assert.equal((await ask('status')).status, 'on');
   assert.equal((await ask('off')).status, 'off');
-  assert.equal((await ask('on', 'agent-run')).status, 'refused');
-  assert.deepEqual([...saved], [[SESSION, false]]);
+  const refused = await ask('on', 'agent-run');
+  assert.deepEqual([refused.status, 'followsSetting' in refused], ['refused', false]);
+  assert.deepEqual([...saved.keys()], [SESSION]);
   ports.save = async () => {
     throw new Error('disk full');
   };
   await assert.rejects(ask('on'), /disk full/);
-  assert.deepEqual(applied, [true, false], 'the wait changes after each save and never after a failed one');
+  assert.deepEqual(applied, [true, undefined], 'the wait changes after each save and never after a failed one');
+});
+
+test('a request saves a choice only when it differs from the VS Code setting', async () => {
+  for (const setting of [false, true])
+    for (const before of [undefined, false, true])
+      for (const request of ['status', 'on', 'off'] as const) {
+        let saved = before;
+        const reply = await idleCompactRequest(
+          {
+            terms: () => idleCompactTerms('claude', 150_000),
+            setting: () => setting,
+            saved: () => ({ compactWhenIdle: saved }),
+            save: async (_session, { compactWhenIdle }) => void (saved = compactWhenIdle),
+            apply() {},
+          },
+          { sessionId: SESSION, idleCompact: request },
+        );
+        const on = request === 'status' ? (before ?? setting) : request === 'on';
+        const kept = request === 'status' ? before : on === setting ? undefined : on;
+        const name = `setting ${setting}, saved ${before}, request ${request}`;
+        assert.deepEqual(
+          [saved, reply.status, reply.followsSetting],
+          [kept, on ? 'on' : 'off', kept === undefined],
+          name,
+        );
+        const words =
+          kept === undefined ? `${reply.status}, as in the VS Code setting.` : `${reply.status} for this session.`;
+        assert.ok(reply.reason.startsWith(`Compact when idle is ${words}`), `${name}: ${reply.reason}`);
+      }
 });
