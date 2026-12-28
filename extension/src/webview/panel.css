@@ -90,13 +90,6 @@
   --del: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
   --mod: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
   --edge: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
-  /* The border of a chosen option. A theme can set a focus color close to its grounds, so the border takes half of the
-     ink of the chosen words. */
-  --chosen-edge: color-mix(
-    in srgb,
-    var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)) 50%,
-    var(--vscode-focusBorder, transparent)
-  );
   /* How far to the left of a card's body a comment mark hangs. Written once because two rules
      depend on it: the mark's own offset, and the room a bounded block has to keep clear on its
      left so the mark is not clipped away with the text under the cut. */
@@ -117,10 +110,6 @@ body.vscode-high-contrast-light {
   --warn: #6b4a00;
   --busy: #7d4e14;
   --need: #9a4f00;
-}
-/* A high contrast theme sets its focus color to stand out from its borders. */
-body:is(.vscode-high-contrast, .vscode-high-contrast-light) {
-  --chosen-edge: var(--vscode-focusBorder);
 }
 * {
   box-sizing: border-box;
@@ -6288,7 +6277,7 @@ body {
 .railfiltermatch .railfilterlabel[aria-checked='true']:hover:not(:disabled),
 .railfiltermatch .railfilterlabel[aria-pressed='true']:hover:not(:disabled) {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-  border-color: var(--chosen-edge);
+  border-color: var(--vscode-focusBorder);
   background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));
   font-weight: 600;
 }
