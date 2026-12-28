@@ -276,8 +276,8 @@ test('both agents compact from the minimum context that applies when the attempt
 
 test('a minimum setting that Arc cannot use falls back to the lowest or the default one', () => {
   assert.deepEqual(
-    [200_000, 50_000, 49_999, -1, null, '90000', NaN].map(idleCompactMinimum),
-    [200_000, 50_000, 50_000, 50_000, 150_000, 150_000, 150_000],
+    [200_000, 150_000.4, 50_000, 49_999, -1, null, '90000', NaN].map(idleCompactMinimum),
+    [200_000, 150_000, 50_000, 50_000, 50_000, 150_000, 150_000, 150_000],
   );
 });
 
@@ -302,6 +302,24 @@ test('a change of the VS Code setting starts and ends the waits of the sessions 
     await h.advance(HOUR);
     assert.deepEqual(h.state.compacted, whileOn ? [ended + 57 * MINUTE] : [], `saved ${saved}`);
   }
+});
+
+test('the VS Code setting never arms a turn that the reader already returned to, and a session choice does', async () => {
+  const h = harness();
+  h.state.on = false;
+  h.turn();
+  h.idle.onReaderInput(SESSION);
+  h.state.on = true;
+  h.idle.onChoice();
+  assert.equal(h.live(), 0);
+  h.idle.onChoice(SESSION);
+  assert.equal(h.live(), 1);
+  h.state.on = false;
+  h.idle.onChoice();
+  h.turn();
+  h.state.on = true;
+  h.idle.onChoice();
+  assert.equal(h.live(), 1, 'the next turn kept the mark of the earlier one');
 });
 
 test('a session that an agent runs starts no wait and no read while the setting is on', async () => {
@@ -389,6 +407,7 @@ test.each<[string, (h: ReturnType<typeof harness>) => void]>([
   ['the cache goes cold during the last checks', (h) => (h.state.checkMs = 2 * MINUTE)],
   ['another writer adds to the transcript', (h) => (h.state.unchanged = false)],
   ['a question opens', (h) => (h.state.waiting = true)],
+  ['the minimum context rises', (h) => (h.state.minimum = 250_000)],
 ])('the provider write is withheld when %s after the reservation', async (_name, change) => {
   const h = harness('codex');
   let release!: () => void;

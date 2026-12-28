@@ -49,6 +49,8 @@ test('every setting is contributed, with the default the code uses', () => {
       assert.equal(props[name].minimum, HISTORY_BUDGET_MIN_MIB, `${name}'s contributed minimum drifted from the clamp`);
       assert.equal(props[name].maximum, HISTORY_BUDGET_MAX_MIB, `${name}'s contributed maximum drifted from the clamp`);
     }
+    // A workspace must not turn on a compaction that the reader did not ask for.
+    if (key.startsWith('autoCompact.')) assert.equal(props[name].scope, 'application', name);
     if (key === 'autoCompact.idleMinimum')
       assert.equal(
         props[name].minimum,

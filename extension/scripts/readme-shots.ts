@@ -264,7 +264,7 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
     const figure = page.locator('.cnextturn[data-state="warm"] .cnextturnface:not(.is-off)');
     await figure.waitFor({ state: 'visible' });
     const visible = await figure.innerText();
-    if (!visible.includes('cached for another') || !visible.includes('$')) {
+    if (!visible.includes('cached for') || !visible.includes('$')) {
       throw new Error(`The production next-turn price and cache timer are missing: ${visible}`);
     }
     const price = (readmePayload(scene).usage as { composer: { nextTurn: { coldAt: number } } }).composer.nextTurn;

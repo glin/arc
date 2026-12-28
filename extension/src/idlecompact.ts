@@ -33,7 +33,7 @@ const IDLE_COMPACT_WAIT_MS: Record<AgentName, number> = {
 // The smallest context that Arc compacts. VS Code reports a limit of a setting to the reader and still passes the value.
 export function idleCompactMinimum(setting: unknown): number {
   return typeof setting === 'number' && Number.isFinite(setting)
-    ? Math.max(IDLE_COMPACT_MINIMUM_FLOOR, setting)
+    ? Math.max(IDLE_COMPACT_MINIMUM_FLOOR, Math.round(setting))
     : settingDefault('autoCompact.idleMinimum');
 }
 
@@ -133,6 +133,8 @@ interface ChildTurn {
   endedAt: number | null;
   // An attempt for this turn ended. No other one starts until another turn ends.
   spent: boolean;
+  // The reader acted after the turn ended, while no attempt waited.
+  touched: boolean;
   attempt: Attempt | null;
 }
 
@@ -161,6 +163,7 @@ export class IdleCompaction {
         startedAt: this.ports.now(),
         endedAt: null,
         spent: false,
+        touched: false,
         attempt: null,
       });
       return;
@@ -173,16 +176,21 @@ export class IdleCompaction {
 
   // Any reader action for the session, including a draft edit, ends its attempt for good.
   onReaderInput(session: string): void {
-    for (const turn of this.turns.values()) if (turn.session === session && turn.attempt) this.drop(turn);
+    for (const turn of this.turns.values()) {
+      if (turn.session !== session) continue;
+      if (turn.attempt) this.drop(turn);
+      else if (turn.endedAt !== null) turn.touched = true;
+    }
   }
 
   // Turning the choice on arms the last turn that ended. Turning it off cancels at once. A change of the VS Code setting
-  // names no session and applies to every one.
+  // names no session and applies to every one, but it arms no turn that the reader already returned to.
   onChoice(session?: string): void {
     for (const turn of this.turns.values()) {
       if (session !== undefined && turn.session !== session) continue;
-      if (this.ports.on(turn.session)) this.arm(turn);
-      else if (turn.attempt) {
+      if (this.ports.on(turn.session)) {
+        if (session !== undefined || !turn.touched) this.arm(turn);
+      } else if (turn.attempt) {
         const { delivering } = turn.attempt;
         this.drop(turn);
         // Turning the choice off ended this wait. An attempt that never started can still run after the reader turns it
@@ -238,6 +246,7 @@ export class IdleCompaction {
     if (!this.ports.on(turn.session)) return 'The choice is off.';
     const { facts } = attempt;
     if (!facts) return 'The cache is unknown.';
+    if ((facts.contextTokens ?? 0) < this.ports.minimum()) return 'The context is under the minimum.';
     const reason = this.ports.admit(turn.session) ?? this.ports.held(turn.session, turn.child);
     if (reason !== null) return reason;
     // The checks above can read files while another process writes, so the transcript comes after them and the clock last.
@@ -250,7 +259,7 @@ export class IdleCompaction {
     const facts = await readKeepaliveFacts(this.ports, turn.session, reading);
     attempt.reading = null;
     if (attempt.canceled) return;
-    if (!compactable(turn, facts, this.ports.minimum())) return this.drop(turn);
+    if (!compactable(turn, facts)) return this.drop(turn);
     attempt.facts = facts;
     // Work that runs before the due time does not block the attempt.
     const due = facts.lastRequestAt + facts.lifetimeMs - IDLE_COMPACT_LEAD_MS;
@@ -267,12 +276,11 @@ export class IdleCompaction {
   }
 }
 
-// Whether the turn's own last request filled the cache, with a known context of at least the minimum. A five-minute
-// cache is always cold when the rest after the turn ends, so its attempt ends at the cold boundary.
-function compactable(turn: ChildTurn, facts: KeepaliveFactsResult, minimum: number): facts is KeepaliveFacts {
+// Whether the turn's own last request filled the cache. A five-minute cache is always cold when the rest after the turn
+// ends, so its attempt ends at the cold boundary.
+function compactable(turn: ChildTurn, facts: KeepaliveFactsResult): facts is KeepaliveFacts {
   if (!facts || 'refusal' in facts || turn.endedAt === null) return false;
-  if (facts.lastRequestAt < turn.startedAt || facts.lastRequestAt > turn.endedAt + RECORD_SLACK_MS) return false;
-  return (facts.contextTokens ?? 0) >= minimum;
+  return facts.lastRequestAt >= turn.startedAt && facts.lastRequestAt <= turn.endedAt + RECORD_SLACK_MS;
 }
 
 // The child as an attempt uses it. `AgentSession` implements it.
