@@ -3727,6 +3727,8 @@ button.cctx:hover {
     var(--vscode-input-background, var(--vscode-editor-background))
   );
 }
+/* A disabled control is already dimmed as a whole. */
+.cpick.has-speed[disabled] .choice-suffix,
 .cpick.has-speed:hover:not([disabled]) .choice-suffix,
 .cpick.has-speed[aria-expanded='true'] .choice-suffix {
   color: inherit;
@@ -5653,6 +5655,7 @@ button.sbread:hover {
   font-weight: 600;
 }
 .modelnone {
+  contain: inline-size;
   padding: 4px 10px;
   color: var(--idle);
   font-size: var(--t-body);
