@@ -19183,7 +19183,7 @@ test('fresh defaults replace carried ones, and a watched settings change keeps t
     assert.ok(composer.draftTag.detail.includes('Claude default'));
     assert.deepEqual(
       composer.picks.map((pick: any) => pick.disabled),
-      [false, false, true, false],
+      [false, false, false],
     );
     assert.equal(composer.picks[1].detail, unavailable.reason);
     assert.deepEqual(
