@@ -172,6 +172,16 @@ test('a late saved state never moves the Compact when idle choice back', async (
     await vi.waitFor(async () =>
       assert.notEqual(await text(), before, 'the update that the press held back never drew'),
     );
+
+    // The answer to that press can go to the session that `/clear` opened.
+    const { composer } = payload.usage as { composer: { sessionId: string } };
+    const session = composer.sessionId;
+    composer.sessionId = `${session}-next`;
+    await answer(true);
+    composer.sessionId = session;
+    await answer(false, sent[2].press + 1);
+    await page.locator('.cctx').focus();
+    assert.equal(await shown(), 'false', 'a press that another session answered held the choice');
   } finally {
     await browser.close();
   }

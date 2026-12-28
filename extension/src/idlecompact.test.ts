@@ -380,7 +380,7 @@ test('a request reads and changes the choice only for a session that can compact
   assert.equal((await ask('status')).status, 'off');
   const on = await ask('on');
   assert.equal(on.status, 'on');
-  assert.match(on.reason, /about 27 minutes pass.*at least 175k tokens/);
+  assert.match(on.reason, /about 27 minutes after the last model request.*at least 175k tokens/);
   assert.equal((await ask('status')).status, 'on');
   assert.equal((await ask('off')).status, 'off');
   assert.equal((await ask('on', 'agent-run')).status, 'refused');

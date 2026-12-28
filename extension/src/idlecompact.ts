@@ -64,7 +64,7 @@ export async function idleCompactRequest(
     session,
     status: on ? 'on' : 'off',
     reason: on
-      ? `Compact when idle is on. After a turn ends, Arc compacts the session once if about ${terms.minutes} minutes pass without input and it holds at least ${formatTokens(terms.minimum)} tokens.`
+      ? `Compact when idle is on. Arc compacts the session about ${terms.minutes} minutes after the last model request of a turn, if no input arrives first and it holds at least ${formatTokens(terms.minimum)} tokens.`
       : 'Compact when idle is off.',
   };
 }

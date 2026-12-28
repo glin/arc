@@ -1043,6 +1043,8 @@ export function createComposerControlsRenderer(options: ControlsOptions): Compos
       }
       if (view?.sessionId !== nextView?.sessionId) openPick = null;
       const replaced = view?.sessionId !== nextView?.sessionId;
+      // The answer to a press during `/clear` can go to the session that the command opened, and never to this one.
+      if (replaced) idlePress = null;
       const refreshed =
         view?.context?.generation !== nextView?.context?.generation ||
         view?.context?.used !== nextView?.context?.used ||

@@ -1575,6 +1575,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (!debt || !currentAnchor || debt.anchor !== currentAnchor || pop.hidden || options.selectionWithin?.(pop)) {
       return;
     }
+    if (pop.querySelector('button:active')) return;
     drawDebt = null;
     if (drawnPrint !== debt.value.print) {
       show(currentAnchor, debt.value);
