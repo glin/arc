@@ -22,12 +22,14 @@ import { HostedDispatch } from './dispatchhost';
 import {
   discoverWindows,
   hostAddress,
+  IDLE_COMPACT_CAPABILITY,
   parseSessionRequest,
   PERFORMANCE_CAPTURE_CAPABILITY,
   pingWindow,
   SESSION_REQUEST_LIMITS,
   SESSION_RENAME_CAPABILITY,
   SESSION_UNREAD_CAPABILITY,
+  WINDOW_CAPABILITY_LIMIT,
   WindowChannel,
   type HostRegistration,
   type SessionRequest,
@@ -195,6 +197,29 @@ test('request schema rejects unsupported versions, methods, identifiers, and par
     { ...capture, terminalOrigin: origin },
   ])
     assert.equal(parseSessionRequest(invalid), null);
+});
+
+test('arc windows lists a window with every command-line capability', { tags: ['subprocess'] }, async () => {
+  const home = tempDir('window-channel-');
+  const channel = new WindowChannel(home);
+  channels.push(channel);
+  channel.setTerminalOwnership(terminalOwnership({ allowed: () => true, terminals: () => [] }));
+  const handler = () => assert.fail('Unexpected window request.');
+  for (const name of Object.getOwnPropertyNames(WindowChannel.prototype)) {
+    if (/^set.*Handler$/.test(name)) channel[name as Extract<keyof WindowChannel, `set${string}Handler`>](handler);
+  }
+
+  await channel.update(state);
+  const file = path.join(home, 'hosts', `${channel.hostId}.json`);
+  const entry = JSON.parse(fs.readFileSync(file, 'utf8')) as HostRegistration;
+  assert.ok(entry.capabilities);
+  assert.ok(entry.capabilities.includes(IDLE_COMPACT_CAPABILITY));
+  assert.ok(entry.capabilities.length <= WINDOW_CAPABILITY_LIMIT);
+  assert.deepEqual((await pingWindow(entry, 1_000, file))?.capabilities, entry.capabilities);
+  assert.deepEqual(
+    (await discoverWindows(home)).windows.map((window) => window.hostId),
+    [channel.hostId],
+  );
 });
 
 test(

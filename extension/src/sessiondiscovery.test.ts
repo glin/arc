@@ -46,6 +46,7 @@ import {
   validHostAddress,
   pingWindow,
   SESSION_REQUEST_LIMITS,
+  WINDOW_CAPABILITY_LIMIT,
   WINDOW_DISCOVERY_LIMITS,
   WindowUnavailableError,
   WindowChannel,
@@ -143,7 +144,7 @@ test.each([undefined, ['sessionRead', 'dispatchResults', 'dispatchNotices']] as 
   },
 );
 
-test.each([null, [1], Array(17).fill('read'), ['x'.repeat(65)]])(
+test.each([null, [1], Array(WINDOW_CAPABILITY_LIMIT + 1).fill('read'), ['x'.repeat(65)]])(
   'authenticated discovery rejects malformed capabilities %j without diagnosing access denial',
   { tags: ['subprocess'] },
   async (capabilities) => {

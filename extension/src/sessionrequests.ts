@@ -62,6 +62,7 @@ export const SESSION_REQUEST_LIMITS = {
 const HOST_ID = /^[a-f0-9]{24}$/;
 const TOKEN = /^[a-f0-9]{64}$/;
 const REGISTRY_BYTES = 64 * 1024;
+export const WINDOW_CAPABILITY_LIMIT = 32;
 export const WINDOW_DISCOVERY_LIMITS = { directoryEntries: 1024, hosts: 256, concurrency: 8, diagnostics: 32 } as const;
 
 export interface WindowState {
@@ -206,7 +207,7 @@ function windowInfo(value: unknown): value is WindowInfo {
     typeof value.panelVisible === 'boolean' &&
     (value.capabilities === undefined ||
       (Array.isArray(value.capabilities) &&
-        value.capabilities.length <= 16 &&
+        value.capabilities.length <= WINDOW_CAPABILITY_LIMIT &&
         value.capabilities.every((one) => typeof one === 'string' && one.length <= 64)))
   );
 }
