@@ -24,7 +24,7 @@ The canceled card stays until the next turn or five idle minutes. A refused or u
 
 ## Canceling an automatic compaction
 
-The running card of a compaction that the agent starts by itself also offers `Cancel`. That compaction is part of a turn, and neither agent can end it alone, so `Cancel` stops the turn as Stop does. The hint says so. The conversation keeps its full context. Claude compacts again before it answers the next prompt while the context stays over its limit. The button leaves the card after the press. A press that arrives after the compaction ended stops nothing.
+The running card of a compaction that the agent starts by itself also offers `Cancel`. That compaction is part of a turn, and neither agent can end it alone, so `Cancel` stops the turn as Stop does. The hint says so. The conversation keeps its full context. Claude compacts again before it answers the next prompt while the context stays over its limit. The button leaves the card after the press. A press that arrives after Arc saw the compaction end stops nothing. As with Stop, prompts that wait inside Claude are canceled too.
 
 ## Compaction of an idle session
 
