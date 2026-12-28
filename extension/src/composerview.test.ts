@@ -10965,6 +10965,19 @@ test('the chosen effort stays while the agent reports the default of a picked mo
   }
 });
 
+test('a session without a picked model and a recorded effort names no expected effort', () => {
+  const levels = ['low', 'high'].map((value) => ({ value, label: value, description: '' }));
+  const models = ['a', 'b'].map((value) => ({ value, label: value.toUpperCase(), description: '', efforts: levels }));
+  const defaults = { base: { status: 'ready' as const, model: 'a', effort: 'high', reason: '' } };
+  const base = composerState({ models, model: '', effort: '', defaults });
+  const state = { ...base, settings: { ...base.settings, confirmedModel: 'b', confirmedEffort: '' } };
+  assert.deepEqual(
+    pickMenu('effort', state)!.items.filter((item) => item.checked),
+    [],
+  );
+  assert.equal(composerView(state)!.picks[0].suffix, undefined);
+});
+
 test('a session on a model that the list hides can still change its effort', () => {
   const efforts = ['low', 'high'].map((value) => ({ value, label: value, description: '' }));
   const models = [{ value: 'secret', label: 'Secret', description: '', efforts, hidden: true }];

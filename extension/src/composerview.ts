@@ -2941,7 +2941,8 @@ function modelMenu(state: ComposerState, name: string): Menu {
 function expectedDefaults(state: ComposerState, model: ModelChoice | null, selected: string): DefaultContext {
   const context = state.defaults ?? {};
   const { base } = context;
-  if (!model || base?.status !== 'ready') return context;
+  // Arc reads the defaults of a selected model alone, so nothing would correct a guess for another one.
+  if (!model || !selected || base?.status !== 'ready') return context;
   const own = context.models?.[selected] ?? defaultsForModel(state.models, model.value, context);
   if (own && own.status !== 'loading') return { ...context, models: { ...context.models, [model.value]: own } };
   // A base effort that is only the listed default of the base model says nothing about another model.
