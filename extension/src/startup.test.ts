@@ -28599,6 +28599,34 @@ test('a compressed batch after a cost load calculates in one turn when the first
   assert.equal(work.get('lifetimeFiguresPasses'), passes + 1, 'the batch opened a pass');
 });
 
+test('a turn card drops the costs of the previous folders at the first complete reply of the changed folders', async () => {
+  const f = await firstReplyHarness(
+    12,
+    0,
+    { projectSpendWorkspace: (folders: string[]) => folders[0], MULTI_ROOT_SPEND_WORKSPACE_PREFIX },
+    ['ensureProjectSpendWorkspace'],
+  );
+  const { provider, parents, native, claudeWalk, requests } = f;
+  await f.settle({ references: [f.reference] }, () => assert.equal(f.costOfRow(parents[1]), '$7.00'));
+  assert.equal(f.costOfCard(f.draw()), '$7.00');
+  // The changed folders list one session fewer, and they do not hold the child of the dispatched session.
+  claudeWalk.pop();
+  native.splice(0, 1);
+  provider.allowThemeFiles = () => {};
+  const ensureProjectSpendWorkspace = provider.ensureProjectSpendWorkspace.bind(provider);
+  let redrawn: string | undefined;
+  provider.ensureProjectSpendWorkspace = () => {
+    if (provider.figuresReplyApplied) redrawn ??= f.costOfCard(provider.cards[0]) ?? 'no cost';
+    ensureProjectSpendWorkspace();
+  };
+  const sent = requests.length;
+  provider.workspaceFoldersChanged();
+  await vi.waitFor(() => assert.ok(requests.length > sent, 'the folder change sent no discovery request'));
+  f.answerDiscovery({ references: [f.reference] });
+  await vi.waitFor(() => assert.ok(redrawn, 'the host settled no workspace after the reply'));
+  assert.equal(redrawn, '$3.00', 'the card kept the cost of the previous folders');
+});
+
 test.each([
   ['', 12, 0],
   [' and after a compressed batch', 3, 9],
@@ -43094,10 +43122,9 @@ test.each([
 test.each([
   ['another workspace', 'during', 'other', 200],
   ['the same workspace', 'during', 'project', 200],
-  // A due pass over a few sessions settles at the next list post.
-  ['the same workspace', 'before', 'project', 3],
+  ['the same workspace', 'before', 'project', 200],
 ] as const)(
-  'a folder change to %s %s the cost calculation after a start calculates and publishes no cost before the workspace is settled',
+  'a folder change to %s %s the cost calculation after a start runs no figures pass before the workspace is settled',
   async (_state, moment, workspace, count) => {
     const f = costLoadHarness(
       count,
@@ -43139,15 +43166,26 @@ test.each([
     const reached = f.calculated.length;
     assert.ok(reached <= (moment === 'before' ? 0 : 108), `${reached} sessions were calculated`);
     provider.postRail(true, 'beforeWorkspace');
-    await f.idle();
-    assert.equal(f.calculated.length, reached, 'a list post before the workspace was settled calculated sessions');
-    assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the suspended pass published');
-    assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
+    if (moment === 'before') {
+      assert.equal(f.work.has('lifetimeFiguresPasses'), false, 'a pass opened before the workspace was settled');
+      assert.equal(Object.keys(f.costs()).length, count, 'the list post did not calculate the costs in its own turn');
+      assert.deepEqual(f.costs(), f.fromScratch().labels);
+      // Every record changes, so the pass that is still due has sessions to calculate.
+      const files = provider.partial.map((row: any) => savedFiguresRecord(row.file, row, 50));
+      Object.assign(provider, { projectSpendFiles: files, projectSpendVisibleFiles: files });
+      provider.projectSpendRevision++;
+      f.calculated.length = 0;
+    } else {
+      await f.idle();
+      assert.equal(f.calculated.length, reached, 'a list post before the workspace was settled calculated sessions');
+      assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the suspended pass published');
+      assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
+    }
 
     provider.ensureProjectSpendWorkspace();
     provider.postRail(true, 'afterWorkspace');
     if (workspace === 'project') {
-      await f.until(() => Object.keys(f.costs()).length > 0, 'the costs of the kept workspace were posted');
+      await f.until(() => f.work.has('railPost:lifetimeFigures'), 'the costs of the kept workspace were posted');
       assert.deepEqual(f.costs(), f.fromScratch().labels);
       assert.equal(Object.keys(f.costs()).length, count);
       assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
