@@ -32,6 +32,7 @@ import {
   queueCanDrain,
   queueAttemptFailed,
   asideSubmission,
+  queueEntryAside,
   queueEntryBlocksLater,
   queueWithAside,
   queueReaderWaiting,
@@ -12408,22 +12409,27 @@ test(
       compactions: [],
     });
     const providers = [false, true].map((full) => {
-      const provider = completeDiscoveryHarness(undefined, false, ['postRail', 'sendToHost', 'adoptDraft'], {
-        retainedPayloads: !full,
-        rowDrafts: syntheticDraftRows,
-        remapReaderParents,
-        adoptSessionIdentity,
-        rememberSessionAlias,
-        renamePlace,
-        labelsOf,
-        adoptLabelSession,
-        SESSION_LIMIT: 2000,
-        rowFormatWhen: (at: number) => {
-          if (!full) sessionBuilds++;
-          return formatWhen(at);
+      const provider = completeDiscoveryHarness(
+        undefined,
+        false,
+        ['postRail', 'sendToHost', 'adoptDraft', 'movePrompts'],
+        {
+          retainedPayloads: !full,
+          rowDrafts: syntheticDraftRows,
+          remapReaderParents,
+          adoptSessionIdentity,
+          rememberSessionAlias,
+          renamePlace,
+          labelsOf,
+          adoptLabelSession,
+          SESSION_LIMIT: 2000,
+          rowFormatWhen: (at: number) => {
+            if (!full) sessionBuilds++;
+            return formatWhen(at);
+          },
+          rowFormatRelative: formatRelative,
         },
-        rowFormatRelative: formatRelative,
-      });
+      );
       // About five of every eight rows are compressed.
       provider.partial = Array.from({ length: 500 }, (_, index) => ({
         sessionId: 'retained-' + index,
@@ -28960,7 +28966,16 @@ async function sentPromptPosts(every: number | null): Promise<string | null> {
   vi.useFakeTimers(STREAM_TIMERS);
   const provider = streamedCatalogHarness(
     false,
-    ['send', 'noteLive', 'noteSent', 'adoptDraft', 'livePressAnswered', 'notePrompted', 'isAgentRunLaunch'],
+    [
+      'send',
+      'noteLive',
+      'noteSent',
+      'adoptDraft',
+      'movePrompts',
+      'livePressAnswered',
+      'notePrompted',
+      'isAgentRunLaunch',
+    ],
     SEND_SCOPE,
   );
   Object.assign(provider, {
@@ -48151,6 +48166,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     preserveHostRead,
     queueCanDrain,
     queueAttemptFailed,
+    queueEntryAside,
     queueEntryBlocksLater,
     queueWithAside,
     asideSubmission,
@@ -48929,6 +48945,19 @@ test('the first write refuses source and scope replacements and commands withdra
     assert.deepEqual(f.reads, []);
   }
 });
+
+test.each(['claude', 'codex'] as const)(
+  'a %s prompt set aside holds back no agent message or keepalive',
+  async (agent) => {
+    const f = openableAgentMessageHost(agent);
+    const held = { id: 'held', at: 1, text: 'stopped', commentIds: [], assets: [] };
+    f.host.queues.target = [asideSubmission('target', held, 'stopped')];
+    assert.equal(f.host.agentMessageWaiting('target', f.binding()), null, 'the card stopped the keepalive');
+    assert.equal(f.host.agentMessageWaiting('target', f.binding(), 'question'), null, 'the card held back an answer');
+    assert.equal((await f.send()).status, 'accepted');
+    assert.equal(f.host.queues.target.length, 1);
+  },
+);
 
 test('agent recovery stays visible as a fresh and a running session receive later messages', async () => {
   const f = openableAgentMessageHost('codex');

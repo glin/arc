@@ -165,7 +165,14 @@ import { missingSetupValues } from './domain/session-setups.ts';
 import { tempDir } from './temproot.ts';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
 import { QuestionEvidenceReader } from './questionrecords';
-import { askCard, queueEntryBlocksLater, queueSubmissionAfter } from './composerview';
+import {
+  askCard,
+  failedPromptDelivery,
+  promptWasStopped,
+  queueEntryAside,
+  queueEntryBlocksLater,
+  queueSubmissionAfter,
+} from './composerview';
 import { ModelListReads } from './climodels';
 import type { CliFile } from './agentwire';
 import { normalizeQueuedSubmissions } from './turnview';
@@ -1834,6 +1841,7 @@ function policyCallbacks(host: AgentHost, policies: LaunchPolicyStore) {
     noteSessionMoved: (source: string, next: string) => moves.push([source, next]),
     noteRemoteControlOff() {},
     noteResponseEnded() {},
+    stopCount: () => 0,
     setCodexEffectiveMode: (...args: unknown[]) => modes.push(args),
   };
   const at = source.indexOf("      if (event.kind === 'session') {\n        const policy =");
@@ -1864,6 +1872,7 @@ function policyCallbacks(host: AgentHost, policies: LaunchPolicyStore) {
       if (policy) policies.write(id, policy);
     },
     failedClearDelivery: (_agent: string, error: Error) => ({ delivered: false, reason: error.message }),
+    promptWasStopped,
     launchFor: () => CODEX,
     askModeFor: () => undefined,
     askValueFor: () => undefined,
@@ -7177,6 +7186,7 @@ function agentMessagePanel(session: AgentSession, revision: () => string, contro
     requesterOf,
     payloadSha256,
     queueSubmissionAfter,
+    queueEntryAside,
     queueEntryBlocksLater,
     queuedSubmissionBookFits,
     normalizeQueuedSubmissions,
@@ -7697,6 +7707,18 @@ test('a prompt the agent will not take clears the running state and says why', a
   );
   assert.equal(session.state().busy, false, 'a prompt that never went out must not leave the panel saying it did');
   assert.match(session.state().lastError ?? '', /would not take the prompt/);
+});
+
+test('a Codex process that closes before it answers a prompt leaves the outcome unknown', async () => {
+  const { child, session } = await openCodexThread();
+  const delivery = session.prompt('hello');
+  await tick();
+  child.exit(1);
+  const error = await delivery.then(
+    () => assert.fail('the prompt was accepted'),
+    (failure: Error) => failure,
+  );
+  assert.equal(failedPromptDelivery('codex', error).uncertain, true, error.message);
 });
 
 test('a Codex resume refusal closes the unusable child and keeps the refusal', async () => {

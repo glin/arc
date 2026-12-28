@@ -78,6 +78,7 @@ import {
   type RemoteControlResult,
   type RemoteControlState,
   PROMPT_STOPPED,
+  PromptUnconfirmed,
 } from './agentwire';
 import {
   AskMode,
@@ -1971,7 +1972,11 @@ export class AgentSession {
         this.preparingTurns.delete(submitted);
         this.busy = this.countedBusy();
       }
-      const refusal = `the agent would not take the prompt: ${(error as Error).message}`;
+      const refusal = `${
+        error instanceof PromptUnconfirmed
+          ? 'the agent did not confirm the prompt'
+          : 'the agent would not take the prompt'
+      }: ${(error as Error).message}`;
       guard?.settle({ outcome: 'unknown', nativeTurnId: null, reason: (error as Error).message });
       // A prompt that Stop kept back is no failure of the session.
       if ((error as Error).message !== PROMPT_STOPPED) this.lastError = refusal;

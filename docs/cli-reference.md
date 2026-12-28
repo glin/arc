@@ -225,7 +225,7 @@ Only the owning requester receives `observation`, from a current read containing
 
 Reader input makes observations stale by panel acceptance. This includes prompts, queue changes, answers, Stop, compaction, clear, and setting picks. The same input to the requester invalidates observations for every session it started. A new request ID never revalidates an old observation. Read again before preparing another follow-up.
 
-Observed follow-up admission requires a ready, idle process without asks, queued prompts, pending submissions or controls, deferred self-compaction, or known background work. Missing or contradictory state refuses. Work absent from native reports and panel state remains invisible.
+Observed follow-up admission requires a ready, idle process without asks, queued prompts other than those [set aside](prompt-delivery.md#sending-queueing-and-stopping), pending submissions or controls, deferred self-compaction, or known background work. Missing or contradictory state refuses. Work absent from native reports and panel state remains invisible.
 
 Ordinary and queued sends can open a closed session in the selected window. When the send starts the process and the agent receives the message as its first turn, the result includes `accepted`, `delivery: "turn"`, and `opened: true`. The first request costs more if the prompt cache expired. Observed follow-ups and named question answers use the original live process.
 

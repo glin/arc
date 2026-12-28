@@ -37,6 +37,7 @@ import {
   type RemoteControlAim,
   type RemoteControlResult,
   PROMPT_STOPPED,
+  PromptUnconfirmed,
 } from './agentwire';
 import {
   assetKindWord,
@@ -1773,6 +1774,8 @@ export interface PromptDelivery {
   reason: string;
   // Stop came before the prompt reached the agent, so nothing refused it.
   stopped?: true;
+  // The agent never answered, so it can have started the prompt.
+  uncertain?: true;
   // Accepted submission identifier for matching completion to its staged files.
   turnId?: number;
   // Successor session used when another client owns the requested session.
@@ -2449,15 +2452,23 @@ export function promptWasStopped(error: unknown): boolean {
   return error instanceof Error && error.message.endsWith(PROMPT_STOPPED);
 }
 
-// Translate prompt-delivery errors into recovery instructions for the failed-send card.
+// The reason on the card of a prompt that the agent can have received without an answer.
+export function unknownPromptOutcome(name: string): string {
+  return `Arc does not know whether ${name} received this prompt. Check the session before you send it again.`;
+}
+
+// Translate prompt-delivery errors into recovery instructions. A card with Restore and a card with Edit both show them,
+// so they name neither.
 export function failedPromptDelivery(agent: string, error: unknown): PromptDelivery {
   const name = agentName(agent);
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (promptWasStopped(error)) return { delivered: false, reason: '', stopped: true };
+  if (error instanceof Error && (error instanceof PromptUnconfirmed || error.cause instanceof PromptUnconfirmed))
+    return { delivered: false, reason: unknownPromptOutcome(name), uncertain: true };
   if (activeWriterFailure(error)) {
     return {
       delivered: false,
-      reason: `${name} already has this session open in another client. Close it there, restore this prompt, and try again.`,
+      reason: `${name} already has this session open in another client. Close it there, then send this prompt again.`,
     };
   }
   if (/unknown variant .*expected one of/i.test(message)) {
@@ -2468,7 +2479,7 @@ export function failedPromptDelivery(agent: string, error: unknown): PromptDeliv
   }
   return {
     delivered: false,
-    reason: `${name} refused this prompt. Restore it and try again after resolving the error shown by the editor.`,
+    reason: `${name} refused this prompt. Resolve the error shown by the editor, then send this prompt again.`,
   };
 }
 
@@ -3970,12 +3981,13 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
   const command = readerCompactSubmission(state.agent, entry.text);
   const uncertainCompaction = command && uncertain && entry.reason === UNKNOWN_COMPACTION_OUTCOME;
   const aside = entry.delivery.phase === 'recovery' ? entry.delivery.aside : undefined;
+  const unanswered = uncertain && (!entry.reason || entry.reason === unknownPromptOutcome(name));
   const status =
     aside === 'stopped'
       ? 'Stopped before it was read'
       : aside === 'draft'
         ? 'Set aside'
-        : uncertainCompaction || (uncertain && !entry.reason)
+        : uncertainCompaction || unanswered
           ? 'Delivery uncertain'
           : entry.reason
             ? 'Send failed'
@@ -3987,10 +3999,10 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
         ? 'You set this prompt aside. It is sent only if you send it.'
         : uncertainCompaction
           ? 'Delivery status is unknown.'
-          : entry.reason
-            ? `Send to ${name} failed. This prompt is still waiting.`
-            : uncertain
-              ? `Delivery status is unknown after reload. ${name} might have received this prompt, so it will not be sent again automatically.`
+          : unanswered
+            ? `Delivery status is unknown. ${name} might have received this prompt, so it will not be sent again automatically.`
+            : entry.reason
+              ? `Send to ${name} failed. ${aside ? 'It is sent only if you send it again.' : 'This prompt is still waiting.'}`
               : `Waiting to send to ${name}.`;
   const compaction =
     entry.origin !== 'agent' &&
@@ -4004,8 +4016,12 @@ function queuedPrompt(state: ComposerState, entry: QueuedSubmission, name: strin
     label,
     text: display,
     long,
-    openName: long ? `${aside ? 'Not sent' : 'Waiting to be sent'}: ${label}. Press to read the whole prompt.` : '',
-    shutName: long ? `${aside ? 'Not sent' : 'Waiting to be sent'}: ${label}. Press to shut it again.` : '',
+    openName: long
+      ? `${aside ? (unanswered ? 'Delivery uncertain' : 'Not sent') : 'Waiting to be sent'}: ${label}. Press to read the whole prompt.`
+      : '',
+    shutName: long
+      ? `${aside ? (unanswered ? 'Delivery uncertain' : 'Not sent') : 'Waiting to be sent'}: ${label}. Press to shut it again.`
+      : '',
     control: long ? `queued:${entry.id}` : '',
     dropName: compaction ? 'Cancel this compaction' : `Take this prompt out of the queue: ${label}.`,
     dropControl: `drop:${entry.id}`,

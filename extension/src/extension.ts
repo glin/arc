@@ -2275,7 +2275,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 readerPrompt(compaction, sessionId, prompt),
                 submitted,
                 recoveryPrompts.get(prompt),
-                received,
+                (turnId) => {
+                  received(turnId);
+                  panel.notePromptRead(turnId);
+                },
               );
             },
             (turnId) => onSubmitted?.(session.state().sessionId ?? sessionId, turnId),
@@ -2326,14 +2329,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             panel.refreshFrom('fork-sent');
             return { delivered: true, reason: '', session: continued, turnId };
           } catch (forkError) {
-            void vscode.window.showErrorMessage(`Arc: ${(forkError as Error).message}`);
-            return failedPromptDelivery(agent, forkError);
+            const failed = failedPromptDelivery(agent, forkError);
+            if (!failed.stopped)
+              void vscode.window.showErrorMessage(
+                `Arc: ${failed.uncertain ? failed.reason : (forkError as Error).message}`,
+              );
+            return failed;
           }
         }
       }
-      if (report) report((error as Error).message);
-      else if (!promptWasStopped(error)) void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
-      return failedPromptDelivery(agent, error);
+      const failed = failedPromptDelivery(agent, error);
+      const message = failed.uncertain ? failed.reason : (error as Error).message;
+      if (report) report(message);
+      else if (!failed.stopped) void vscode.window.showErrorMessage(`Arc: ${message}`);
+      return failed;
     }
   };
   // Claude sends its compact command through the prompt transport. Codex uses a native control request.
@@ -2358,9 +2367,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
   panel.onClear = async (agent, session, cwd, name) => {
+    const stops = panel.stopCount(session);
     try {
       host.questionRecovery()?.closeSession(session);
       const result = await withExistingSessionActivity(agent as AgentName, session, cwd, async (live) => {
+        // Stop came while the process opened.
+        if (panel.stopCount(session) !== stops) throw new Error(PROMPT_STOPPED);
         const policy = live.policy ?? policies.readSaved(session);
         let token: string | undefined;
         let attempted = false;
@@ -2392,6 +2404,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       panel.refreshFrom('clear');
       return { delivered: true, reason: '', turnId: result.turnId, session: result.session };
     } catch (error) {
+      if (promptWasStopped(error)) return { delivered: false, reason: '', stopped: true };
       const delivery = failedClearDelivery(agent, error);
       void vscode.window.showErrorMessage(`Arc: ${delivery.reason}`);
       return delivery;
@@ -2418,7 +2431,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             live,
             async (submitted, received) => {
               if (panel.promptStopped(prompt)) throw new Error(PROMPT_STOPPED);
-              return live.prompt(prompt, submitted, undefined, received);
+              return live.prompt(prompt, submitted, undefined, (turnId) => {
+                received(turnId);
+                if (!start) panel.notePromptRead(turnId);
+              });
             },
             (turnId) => {
               if (start?.launchId) dispatch.submitted(start.launchId, turnId);
@@ -2458,8 +2474,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           ...accepted,
         };
       if (start?.launchId) dispatch.unavailable(start.launchId);
-      if (!promptWasStopped(error)) void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
-      return failedPromptDelivery(draft.profile.agent, error);
+      const failed = failedPromptDelivery(draft.profile.agent, error);
+      if (!failed.stopped)
+        void vscode.window.showErrorMessage(`Arc: ${failed.uncertain ? failed.reason : (error as Error).message}`);
+      return failed;
     }
   };
   // The turn in the session the composer is aimed at, or its background subagents, and no other. Stopping every
@@ -2477,13 +2495,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           canceled.add(turnId);
           panel.notePromptCanceled(sessionId, turnId);
         });
-        for (const turnId of stopped.filter((turnId) => !canceled.has(turnId)))
+        // Prompts sent after this Stop keep their files and stay open to the next one.
+        const ended = stopped.filter((turnId) => !canceled.has(turnId));
+        for (const turnId of ended)
           panel.noteResponseEnded(
             sessionId,
             { status: 'interrupted', text: '', costUsd: null, turns: null, deniedTools: [] },
             turnId,
           );
-        panel.releaseDeliveredPromptAssets(sessionId, true);
+        panel.releaseDeliveredPromptAssets(sessionId, false, ended);
       }
     });
   panel.setRefreshUsageHandler((agent, force, owner, ownerAgent, ownerCwd) =>

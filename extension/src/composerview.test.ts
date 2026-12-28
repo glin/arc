@@ -3576,7 +3576,7 @@ test('a restored handoff stays waiting without claiming another automatic delive
     queued: [queued('may already be running', { attempted: true })],
   }).queue[0];
   assert.equal(row.status, 'Delivery uncertain');
-  assert.match(row.headName, /status is unknown after reload/);
+  assert.match(row.headName, /Delivery status is unknown/);
   assert.match(row.headName, /will not be sent again automatically/);
   assert.match(row.headName, /Codex/, 'the accessible waiting-card heading omits its visible agent');
   const failed = drawn({
@@ -4788,7 +4788,7 @@ test('a prompt refusal is worded for the action the reader can take', () => {
   assert.match(occupied.reason, /Codex.*open in another client/, 'an active writer is reduced to a generic refusal');
   assert.match(
     occupied.reason,
-    /restore this prompt/i,
+    /send this prompt again/,
     'the reason says what happened but not what the reader can do next',
   );
   assert.doesNotMatch(occupied.reason, /JSON-RPC|-32600/, 'protocol vocabulary reaches the card as user-facing text');
@@ -4805,6 +4805,8 @@ test('a prompt refusal is worded for the action the reader can take', () => {
 
   const other = failedPromptDelivery('claude', new Error('socket closed'));
   assert.match(other.reason, /Claude.*refused this prompt/, 'an unknown refusal has no concise fallback');
+  for (const { reason } of [occupied, other])
+    assert.doesNotMatch(reason, /restore/i, 'a card that offers Edit names an action it does not have');
 });
 
 test('a press draws a card in the same frame, and the card says which of the three it is in', () => {

@@ -10,13 +10,15 @@ While the agent is busy, a prompt can bypass the local queue only if the queue i
 
 Prompts sent directly reach Claude in the order of their sends. While Arc reads the files of one, the later ones wait behind it. If the turn ends during that read, a waiting effort pick goes out before those prompts.
 
-From the handoff until the agent answers, one record holds a direct prompt with its own text, comment claims, and files. The prompt box is free for the next draft in that time. If the agent does not take the prompt, that record becomes a waiting card that is set aside. Arc never merges it into the prompt box. Three events set a prompt aside:
+From the handoff until the turn that took it ends, one record holds a prompt with its own text, comments, and files. The prompt box is free for the next draft in that time. The record follows a new session draft to its session, and a session to the one that `/clear` opens. The end of a Stop releases only the prompts of the turns it stopped, so a prompt sent after it keeps its record. If the agent does not take the prompt, that record becomes a waiting card that is set aside. Arc never merges it into the prompt box. These events set a prompt aside:
 
-- Stop comes before Arc writes the prompt, or Claude lists the prompt as removed unread in its reply to Stop. This includes a prompt that Arc still saves and a prompt whose process still opens. It also includes a queued prompt on its way to the agent.
+- Stop comes before Arc writes the prompt, or Claude lists the prompt as removed unread in its reply to Stop. This includes a prompt that Arc still saves and a prompt whose process still opens. It also includes a queued prompt or a queued `/clear` on its way to the agent. The rest of the queue then goes on.
 - The send of a direct prompt with files fails. A failed direct prompt without files keeps its failed card, which offers Restore.
 - The window reloads while a direct prompt with files has no answer. Its card reads `Delivery uncertain`.
+- The window reloads, or the Claude process ends, after Claude accepted a prompt and before it reported reading it. Its card reads `Delivery uncertain`. Claude reports the read by [replaying the prompt](agent-protocols.md#guarded-receipts).
+- Codex does not answer a direct prompt before the deadline, or its process closes first. The card reads `Delivery uncertain` and asks the reader to check the session. A queued prompt gets the same card and keeps its place in the queue.
 
-A prompt set aside blocks no later prompt and no control. Arc sends it only after the reader puts it back in the prompt box with Edit and presses Send. If the prompt box holds a draft at Edit, the draft takes its place and is set aside too. Several such prompts keep the order in which the reader sent them. A prompt that Claude does not list as removed stays with the stopped turn, so Arc never offers a prompt again that Claude can have read.
+A prompt set aside blocks no later prompt, no control, no keepalive, and no message or follow-up from another agent. It holds back [Compact when idle](session-compaction.md#compaction-of-an-idle-session), as a draft does. Arc sends it only after the reader puts it back in the prompt box with Edit and presses Send. If the prompt box holds a draft at Edit, the draft takes its place and is set aside too. Several such prompts keep the order in which the reader sent them. A prompt that Claude does not list as removed stays with the stopped turn, so a card that reads `Stopped before it was read` never holds a prompt that Claude can have read.
 
 A waiting entry owns its text, comment claims, files, and delivery state. Edit swaps the complete entry with the complete active draft. The host reserves the entry before the browser replaces text. A newer browser edit rejects delayed success and releases the reservation. Returned comment claims stay persisted until the edited prompt is queued or accepted.
 
@@ -55,7 +57,7 @@ When Arc observes an agent exit, it moves waiting messages bound to an unavailab
 - An idle report from a live agent.
 - A turn ending that leaves a live agent with no running work.
 
-A reader entry, a live or recovered question, staged files, or other pending input or controls prevents a send from opening a closed session. If a reader prompt reaches the process during opening, the agent message follows the session's usual live delivery or queue rules.
+A reader entry that is not set aside, a live or recovered question, staged files, or other pending input or controls prevents a send from opening a closed session. If a reader prompt reaches the process during opening, the agent message follows the session's usual live delivery or queue rules.
 
 ## Pending cards
 

@@ -17,7 +17,7 @@ import {
   codexDefaultsQualified,
   turnOutcome,
 } from './codexwire.ts';
-import { WireEvent, Ask, RateLimit, GuardedAttempt } from './agentwire.ts';
+import { WireEvent, Ask, RateLimit, GuardedAttempt, PromptUnconfirmed } from './agentwire.ts';
 import { toggleFastSelection } from './composerview.ts';
 import { SessionNameUncertain } from './sessionrename.ts';
 import * as path from 'node:path';
@@ -2162,7 +2162,11 @@ test.each(['automatic compaction', 'timed-out prompt'] as const)(
     try {
       const { start, recordStart, say, begin, end, interrupts } = await readerCodexCompaction(h);
       if (competing === 'timed-out prompt') {
-        const earlier = assert.rejects(h.wire.prompt('Earlier prompt'), /did not answer/);
+        const earlier = assert.rejects(
+          h.wire.prompt('Earlier prompt'),
+          (error) => error instanceof PromptUnconfirmed && /did not answer/.test(error.message),
+          'a prompt that Codex can have received was reported as refused',
+        );
         await vi.advanceTimersByTimeAsync(1000);
         await earlier;
       }

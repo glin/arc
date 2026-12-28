@@ -48,6 +48,7 @@ import {
   CodexEffectiveMode,
   GuardedAttempt,
   normalizeAgentPrompt,
+  PromptUnconfirmed,
   CompactionFailed,
   type CompactionOutcome,
   type ReaderCompaction,
@@ -1414,6 +1415,7 @@ export class CodexWire {
     beforeWrite?.();
     guard?.prepareWrite();
     let requestId = 0;
+    let wrote = false;
     const response = this.request(
       'turn/start',
       {
@@ -1434,7 +1436,10 @@ export class CodexWire {
       (id) => {
         requestId = id;
       },
-      writeAttempted,
+      () => {
+        writeAttempted?.();
+        wrote = true;
+      },
     );
     guard?.markWritten();
     let active: ActiveTurn;
@@ -1493,6 +1498,8 @@ export class CodexWire {
       this.decideTurns();
       // The guarded rejection allowlist is empty. No error response proves this input had no effect.
       guard?.settle({ outcome: 'unknown', nativeTurnId: null, reason: (error as Error).message });
+      if (error instanceof NoAnswer || (wrote && this.closed))
+        throw new PromptUnconfirmed((error as Error).message, { cause: error });
       throw error;
     }
   }

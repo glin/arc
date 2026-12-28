@@ -30,6 +30,9 @@ export function normalizeAgentPrompt(input: AgentPromptInput): AgentPrompt {
 // Stop came before the prompt was written to the agent, so the agent never saw it.
 export const PROMPT_STOPPED = 'the prompt was stopped before it reached the agent';
 
+// Arc wrote the prompt and the agent never answered, so the agent can have started it.
+export class PromptUnconfirmed extends Error {}
+
 // What the panel needs to know about an entry the reader can invoke from the prompt.
 // Commands and skills are distinct because Codex assigns them different prefixes.
 export interface PromptEntry {

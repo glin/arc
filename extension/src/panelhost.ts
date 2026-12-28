@@ -512,6 +512,7 @@ import {
   queueSuccessorMoved,
   queueAfterAcceptedRecovery,
   queueCanDrain,
+  queueEntryAside,
   queueEntryBlocksLater,
   queueWithAside,
   asideSubmission,
@@ -1786,6 +1787,22 @@ interface SessionLifetimeFigures {
   cacheExpiryFacts: CacheExpiryFacts | null;
 }
 
+// A prompt handed to an agent that has not answered. `held` is the prompt of an immediate send, until the answer.
+// `session` follows a draft to its session, and a session to its successor.
+interface ReaderDelivery {
+  session: string;
+  comments: readonly TurnComment[];
+  prompt: AgentPrompt;
+  held: HeldPrompt | null;
+}
+
+// An accepted prompt whose turn has not ended.
+interface OpenPrompt {
+  session: string;
+  held: HeldPrompt;
+  read: boolean;
+}
+
 interface ClearSettlement {
   source: string;
   session: string;
@@ -1951,13 +1968,12 @@ export class PanelProvider implements vscode.Disposable {
   private submissionsInFlight = new Set<string>();
   // Prompts handed to an agent that has not answered, by session, each with the comments it carries. An immediate send
   // is also held here with its own files, apart from the prompt box. A queued one is held by its queue entry.
-  private readerDeliveries = new Map<
-    string,
-    Set<{ comments: readonly TurnComment[]; prompt: AgentPrompt; held: HeldPrompt | null }>
-  >();
-  // Accepted prompts whose turn has not ended, by session and turn. A later prompt replaces the live card of an earlier
-  // one, so the card cannot supply the prompt that Stop sets aside.
-  private openPrompts = new Map<string, Map<number, HeldPrompt>>();
+  private readerDeliveries = new Map<string, Set<ReaderDelivery>>();
+  // Accepted prompts whose turn has not ended, by turn. A later prompt replaces the live card of an earlier one, so the
+  // card cannot supply the prompt that Stop sets aside. Until the agent reads a prompt, the saved queue names it too.
+  private openPrompts = new Map<number, OpenPrompt>();
+  // Turns whose prompt Claude read before its acceptance reached this provider.
+  private readTurns = new Set<number>();
   // Turns that Claude dropped unread before their acceptance reached this provider.
   private canceledTurns = new Set<number>();
   // How often the reader stopped each session, so a prompt that waits for a save can tell that Stop came meanwhile.
@@ -4239,7 +4255,8 @@ export class PanelProvider implements vscode.Disposable {
       scope,
       sourceRevision,
       latestTurn: read && sourceRevision !== null && read.sourceRevision === sourceRevision ? read.latestTurn : null,
-      queued: (this.queues[session] ?? []).length,
+      // A prompt set aside waits for the reader alone, like a draft.
+      queued: (this.queues[session] ?? []).filter((entry) => !queueEntryAside(entry)).length,
       pendingSubmissions:
         prompts + Number(this.submissionsInFlight?.has(session) ?? false) + Number(this.staging.has(session)),
       pendingControls:
@@ -8421,6 +8438,8 @@ export class PanelProvider implements vscode.Disposable {
   public idleCompactWaiting(session: string, binding: AgentMessageBinding): string | null {
     const waiting = this.agentMessageWaiting(session, binding, undefined, false, this.readerCompactions?.has(session));
     if (waiting) return waiting;
+    // A prompt set aside holds an idle compaction, as unsent text in the prompt box does.
+    if (this.queues[session]?.some(queueEntryAside)) return 'Earlier messages are waiting.';
     const now = Date.now();
     const outcomes = new Map([[session, (this.selectionOutcomes ?? this.sessionOutcomes).get(session) ?? null]]);
     const rows = (this.selectionStatusRows ?? this.sessionRows).filter((row) => row.id === session);
@@ -9347,6 +9366,7 @@ export class PanelProvider implements vscode.Disposable {
       this.saved.started = [...this.startedHere].slice(-SESSION_LIMIT);
     }
     rememberSessionAlias(this.sessionAliases, provisional, actual);
+    this.movePrompts(provisional, actual);
     const membershipWrites = this.membershipWrites;
     const membershipWrite = membershipWrites?.get(provisional);
     if (membershipWrites && membershipWrite) {
@@ -9892,6 +9912,7 @@ export class PanelProvider implements vscode.Disposable {
     if (!source || !successor || source === successor) {
       return;
     }
+    this.movePrompts(source, successor);
     for (const entry of this.queues[source] ?? [])
       if (entry.origin === 'agent')
         this.recoverAgentMessage(source, entry.id, 'The session was reset before this message was delivered.');
@@ -10807,7 +10828,7 @@ export class PanelProvider implements vscode.Disposable {
       if (folder) return folder;
     }
     const next = state.queued.find(queueEntryBlocksLater);
-    if (state.queued.some((entry) => entry.origin !== 'agent'))
+    if (state.queued.some((entry) => entry.origin !== 'agent' && !queueEntryAside(entry)))
       return "The reader's earlier message waits in this session. The reader can send, edit or drop that message in Arc.";
     if (state.asks?.length) return "The session waits for the reader's answer.";
     const recoveryOnly = !next && state.queued.length > 0 && this.pendingQueueDrains.has(session);
@@ -10939,7 +10960,9 @@ export class PanelProvider implements vscode.Disposable {
     const state = this.stateFor(session);
     const facts = this.guardedTargetFacts(session);
     if (!state || !facts) return 'The target session is unavailable.';
-    const waitingEntries = passRecoveredMessages ? state.queued.some(queueEntryBlocksLater) : state.queued.length > 0;
+    const waitingEntries = state.queued.some(
+      (entry) => !queueEntryAside(entry) && (!passRecoveredMessages || queueEntryBlocksLater(entry)),
+    );
     if (!questionId && waitingEntries) return 'Earlier messages are waiting.';
     if (!questionId && state.asks?.length) return 'The session is waiting for an answer.';
     // Accepted running prompts remain visible until completion. They do not represent preparation.
@@ -10954,7 +10977,8 @@ export class PanelProvider implements vscode.Disposable {
       facts.pendingControls > ownControls ||
       binding.pendingControl?.(ownControls) ||
       (questionId &&
-        (this.queueHandoffInProgress(state) || state.queued.some((entry) => entry.delivery?.phase === 'recovery')))
+        (this.queueHandoffInProgress(state) ||
+          state.queued.some((entry) => entry.delivery?.phase === 'recovery' && !queueEntryAside(entry))))
     )
       return 'The session has pending work.';
     return null;
@@ -11548,8 +11572,6 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (compaction) {
           void this.startCompaction(ready, attempted, false, text);
-        } else if (clearSubmission(state.agent, text)) {
-          this.startClear(ready, attempted, text);
         } else if ((this.stops?.get(session) ?? 0) !== stops) {
           // Stop came while the attempt was saved.
           this.queueHandoffs.delete(next.id);
@@ -11566,6 +11588,9 @@ export class PanelProvider implements vscode.Disposable {
           );
           this.onReaderUnsent?.(session);
           void this.post({ type: 'usage', usage: this.usagePayload() });
+          this.flushQueue(session);
+        } else if (clearSubmission(state.agent, text)) {
+          this.startClear(ready, attempted, text);
         } else {
           this.send(ready, text, attempted);
         }
@@ -11647,14 +11672,16 @@ export class PanelProvider implements vscode.Disposable {
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
 
-  // The queue with every direct prompt that carries files and has no answer yet. After a reload each one is a waiting card
-  // with its own files, so they never join the draft.
+  // The queue with every direct prompt that carries files and has no answer yet, and every accepted prompt that Claude has
+  // not read. After a reload each one is a waiting card with its own files, so they never join the draft.
   private queuesToSave(): Record<string, QueuedSubmission[]> {
     const book = { ...this.queues };
     for (const [session, deliveries] of this.readerDeliveries ?? [])
       for (const sent of deliveries)
         if (sent.held?.assets.length)
           book[session] = queueWithAside(book[session] ?? [], asideSubmission(session, sent.held, 'failed'));
+    for (const { session, held, read } of this.openPrompts?.values() ?? [])
+      if (!read) book[session] = queueWithAside(book[session] ?? [], asideSubmission(session, held, 'failed'));
     return normalizeQueuedSubmissions(book);
   }
 
@@ -11673,6 +11700,23 @@ export class PanelProvider implements vscode.Disposable {
     void this.writeDrafts();
   }
 
+  // Prompts that the agent has not finished follow a draft to its session, and a session to its successor.
+  private movePrompts(from: string, to: string): void {
+    const moving = this.readerDeliveries?.get(from);
+    if (moving) {
+      for (const sent of moving) sent.session = to;
+      this.readerDeliveries.delete(from);
+      this.readerDeliveries.set(to, new Set([...(this.readerDeliveries.get(to) ?? []), ...moving]));
+    }
+    for (const open of this.openPrompts?.values() ?? []) if (open.session === from) open.session = to;
+    for (const owner of this.pendingResponseOwners?.values() ?? []) if (owner.source === from) owner.source = to;
+  }
+
+  // A caller compares two counts to tell whether the reader stopped the session meanwhile.
+  public stopCount(session: string): number {
+    return this.stops?.get(session) ?? 0;
+  }
+
   // Prompts on their way to the agent when Stop comes are never written to it.
   private noteStop(session: string): void {
     this.stops ??= new Map();
@@ -11687,20 +11731,32 @@ export class PanelProvider implements vscode.Disposable {
 
   // Sets aside a prompt that Claude accepted and then dropped unread at Stop. Its files leave the batch that Stop deletes.
   public notePromptCanceled(session: string, turnId: number): void {
-    const held = this.openPrompts?.get(session)?.get(turnId);
-    if (!held) {
-      // The acceptance is still on its way, and settles the prompt when it arrives.
-      (this.canceledTurns ??= new Set()).add(turnId);
-      return;
-    }
-    this.openPrompts.get(session)!.delete(turnId);
+    // Without a record, the acceptance is still on its way and settles the prompt when it arrives.
+    if (this.openPrompts?.has(turnId)) this.setOpenPromptAside(session, turnId, 'stopped');
+    else (this.canceledTurns ??= new Set()).add(turnId);
+  }
+
+  private setOpenPromptAside(session: string, turnId: number, aside: 'stopped' | 'failed'): void {
+    const { held } = this.openPrompts.get(turnId)!;
+    this.openPrompts.delete(turnId);
     const batches = this.deferredAssetDeletes[session] ?? [];
     const left = batches.filter((batch) => batch.turnId !== turnId);
     if (left.length) this.deferredAssetDeletes[session] = left;
     else delete this.deferredAssetDeletes[session];
     this.forgetLivePress(session, held.at);
-    this.setAside(session, held, 'stopped');
+    this.setAside(session, held, aside);
     void this.post({ type: 'usage', usage: this.usagePayload() });
+  }
+
+  // Claude read this prompt, so a reload does not bring it back.
+  public notePromptRead(turnId: number): void {
+    const open = this.openPrompts?.get(turnId);
+    if (!open) {
+      (this.readTurns ??= new Set()).add(turnId);
+    } else if (!open.read) {
+      open.read = true;
+      void this.writeDrafts();
+    }
   }
 
   private writeAssets(): void {
@@ -12782,18 +12838,33 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.clearAttachmentNotice(state.sessionId);
     const draft = capturedDraft ?? this.newDrafts[state.sessionId];
+    const held: HeldPrompt = {
+      id: queued?.id ?? crypto.randomUUID(),
+      at: pressed,
+      text,
+      commentIds: carried.map((comment) => comment.id),
+      assets: carriedAssets,
+      recoveryId: recoveryId ?? queued?.recoveryId,
+    };
+    const inDelivery: ReaderDelivery = {
+      session: state.sessionId,
+      comments: carried,
+      prompt: going,
+      held: queued ? null : held,
+    };
     let pendingTurnId: number | undefined;
     const onSubmitted = (session: string, turnId: number) => {
-      if (this.disposed || !(this.live[state.sessionId] ?? []).some((one) => one.at === pressed)) return;
+      const source = inDelivery.session;
+      if (this.disposed || !(this.live[source] ?? []).some((one) => one.at === pressed)) return;
       // An existing session can take a pick while its process opens. A draft keeps the setup it was sent with.
-      const reached = draft ? null : this.stateFor(state.sessionId);
+      const reached = draft ? null : this.stateFor(source);
       if (reached) this.noteSent(reached, pressed);
       if (!session) return;
       if (pendingTurnId !== undefined) this.forgetPendingResponses(pendingTurnId);
       pendingTurnId = turnId;
       const timer = setTimeout(() => this.forgetPendingResponses(turnId), LIVE_PRESS_LIMIT_MS);
       timer.unref?.();
-      this.pendingResponseOwners.set(turnId, { session, source: state.sessionId, at: pressed, timer });
+      this.pendingResponseOwners.set(turnId, { session, source, at: pressed, timer });
     };
     const went = draft
       ? this.onSendDraftPrompt?.(draft, going, onSubmitted)
@@ -12805,21 +12876,13 @@ export class PanelProvider implements vscode.Disposable {
           onSubmitted,
         );
     this.readerDeliveries ??= new Map();
-    const held: HeldPrompt = {
-      id: queued?.id ?? crypto.randomUUID(),
-      at: pressed,
-      text,
-      commentIds: carried.map((comment) => comment.id),
-      assets: carriedAssets,
-      recoveryId: recoveryId ?? queued?.recoveryId,
-    };
-    const inDelivery = { comments: carried, prompt: going, held: queued ? null : held };
     const deliveries = this.readerDeliveries.get(state.sessionId) ?? new Set();
     this.readerDeliveries.set(state.sessionId, deliveries.add(inDelivery));
     if (!queued && carriedAssets.length) {
       this.takeAssetsFromBox(state.sessionId, carriedAssets);
       void this.writeDrafts();
     }
+    let setAside = false;
     // Delivery status controls live-card settlement and removal of submitted comments.
     void Promise.resolve(went)
       .then((answer) => {
@@ -12828,13 +12891,14 @@ export class PanelProvider implements vscode.Disposable {
         inDelivery.held = null;
         const delivery = answer ?? {
           delivered: false,
-          reason: 'Arc could not pass this prompt to an agent. Restore this prompt and try again.',
+          reason: 'Arc could not pass this prompt to an agent. Send it again.',
         };
         if (delivery.delivered && (recoveryId ?? queued?.recoveryId))
           this.confirmPromptOwner(recoveryId ?? queued?.recoveryId, delivery.session || state.sessionId, true);
+        // An earlier prompt can have moved the draft to its session.
+        let session = inDelivery.session;
         let adopted = false;
-        let assetSession = state.sessionId;
-        if (draft && delivery.delivered && delivery.session) {
+        if (draft && delivery.delivered && delivery.session && delivery.session !== session) {
           try {
             this.adoptDraft(draft.draftId, delivery.session, draft, state.settings);
           } catch (error) {
@@ -12843,76 +12907,75 @@ export class PanelProvider implements vscode.Disposable {
               error instanceof Error ? error.message : 'Arc could not move the draft to the new session.';
           }
           adopted = delivery.delivered;
-          if (adopted) {
-            assetSession = delivery.session;
-            const sourceHostKey = state.sessionId + '\0' + pressed;
-            const originHost = this.livePressHosts.get(sourceHostKey);
-            if (originHost) {
-              this.livePressHosts.delete(sourceHostKey);
-              this.livePressHosts.set(delivery.session + '\0' + pressed, originHost);
-            }
+          if (adopted) session = delivery.session;
+        }
+        if (session !== state.sessionId) {
+          const sourceHostKey = state.sessionId + '\0' + pressed;
+          const originHost = this.livePressHosts.get(sourceHostKey);
+          if (originHost) {
+            this.livePressHosts.delete(sourceHostKey);
+            this.livePressHosts.set(session + '\0' + pressed, originHost);
           }
         }
         const canceled = delivery.turnId !== undefined && (this.canceledTurns?.delete(delivery.turnId) ?? false);
         const stopped = canceled || (!delivery.delivered && delivery.stopped === true);
         const accepted = delivery.delivered && !canceled;
-        if (accepted && delivery.turnId !== undefined) {
-          this.openPrompts ??= new Map();
-          const session = delivery.session || state.sessionId;
-          const open = this.openPrompts.get(session) ?? new Map<number, HeldPrompt>();
-          // The comments of an accepted prompt are part of its text and leave their turns.
-          this.openPrompts.set(session, open.set(delivery.turnId, { ...held, text: going.text, commentIds: [] }));
+        const alreadyRead = delivery.turnId !== undefined && (this.readTurns?.delete(delivery.turnId) ?? false);
+        // A turn that ended before this answer needs no record. Only Claude reports that it read a prompt.
+        if (accepted && delivery.turnId !== undefined && !this.completedAssetTurns?.has(delivery.turnId)) {
+          (this.openPrompts ??= new Map()).set(delivery.turnId, {
+            session: delivery.session || session,
+            // The comments of an accepted prompt are part of its text and leave their turns.
+            held: { ...held, text: going.text, commentIds: [] },
+            read: alreadyRead || state.agent !== 'claude',
+          });
         }
         if (queued) {
-          const waiting = this.queues[state.sessionId] ?? [];
+          const waiting = this.queues[session] ?? [];
           const reason = delivery.reason || 'The agent did not accept this prompt.';
-          this.queues[state.sessionId] =
+          this.queues[session] =
             accepted || stopped
               ? queueAfterAcceptedRecovery(queueWithout(waiting, queued.id), queued)
-              : queueAttemptFailed(waiting, queued.id, state.sessionId, reason);
-          if (!this.queues[state.sessionId].length) {
-            delete this.queues[state.sessionId];
+              : queueAttemptFailed(waiting, queued.id, session, reason);
+          if (!this.queues[session].length) {
+            delete this.queues[session];
           }
           void this.writeDrafts();
         }
-        // A failed prompt without files keeps its live card, which restores its text.
-        const setAside = stopped || (!queued && !accepted && carriedAssets.length > 0);
+        // A refused prompt without files keeps its live card, which restores its text.
+        setAside = stopped || (!queued && !accepted && (carriedAssets.length > 0 || delivery.uncertain === true));
         if (setAside) {
-          this.releaseSubmittedCommentClaims(state, assetSession);
-          this.setAside(assetSession, held, stopped ? 'stopped' : 'failed', stopped ? '' : delivery.reason);
+          this.releaseSubmittedCommentClaims(state, session);
+          this.setAside(session, held, stopped ? 'stopped' : 'failed', stopped ? '' : delivery.reason);
         }
         if (!queued && accepted) {
           // A queued submission was recorded when it entered the queue. An immediate send is recorded once the agent accepts it.
           this.notePrompted(state.sessionId);
-          if (this.draftCommentIds[assetSession]?.length) this.releaseSubmittedCommentClaims(state, assetSession);
-          this.queues[state.sessionId] = queueAfterAcceptedRecovery(this.queues[state.sessionId] ?? []);
-          if (!this.queues[state.sessionId].length) {
-            delete this.queues[state.sessionId];
+          if (this.draftCommentIds[session]?.length) this.releaseSubmittedCommentClaims(state, session);
+          this.queues[session] = queueAfterAcceptedRecovery(this.queues[session] ?? []);
+          if (!this.queues[session].length) {
+            delete this.queues[session];
           }
-          const flush = () => this.flushQueue(state.sessionId);
+          const flush = () => this.flushQueue(session);
           void this.writeDrafts().then(flush, flush);
         }
         // The answer ends the hold. Refused comments wait for the next prompt again.
         inDelivery.comments = [];
         this.dropCarriedComments(carried, accepted);
         this.dropCarriedAssets(
-          assetSession,
-          delivery.session || assetSession,
+          session,
+          delivery.session || session,
           carriedAssets,
           accepted,
           assetHandoff,
           delivery.turnId,
         );
         if (setAside || (queued && !accepted)) {
-          this.forgetLivePress(assetSession, pressed);
+          this.forgetLivePress(session, pressed);
           if (queued) this.queueHandoffs.delete(queued.id);
           void this.post({ type: 'usage', usage: this.usagePayload() });
         } else {
-          this.livePressAnswered(
-            draft && delivery.delivered && delivery.session ? delivery.session : state.sessionId,
-            pressed,
-            delivery,
-          );
+          this.livePressAnswered(session, pressed, delivery);
         }
         if (adopted) {
           this.refreshFrom('open-asks', true);
@@ -12923,10 +12986,12 @@ export class PanelProvider implements vscode.Disposable {
         if (queued) {
           this.queueHandoffs.delete(queued.id);
         }
-        deliveries.delete(inDelivery);
-        if (!deliveries.size) this.readerDeliveries.delete(state.sessionId);
-        this.onReaderUnsent?.(state.sessionId);
-        this.flushAgentQueue(state.sessionId);
+        for (const [session, sent] of this.readerDeliveries)
+          if (sent.delete(inDelivery) && !sent.size) this.readerDeliveries.delete(session);
+        this.onReaderUnsent?.(inDelivery.session);
+        // The prompt set aside holds nothing back, and no turn end follows it to drain the prompts behind it.
+        if (setAside) this.flushQueue(inDelivery.session);
+        this.flushAgentQueue(inDelivery.session);
       });
     void this.post({ type: 'usage', usage: this.usagePayload() });
   }
@@ -13012,12 +13077,20 @@ export class PanelProvider implements vscode.Disposable {
     this.deferredAssetDeletes[session] = [...(this.deferredAssetDeletes[session] ?? []), { turnId, assets: [] }];
   }
 
-  // `ended` names one turn a result closed, or every turn an idle report settled.
+  // `ended` names one turn a result closed, or every turn that an idle report settled or a Stop ended. `all` ends every
+  // turn of the session, because its process closed or its agent completes every prompt with one turn.
   public releaseDeliveredPromptAssets(session: string, all: boolean = false, ended?: number | readonly number[]): void {
-    const open = this.openPrompts?.get(session);
-    if (typeof ended === 'number') open?.delete(ended);
-    else for (const turnId of ended ?? []) open?.delete(turnId);
-    if (all || !open?.size) this.openPrompts?.delete(session);
+    const over = new Set(typeof ended === 'number' ? [ended] : ended);
+    let unread = false;
+    for (const [turnId, open] of [...(this.openPrompts ?? [])]) {
+      if (!over.has(turnId) && !(all && open.session === session)) continue;
+      // Claude can have read this prompt before its process closed, so its card says that the delivery is uncertain.
+      if (!over.has(turnId) && !open.read) this.setOpenPromptAside(session, turnId, 'failed');
+      else this.openPrompts.delete(turnId);
+      unread ||= !open.read;
+    }
+    for (const turnId of over) this.readTurns?.delete(turnId);
+    if (unread) void this.writeDrafts();
     if (all) {
       this.assetCompletions.complete(session);
     }
