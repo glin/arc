@@ -3957,16 +3957,19 @@ export function compactionTriggerLabel(trigger: string | null | undefined): stri
   if (word === 'auto') {
     return 'Automatic';
   }
+  if (word === 'idle') {
+    return 'When idle';
+  }
   if (word === 'refusal') {
     return 'After a refusal';
   }
   return word ? `${word[0].toUpperCase()}${word.slice(1)}` : 'Unknown';
 }
 
-// The trigger that the reader sees. An idle compaction that Arc starts reads as automatic, because nobody asked for it.
+// The trigger that the reader sees. An idle compaction that Arc starts has its own, apart from the agent's automatic one.
 // The mark is enough without a trigger, which Codex leaves unknown until its compaction turn ends.
-function shownCompactionTrigger<T extends string | null>(compaction: { trigger: T; idle?: true }): T | 'auto' {
-  return compaction.idle && (compaction.trigger === 'manual' || !compaction.trigger) ? 'auto' : compaction.trigger;
+function shownCompactionTrigger<T extends string | null>(compaction: { trigger: T; idle?: true }): T | 'idle' {
+  return compaction.idle && (compaction.trigger === 'manual' || !compaction.trigger) ? 'idle' : compaction.trigger;
 }
 
 export function sessionCompactionContextDetail(facts: readonly CompactionFact[]): SessionContextDetail | null {
@@ -4343,13 +4346,15 @@ export function toCompactionCard(c: Compaction, now: number = Date.now(), labels
   const why =
     shown === 'auto'
       ? 'Compacted automatically.'
-      : shown === 'manual'
-        ? 'Compacted manually.'
-        : shown === 'refusal'
-          ? 'Compacted after a refusal.'
-          : trigger === 'Unknown'
-            ? 'Compacted.'
-            : `Compacted (${trigger}).`;
+      : shown === 'idle'
+        ? 'Compacted when idle.'
+        : shown === 'manual'
+          ? 'Compacted manually.'
+          : shown === 'refusal'
+            ? 'Compacted after a refusal.'
+            : trigger === 'Unknown'
+              ? 'Compacted.'
+              : `Compacted (${trigger}).`;
   const size =
     c.contextBefore && c.contextAfter
       ? `${formatTokens(c.contextBefore)} of context became a ${formatTokens(c.contextAfter)} summary.`

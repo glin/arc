@@ -9683,7 +9683,7 @@ test('a Codex compaction reads as idle only in a turn with the idle trace ID, at
     );
     assert.deepEqual(
       compactions.map((compaction) => toCompactionCard(compaction).headline.split('.')[0]),
-      ['Compacted automatically', 'Compacted manually', 'Compacted manually'],
+      ['Compacted when idle', 'Compacted manually', 'Compacted manually'],
     );
   }
 });
