@@ -817,7 +817,8 @@ export class ClaudeWire {
   // Every prompt carries a human origin. The transcript's `agentRunIn` rule uses it to identify reader-owned sessions across windows.
   // `received` runs once Claude replays the prompt, which it does when it reads the prompt. An ordinary
   // prompt with `received` carries a client UUID for that match, which is fresh without `clientUuid`. A guarded prompt
-  // uses its attempt's UUID. `canceled` runs when Claude reports at Stop that the prompt will never run.
+  // uses its attempt's UUID. `canceled` runs when Claude reports at Stop that the prompt will never run. `filesRead`
+  // runs before an ordinary prompt with files is written.
   prompt(
     input: AgentPromptInput,
     guard?: GuardedAttempt,
@@ -828,6 +829,7 @@ export class ClaudeWire {
     written?: (generation: number) => void,
     clientUuid?: string,
     canceled?: () => void,
+    filesRead?: () => void,
   ): Promise<void> {
     if (this.closed) {
       throw new Error('the agent is no longer running');
@@ -866,6 +868,7 @@ export class ClaudeWire {
       : Promise.resolve([{ type: 'text', text: prompt.text }]);
     const sent = Promise.allSettled([reading, earlier]).then(async ([content]) => {
       if (content.status === 'rejected') throw content.reason;
+      filesRead?.();
       await send(content.value);
     });
     const settled = sent
@@ -1228,9 +1231,11 @@ export class ClaudeWire {
     this.promptGeneration += 1;
     const waiting = new Map(this.receipts);
     this.receipts.clear();
-    const reply = await this.request({ subtype: 'interrupt', cancel_queued: true });
-    // Claude lists the prompts it removed unread. A CLI without the list leaves every prompt with the stopped turn.
-    for (const uuid of arr(reply.cancelled)) if (typeof uuid === 'string') waiting.get(uuid)?.canceled?.();
+    // Claude lists the prompts it removed unread. A CLI without the list leaves every prompt with the stopped turn. The
+    // list is read before the next line of output, because an idle report there settles those prompts.
+    await this.request({ subtype: 'interrupt', cancel_queued: true }, this.deadlineMs, false, undefined, (reply) => {
+      for (const uuid of arr(reply.cancelled)) if (typeof uuid === 'string') waiting.get(uuid)?.canceled?.();
+    });
   }
 
   async setModel(model: string): Promise<void> {
@@ -2102,11 +2107,13 @@ export class ClaudeWire {
   }
 
   // `afterDeadline` keeps the request id registered past its deadline and receives a late reply or the closing error.
+  // `answered` receives a successful reply before the next line of output is read.
   private request(
     request: Json,
     deadline = this.deadlineMs,
     context = false,
     afterDeadline?: (response: Json | Error) => void,
+    answered?: (response: Json) => void,
   ): Promise<Json> {
     if (this.closed) {
       return Promise.reject(new Error('the agent is no longer running'));
@@ -2125,7 +2132,11 @@ export class ClaudeWire {
       if (typeof timer === 'object' && typeof timer.unref === 'function') {
         timer.unref();
       }
-      this.waiting.set(id, { resolve, reject, timer });
+      const settle = (response: Json) => {
+        answered?.(response);
+        resolve(response);
+      };
+      this.waiting.set(id, { resolve: settle, reject, timer });
       // Reject a failed send immediately and remove its pending request and deadline timer.
       try {
         this.write({ type: 'control_request', request_id: id, request });

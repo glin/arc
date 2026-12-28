@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readClaudeAccountKey } from './claudeprofile';
 import { afterEach, onTestFinished, test, vi } from 'vitest';
 import assert from 'node:assert';
@@ -2687,6 +2688,63 @@ test('Stop names the prompts Claude dropped unread and keeps the turn it stopped
   assert.deepEqual(await stopping, [first, second]);
   assert.deepEqual(canceled, [second]);
   assert.equal(session.state().lastError, null);
+});
+
+test('a prompt that Claude dropped unread is named before the idle report of the same output settles it', async () => {
+  const { session, child, events } = await claudeSessionOpen();
+  const read = () => {};
+  await session.prompt('first', undefined, undefined, read);
+  const second = await session.prompt('second', undefined, undefined, read);
+  const user = child.sent().filter((message) => message.type === 'user');
+  let settledBefore = -1;
+  const stopping = session.interrupt((turnId) => {
+    assert.equal(turnId, second);
+    settledBefore = idleReports(events).flat().length;
+  });
+  const request = child.sent().at(-1)!.request_id;
+  const reply = {
+    type: 'control_response',
+    response: { subtype: 'success', request_id: request, response: { cancelled: [user.at(-1)!.uuid] } },
+  };
+  child.say(JSON.stringify(reply) + '\n' + COMPLETED_RESULT + sessionState('idle'));
+  await stopping;
+  assert.equal(settledBefore, 0, 'the idle report settled the prompt first');
+  assert.ok(idleReports(events).flat().includes(second), 'the idle report did not settle the prompt');
+});
+
+test('a Claude effort pick goes out ahead of a prompt that cannot join the turn it was made in', async () => {
+  const file = path.join(tempDir('slow-attachment'), 'one.png');
+  fs.writeFileSync(file, 'png');
+  const digest = createHash('sha256').update('png').digest('hex');
+  const image = { id: 'one', name: 'one.png', mime: 'image/png', size: 3, digest, path: file };
+  const texts = (child: FakeChild) =>
+    child
+      .sent()
+      .filter((message) => message.type === 'user')
+      .map((message) => (message.message as { content: { text?: string }[] }).content.flatMap(({ text }) => text ?? []))
+      .flat();
+  {
+    // The turn ends while Arc reads the file.
+    const { session, child } = await claudeSessionOpen();
+    await session.prompt('first');
+    await session.setEffort('high');
+    const slow = session.prompt({ text: 'look', assets: [image] });
+    const behind = session.prompt('and this');
+    child.say(COMPLETED_RESULT);
+    await Promise.all([slow, behind]);
+    assert.deepEqual(texts(child), ['first', '/effort high', 'look', 'and this']);
+  }
+  {
+    // Stop is ending the turn when the prompt comes.
+    const { session, child } = await claudeSessionOpen();
+    await session.prompt('first');
+    await session.setEffort('high');
+    const stopping = session.interrupt();
+    const next = session.prompt('after Stop');
+    child.answerControl('interrupt', {});
+    await Promise.all([stopping, next]);
+    assert.deepEqual(texts(child), ['first', '/effort high', 'after Stop']);
+  }
 });
 
 test('a Claude effort pick sent after a turn failed keeps the failure on the session', async () => {

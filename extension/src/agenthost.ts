@@ -443,7 +443,8 @@ export interface Driver {
   open(readUsageIdentity?: boolean): Promise<PromptEntry[]>;
   // A guarded prompt carries an attempt. The wire marks it written when it writes the input and settles it by its provider receipt.
   // `received` runs when the provider reports that it read the prompt. Claude reports it by its replay. Codex never reports it.
-  // `canceled` runs when Claude reports at Stop that it removed the prompt unread.
+  // `canceled` runs when Claude reports at Stop that it removed the prompt unread. `filesRead` runs once Arc has read
+  // the files of a Claude prompt and those of the prompts before it.
   // `modelAccepted` distinguishes acknowledged slash input that starts model work from a local command.
   prompt(
     prompt: AgentPromptInput,
@@ -452,6 +453,7 @@ export interface Driver {
     modelAccepted?: () => void,
     written?: (generation: number) => void,
     canceled?: () => void,
+    filesRead?: () => void,
   ): Promise<void | string>;
   // Whether the provider positively reported that nothing runs. An absent report is not idle.
   idleEvidence?(): boolean;
@@ -789,8 +791,19 @@ export function claudePlan(
         setFastMode: (on) => wire.setFastMode(on),
         fastMode: () => wire.fastMode(),
         fastAvailability: () => wire.fastAvailability(),
-        prompt: async (prompt, guard, received, modelAccepted, written, canceled) =>
-          wire.prompt(prompt, guard, undefined, undefined, received, modelAccepted, written, undefined, canceled),
+        prompt: async (prompt, guard, received, modelAccepted, written, canceled, filesRead) =>
+          wire.prompt(
+            prompt,
+            guard,
+            undefined,
+            undefined,
+            received,
+            modelAccepted,
+            written,
+            undefined,
+            canceled,
+            filesRead,
+          ),
         idleEvidence: () => wire.idleEvidence(),
         untouched: () => wire.untouched(),
         compact: async (beforeWrite) => wire.prompt(compactCommand('claude'), undefined, beforeWrite),
@@ -1580,8 +1593,10 @@ export class AgentSession {
   // The prompts waiting on the pick above. Each is booked as preparing, so the session reads
   // as working, but none of them is work the held level has to wait for.
   private readonly promptsBehindEffort = new Set<{ id: number }>();
-  // Prompts that Claude reported at Stop as removed before it read them.
-  private readonly canceledPrompts = new Set<number>();
+  // The prompts whose files Arc still reads, with those behind them. A held pick goes out ahead of them.
+  private readonly promptsReading = new Set<{ id: number }>();
+  // The Stops that wait for Claude's answer. Each receives the prompts that Claude removed before it read them.
+  private readonly stopping = new Set<{ canceled?: (turnId: number) => void }>();
   private readonly preparingTurns = new Set<{ id: number }>();
   private readonly openTurns = new Set<{ id: number }>();
   private readonly commandTurns = new WeakSet<{ id: number }>();
@@ -1907,6 +1922,8 @@ export class AgentSession {
       let nativeTurnId: void | string;
       try {
         this.openedAtEnding.set(submitted, this.turnEndings);
+        if (this.promptsReading.size || (typeof prompt !== 'string' && prompt.assets.length))
+          this.promptsReading.add(submitted);
         nativeTurnId = await this.driver.prompt(
           prompt,
           guard,
@@ -1920,9 +1937,13 @@ export class AgentSession {
               }
             : undefined,
           (generation) => this.inputGenerations.set(submitted, generation),
-          () => this.canceledPrompts.add(submitted.id),
+          () => {
+            for (const stop of this.stopping) stop.canceled?.(submitted.id);
+          },
+          () => this.promptsReading.delete(submitted),
         );
       } finally {
+        this.promptsReading.delete(submitted);
         this.acceptingPrompts -= 1;
       }
       // A guarded prompt that joined a shared turn leaves that turn with the submission that already owns it.
@@ -2252,7 +2273,8 @@ export class AgentSession {
     return answered;
   }
 
-  // Answers with the prompts whose responses Stop ended. `canceled` receives those that Claude dropped before it read them.
+  // Answers with the prompts whose responses Stop ended. `canceled` receives those that Claude dropped before it read them,
+  // ahead of any other output that arrives with that report.
   async interrupt(canceled?: (turnId: number) => void): Promise<number[]> {
     const responses = [...this.respondingTurns];
     const interrupted = this.driver.interruptClearsOpenTurns ? new Set(this.openTurns) : null;
@@ -2262,7 +2284,9 @@ export class AgentSession {
     const native = stopped ? this.nativeTurnIdentity(stopped.id) : null;
     // A turn Claude started by itself, such as one for a task notification, has no open turn.
     const wasRunning = this.agentRunning;
-    const stopping = this.driver.interrupt();
+    const stop = { canceled };
+    this.stopping.add(stop);
+    const answered = this.driver.interrupt();
     if (preparing) {
       for (const turn of preparing) {
         this.preparingTurns.delete(turn);
@@ -2270,7 +2294,11 @@ export class AgentSession {
       this.busy = this.countedBusy();
       this.changed();
     }
-    await stopping;
+    try {
+      await answered;
+    } finally {
+      this.stopping.delete(stop);
+    }
     if (interrupted) {
       if (
         this.interruptedTurnEnds === 0 &&
@@ -2298,8 +2326,6 @@ export class AgentSession {
       this.changed();
     }
     for (const id of responses) this.respondingTurns.delete(id);
-    for (const id of responses) if (this.canceledPrompts.has(id)) canceled?.(id);
-    this.canceledPrompts.clear();
     return responses;
   }
 
@@ -2509,7 +2535,7 @@ export class AgentSession {
       .finally(() => sent?.release());
   }
 
-  // Whether this session is working on anything other than prompts waiting on a held pick.
+  // Whether this session is working on anything other than prompts that a held pick goes out ahead of.
   private runningBesideHeldPrompts(): boolean {
     if (this.driver.hasOpenTurns) {
       return this.busy;
@@ -2517,12 +2543,16 @@ export class AgentSession {
     if (this.openTurns.size > 0 || this.agentRunning) {
       return true;
     }
-    return [...this.preparingTurns].some((turn) => !this.promptsBehindEffort.has(turn));
+    return [...this.preparingTurns].some(
+      (turn) => !this.promptsBehindEffort.has(turn) && !this.promptsReading.has(turn),
+    );
   }
 
   // Whether Claude runs a turn that a prompt written now joins. Prompts already waiting on a held pick keep their place.
+  // A turn that Stop is ending takes no more prompts.
   private takesPromptNow(): boolean {
     return (
+      this.stopping.size === 0 &&
       this.promptsBehindEffort.size === 0 &&
       (this.agentRunning || [...this.openTurns].some((turn) => !this.commandTurns.has(turn)))
     );

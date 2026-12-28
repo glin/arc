@@ -28,7 +28,7 @@ Classify completed assistant messages, not partial deltas. [`claudewire.ts`](../
 
 Local command results carry `num_turns: 0` and null `stop_reason`. Model work reports positive turns. Keep local command settlement separate from model completion. [Timeline parsing](timeline.md#shared-turn-model) owns whether recorded command scaffolding opens or withdraws a turn.
 
-Claude uses `interrupt` with `cancel_queued: true` for ordinary Stop. Canceling a reader compaction sends a plain `interrupt`. It preserves queued inputs and prompt receipts. The reply to an ordinary Stop lists in `cancelled` the UUIDs of prompts that Claude removed unread and never runs. The list can name inputs that Arc did not send. Without the list, every prompt counts as read.
+Claude uses `interrupt` with `cancel_queued: true` for ordinary Stop. Canceling a reader compaction sends a plain `interrupt`. It preserves queued inputs and prompt receipts. The reply to an ordinary Stop lists in `cancelled` the UUIDs of prompts that Claude removed unread and never runs. The list can name inputs that Arc did not send. Without the list, every prompt counts as read. The reply can arrive in one chunk with the end of the turn and the idle report, so Arc handles the list before it reads the next line.
 
 ### Clear identity
 
@@ -153,7 +153,7 @@ Agent-wide permission and MCP changes lease every target before the first await.
 
 ## Settings and control reads
 
-Claude changes models through controls, but effort uses `/effort <level>`. Book its local command turn before writing. Hold effort picks during work and deliver the latest pick when that work ends, including after accepted Stop. A reader prompt sent while Claude runs a turn joins that turn ahead of the pick. Any other prompt follows it. Drop unavailable levels and clear the child's held pick. The previous applied level stays until another command applies. Read applied effort from the next assistant record. Codex sends model and effort with the next turn and confirms them through its rollout.
+Claude changes models through controls, but effort uses `/effort <level>`. Book its local command turn before writing. Hold effort picks during work and deliver the latest pick when that work ends, including after accepted Stop. A reader prompt that Arc can write while Claude runs a turn joins that turn ahead of the pick. Any other prompt follows the pick, including one sent after Stop and before Claude answers Stop. Drop unavailable levels and clear the child's held pick. The previous applied level stays until another command applies. Read applied effort from the next assistant record. Codex sends model and effort with the next turn and confirms them through its rollout.
 
 Codex approval policy, reviewer, and sandbox are separate fields. `on-request` still asks the reader without the automatic reviewer. Match all three fields before displaying a preset. Translate thread-start and turn-start sandbox spellings. Custom combinations retain both approval behavior and access boundary.
 
