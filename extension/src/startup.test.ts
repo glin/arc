@@ -56,6 +56,7 @@ import { sessionStatsFromFacts } from './turncard';
 import { LIVE_PRESS_LIMIT_MS, runningKey, sessionRunning, type LivePress } from './composerview';
 import { compatibleDiscovery, discoveryCompatibility } from './progressiveworker';
 import { claudeDispatchTranscript } from './turnfixtures';
+import { forgetClaudeRepeatedMaps } from './clauderepeated';
 import { sessionCoverageMember, sessionPresence, reconcileSessionCollisions } from './sessioncoverage';
 import {
   discoveryMemberRevisions,
@@ -6522,6 +6523,7 @@ function walkStepScope(scope: Record<string, unknown>): Record<string, unknown> 
 }
 
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
+      savedMetadataRevisions = new Map();
       arcTabs() { return []; }
       sessionScope(roots) { return (cwd) => isInside(cwd, roots); }
       publishCachedLinks() { return null; }
@@ -6621,6 +6623,7 @@ function guardedHarness<T extends object>(provider: T): T {
 // The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
+  if (out.includes('prepareMetadata')) out.push('recordMetadataRead');
   if (out.includes('attach')) out.push('checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
   if (out.includes('dispose')) out.push('cancelOrphanTabCheck');
   if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
@@ -7664,6 +7667,10 @@ function metadataHarness(
   assert.ok(owner);
   const method = owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'prepareMetadata');
   assert.ok(method);
+  const counter = owner.members.find(
+    (member) => ts.getNameOfDeclaration(member)?.getText(file) === 'recordMetadataRead',
+  );
+  assert.ok(counter);
   const naming = ['observeStoredName', 'observeStoredEntry'];
   naming.push('titleEntryOf', 'compressedTitleOf', 'compressedCarriedNameOf');
   const real = owner.members.filter((member) => naming.includes(ts.getNameOfDeclaration(member)?.getText(file) ?? ''));
@@ -7718,6 +7725,7 @@ function metadataHarness(
       ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'storeTitleEntry')?.getText(file) ?? ''}
       ${owner.members.find((member) => ts.getNameOfDeclaration(member)?.getText(file) === 'noteChangedSession')?.getText(file) ?? ''}
       ${drawing}
+      ${counter.getText(file)}
       ${method.getText(file)}
     }`,
     { loader: 'ts', format: 'cjs' },
@@ -13593,6 +13601,7 @@ function titlePublicationHarness(
     catalog: { sessions },
     discovery: Promise.resolve(true),
     titles: cached?.titles ?? new Map(),
+    savedMetadataRevisions: cached?.savedMetadataRevisions ?? new Map(),
     carriedNames: cached?.carriedNames ?? new Map(),
     claudeChildReferenceEntries: cached?.claudeChildReferenceEntries ?? new Map(),
     discoveryCheckpoint: cached?.discoveryCheckpoint,
@@ -13669,8 +13678,8 @@ beforeAll(() => {
   }).outputFiles[0].text;
 });
 
-function titleWorker(extraSource = '') {
-  return new ProgressiveWorker(titleWorkerSource + extraSource);
+function titleWorker(extraSource = '', onRepeatedCoverage?: (file: string) => void) {
+  return new ProgressiveWorker(titleWorkerSource + extraSource, undefined, onRepeatedCoverage);
 }
 
 afterAll(() => {
@@ -14198,6 +14207,191 @@ test('bounded startup metadata batches recover every Codex name and settle witho
   } finally {
     provider.abandonCatalogRefresh();
     worker.stop();
+  }
+});
+
+function metadataCounterLedger() {
+  const workspace = tempDir('metadata-counter-');
+  const sessionId = 'b04ca120-72bd-4332-9028-ffea4bae9f56';
+  const file = path.join(workspace, `${sessionId}.jsonl`);
+  const at = Date.now();
+  const lines = [
+    { type: 'user', entrypoint: 'cli', message: { role: 'user', content: 'Review this transcript' } },
+    ...Array.from({ length: 6 }, () => ({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(50 * 1024) }] },
+    })),
+  ].map((line, index) =>
+    JSON.stringify({ ...line, sessionId, uuid: `record-${index}`, timestamp: new Date(at + index).toISOString() }),
+  );
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  const session = {
+    file,
+    sessionId,
+    agent: 'claude' as const,
+    activity: at,
+    ...revisionOf(fs.statSync(file, { bigint: true })),
+  };
+  const { record, complete } = indexSpendFile(undefined, file, workspace, createClaudeUsageLineReducer, at, {
+    maxBytes: 1024 * 1024,
+    maxMilliseconds: Infinity,
+  });
+  assert.ok(complete && record.claudeRepeated?.through === session.size && record.claudeRepeated.samples?.length);
+  saveSpendLedger(workspace, workspace, [record]);
+  forgetClaudeRepeatedMaps();
+  return { workspace, session };
+}
+
+// At restart Arc reads an unchanged Claude session above 256 KiB without its saved map.
+// Arc reads it once more after the worker completes the map.
+test('metadata counters at restart', async () => {
+  const { workspace, session } = metadataCounterLedger();
+  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+  const work: string[] = [];
+  const coverage: string[] = [];
+  let provider: ReturnType<typeof titlePublicationHarness> = null;
+  const worker = titleWorker('', (file) => {
+    coverage.push(file);
+    provider.repeatedCoverage(file, 'worker');
+  });
+  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+  try {
+    saveDerivedCache(
+      cacheFile,
+      new Map([
+        [
+          session.file,
+          {
+            size: session.size,
+            mtimeMs: session.mtimeMs,
+            label: 'Review this transcript',
+            fullLabel: 'Review this transcript',
+            foldedLabel: 'review this transcript',
+            activityMs: session.activity,
+            agentRun: false,
+            outcome: null,
+            stats: null,
+          },
+        ],
+      ]),
+    );
+    provider = titlePublicationHarness([session], worker.run.bind(worker), cacheFile, {
+      methods: ['repeatedCoverage', 'hydrateProjectSpend'],
+      scope: { loadSpendLedger, pruneSpendFilesWithResult },
+    });
+    Object.assign(provider, {
+      corpus: new Map(),
+      projectSpendWorkspace: workspace,
+      projectSpendStorageDir: workspace,
+      projectSpendRevision: 0,
+      projectSpendHydrated: false,
+      projectSpendHydrationReady: false,
+      scheduleProjectSpendMidnight() {},
+      scheduleProjectSpendSave() {},
+      // Keep the first refresh active until its ledger timer runs.
+      async prepareRailEnrichment() {
+        await vi.waitFor(() => assert.equal(provider.projectSpendHydrated, true), { timeout: 5_000 });
+        return { changed: false, stale: [], progress: false };
+      },
+    });
+    provider.performanceCounters.recordWork = (name: string) => {
+      if (name.startsWith('metadataRead:') || name.startsWith('metadataReread:')) work.push(name);
+    };
+    await provider.refresh(true);
+    await vi.waitFor(
+      () => {
+        assert.ok(coverage.length > 0, 'the worker did not complete its repeated-record map');
+        assert.equal(provider.refreshController, null);
+      },
+      { timeout: 5_000 },
+    );
+    assert.deepEqual(work, [
+      'metadataRead:unchanged:noMap:before',
+      'metadataRead:unchanged:map:after',
+      'metadataReread:unchanged:map:after',
+    ]);
+    assert.deepEqual(coverage, [session.file]);
+    assert.ok(provider.projectSpendFiles[0]?.claudeRepeated?.samples?.length);
+  } finally {
+    if (provider) {
+      provider.abandonCatalogRefresh();
+      provider.cancelProjectSpendHydration();
+      clearTimeout(provider.derivedCacheCheckpointTick);
+    }
+    worker.stop();
+    forgetClaudeRepeatedMaps();
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  { name: 'changed', saved: true, agent: 'claude', size: 300 * 1024, expected: 'changed:noMap:before' },
+  { name: 'new', saved: false, agent: 'claude', size: 300 * 1024, expected: 'new:noMap:before' },
+  { name: 'small', saved: true, agent: 'claude', size: 256 * 1024, expected: 'changed:small:before' },
+  { name: 'codex', saved: false, agent: 'codex', size: 300 * 1024, expected: 'new:codex:before' },
+  { name: 'failed', saved: true, agent: 'claude', size: 300 * 1024, expected: 'changed:unknown:before' },
+] as const)('metadata counter control $name', async ({ name, saved, agent, size, expected }) => {
+  const session = { file: 'session.jsonl', sessionId: 'session', agent, size, mtimeMs: 2 };
+  const provider = metadataHarness(async (_request, generation) => {
+    if (name === 'failed') {
+      await Promise.resolve();
+      provider.projectSpendHydrated = true;
+      throw new Error('metadata request failed');
+    }
+    return {
+      generation,
+      revision: { ...session, dev: 1, ino: 2 },
+      value: {
+        kind: 'metadata',
+        ...(agent === 'claude' ? { repeatedMap: 'noMap' as const } : {}),
+        coverage: { whole: false, windowBytes: 256 * 1024 },
+        entry: {
+          size,
+          mtimeMs: 2,
+          label: '',
+          fullLabel: '',
+          activityMs: null,
+          agentRun: false,
+          outcome: null,
+          stats: null,
+        },
+      },
+    };
+  });
+  provider.revision = null;
+  provider.projectSpendHydrated = false;
+  if (saved) provider.savedMetadataRevisions.set(session.file, { size, mtimeMs: 1 });
+  const work: string[] = [];
+  provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
+  await provider.prepareMetadata([session], 1, new AbortController().signal);
+  assert.deepEqual(work, [`metadataRead:${expected}`]);
+});
+
+test('metadata counter control loaded map', async () => {
+  const { workspace, session } = metadataCounterLedger();
+  const coverage: string[] = [];
+  const worker = titleWorker('', (file) => coverage.push(file));
+  try {
+    const ledger = loadSpendLedger(workspace, workspace);
+    assert.ok(ledger.files[0]?.claudeRepeated?.samples?.length);
+    const provider = metadataHarness(worker.run.bind(worker));
+    provider.revision = session;
+    provider.projectSpendHydrated = true;
+    const work: string[] = [];
+    provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
+    await provider.prepareMetadata([session], 1, new AbortController().signal);
+    assert.deepEqual(work, ['metadataRead:new:map:after']);
+
+    // The next file's coverage event follows any coverage event the loaded file queues.
+    const file = path.join(workspace, 'without-map.jsonl');
+    fs.copyFileSync(session.file, file);
+    const uncovered = { ...session, file, ...revisionOf(fs.statSync(file, { bigint: true })) };
+    await worker.run({ kind: 'metadata', session: uncovered }, 1, new AbortController().signal);
+    await vi.waitFor(() => assert.ok(coverage.includes(file)), { timeout: 5_000 });
+    assert.deepEqual(coverage, [file]);
+  } finally {
+    worker.stop();
+    forgetClaudeRepeatedMaps();
   }
 });
 

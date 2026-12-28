@@ -2343,6 +2343,7 @@ export class PanelProvider implements vscode.Disposable {
   private waitingSearch?: WeakMap<PanelHost, object>;
   // Titles and activity times share a revisioned read. Size or mtime changes invalidate the entry.
   private titles = new Map<string, DerivedTitleEntry>();
+  private readonly savedMetadataRevisions = new Map<string, Pick<SessionFile, 'size' | 'mtimeMs'>>();
   private metadataRevision = 0;
   private drawnMetadataRevision = 0;
   // Counts metadata reads that stored an entry whose drawn facts differ from the entry before the read.
@@ -5015,6 +5016,7 @@ export class PanelProvider implements vscode.Disposable {
       // Each store read of the constructor adds the size of its file to `storeReadBytes:<store>`.
       const cached = this.derivedCacheFile ? loadDerivedCache(this.derivedCacheFile, this.derivedCacheImports) : null;
       if (cached) {
+        for (const [file, { size, mtimeMs }] of cached.titles) this.savedMetadataRevisions.set(file, { size, mtimeMs });
         this.adoptionsUnsettled = new Map(
           [...(cached.unsettledAdoptions ?? [])].map(([plain, twin]) => [plain, { twin, row: null, running: false }]),
         );
@@ -22332,6 +22334,21 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
+  private recordMetadataRead(
+    session: SessionFile,
+    revision: 'unchanged' | 'changed' | 'new',
+    reread: boolean,
+    spendHydrated: boolean,
+    repeatedMap?: 'map' | 'noMap',
+  ): void {
+    const map =
+      session.agent !== 'claude' ? 'codex' : session.size <= 256 * 1024 ? 'small' : (repeatedMap ?? 'unknown');
+    const phase = spendHydrated ? 'after' : 'before';
+    const suffix = `${revision}:${map}:${phase}`;
+    this.performanceCounters?.recordWork?.(`metadataRead:${suffix}`);
+    if (reread) this.performanceCounters?.recordWork?.(`metadataReread:${suffix}`);
+  }
+
   private async prepareMetadata(sessions: SessionFile[], generation: number, signal: AbortSignal): Promise<boolean> {
     let remaining = INITIAL_RAIL_READ_BYTES;
     for (const session of sessions) {
@@ -22346,6 +22363,10 @@ export class PanelProvider implements vscode.Disposable {
         break;
       }
       remaining -= bytes;
+      const saved = this.savedMetadataRevisions.get(session.file);
+      const revision = saved ? (sameSessionRevision(saved, session) ? 'unchanged' : 'changed') : 'new';
+      const reread = previous?.size === -1;
+      const spendHydrated = this.projectSpendHydrated;
       const result = await this.progressiveWorker
         .run(
           {
@@ -22357,6 +22378,13 @@ export class PanelProvider implements vscode.Disposable {
           signal,
         )
         .catch(() => null);
+      this.recordMetadataRead(
+        session,
+        revision,
+        reread,
+        spendHydrated,
+        result?.value.kind === 'metadata' ? result.value.repeatedMap : undefined,
+      );
       const currentRevision = this.revisionOf(session);
       this.noteSessionRead(session, 'metadata', result !== null, generation, signal);
       // A read for a name can pass the head window. The charge above does not include those bytes.

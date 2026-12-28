@@ -1279,6 +1279,8 @@ export interface ClaudeRepeatedMap {
   runs: number[];
   // Whether the map reaches every complete line before the requested end.
   covered: boolean;
+  // Whether a usable map already reached the requested end when the call began.
+  heldToEnd: boolean;
   // Bytes this call read, forward, in lookups, and in revision checks.
   readBytes: number;
 }
@@ -1317,12 +1319,26 @@ export function claudeRepeatedMap(
     let spent = checked.readBytes;
     const stop = Math.min(end, stat.size);
     if (usable && usable.through >= stop) {
-      return { through: usable.through, newest: usable.newest, runs: usable.runs, covered: true, readBytes: spent };
+      return {
+        through: usable.through,
+        newest: usable.newest,
+        runs: usable.runs,
+        covered: true,
+        heldToEnd: true,
+        readBytes: spent,
+      };
     }
     // A bounded reader extends the map only when the uncovered bytes fit its allowance.
     if (whole && stop - (usable?.through ?? 0) > allowance) {
       const held = usable ?? emptyClaudeRepeatedState();
-      return { through: held.through, newest: held.newest, runs: held.runs, covered: false, readBytes: spent };
+      return {
+        through: held.through,
+        newest: held.newest,
+        runs: held.runs,
+        covered: false,
+        heldToEnd: false,
+        readBytes: spent,
+      };
     }
     // The held map passed its check, so the detector starts from it without checking it again.
     const restored = usable ? withoutSamples(usable) : emptyClaudeRepeatedState();
@@ -1442,7 +1458,14 @@ export function claudeRepeatedMap(
         coverageCursors.set(key, { revision, lineStart, position, samples: line.samples(lineStart), line });
       }
     }
-    return { through: state.through, newest: state.newest, runs: state.runs, covered: !stopped, readBytes: spent };
+    return {
+      through: state.through,
+      newest: state.newest,
+      runs: state.runs,
+      covered: !stopped,
+      heldToEnd: false,
+      readBytes: spent,
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') forgetFile(file);
     return null;
@@ -1576,9 +1599,11 @@ export function claudeRepeatedClassifier(
   file: string,
   end: number,
   allowance = Infinity,
+  onHeldMap?: (heldToEnd: boolean) => void,
 ): (start: number, text: string) => boolean {
   const deadline = allowance === Infinity ? Infinity : performance.now() + BOUNDED_MILLISECONDS;
   let map = claudeRepeatedMap(file, end, allowance, deadline);
+  onHeldMap?.(map?.heldToEnd === true);
   let left = allowance - (map?.readBytes ?? 0);
   // The file as the map call left it. When it changed before the first classification, the classifier
   // takes the map again, so the revision check runs on the bytes the window reader read.
@@ -1626,8 +1651,9 @@ export function blankClaudeRepeated(
   offset: number,
   end: number,
   allowance = Infinity,
+  onHeldMap?: (heldToEnd: boolean) => void,
 ): string[] {
-  const skip = claudeRepeatedClassifier(file, end, allowance);
+  const skip = claudeRepeatedClassifier(file, end, allowance, onHeldMap);
   let start = offset;
   return lines.map((line) => {
     const length = Buffer.byteLength(line);

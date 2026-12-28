@@ -666,6 +666,7 @@ export type ProgressiveValue =
       kind: 'metadata';
       entry: DerivedTitleEntry;
       coverage?: MetadataCoverage;
+      repeatedMap?: 'map' | 'noMap';
       fullHead?: true;
       headReadOnBytes?: number;
     }

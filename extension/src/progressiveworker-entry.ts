@@ -2641,9 +2641,19 @@ async function execute(
   if (request.kind === 'metadata') {
     const session = request.session;
     const tailBytes = request.tailBytes ?? 256 * 1024;
+    let heldToEnd = false;
     const meta =
       session.agent === 'claude'
-        ? readSessionMeta(session.file, tailBytes, session.sessionId, session.childTranscript === true, true)
+        ? readSessionMeta(
+            session.file,
+            tailBytes,
+            session.sessionId,
+            session.childTranscript === true,
+            true,
+            (held) => {
+              heldToEnd = held;
+            },
+          )
         : readCodexSessionActivity(session.file, tailBytes, {
             sessionId: session.sessionId,
             meta: request.opening ?? null,
@@ -2656,6 +2666,7 @@ async function execute(
     return {
       kind: 'metadata',
       coverage: meta.coverage,
+      ...(claude ? { repeatedMap: heldToEnd ? 'map' : 'noMap' } : {}),
       ...(claude?.fullHead ? { fullHead: true } : {}),
       ...(claude?.headReadOnBytes ? { headReadOnBytes: claude.headReadOnBytes } : {}),
       entry: {

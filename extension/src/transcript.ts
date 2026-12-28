@@ -2895,9 +2895,10 @@ export function readSessionMeta(
   sessionId = '',
   childTranscript = false,
   readOnForName = false,
+  onHeldMap?: (heldToEnd: boolean) => void,
 ): SessionMeta {
   const read = tailOf(file, bytes);
-  read.lines = blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes);
+  read.lines = blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes, onHeldMap);
   let fullHead: ReturnType<typeof headOf> | undefined;
   const modelProfileBefore = () => {
     fullHead = headOf(file, SESSION_HEAD_BYTES);
