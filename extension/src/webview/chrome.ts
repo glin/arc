@@ -561,6 +561,22 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
       }
     }, [state.open, shown.agent, shown.model, agent?.defaults?.revision]);
 
+    // A setup without an effort starts with the default of its model. Arc reads that default for a row only once the
+    // menu is open.
+    const rowModels = JSON.stringify([
+      ...new Map(
+        [...(view?.pinned ?? []), ...(view?.recent ?? [])]
+          .filter((row) => !row.profile.effort)
+          .map(({ profile }) => [`${profile.agent}:${profile.model}`, [profile.agent, profile.model]]),
+      ).values(),
+    ]);
+    const defaultsRevision = view?.agents.find((one) => one.defaults?.revision !== undefined)?.defaults?.revision;
+    useLayoutEffect(() => {
+      if (!state.open) return;
+      for (const [rowAgent, rowModel] of JSON.parse(rowModels) as ['claude' | 'codex', string][])
+        options.sendToHost({ type: 'requestDefaults', agent: rowAgent, model: rowModel });
+    }, [state.open, rowModels, defaultsRevision]);
+
     useLayoutEffect(() => {
       placeLauncher();
       if (!state.open || !view || !launcherNode) {

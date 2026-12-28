@@ -114,6 +114,8 @@ Profile changes retire distinct provisional children unless a child accepted its
 
 Key defaults by agent, working directory, and committed model value. Requests also carry the configuration revision. Windows folder comparisons ignore case. Saved readings remain visible while one fresh read runs per key. Fresh answers replace displayed and saved values, including unavailable answers. A reading answers without waiting for its process to exit. When a New Session launcher lookup is the first to hold its key and finds a saved value for it, the panel gets that value at once.
 
+An open New session menu asks for the defaults of each distinct agent and model among the pinned and recent setups that name no effort. Each such row shows the effort that its session starts with. It reads `Loading effort` until the first reading of its model arrives, `No effort setting` for a model without efforts, and `Effort not reported` when the reading fails. A closed menu starts no such read, and a redraw repeats none.
+
 Unobserved configuration changes, including environment changes, can leave saved readings stale. Selecting the displayed default omits the override, so the CLI applies its actual default. [Configuration watches](development.md#configuration-watches) owns invalidation.
 
 Claude metadata children omit effort overrides. Codex metadata uses app-server defaults, excluding TUI-only managed model defaults. Missing metadata leaves omitted launch values valid. Visible model rows combine aliases without changing raw pricing or attachment catalogs.

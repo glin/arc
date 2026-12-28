@@ -603,6 +603,41 @@ test(
   },
 );
 
+test(
+  'an open menu asks once for the default of each listed model without an effort',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no browser');
+      return;
+    }
+    try {
+      const setup = (model: string, effort = '') => ({ agent: 'claude' as const, model, effort, permissionMode: '' });
+      const usage = launcherPinsUsage(
+        [setup('sonnet'), { ...setup('sonnet'), permissionMode: 'plan' }, setup('opus', 'high')],
+        [{ id: 'pin', ...setup('haiku') }],
+        false,
+      );
+      const page = await openPins(browser, usage);
+      const asked = () =>
+        page.evaluate<string[]>(
+          `window.__posted.filter((message) => message.type === 'requestDefaults').map((message) => message.agent + ':' + message.model)`,
+        );
+      // The fields ask for the model that they show, beside the rows.
+      assert.deepEqual((await asked()).sort(), ['claude:haiku', 'claude:sonnet', 'claude:sonnet']);
+      const before = (await asked()).length;
+      await postUsage(page, { ...usage, redraw: 1 });
+      assert.equal((await asked()).length, before, 'a redraw asked again');
+      await page.locator('.controls .compactnewmenu').click();
+      await postUsage(page, launcherPinsUsage([setup('opus')], [], false));
+      assert.equal((await asked()).length, before, 'a closed menu asked for a default');
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 test('launcher choices keep focus while navigation remains tentative', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {

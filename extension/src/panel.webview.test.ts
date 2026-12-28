@@ -19263,6 +19263,45 @@ test('a launcher lookup posts a saved reading once, before the fresh read answer
   assert.equal(usagePosts().length, 1, 'a repeated lookup posted again');
 });
 
+test('a pinned or recent setup without an effort shows the default that the open menu reads', async () => {
+  const cwd = path.resolve('Rows-Folder');
+  const fixture = savedDefaultsDraftHost(cwd);
+  const { provider } = fixture;
+  provider.models.claude = ['haiku', 'sonnet', 'opus'].map((value) => ({
+    value,
+    label: value,
+    description: '',
+    resolvedModel: `claude-${value}-5-6`,
+    efforts: [{ value: 'medium', label: 'medium', description: '' }],
+  }));
+  const setup = (model: string) => ({ agent: 'claude', model, effort: '', permissionMode: '' });
+  provider.recentProfiles = ['haiku', 'opus'].map((model) => ({ ...setup(model), source: 'recent' }));
+  provider.pinnedSetups = [{ id: 'pin', ...setup('sonnet') }];
+  const efforts = () => {
+    const { pinned, recent } = provider.usagePayload().launcher;
+    return [...pinned, ...recent].map((row: any) => row.detail.split(' · ')[2]);
+  };
+  const claudeReads = () => fixture.reads.filter(([agent]) => agent === 'claude').map(([, , model]) => model);
+  assert.deepEqual(efforts(), ['Loading effort', 'Loading effort', 'Loading effort']);
+  assert.ok(!claudeReads().includes('sonnet') && !claudeReads().includes('opus'), 'a closed menu read a default');
+  const [host] = provider.hosts;
+  for (const model of ['sonnet', 'opus'])
+    await provider.onMessage({ type: 'requestDefaults', agent: 'claude', model }, host);
+  assert.deepEqual(efforts(), ['Loading effort', 'Loading effort', 'Loading effort']);
+  const answer = (model: string, effort: string | null) =>
+    provider.setAppliedDefaults('claude', cwd, model, {
+      status: effort ? 'ready' : 'unavailable',
+      model: `claude-${model}-5-6`,
+      effort,
+      reason: '',
+    });
+  answer('sonnet', 'medium');
+  answer('opus', null);
+  assert.deepEqual(efforts(), ['medium', 'Loading effort', 'Effort not reported']);
+  for (const model of ['sonnet', 'opus'])
+    assert.equal(claudeReads().filter((one) => one === model).length, 1, `${model} was read again`);
+});
+
 test('a selected alias finds the saved reading stored under its launch value', async () => {
   const cwd = path.resolve('Alias-Folder');
   const fixture = savedDefaultsDraftHost(cwd);

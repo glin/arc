@@ -10,6 +10,7 @@ import {
   effortLabel,
   type AppliedDefaults,
   defaultsForModel,
+  LOADING_DEFAULTS,
   modelAfterPick,
   effortAfterPick,
   recordedChoice,
@@ -1879,7 +1880,15 @@ function launchProfileRow(
   defaults: DefaultContext = {},
 ): LauncherProfileRow {
   const stored = missing ? profile[missing === 'permission' ? 'permissionMode' : missing] : '';
-  const facts = profileFacts(profile, models[profile.agent] ?? [], defaults).map((fact, index) =>
+  const catalog = models[profile.agent] ?? [];
+  // The open menu reads the default of each listed model, so a model without a reading has one on its way.
+  const unread =
+    section !== 'inherited' &&
+    !!defaults.base &&
+    !!profile.model &&
+    !defaultsForModel(catalog, profile.model, defaults);
+  const known = unread ? { ...defaults, models: { ...defaults.models, [profile.model]: LOADING_DEFAULTS } } : defaults;
+  const facts = profileFacts(profile, catalog, known).map((fact, index) =>
     stored && SETUP_FACT_FIELDS[index] === missing ? stored : fact,
   );
   const reason = missing ? MISSING_SETUP_REASONS[missing] : '';
