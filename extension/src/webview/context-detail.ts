@@ -25,16 +25,20 @@ export interface ContextDetailView {
 
 // Shows the current choice in a drawn popover, on the button and in the note under it. A change of the choice alone
 // redraws nothing, so the focus and the hint stay on the button. The note changes the height of the popover, which moves
-// the button. During a press the note stays as it is, and the result is false.
-export function showIdleChoice(host: ParentNode, idle: { on: boolean; own: boolean } | undefined): boolean {
+// the button. While `pressed` is true the note stays as it is, and the result is false. The click that ends a press is past
+// that point.
+export function showIdleChoice(
+  host: ParentNode,
+  idle: { on: boolean; own: boolean } | undefined,
+  pressed = false,
+): boolean {
   const row = idle && host.querySelector('.context-idle');
   if (!row) return true;
-  const button = row.querySelector('button')!;
-  button.setAttribute('aria-pressed', String(idle.on));
+  row.querySelector('button')!.setAttribute('aria-pressed', String(idle.on));
   const words = idle.own ? `${idle.on ? 'On' : 'Off'} for this session` : '';
   const shown = row.nextElementSibling;
   if ((shown?.textContent ?? '') === words) return true;
-  if (button.matches(':active')) return false;
+  if (pressed) return false;
   shown?.remove();
   if (words) {
     const note = row.ownerDocument.createElement('div');

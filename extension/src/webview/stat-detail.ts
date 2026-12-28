@@ -1323,7 +1323,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (anchor === node && !pop.hidden) {
       const value = resolve(detail, detailList);
       if (drawnPrint === value.print) {
-        drawDebt = showIdleChoice(pop, value.detailList?.context?.idle) ? null : { anchor: node, value };
+        const pressed = !!pop.querySelector('button:active');
+        drawDebt = showIdleChoice(pop, value.detailList?.context?.idle, pressed) ? null : { anchor: node, value };
         if (options.actionAnchor) place(node);
         return;
       }
@@ -1558,13 +1559,26 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       hide(null, true, pinned || !!options.actionAnchor);
     });
   }
+  // The note of the Compact when idle choice that a press held back needs no redraw, so selected text does not hold it.
+  // The choice is read again, because the click can change it.
+  const showHeldChoice = (node: HTMLElement): boolean => {
+    const source = details.get(node);
+    if (!source) return false;
+    const value = resolve(source.detail, source.detailList);
+    if (drawnPrint !== value.print) return false;
+    drawDebt = null;
+    showIdleChoice(pop, value.detailList?.context?.idle);
+    if (options.actionAnchor) place(node);
+    return true;
+  };
   // The click follows the release, so the redraw that a press held back waits for both.
   const drawAfterPress = () => {
     if (!drawDebt) return;
     view.setTimeout(() => {
-      if (!drawDebt || drawDebt.anchor !== anchor || pop.hidden || options.selectionWithin?.(pop)) return;
+      if (!drawDebt || !anchor || drawDebt.anchor !== anchor || pop.hidden) return;
       // The release of another key leaves the button pressed.
       if (pop.querySelector('button:active')) return;
+      if (showHeldChoice(anchor) || options.selectionWithin?.(pop)) return;
       drawDebt = null;
       show(anchor);
     });
@@ -1576,7 +1590,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (!debt || !currentAnchor || debt.anchor !== currentAnchor || pop.hidden || options.selectionWithin?.(pop)) {
       return;
     }
-    if (pop.querySelector('button:active')) return;
+    if (pop.querySelector('button:active') || showHeldChoice(currentAnchor)) return;
     drawDebt = null;
     if (drawnPrint !== debt.value.print) {
       show(currentAnchor, debt.value);
