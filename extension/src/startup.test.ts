@@ -209,6 +209,7 @@ import {
   timedHostStep,
 } from './performancediagnostics';
 import { SessionLoadingLine } from './sessionloadingline';
+import { heldSessionScope, sessionScopeMatcher } from './sessionscope';
 import {
   HostReadPersistence,
   ReadPersistenceUnknownError,
@@ -23188,13 +23189,20 @@ test('a watcher that fails to open during a backstop walk that kept discovery ma
 });
 
 test('a poll refresh and a backstop walk time their synchronous parts as named host steps', async () => {
-  const { start, poll, backstop, provider, counters, count } = settledPollHarness({
-    enumerateRolloutFilesAsync: (
-      root: string,
-      signal: AbortSignal | undefined,
-      reader: (dir: string) => fs.Dirent[] | Promise<fs.Dirent[]>,
-    ) => enumerateRolloutFilesAsync(root, signal, reader),
-  });
+  const { start, poll, backstop, provider, counters, count, project } = settledPollHarness(
+    {
+      enumerateRolloutFilesAsync: (
+        root: string,
+        signal: AbortSignal | undefined,
+        reader: (dir: string) => fs.Dirent[] | Promise<fs.Dirent[]>,
+      ) => enumerateRolloutFilesAsync(root, signal, reader),
+      heldSessionScope,
+      sessionScopeMatcher,
+    },
+    ['sessionScope'],
+  );
+  // The catalog fixture supplies its own membership. The repository check uses the host method.
+  provider.sessionScope = () => () => true;
   provider.windowStateHandler = () => {};
   const steps = vi.spyOn(counters, 'hostStep');
   const names = () => new Set(steps.mock.calls.map(([name]) => name));
@@ -23224,10 +23232,8 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
     steps.mockClear();
     await backstop();
     const backstopSteps = names();
-    assert.ok(
-      backstopSteps.has('codexWalk:readDirectory'),
-      'the backstop walk recorded no codexWalk:readDirectory step',
-    );
+    for (const name of ['codexWalk:readDirectory', 'catalog:walkCommit'])
+      assert.ok(backstopSteps.has(name), `the backstop walk recorded no ${name} step`);
     assert.ok(!backstopSteps.has('catalog:inlineWalk'), 'the backstop walked the sources in one synchronous call');
     assert.equal(
       steps.mock.calls.filter(([name]) => name === 'repositoryScope:snapshot').length,
@@ -23241,6 +23247,17 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
       names().has('catalog:inlineWalk'),
       'a listing without an enumeration recorded no catalog:inlineWalk step',
     );
+
+    const nested = path.join(project, 'nested');
+    fs.mkdirSync(path.join(nested, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(nested, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const rootReads = count('sessionScopeRootReads');
+    steps.mockClear();
+    delete provider.sessionScope;
+    assert.equal(provider.sessionScope([project])(nested), false);
+    assert.deepEqual([...names()], ['sessionScope:folder', 'sessionScope:roots']);
+    assert.equal(count('sessionScopeRootReads'), rootReads + 1);
+    assert.ok(Object.hasOwn(counters.snapshot().work, 'sessionScopeRootsMs'));
   } finally {
     steps.mockRestore();
     vi.useRealTimers();

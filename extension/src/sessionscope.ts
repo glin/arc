@@ -16,6 +16,11 @@ export interface SessionScope {
   accept(cwd: string): void;
 }
 
+interface SessionScopeMeasure {
+  step<T>(part: 'folder' | 'roots', run: () => T): T;
+  recordRoots(reads: number, ms: number): void;
+}
+
 // The common Git directory of the repository whose top folder is `folder`, in key form, or null when `folder` is not the top
 // of a repository. A failed read of a linked worktree's own Git directory still gives the common directory, from its path.
 function commonGitDirectory(folder: string, platform: NodeJS.Platform, files: RepositoryKeyFs): string | null {
@@ -54,6 +59,7 @@ export function sessionScopeMatcher(
   roots: readonly string[],
   platform: NodeJS.Platform = process.platform,
   files: RepositoryKeyFs = nodeRepositoryKeyFs,
+  measure?: SessionScopeMeasure,
 ): SessionScope {
   // A folder as `isInside` compares it, without a trailing slash. A volume root keeps its drive and loses its slash.
   const written = (folder: string) => writtenKeyPath(`${folder}/`, platform).replace(/\/+$/, '');
@@ -73,7 +79,28 @@ export function sessionScopeMatcher(
     }
     return held;
   };
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   let owned: Set<string> | undefined;
+  let nextRoot = 0;
+  const owns = (common: string): boolean => {
+    const directories = (owned ??= new Set(roots.map((root) => comparableKeyPath(paths.join(root, '.git'), platform))));
+    if (!directories.has(common) && nextRoot < roots.length) {
+      const read = () => {
+        while (nextRoot < roots.length && !directories.has(common)) {
+          for (const directory of rootGitDirectories(roots[nextRoot++], platform, files)) directories.add(directory);
+        }
+      };
+      if (measure) {
+        const before = nextRoot;
+        measure.step('roots', () => {
+          const started = performance.now();
+          read();
+          measure.recordRoots(nextRoot - before, Math.round(performance.now() - started));
+        });
+      } else read();
+    } else measure?.recordRoots(0, 0);
+    return directories.has(common);
+  };
   // The walk keeps the letter case of the text for its reads. A contained folder reaches its root before the volume root.
   const walk = (folder: string): boolean => {
     const visited: string[] = [];
@@ -84,10 +111,7 @@ export function sessionScopeMatcher(
       if (answer !== undefined) break;
       visited.push(key);
       const common = commonGitDirectory(folder, platform, files);
-      if (common !== null) {
-        owned ??= new Set(roots.flatMap((root) => rootGitDirectories(root, platform, files)));
-        answer = owned.has(common);
-      }
+      if (common !== null) answer = owns(common);
       folder = slashed(folder.slice(0, folder.lastIndexOf('/')));
     }
     for (const key of visited) answers.set(key, answer);
@@ -98,7 +122,11 @@ export function sessionScopeMatcher(
   const decide = (cwd: string) => {
     const { folder, key } = formsOf(cwd);
     let answer = answers.get(key);
-    if (answer === undefined) answers.set(key, (answer = contained(key) && walk(folder)));
+    if (answer === undefined) {
+      answer =
+        bases.has(key) || (contained(key) && (measure ? measure.step('folder', () => walk(folder)) : walk(folder)));
+      answers.set(key, answer);
+    }
     if (answer) belongs.add(cwd);
     return answer;
   };

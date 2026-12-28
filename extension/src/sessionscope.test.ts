@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as path from 'node:path';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import type { RepositoryKeyFs } from './repositorykey';
 import { heldSessionScope, sessionScopeMatcher } from './sessionscope';
 import { assertOwnedReads, simulatedRepositoryFs } from './turnfixtures';
@@ -48,8 +48,12 @@ function homeFolder(platform: (typeof PLATFORMS)[number]) {
     [at('Store/Split/worktrees/Outer/commondir')]: '../..\n',
     [at('Split/.git')]: 'gitdir: ../Store/Split\n',
     [at('Split/Inner/.git')]: `gitdir: ${at('Store/Split/worktrees/Inner')}\n`,
+    [at('Split/Inner/Tree/.git')]: `gitdir: ${at('Store/Split/worktrees/Outer')}\n`,
     [at('Outer/.git')]: `gitdir: ${at('Store/Split/worktrees/Outer')}\n`,
     [at('Outer/Checkout/.git')]: `gitdir: ${at('Store/Split')}\n`,
+    [at('Replaced/.git')]: 'gitdir: ../Store/Split\n',
+    [at('Replaced/Tree/.git')]: `gitdir: ${at('Store/Previous/Tree')}\n`,
+    [at('Store/Previous/Tree/commondir')]: '../../../Replaced/.git\n',
     // The same with a Git directory named `.git`.
     [at('Vault/.git/HEAD')]: head,
     [at('Vault/.git/objects')]: null,
@@ -91,12 +95,91 @@ test.each(PLATFORMS)('a window on %s holds its own folders and repositories and 
     ['a worktree beside its open repository, inside another open folder', ['', 'App'], 'App-Beside', true],
     ['a repository beside an open repository, inside another open folder', ['', 'App'], 'Other', false],
     ['a worktree inside a checkout with a separate Git directory', ['Split'], 'Split/Inner', true],
+    ['the second repository owns the nested worktree', ['App', 'Split'], 'Split/Inner', true],
+    ['the first repository owns the nested worktree', ['Split', 'App'], 'Split/Inner', true],
+    ['a worktree inside an open worktree of its repository', ['Split/Inner'], 'Split/Inner/Tree', true],
+    ['a worktree whose checkout now holds another repository', ['Replaced'], 'Replaced/Tree', true],
     ['a checkout with a separate Git directory inside its worktree', ['Outer'], 'Outer/Checkout', true],
     ['a worktree of a separate Git directory named .git', ['Tool'], 'Tool/Tree', true],
   ];
   for (const [name, roots, cwd, expected] of cases)
     assert.equal(sessionScopeMatcher(roots.map(at), platform, files)(at(cwd)), expected, name);
   assertOwnedReads(platform, files, [at()]);
+});
+
+function worktreeRoots(platform: (typeof PLATFORMS)[number], count: number) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const home = platform === 'win32' ? 'C:\\Users\\Me' : platform === 'darwin' ? '/Users/Me' : '/home/Me';
+  const main = paths.join(home, 'App');
+  const linked = Array.from({ length: count }, (_, index) => paths.join(home, `Linked-${index}`));
+  const entries: Record<string, string> = { [paths.join(main, '.git', 'HEAD')]: 'ref: refs/heads/main\n' };
+  const worktree = (folder: string, name: string) => {
+    const gitdir = paths.join(main, '.git', 'worktrees', name);
+    entries[paths.join(gitdir, 'commondir')] = '../..\n';
+    entries[paths.join(folder, '.git')] = `gitdir: ${gitdir}\n`;
+  };
+  for (const root of linked) worktree(root, paths.basename(root));
+  const insideMain = paths.join(main, 'Inner');
+  const insideLinked = paths.join(linked[0], 'Inner');
+  worktree(insideMain, 'InsideMain');
+  worktree(insideLinked, 'InsideLinked');
+  return { paths, main, linked, insideMain, insideLinked, files: simulatedRepositoryFs(platform, entries) };
+}
+
+test.each(PLATFORMS)('a nested worktree of the open checkout reads no scope root on %s', (platform) => {
+  const calls = [3, 73].map((count) => {
+    const { paths, main, linked, insideMain, files } = worktreeRoots(platform, count);
+    const roots = [main, ...linked];
+    assert.equal(sessionScopeMatcher(roots, platform, files)(paths.join(insideMain, 'Src')), true);
+    assertOwnedReads(platform, files, roots);
+    assert.equal(files.reached.includes(main), false);
+    assert.deepEqual(
+      files.reached.filter((file) => linked.some((root) => file === root || file.startsWith(root + paths.sep))),
+      [],
+    );
+    return files.reached;
+  });
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test.each(PLATFORMS)(
+  'a nested worktree without its checkout open reads only the first linked root on %s',
+  (platform) => {
+    const calls = [3, 73].map((count) => {
+      const { paths, main, linked, insideLinked, files } = worktreeRoots(platform, count);
+      assert.equal(sessionScopeMatcher(linked, platform, files)(paths.join(insideLinked, 'Src')), true);
+      assertOwnedReads(platform, files, [main, ...linked]);
+      assert.deepEqual(
+        files.reached.filter((file) => linked.includes(file)),
+        [linked[0]],
+      );
+      assert.deepEqual(
+        files.reached.filter((file) => linked.slice(1).some((root) => file.startsWith(root + paths.sep))),
+        [],
+      );
+      return files.reached;
+    });
+    assert.deepEqual(calls[0], calls[1]);
+  },
+);
+
+test('successive repository questions resume at the first unread root', () => {
+  for (const remaining of [[], ['Notes']]) {
+    const { at, files } = homeFolder('linux');
+    const roots = ['Split', 'App', 'Tool', ...remaining].map(at);
+    const scope = sessionScopeMatcher(roots, 'linux', files);
+    const readRoots = () => files.reached.filter((file) => roots.includes(file));
+
+    assert.equal(scope(at('Split/Inner/Src')), true);
+    assert.deepEqual(readRoots(), roots.slice(0, 1));
+    assert.equal(scope(at('Tool/Tree/Src')), true);
+    assert.deepEqual(readRoots(), roots.slice(0, 3));
+    assert.equal(scope(at('App/Nested/Lib')), false);
+    assert.deepEqual(readRoots(), roots);
+    assert.equal(scope(at('App/Guest/Src')), false);
+    assert.deepEqual(readRoots(), roots);
+    assertOwnedReads('linux', files, [at()]);
+  }
 });
 
 test('scope paths compare by the case and separator rules of their platform', () => {
@@ -153,11 +236,85 @@ test('a failed read of Git metadata excludes no worktree of the open repository'
     kind: (file) => {
       if (file === at('.git')) return 'directory';
       if (file === at('.git/HEAD')) return 'file';
-      return file === at('App/.git') && ++rootReads ? null : files.kind(file);
+      const kind = files.kind(file);
+      if (file !== at('Split/.git')) return kind;
+      rootReads++;
+      return null;
     },
   };
-  assert.equal(sessionScopeMatcher([at('App')], 'linux', rootFails)(worktree), true);
-  assert.ok(rootReads, 'the matcher never read the entry of the root');
+  assert.equal(sessionScopeMatcher([at('Split'), at('Outer')], 'linux', rootFails)(at('Split/Inner')), true);
+  assert.equal(rootReads, 1);
+  assertOwnedReads('linux', files, [at()]);
+});
+
+test('a linked root owns its real Git directory when its marker read fails', () => {
+  const written = '/Ws/Link';
+  const physical = '/Ws/Outer/App';
+  const git = `${physical}/.git`;
+  const gitdir = `${git}/worktrees/Inner`;
+  const files = simulatedRepositoryFs(
+    'linux',
+    {
+      '/Ws/Outer/.git/HEAD': 'ref: refs/heads/main\n',
+      [`${git}/HEAD`]: 'ref: refs/heads/main\n',
+      [`${gitdir}/commondir`]: '../..\n',
+      [`${physical}/Inner/.git`]: `gitdir: ${gitdir}\n`,
+    },
+    { [written]: physical },
+  );
+  const failing: RepositoryKeyFs = {
+    ...files,
+    kind: (file) => {
+      const kind = files.kind(file);
+      return file === git ? null : kind;
+    },
+  };
+  assert.equal(sessionScopeMatcher([written], 'linux', failing)(`${written}/Inner/Src`), true);
+  assert.ok(files.reached.includes(git));
+  assert.ok(files.reached.includes('/Ws/Outer/.git/HEAD'));
+  assertOwnedReads('linux', files, [written, physical, '/Ws/Outer/.git']);
+});
+
+test('scope measures nest root reads inside uncached folder walks', () => {
+  const { at, files } = homeFolder('linux');
+  const roots = ['Split', 'App', 'Tool'].map(at);
+  const events: Array<string | [number, number]> = [];
+  const now = vi.spyOn(performance, 'now');
+  let time = 0;
+  now.mockImplementation(() => (time += 2.6));
+  try {
+    const measure = {
+      step<T>(part: 'folder' | 'roots', run: () => T): T {
+        events.push(part);
+        const answer = run();
+        events.push(`end ${part}`);
+        return answer;
+      },
+      recordRoots: (reads: number, ms: number) => events.push([reads, ms]),
+    };
+    const scope = sessionScopeMatcher(roots, 'linux', files, measure);
+    assert.equal(scope(at('App')), true);
+    assert.equal(scope(at('Other')), false);
+    assert.equal(scope(at('App/.claude/worktrees/Within')), true);
+    assert.equal(scope(at('App/.claude/worktrees/Within')), true);
+    assert.equal(scope(at('App/.claude/worktrees/Within/')), true);
+    assert.equal(scope(at('Split/Inner')), true);
+    assert.deepEqual(events, ['folder', [0, 0], 'end folder', 'folder', 'roots', [1, 3], 'end roots', 'end folder']);
+
+    events.length = 0;
+    const another = sessionScopeMatcher(roots, 'linux', files, measure);
+    assert.equal(another(at('App/Nested/Lib')), false);
+    assert.equal(another(at('App/Nested/Lib')), false);
+    assert.equal(another(at('App/Guest')), false);
+    assert.deepEqual(events, ['folder', 'roots', [3, 3], 'end roots', 'end folder', 'folder', [0, 0], 'end folder']);
+
+    now.mockClear();
+    assert.equal(sessionScopeMatcher(roots, 'linux', files)(at('Split/Inner')), true);
+    assert.equal(now.mock.calls.length, 0);
+    assertOwnedReads('linux', files, [at()]);
+  } finally {
+    now.mockRestore();
+  }
 });
 
 test('a folder keeps its answer while the roots stand, and a changed root list reads it again', () => {

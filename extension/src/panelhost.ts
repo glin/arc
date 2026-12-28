@@ -30,7 +30,7 @@ import {
 import { canonicalServiceTier, serviceTierRefusal, cacheLifetimeRefusal, launchPolicy } from './launchpolicy';
 import { physicalFolder, scopedLaunchCwd, startingWorktree } from './repositoryscope';
 import { OutsideSpend, type SpendOpening } from './outsidespend';
-import { heldSessionScope, type SessionScope } from './sessionscope';
+import { heldSessionScope, sessionScopeMatcher, type SessionScope } from './sessionscope';
 import { SessionFilterRequests, FILTER_LIMITS, type FilterOperation } from './sessionfilter';
 import {
   listingQueryError,
@@ -3436,7 +3436,15 @@ export class PanelProvider implements vscode.Disposable {
   // check of this window gives a folder one answer until the roots change.
   private heldSessionScope?: ReturnType<typeof heldSessionScope>;
   private sessionScope(roots: readonly string[]): SessionScope {
-    return (this.heldSessionScope ??= heldSessionScope())(roots);
+    return (this.heldSessionScope ??= heldSessionScope((folders) =>
+      sessionScopeMatcher(folders, undefined, undefined, {
+        step: (part, run) => this.hostStep(`sessionScope:${part}`, run),
+        recordRoots: (reads, ms) => {
+          this.performanceCounters?.recordWork('sessionScopeRootReads', reads);
+          this.performanceCounters?.recordWork('sessionScopeRootsMs', ms);
+        },
+      }),
+    ))(roots);
   }
   // The file and kind of each failed session read that is logged. A failed metadata, turn start, enrichment, or recovery read is logged
   // once per file and kind until that kind of read succeeds, and it never keeps the session list loading.
@@ -20268,15 +20276,17 @@ export class PanelProvider implements vscode.Disposable {
     if (!listed) return null;
     // Scope resolves again after the walk. A scope that became unresolved lists nothing and discards the walk.
     const listedBefore = this.sourceEnumerations;
-    const sessions = this.allSessions(
-      false,
-      true,
-      walked.enumeration,
-      undefined,
-      undefined,
-      parts,
-      walked.claudeWalk,
-      walked.compressedStats,
+    const sessions = this.hostStep('catalog:walkCommit', () =>
+      this.allSessions(
+        false,
+        true,
+        walked.enumeration,
+        undefined,
+        undefined,
+        parts,
+        walked.claudeWalk,
+        walked.compressedStats,
+      ),
     );
     // A refresh that serves the owed walk reads the completeness of this listing now. A later listing, such as the walk of
     // a content search, can replace the enumerations before the refresh ends.
