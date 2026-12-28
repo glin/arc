@@ -10055,12 +10055,17 @@ test('a printed hash without a subject or figures is a commit only when the comm
     ['cd C:/repo && git commit --allow-empty --allow-empty-message -m ""', '[main 5a8c2fb] ', 1],
     ['git ci --allow-empty-message', '[main 5a8c2fb] \n 1 file changed, 1 insertion(+)', 1],
     [nested, '[main 5a8c2fb] ', 1],
+    // Claude Code trims the space that Git prints at the end of the output.
+    ['git commit --allow-empty --allow-empty-message -m ""', '[main 5a8c2fb]', 1],
+    ['git push', '[run 49497930088](https://github.com/example/repo/actions/runs/49497930088)', 0],
   ] as const)
     assert.equal(commitsFor(command, stdout).length, rows, command);
   // Codex code mode and `wait` return output without the command that printed it.
   const unread: Pick<Turn, 'commits'> = { commits: [] };
   recordCommits(unread, '[main 5a8c2fb] ', 1, 'unreadable');
   assert.equal(unread.commits.length, 1);
+  recordCommits(unread, '[main 108efd5]\n 1 file changed, 1 insertion(+)', 1, 'unreadable');
+  assert.equal(unread.commits.length, 2);
 });
 
 test('a script that quoted a commit line records nothing, since the call never ran git', () => {

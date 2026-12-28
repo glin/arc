@@ -9345,6 +9345,63 @@ test('the outer output of a Codex tool call brings back no bare header that its 
   );
 });
 
+test('Codex output with a number pair or a link does not make a commit row', () => {
+  const pair = '[0.5, 1798446179126]';
+  const link = '[run 49497930088](https://github.com/example/repo/actions/runs/49497930088). |';
+  const open = (turnId: string, second: number) => [
+    event('task_started', second, { turn_id: turnId }),
+    turnContext(second, turnId, 'gpt-5.6-sol', 'high'),
+    event('user_message', second, { message: 'read the quota' }),
+  ];
+  const { turns } = readCodexSession(
+    writeRollout([
+      meta(),
+      ...open('script', 1),
+      item('custom_tool_call', 2, { name: 'exec', call_id: 'call_script', input: 'text(result);' }),
+      commandCompleted(3, '$code | python -', 0, 'completed', 'script', { stdout: `${pair}\r\n` }),
+      item('custom_tool_call_output', 4, {
+        call_id: 'call_script',
+        output: [
+          { type: 'input_text', text: 'Script completed\nOutput:\n' },
+          { type: 'input_text', text: `${pair}\r\n` },
+        ],
+      }),
+      event('task_complete', 5, { turn_id: 'script' }),
+      ...open('link', 6),
+      item('custom_tool_call', 7, { name: 'exec', call_id: 'call_link', input: 'text(result);' }),
+      toolOutput(8, 'call_link', `The run is\n${link}`),
+      event('task_complete', 9, { turn_id: 'link' }),
+      // `wait` returns the output of a command that an earlier turn started, and this turn is still open.
+      ...open('wait', 10),
+      item('function_call', 11, { name: 'wait', call_id: 'cell', arguments: '{}' }),
+      item('function_call_output', 12, { call_id: 'cell', output: `${pair}\r\r\n${pair}` }),
+    ]),
+    'sess',
+  );
+  assert.deepEqual(
+    turns.map((turn) => turn.commits.map((commit) => commit.sha)),
+    [[], [], []],
+  );
+});
+
+test('a Codex commit with an empty message keeps one row when its output lost the space after the hash', () => {
+  const records = ordinaryTurn();
+  records[5] = commandCompleted(
+    5,
+    "git commit --allow-empty --allow-empty-message -m ''",
+    0,
+    'completed',
+    'empty-message',
+    { stdout: '[main 5a8c2fb]' },
+  );
+  records.splice(6, 0, toolOutput(6, 'call_a', '[main 5a8c2fb]'));
+  const [turn] = readCodexSession(writeRollout(records), 'sess').turns;
+  assert.deepEqual(
+    turn.commits.map((commit) => commit.sha),
+    ['5a8c2fb'],
+  );
+});
+
 test('completed Codex commit output stays a single printed row', () => {
   const records = ordinaryTurn();
   records.splice(

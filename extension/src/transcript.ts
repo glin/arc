@@ -8674,7 +8674,8 @@ function theOneDir(dirs: (string | null)[]): string | null {
 }
 // Printed Git commit identity, with optional branch, detached HEAD, and root-commit fields.
 // Named optional tokens avoid accepting arbitrary bracketed log headers as commits.
-const COMMIT_LINE = /^\[(?:(detached HEAD|\S+)\s+)?(?:\(root-commit\)\s+)?([0-9a-f]{7,40})\]\s*(.*)$/;
+// Git prints a space after the `]`, so a line with text directly after it, such as a Markdown link, is not a header. The callers trim each line, which removes that space when no subject follows.
+const COMMIT_LINE = /^\[(?:(detached HEAD|\S+)\s+)?(?:\(root-commit\)\s+)?([0-9a-f]{7,40})\](?:\s+(.*))?$/;
 
 // git's stat line, printed directly under the commit line. "file"/"files",
 // "insertion"/"insertions" and "deletion"/"deletions" each pluralise independently of one
@@ -8717,6 +8718,9 @@ function statUnder(lines: readonly string[], index: number): ReturnType<typeof p
 
 // Reads printed commit identities only from eligible Git commands or explicitly unpaired command output.
 // A header with no subject and no figures counts only when `CommitInspection.commits` is true or the output has no command text.
+// Without command text, that header also needs white space after its `]`. Git prints a space there, even for an empty subject. Carriage returns alone do not count.
+// The Codex reader passes a completed command without a known folder as output without command text.
+// With command text, that header does not need the space, because Claude Code trims the end of a command's output.
 // `bareHashes` collects the hashes of the headers that a readable command drops under that rule. Output without command text then drops the bare headers of those hashes.
 // Repository candidates retain the command's directory evidence.
 // A successful readable execution window also permits quiet-commit and landing recovery intents.
@@ -8753,13 +8757,13 @@ export function recordCommits(
       continue;
     }
     const stat = statUnder(lines, i);
-    const subject = m[3].trim();
+    const subject = (m[3] ?? '').trim();
     if (!subject && !stat) {
       if (inspection && !inspection.commits) {
         bareHashes?.add(m[2]);
         continue;
       }
-      if (!inspection && bareHashes?.has(m[2])) {
+      if (!inspection && (/\]\r*$/.test(lines[i]) || bareHashes?.has(m[2]))) {
         continue;
       }
     }
