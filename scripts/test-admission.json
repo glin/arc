@@ -117,7 +117,7 @@
   "extension/src/panel.layout.rail.test.ts": {
     "reason": "Session-list controls must preserve native browser interaction across layout changes.",
     "cases": 28,
-    "matricesSha256": "f3b811756dc3f639a7cd5ce05d21418deda6b6119e5b3637daba01465249626a"
+    "matricesSha256": "9a7938af508ff43a2c2ec0f106c6f365e82e0ec42c86a6c11f23c6d9f0e3bac5"
   },
   "extension/src/panel.layout.test.ts": {
     "reason": "The built panel must preserve browser interaction, focus, and scrolling across supported viewports.",
