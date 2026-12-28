@@ -118,6 +118,10 @@ body.vscode-high-contrast-light {
   --busy: #7d4e14;
   --need: #9a4f00;
 }
+/* A high contrast theme sets its focus color to stand out from its borders. */
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) {
+  --chosen-edge: var(--vscode-focusBorder);
+}
 * {
   box-sizing: border-box;
 }
@@ -5645,6 +5649,13 @@ button.sbread:hover {
   white-space: nowrap;
   font-size: var(--t-small);
 }
+/* A keyboard reader has no hover, so the focused row shows its description whole. */
+.modelolder:focus-visible {
+  flex-wrap: wrap;
+}
+.modelolder:focus-visible .launchdetail {
+  white-space: normal;
+}
 /* Pills that need two lines share them evenly, so no pill stands alone on the last line. */
 .modelpop .railfiltermatch {
   display: block;
@@ -5670,6 +5681,11 @@ button.sbread:hover {
 .modelpop .railfilterchoice[aria-checked='true'] {
   color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
   box-shadow: inset 0 0 0 1px var(--chosen-edge);
+}
+/* The quiet tone is made for the menu's ground, not for the ground of a selection. */
+.modelpop .railfilterchoice[aria-checked='true'] .modeldefault,
+.modelpop .railfilterchoice[aria-checked='true'] .launchdetail {
+  color: inherit;
 }
 /* Forced colors drop the shadow, so the row takes the system's selection colors there. */
 @media (forced-colors: active) {
