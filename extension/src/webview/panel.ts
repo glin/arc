@@ -1549,9 +1549,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
       takeQueuedDraft: function (msg) {
         const selected = composerRenderer.sessionIdentity(msg.session) === composerRenderer.session();
-        const target = msg.whenEmpty
-          ? composerRenderer.takeDraftWhenEmpty(msg.session, msg.text)
-          : composerRenderer.takeDraft(msg.session, msg.text, msg.revision);
+        const refused = msg.whenEmpty !== undefined && composerRenderer.holdsText(msg.session);
+        const asked = msg.whenEmpty === 'ask';
+        const target = refused || asked ? null : composerRenderer.takeDraft(msg.session, msg.text, msg.revision);
         const session = target ?? composerRenderer.sessionIdentity(msg.session);
         vscode.postMessage({
           type: 'acceptQueuedEdit',
@@ -1559,7 +1559,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           session,
           revision: msg.revision,
           currentRevision: composerRenderer.revision(session),
-          accepted: target !== null,
+          accepted: target !== null || (asked && !refused),
         });
         if (!target) {
           return;

@@ -277,18 +277,29 @@ test('a host-accepted queued edit replaces the current draft once', async (t) =>
       'the browser accepted the same queued edit twice',
     );
 
-    // A prompt that Stop returns takes only an empty box, whatever revision the host last saw.
-    const returned = { ...success, revision: 1, whenEmpty: true };
+    // A prompt that Stop returns takes only an empty box, and changes nothing before the host confirms it.
+    const ask = { ...success, revision: 0, whenEmpty: 'ask' };
     const answered = () =>
-      page.evaluate(`window.__posted.filter((message) => message.type === 'acceptQueuedEdit').at(-1).accepted`);
-    await post(page, returned);
+      page.evaluate(`window.__posted.filter((message) => message.type === 'acceptQueuedEdit').at(-1)`) as Promise<{
+        accepted: boolean;
+        currentRevision: number;
+      }>;
+    await post(page, ask);
     assert.equal(await prompt.inputValue(), 'newer edit after success', 'a returned prompt replaced typed text');
-    assert.equal(await answered(), false);
+    assert.equal((await answered()).accepted, false);
     await prompt.fill('');
     await page.locator('#composer-collapse').focus();
-    await post(page, returned);
+    await post(page, ask);
+    assert.equal(await prompt.inputValue(), '', 'the page took a prompt that the host had not confirmed');
+    const free = await answered();
+    assert.equal(free.accepted, true);
+    const take = { ...ask, whenEmpty: 'take' };
+    await post(page, { ...take, revision: free.currentRevision - 1 });
+    assert.equal(await prompt.inputValue(), '', 'a returned prompt replaced a newer edit');
+    assert.equal((await answered()).accepted, false);
+    await post(page, { ...take, revision: free.currentRevision });
     assert.equal(await prompt.inputValue(), waiting.text);
-    assert.equal(await answered(), true);
+    assert.equal((await answered()).accepted, true);
     assert.equal(
       await page.evaluate('document.activeElement.id'),
       'composer-collapse',

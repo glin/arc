@@ -1618,14 +1618,15 @@ export function clearSubmission(agent: string, text: string): boolean {
   return clearRequest(agent, text) !== null;
 }
 
-// Whether the text is a command that Arc runs through a control instead of sending it as a prompt.
+// Whether the text is a command that Arc runs itself instead of sending it as a prompt.
 export function composerCommand(agent: string, text: string): boolean {
   return (
     readerCompactSubmission(agent, text) ||
     clearSubmission(agent, text) ||
     renameRequest(agent, text) !== null ||
     remoteControlRequest(agent, text) !== null ||
-    fastRequest(agent, text) !== null
+    fastRequest(agent, text) !== null ||
+    panelCommand(text) !== null
   );
 }
 

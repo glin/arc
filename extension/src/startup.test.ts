@@ -6626,7 +6626,8 @@ function guardedHarness<T extends object>(provider: T): T {
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
   if (out.includes('prepareMetadata')) out.push('metadataReadPhase', 'recordMetadataRead');
-  if (out.includes('attach')) out.push('checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
+  if (out.includes('attach'))
+    out.push('keepStoppedCards', 'checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
   if (out.includes('dispose')) out.push('cancelOrphanTabCheck');
   if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
   if (out.includes('lifetimeFiguresBySession'))
@@ -12445,7 +12446,7 @@ test(
       const provider = completeDiscoveryHarness(
         undefined,
         false,
-        ['postRail', 'sendToHost', 'adoptDraft', 'movePrompts'],
+        ['postRail', 'sendToHost', 'adoptDraft', 'movePrompts', 'keepStoppedCards'],
         {
           retainedPayloads: !full,
           rowDrafts: syntheticDraftRows,
@@ -29682,11 +29683,11 @@ async function sentPromptPosts(every: number | null): Promise<string | null> {
     false,
     [
       'send',
-      'returnStoppedPrompt',
       'noteLive',
       'noteSent',
       'adoptDraft',
       'movePrompts',
+      'keepStoppedCards',
       'livePressAnswered',
       'notePrompted',
       'isAgentRunLaunch',
@@ -49396,6 +49397,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'responsePress',
     'noteLocalAnswer',
     'requestQueuedEdit',
+    'offerQueuedDraft',
     'acceptQueuedEdit',
     'releaseQueuedEditOffer',
     'writeDrafts',

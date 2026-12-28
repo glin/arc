@@ -474,8 +474,8 @@ const HOST: Array<{ raw: unknown; parsed: HostToPanel }> = [
     parsed: { type: 'takeDraft', session: 's1', text: 'hello' },
   },
   {
-    raw: { type: 'takeQueuedDraft', session: 's1', text: 'hello', revision: 3, value: 'q1', whenEmpty: true },
-    parsed: { type: 'takeQueuedDraft', session: 's1', text: 'hello', revision: 3, value: 'q1', whenEmpty: true },
+    raw: { type: 'takeQueuedDraft', session: 's1', text: 'hello', revision: 3, value: 'q1', whenEmpty: 'ask' },
+    parsed: { type: 'takeQueuedDraft', session: 's1', text: 'hello', revision: 3, value: 'q1', whenEmpty: 'ask' },
   },
   {
     raw: { type: 'restoreDraft', session: 's1', text: 'hello', revision: 3, notice: 'Not sent.' },

@@ -24581,14 +24581,21 @@ test('label requests keep the browser identity while reading durable label stora
 });
 
 function queuedEditMethods(showInformationMessage: (message: string) => void = () => {}) {
-  const requestQueuedEdit = new Function(
+  const request = new Function(
     'commentsForActiveSubmission',
     'queueSubmissionAfter',
     'vscode',
-    `return function (id, session, revision, host, browserSession = session, returned = false) {\n${methodBody('private requestQueuedEdit(')}\n};`,
+    `return function (id, session, revision, host, browserSession = session) {\n${methodBody('private requestQueuedEdit(')}\n};`,
   )(() => [], queueSubmissionAfter, {
     window: { showInformationMessage },
   });
+  const offerQueuedDraft = new Function(
+    `return function (host, offer, text) {\n${methodBody('private offerQueuedDraft(')}\n};`,
+  )();
+  const requestQueuedEdit = function (this: object, ...offered: unknown[]) {
+    Object.assign(this, { offerQueuedDraft });
+    request.apply(this, offered);
+  };
   const releaseQueuedEditOffer = new Function(
     `return function (host, resumeQueue = true) {\n${methodBody('private releaseQueuedEditOffer(')}\n};`,
   )();
@@ -24599,7 +24606,7 @@ function queuedEditMethods(showInformationMessage: (message: string) => void = (
     'queueSubmissionAfter',
     'commentsForActiveSubmission',
     'queuedSubmissionBookFits',
-    `return function (id, session, revision, currentRevision, accepted, host) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
+    `return function (id, session, revision, currentRevision, accepted, host, browserSession = session) {\n${methodBody('private acceptQueuedEdit(')}\n};`,
   )(
     queueEdit,
     queueCanDrain,
@@ -26284,7 +26291,6 @@ test('a failed fresh-session launch keeps its reader parent for a successful ret
     dropCarriedAssets() {},
     livePressAnswered() {},
     notePrompted() {},
-    returnStoppedPrompt() {},
     post() {
       return Promise.resolve();
     },
@@ -32047,7 +32053,7 @@ test('pasted and dropped files use the staged byte bridge without changing text 
     'Edit swaps only text and leaves one side owning both attachment sets',
   );
   const editRefusalAt = requestEdit.indexOf('activeHasContent && !replacement');
-  const editSuccessAt = requestEdit.indexOf("type: 'takeQueuedDraft'");
+  const editSuccessAt = requestEdit.indexOf('this.offerQueuedDraft(');
   assert.ok(
     editRefusalAt !== -1 && editSuccessAt > editRefusalAt,
     'Edit tells the browser to replace an active draft before queue storage accepts it',
@@ -46154,7 +46160,7 @@ test.each([
 async function attachmentSends() {
   const { provider } = queueRecoveryProvider();
   delete provider.dropCarriedAssets;
-  const host = { webview: {} };
+  const host = { webview: {}, visible: () => true };
   provider.hosts = [host];
   provider.readyHosts.add(host);
   provider.submissionsInFlight = new Set();
@@ -46295,10 +46301,13 @@ test.each(['before Claude received them', 'before Claude read them', 'before the
   },
 );
 
-// Two prompts with files that Claude accepted and did not read, and the offers that reach the browser.
+// Two prompts with files that Claude accepted and did not read, and the offers that reach the page.
 async function unreadPrompts() {
   const h = await attachmentSends();
   const { provider } = h;
+  provider.stateFor = ((source) => () => ({ ...source(), returningPrompts: provider.returningPrompts }))(
+    provider.stateFor,
+  );
   const offers: any[] = [];
   provider.sendToHost = async (_host: unknown, message: any) => {
     if (message.type === 'takeQueuedDraft') offers.push(message);
@@ -46317,15 +46326,21 @@ async function unreadPrompts() {
     provider.releaseDeliveredPromptAssets('source', false, []);
     await Promise.resolve();
   };
-  const answer = (accepted: boolean) => {
+  // The page first answers whether its box is empty, and then whether it took the text.
+  const answer = (accepted: boolean, currentRevision = 90) => {
     const { value, session, revision } = offers.at(-1);
     return provider.onMessage(
-      { type: 'acceptQueuedEdit', value, session, revision, currentRevision: 90, accepted },
+      { type: 'acceptQueuedEdit', value, session, revision, currentRevision, accepted },
       h.host,
     );
   };
   const drawn = () => composerView(provider.stateFor(), NOW)!.queue.map((card) => card.text);
-  return { ...h, offers, stop, answer, drawn };
+  const assertCards = () => {
+    assert.deepEqual(h.cards(), UNREAD_CARDS);
+    assert.deepEqual(drawn(), ['look at this', 'and this'], 'a card stayed hidden');
+    assert.equal(provider.queuedEditOffers.size + provider.queuedEditReservations.size, 0, 'the offer stayed open');
+  };
+  return { ...h, offers, stop, answer, drawn, assertCards };
 }
 
 const UNREAD_CARDS = [
@@ -46333,91 +46348,207 @@ const UNREAD_CARDS = [
   ['and this', ['two.png'], 'stopped'],
 ];
 
-test.each(['open', 'closed'])(
-  'Stop returns the first unread prompt to the empty prompt box while the panel is %s, and a reload keeps it',
-  async (panel) => {
+test('Stop returns the first unread prompt to the empty prompt box, and a reload keeps it', async () => {
+  const h = await unreadPrompts();
+  const { provider } = h;
+  provider.onReaderAction = vi.fn<() => void>();
+  await h.stop();
+  for (const [step, revision] of [
+    ['ask', 0],
+    ['take', 90],
+  ]) {
+    const { text, session, whenEmpty, revision: offered } = h.offers.at(-1);
+    assert.deepEqual([text, session, whenEmpty, offered], ['look at this', 'source', step, revision]);
+    assert.deepEqual(h.drawn(), ['and this']);
+    assert.deepEqual(h.cards(provider.saved.queues.source), UNREAD_CARDS, 'a reload now loses the prompt');
+    await h.answer(true, step === 'ask' ? 90 : 91);
+  }
+  assert.equal(h.offers.length, 2);
+  assert.equal(provider.drafts.source, 'look at this');
+  assert.deepEqual(h.box(), ['one.png']);
+  assert.deepEqual(h.cards(), UNREAD_CARDS.slice(1));
+  assert.deepEqual(h.drawn(), ['and this']);
+  const saved = normalizePanelState(JSON.parse(JSON.stringify(provider.saved)));
+  assert.equal(saved.drafts.source, 'look at this');
+  assert.deepEqual(
+    saved.assets.source.map((asset) => asset.name),
+    ['one.png'],
+  );
+  assert.deepEqual(h.cards(saved.queues.source), UNREAD_CARDS.slice(1));
+  h.assertFilesExist();
+  provider.flushQueue('source');
+  assert.equal(h.sent.length, 2, 'a returned prompt was sent without a press');
+  assert.equal(provider.onReaderAction.mock.calls.length, 0, 'the return counted as an instruction of the reader');
+});
+
+// Each one can change the prompt box. The return starts beside none of them, and one that comes after the offer ends it.
+const BOX_USERS: Record<string, (h: Awaited<ReturnType<typeof unreadPrompts>>) => unknown> = {
+  'typed text': ({ provider }) => (provider.drafts.source = 'newer'),
+  'a recalled prompt': ({ provider }) => {
+    const source = provider.stateFor;
+    provider.stateFor = () => ({ ...source(), onScreen: 'an old prompt' });
+  },
+  'a file': (h) => h.attach('newer.png'),
+  'a file that Arc still reads': ({ provider }) => provider.staging.add('source'),
+  'a comment': ({ provider }) => {
+    const source = provider.stateFor;
+    provider.stateFor = () => ({ ...source(), comments: [{ id: 'c1', sessionId: 'source', note: 'why?' }] });
+  },
+  'a running /fast': ({ provider }) => (provider.fastToggles = new Map([['source', 1]])),
+  'a running /rename': ({ provider }) => provider.typedRenames.set('source', 3),
+  'a waiting /clear': (h) => h.send('/clear'),
+  'a running /clear': ({ provider }) => provider.clearSettlements.set('source', {}),
+  'a second panel': ({ provider }) => {
+    const second = { webview: {}, visible: () => true };
+    provider.hosts.push(second);
+    provider.readyHosts.add(second);
+  },
+  'no ready panel': ({ provider }) => provider.readyHosts.clear(),
+  'a hidden panel': ({ host }) => (host.visible = () => false),
+};
+
+test.each(Object.keys(BOX_USERS))('an unread prompt stays on its card beside %s', async (user) => {
+  for (const when of ['before Stop', 'after the offer']) {
+    // A page that is not ready cannot answer.
+    if (when === 'after the offer' && user === 'no ready panel') continue;
     const h = await unreadPrompts();
     const { provider } = h;
-    provider.onReaderAction = vi.fn<() => void>();
-    provider.stateFor = ((source) => () => ({ ...source(), returningPrompts: provider.returningPrompts }))(
-      provider.stateFor,
-    );
-    if (panel === 'closed') {
-      provider.hosts = [];
-      provider.readyHosts.clear();
-    }
+    if (when === 'before Stop') await BOX_USERS[user](h);
     await h.stop();
-    if (panel === 'open') {
-      assert.deepEqual(
-        h.offers.map(({ text, session, whenEmpty }) => [text, session, whenEmpty]),
-        [['look at this', 'source', true]],
-      );
-      assert.deepEqual(h.drawn(), [], 'a returning prompt showed a card');
-      assert.deepEqual(h.cards(provider.saved.queues.source), UNREAD_CARDS, 'a reload now loses the prompt');
+    if (when === 'after the offer') {
+      await BOX_USERS[user](h);
       await h.answer(true);
     }
-    assert.equal(provider.drafts.source, 'look at this');
-    assert.deepEqual(h.box(), ['one.png']);
-    assert.deepEqual(h.cards(), UNREAD_CARDS.slice(1));
-    assert.deepEqual(h.drawn(), ['and this']);
-    const saved = normalizePanelState(JSON.parse(JSON.stringify(provider.saved)));
-    assert.equal(saved.drafts.source, 'look at this');
-    assert.deepEqual(
-      saved.assets.source.map((asset) => asset.name),
-      ['one.png'],
-    );
-    assert.deepEqual(h.cards(saved.queues.source), UNREAD_CARDS.slice(1));
-    h.assertFilesExist();
-    provider.flushQueue('source');
-    assert.equal(h.sent.length, 2, 'a returned prompt was sent without a press');
-    assert.equal(provider.onReaderAction.mock.calls.length, 0, 'the return counted as an instruction of the reader');
+    assert.equal(h.offers.length, when === 'before Stop' ? 0 : 1, when);
+    assert.deepEqual(h.cards().slice(0, 2), UNREAD_CARDS);
+    assert.deepEqual(h.drawn().slice(0, 2), ['look at this', 'and this'], `the card stayed hidden: ${when}`);
+    assert.equal(provider.drafts.source ?? '', user === 'typed text' ? 'newer' : '');
+    assert.deepEqual(h.box(), user === 'a file' ? ['newer.png'] : []);
+  }
+});
+
+test.each(['/fast', 'a newer prompt'])('a return during the save of %s keeps every file and text', async (text) => {
+  const h = await unreadPrompts();
+  const { provider } = h;
+  if (text === '/fast') await h.attach('newer.png');
+  let settle = (_saved: boolean) => {};
+  provider.importPromptRecovery = () =>
+    new Promise<void>((saved, failed) => {
+      settle = (went) => (went ? saved() : failed(new Error('disk full')));
+    });
+  const sending = h.send(text);
+  await h.stop();
+  assert.deepEqual(h.offers, []);
+  h.assertCards();
+  settle(false);
+  await sending;
+  h.assertCards();
+  assert.deepEqual(h.box(), text === '/fast' ? ['newer.png'] : [], 'the return replaced the newer file');
+  const restored = h.posted.filter((message) => message.type === 'restoreDraft').at(-1);
+  assert.equal(restored.text, text);
+});
+
+test.each(['ask', 'take'])(
+  'a page that refuses the return at the %s step keeps the prompt on its card',
+  async (step) => {
+    const h = await unreadPrompts();
+    await h.stop();
+    if (step === 'take') await h.answer(true);
+    await h.answer(false, 95);
+    h.assertCards();
+    assert.equal(h.provider.drafts.source ?? '', '');
+    assert.deepEqual(h.box(), []);
   },
 );
 
-test.each([
-  'typed text',
-  'a recalled prompt',
-  'a file',
-  'a file that Arc still reads',
-  'a comment',
-  'text that only the browser holds',
-  'text that reached the host during the return',
-  'a second panel',
-])('an unread prompt stays on its card beside %s', async (held) => {
+test('a file attached while the page takes a returned prompt keeps a card of its own', async () => {
   const h = await unreadPrompts();
-  const { provider } = h;
-  const source = provider.stateFor;
-  if (held === 'typed text') provider.drafts.source = 'newer';
-  if (held === 'a recalled prompt') provider.stateFor = () => ({ ...source(), onScreen: 'an old prompt' });
-  if (held === 'a file') await h.attach('newer.png');
-  if (held === 'a file that Arc still reads') provider.staging.add('source');
-  if (held === 'a comment')
-    provider.stateFor = () => ({ ...source(), comments: [{ id: 'c1', sessionId: 'source', note: 'why?' }] });
-  if (held === 'a second panel') {
-    const second = { webview: {} };
-    provider.hosts.push(second);
-    provider.readyHosts.add(second);
-  }
   await h.stop();
-  const asked = held.startsWith('text that');
-  assert.equal(h.offers.length, asked ? 1 : 0);
-  if (held === 'text that reached the host during the return') provider.drafts.source = 'newer';
-  if (asked) await h.answer(held !== 'text that only the browser holds');
-  assert.deepEqual(h.cards(), UNREAD_CARDS);
-  assert.deepEqual(h.drawn(), ['look at this', 'and this']);
-  assert.equal(provider.returningPrompts.size, 0, 'the card stayed hidden');
-  assert.equal(provider.drafts.source ?? '', /typed text|reached the host/.test(held) ? 'newer' : '');
-  assert.deepEqual(h.box(), held === 'a file' ? ['newer.png'] : []);
-  if (held === 'text that reached the host during the return')
-    assert.deepEqual(h.posted.filter((message) => message.type === 'restoreDraft').at(-1), {
-      type: 'restoreDraft',
-      session: 'source',
-      text: 'newer',
-      revision: 90,
-    });
+  await h.answer(true);
+  await h.attach('newer.png');
+  await h.answer(true, 91);
+  assert.equal(h.provider.drafts.source, 'look at this');
+  assert.deepEqual(h.box(), ['one.png']);
+  assert.deepEqual(
+    h.cards().map(([text, files]) => [text, files]),
+    [
+      ['', ['newer.png']],
+      ['and this', ['two.png']],
+    ],
+  );
+  assert.deepEqual(h.drawn().length, 2);
 });
 
-test('a stopped prompt waits for an earlier one that can still come back unread', async () => {
+test.each(['reloads', 'is hidden', 'closes', 'moves to another session'])(
+  'a returning prompt shows its card again when its panel %s',
+  async (change) => {
+    for (const step of ['ask', 'take']) {
+      const h = await unreadPrompts();
+      const { provider } = h;
+      const disposable = { dispose() {} };
+      let visible = true;
+      let hide = () => {};
+      let close = () => {};
+      const host = Object.assign(h.host as Record<string, any>, {
+        visible: () => visible,
+        webview: { onDidReceiveMessage: () => disposable },
+        onDidChangeVisibility: (listener: () => void) => ((hide = listener), disposable),
+        onDidDispose: (listener: () => void) => ((close = listener), disposable),
+      });
+      Object.assign(provider, {
+        performanceCounters: { registerPanel() {}, releasePanel() {} },
+        notePanelStart() {},
+        allowThemeFiles() {},
+        shell: () => '',
+        publishWindowState() {},
+        stopPolling() {},
+        abandonCatalogRefresh() {},
+        progressiveWorker: { stop() {} },
+        closeBrowserStagingForHost() {},
+        checkForOrphanTab() {},
+        panelVisibility: { current: () => ({ type: 'visibility', visible }), release() {} },
+        browserReady: (ready: object) => provider.readyHosts.add(ready),
+        refreshFrom() {},
+        clearRoutes: new Map(),
+      });
+      provider.hosts = [];
+      provider.attach(host);
+      provider.readerPages = new WeakMap([[host, { id: 'a'.repeat(32), documentId: 'b'.repeat(32), sequence: 0 }]]);
+      await h.stop();
+      if (step === 'take') await h.answer(true);
+      assert.equal(h.offers.at(-1).whenEmpty, step);
+      if (change === 'reloads') {
+        const ready = { type: 'ready', readerPageId: 'a'.repeat(32), readerDocumentId: 'c'.repeat(32) };
+        await provider.onMessage(ready, host);
+        const { challenge } = h.posted.find((message) => message.type === 'readerDocument');
+        await provider.onMessage({ ...ready, readerChallenge: challenge }, host);
+        assert.ok(provider.readyHosts.has(host));
+      } else if (change === 'is hidden') {
+        visible = false;
+        hide();
+        // The page can have taken the text before the host ended the offer.
+        await h.answer(true, 91);
+        assert.deepEqual(h.posted.filter((message) => message.type === 'restoreDraft').at(-1), {
+          type: 'restoreDraft',
+          session: 'source',
+          text: '',
+          revision: 91,
+        });
+      } else if (change === 'closes') close();
+      else {
+        provider.noteSessionMoved('source', 'next', 'claude', 'C:\\ws');
+        assert.deepEqual(h.cards(provider.queues.next), UNREAD_CARDS, 'the prompt lost its file in the move');
+        assert.equal(provider.assets.next, undefined);
+        provider.queues.source = provider.queues.next;
+      }
+      h.assertCards();
+      assert.equal(provider.drafts.source ?? '', '');
+      assert.equal(provider.returningPrompts.size, 0);
+    }
+  },
+);
+
+test('a stopped prompt keeps its card while an earlier one can still come back unread', async () => {
   const h = await unreadPrompts();
   await h.send('go on');
   h.sent[2].answer(STOPPED_DELIVERY());
@@ -46431,15 +46562,33 @@ test('a stopped prompt waits for an earlier one that can still come back unread'
   );
 });
 
-test('a stopped command stays on its card', async () => {
+test.each(['/clear', '/mcp'])('a stopped %s stays on its card', async (command) => {
   const h = await unreadPrompts();
   const { provider } = h;
   for (const turnId of [1, 2]) provider.notePromptRead(turnId);
-  provider.setAside('source', { id: 'command', at: 5, text: '/clear', commentIds: [], assets: [] }, 'stopped');
+  provider.setAside('source', { id: 'command', at: 5, text: command, commentIds: [], assets: [] }, 'stopped');
   await Promise.resolve();
   assert.deepEqual(h.offers, []);
-  assert.deepEqual(h.drawn(), ['/clear']);
+  assert.deepEqual(h.drawn(), [command]);
   assert.equal(provider.returningPrompts.size, 0);
+});
+
+test('a prompt whose comments are part of its text stays on its card', async () => {
+  const h = await unreadPrompts();
+  const { provider } = h;
+  for (const turnId of [1, 2]) provider.notePromptRead(turnId);
+  const source = provider.stateFor;
+  const comments = [{ id: 'c1', sessionId: 'source', turnKey: 'source:1', quote: 'a line', note: 'why?' }];
+  provider.stateFor = () => ({ ...source(), comments });
+  await h.send('explain');
+  provider.stateFor = source;
+  assert.match(h.sent[2].text, /why\?/);
+  h.sent[2].answer({ delivered: true, reason: '', turnId: 3 });
+  await h.settled();
+  provider.notePromptCanceled('source', 3);
+  await Promise.resolve();
+  assert.deepEqual(h.offers, []);
+  assert.equal(h.drawn().length, 1);
 });
 
 test('a queued prompt stopped on its way to Claude keeps its file', async () => {

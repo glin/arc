@@ -22,9 +22,22 @@ A prompt set aside blocks no later prompt, no control, no keepalive, and no mess
 
 ### Return of an unread prompt
 
-A prompt that Stop leaves unread goes back into the prompt box of its session when the box is empty. An empty box has no text, no file, no file that Arc still reads, and no attached comment. The prompt returns with its text, comments, and files, and shows no card. Arc saves it as the draft, so a reload keeps it. Arc does not send it. When one Stop leaves several prompts unread, the one that the reader sent first returns, and the others stay cards in their order. A stopped prompt shows its card while an earlier one can still come back unread, and the choice follows when that one settles.
+A prompt that Stop leaves unread goes back into the prompt box of its session when the box is empty and nothing else can change it. The prompt returns with its text, comments, and files, and shows no card. Arc saves them together as the draft, so a reload keeps them. Arc does not send the prompt. When one Stop leaves several prompts unread, the one that the reader sent first returns, and the others stay cards in their order.
 
-The return uses the exchange that Edit uses. The saved queue holds the prompt until the page accepts it, and the page refuses it when the box holds text that the host has not received. With no ready panel, the host makes the exchange alone. The prompt stays a card when the box holds anything, when two panels are ready, or when its text is a command that Arc runs through a control, such as `/clear`. The return leaves the focus where it is, and it does not count as an instruction of the reader. `failed` and `Delivery uncertain` cards never return by themselves.
+The prompt stays a card when one of these is true:
+
+- The box holds text, a file, a file that Arc still reads, or an attached comment.
+- Arc still saves a submission of the session, or still applies its `/fast` or `/rename`.
+- A `/clear`, a Codex `/new`, or another command that Arc runs itself waits in the queue, or a reset still runs. The same holds while a new session draft waits for its session.
+- No panel is ready, the panel is hidden, or more than one panel is ready.
+- An Edit or another return is still open.
+- A prompt that the reader sent earlier can still come back unread. That earlier prompt can then return.
+- Its text is a command that Arc runs itself, such as `/clear` or `/mcp`.
+- Claude accepted it with comments. Those comments are part of its text and cannot come back as comments.
+
+The return takes two steps. The page first answers whether its box is empty, and it changes nothing. The host then checks every condition again and tells the page to take the text. The page refuses it if the reader changed the box after the first answer. The saved queue holds the prompt until the page has the text. A file that the reader attaches during the second step gets a card of its own.
+
+The card is hidden only while the return is open. A page that reloads, a panel that hides or closes, and a session that moves each end the return, and the card shows again. If the page has already taken the text, the host puts the saved draft back in its box. The return leaves the focus where it is, and it does not count as an instruction of the reader. `failed` and `Delivery uncertain` cards never return by themselves.
 
 A waiting entry owns its text, comment claims, files, and delivery state. Edit swaps the complete entry with the complete active draft. The host reserves the entry before the browser replaces text. A newer browser edit rejects delayed success and releases the reservation. Returned comment claims stay persisted until the edited prompt is queued or accepted.
 
