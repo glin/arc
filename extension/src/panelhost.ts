@@ -7818,8 +7818,11 @@ export class PanelProvider implements vscode.Disposable {
       if (!this.enumeratedAmbiguousIds?.has(row.sessionId)) this.enumeratedMembers?.add(sessionCoverageMember(row));
     }
     // A joined row has no walk of its own to compare it. Before the first walk of new roots, that walk compares.
-    if (rows.length && this.loadingLine.addition && this.loadingLine.addition.scope === this.walkedCatalog?.scope)
-      this.loadingLine.compare(this.worktreeMembership());
+    // An equal set confirms nothing here, because a running walk still needs its own comparison.
+    if (rows.length && this.loadingLine.addition && this.loadingLine.addition.scope === this.walkedCatalog?.scope) {
+      const membership = this.worktreeMembership();
+      if (membership !== 'equal') this.loadingLine.compare(membership);
+    }
     return { rows, added };
   }
 

@@ -39205,11 +39205,16 @@ function linkedWorktreeHarness() {
     status: string;
     admitted: boolean;
     census: SessionFile[];
+    // The compressed rollouts that a walk lists, and the size that each file has.
+    compressed: string[];
+    compressedSize: number;
     replaced: (checked: readonly SessionFile[]) => string[];
   } = {
     status: 'complete',
     admitted: true,
     census: [],
+    compressed: [],
+    compressedSize: 1,
     replaced: () => [],
   };
   const harness = savedFiguresHarness(
@@ -39221,8 +39226,19 @@ function linkedWorktreeHarness() {
       RepositoryScope,
       physicalFolder: async (folder: string) => folder,
       replacedCatalogFiles: async (checked: readonly SessionFile[]) => source.replaced(checked),
-      // Each compressed rollout stays as its entry in the store describes it.
-      readRolloutStat: () => ({ size: 1, mtimeMs: 1, isFile: true }),
+      readRolloutStat: () => ({ size: source.compressedSize, mtimeMs: 1, isFile: true }),
+      codexSessionFiles: () => {
+        const files = harness.codexWalk.map(({ file }) => file);
+        return {
+          walked: files,
+          sessions: [...harness.codexWalk],
+          subagents: [],
+          sources: [],
+          enumeration: { status: 'complete', files, compressed: source.compressed, uncertain: [] },
+          admission: 'complete',
+          admissionGaps: {},
+        };
+      },
       isHiddenThread,
       isAgentRun,
       withKeptUndercount,
@@ -39595,6 +39611,70 @@ const UNPROVEN_WORKTREES: {
     },
   },
   {
+    name: 'a second walk that ends without a listing after a read took a changed row of an answered compressed session',
+    starts: true,
+    counts: { unsure: 1 },
+    run: async (host) => {
+      const { provider, source } = host;
+      const twin = 'sessions/rollout-compressed.jsonl.zst';
+      const batch = (size: number) => {
+        source.compressedSize = size;
+        provider.applyCompressedBatch({
+          entries: [
+            {
+              file: twin,
+              pairKey: 'sessions/rollout-compressed.jsonl',
+              size,
+              mtimeMs: 1,
+              threadId: 'compressed',
+              opening: { sessionId: 'compressed', cwd: 'project' },
+            },
+          ],
+        });
+      };
+      source.compressed = [twin];
+      batch(1);
+      await host.scan();
+      await host.complete();
+      await host.scan();
+      await host.partial();
+      const collect = provider.collectCatalogWalk;
+      let walks = 0;
+      let taken: object | undefined;
+      provider.collectCatalogWalk = function (this: any, ...args: unknown[]) {
+        if (++walks !== 2) return collect.apply(this, args);
+        const compared = provider.loadingLine.addition?.compared;
+        const before = provider.compressedRowsHeld.get(twin)?.size;
+        batch(2);
+        const listed: SessionFile[] = provider.allSessions('settled');
+        taken = {
+          compared,
+          before,
+          after: listed.find((session) => session.file === twin)?.size,
+          membership: provider.worktreeMembership(),
+        };
+        return Promise.resolve(null);
+      };
+      provider.codexStats.markChanged = () => {};
+      let equalFirst = false;
+      source.replaced = (checked) => {
+        source.replaced = () => [];
+        equalFirst = host.held() && provider.loadingLine.addition?.compared === true;
+        return checked.filter((session) => session.agent === 'codex').map((session) => session.file);
+      };
+      await host.addWorktree('worktree');
+      await vi.waitFor(() => assert.equal(walks, 2, 'the replaced file started no second walk'));
+      await host.run();
+      assert.equal(equalFirst, true, 'the first walk of the new roots did not compare equal');
+      assert.deepEqual(
+        taken,
+        { compared: false, before: 1, after: 2, membership: 'equal' },
+        'the read during the second walk did not take the changed row of an answered session',
+      );
+      assert.equal(provider.dispatchDiscoveryPending, true, 'no discovery was pending after the second walk');
+    },
+  },
+  {
     name: 'a refresh whose request ends without a reply',
     starts: true,
     counts: { unsure: 1 },
@@ -39663,8 +39743,12 @@ const UNPROVEN_WORKTREES: {
     starts: true,
     counts: { changed: 1 },
     run: async (host, kept) => {
-      const { provider } = host;
+      const { provider, sent } = host;
+      const requests = sent.length;
       await host.addWorktree('worktree');
+      assert.equal(sent.length, requests + 1, 'the new roots sent no discovery request');
+      assert.deepEqual(sent.at(-1)!.request.repositoryRoots, ['project', 'worktree']);
+      assert.ok(provider.refreshController, 'the refresh of the new roots did not wait for its reply');
       kept();
       assert.equal(provider.loadingLine.addition?.compared, true, 'the first walk of the new roots did not compare');
       const twin = 'sessions/rollout-compressed.jsonl.zst';
