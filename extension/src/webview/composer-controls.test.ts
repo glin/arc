@@ -212,7 +212,11 @@ test('the Model menu shows the last press on each setting until the host answers
         item('a', true),
         {
           ...item('b'),
-          picked: { effort: [pill('low', true), pill('max')], speed: [pill('standard', true), pill('fast')] },
+          picked: {
+            effort: [pill('low', true), pill('max')],
+            speed: [pill('standard', true), pill('fast')],
+            noEffort: 'B takes no effort setting.',
+          },
         },
       ],
       agent,
@@ -230,6 +234,7 @@ test('the Model menu shows the last press on each setting until the host answers
     ['low', 'max'],
   );
   assert.equal(picks.shown(onA()).effort!.model, 'b');
+  assert.equal(picks.shown(onA()).effort!.empty, 'B takes no effort setting.', 'the pressed row lost its words');
   picks.press('s', 'effort', 'max');
   assert.deepEqual(chosen(picks.shown(onA())), ['b', 'max', 'standard']);
   // Back to A before the host answers. The answer to the first press does not move the row.

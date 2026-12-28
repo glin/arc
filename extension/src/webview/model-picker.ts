@@ -92,8 +92,8 @@ function ModelMenu(props: {
   models: Menu;
   tails: readonly Menu[];
   unfolded: boolean;
-  // The value of the model that was chosen when the menu opened.
-  first: string | undefined;
+  // The value of the model that was chosen when the menu opened, and the efforts and speeds that it offered.
+  first: { model?: string; effort: string[]; speed: string[] };
   fold(): void;
   choose(menu: Menu, item: Item): void;
 }) {
@@ -103,11 +103,16 @@ function ModelMenu(props: {
   const older = models.items.filter((item) => item.older);
   // The chosen older model never folds away, so the fold line counts only the others.
   // The model that was chosen when the menu opened stays too, so the rows do not move under the pointer.
-  const kept = older.filter((item) => item.checked || item.value === props.first);
+  const kept = older.filter((item) => item.checked || item.value === props.first.model);
   const folded = older.filter((item) => !kept.includes(item));
+  // An open fold line stays when every older model would stay in view.
+  const hides = folded.length || older.length;
   const sets = (control: Menu['control']) => {
     if (control !== 'effort' && control !== 'speed') return [];
-    const all = models.items.map((item) => (item.picked?.[control] ?? []).map((choice) => choice.label));
+    const all = [
+      props.first[control],
+      ...models.items.map((item) => (item.picked?.[control] ?? []).map((choice) => choice.label)),
+    ];
     return [...new Map(all.filter((labels) => labels.length).map((labels) => [labels.join(), labels])).values()];
   };
   return [
@@ -118,7 +123,7 @@ function ModelMenu(props: {
           h('div', { class: 'modellist', role: 'radiogroup', 'aria-labelledby': `${ID}-name` }, [
             ...newest.map(row),
             ...(unfolded ? [] : kept.map(row)),
-            folded.length
+            folded.length || unfolded
               ? h(
                   'button',
                   {
@@ -131,11 +136,7 @@ function ModelMenu(props: {
                   },
                   [
                     h('span', { class: 'picktick' }, foldMark(unfolded)),
-                    h(
-                      'span',
-                      { class: 'pickwhy' },
-                      `${folded.length} older ${folded.length === 1 ? 'model' : 'models'}`,
-                    ),
+                    h('span', { class: 'pickwhy' }, `${hides} older ${hides === 1 ? 'model' : 'models'}`),
                   ],
                 )
               : null,
@@ -159,7 +160,7 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
   const [unfolded, setUnfolded] = useState(false);
   const focused = useRef(false);
   const opened = useRef(false);
-  const first = useRef<string>();
+  const first = useRef<{ model?: string; effort: string[]; speed: string[] }>({ effort: [], speed: [] });
   const search = useRef({ text: '', at: 0 });
   const current = useRef(props);
   current.current = props;
@@ -265,7 +266,12 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
     node.hidden = false;
     if (!opened.current) {
       node.style.maxHeight = '';
-      first.current = models.items.find((item) => item.checked)?.value;
+      const labels = (menu: Menu | undefined) => (menu?.items ?? []).map((item) => item.label);
+      first.current = {
+        model: models.items.find((item) => item.checked)?.value,
+        effort: labels(props.efforts),
+        speed: labels(props.speeds),
+      };
     }
     const tails = [props.efforts, props.speeds].filter((menu): menu is Menu => !!menu);
     // A pressed model can offer other sections than the one that the button still names.

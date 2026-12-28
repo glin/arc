@@ -543,8 +543,9 @@ export interface MenuItem {
   name: string;
   // On a model row, whether the list also holds a newer version of the same model.
   older?: boolean;
-  // On a model row that is not chosen, the efforts and speeds that the menu shows once the reader picks the row.
-  picked?: { effort: PickedChoice[]; speed: PickedChoice[] };
+  // On a model row that is not chosen, the efforts and speeds that the menu shows once the reader picks the row, and the
+  // words for a model without efforts.
+  picked?: { effort: PickedChoice[]; speed: PickedChoice[]; noEffort: string };
 }
 
 export type PickedChoice = Pick<MenuItem, 'value' | 'label' | 'checked'>;
@@ -2864,10 +2865,10 @@ function effortEmpty(model: ModelChoice | null, name: string, named = false): st
       : 'Effort choices are unavailable until Arc knows the model.';
 }
 
-// The efforts and speeds of the Model menu in the given state, without the words that its pills do not draw.
+// The efforts and speeds of the Model menu in the given state, without the row words that its pills do not draw.
 function pickedChoices(efforts: Menu, speeds: Menu): NonNullable<MenuItem['picked']> {
   const choices = (menu: Menu) => menu.items.map(({ value, label, checked }) => ({ value, label, checked }));
-  return { effort: choices(efforts), speed: choices(speeds) };
+  return { effort: choices(efforts), speed: choices(speeds), noEffort: efforts.empty };
 }
 
 // The session's state once the agent accepts a pick of this model.
@@ -3006,7 +3007,7 @@ function speedMenu(state: ComposerState): Menu {
     (model) =>
       !model.hidden &&
       (state.agent === 'claude'
-        ? claudeFastModel(state.models, model.value)
+        ? model.fastMode && !sameModelIdentity(model.resolvedModel ?? model.value, FAST_REJECTED_MODEL)
         : model.serviceTiers?.some((tier) => tier === CODEX_SPEEDS.fast || tier === CODEX_SPEEDS.ultrafast)),
   );
   const speeds =

@@ -5301,10 +5301,12 @@ button.sbread:hover {
 }
 /* In a window this short the padding gives the heading its room, so the five Permissions rows still fit. */
 @media (max-height: 348px) {
-  .choicepop .pickhead {
+  .choicepop .pickhead,
+  .modelpop .pickhead {
     padding-block: 6px 5px;
   }
-  .choicepop.has-head .choiceoption {
+  .choicepop.has-head .choiceoption,
+  .modellist .pickrow {
     padding-block: 5px;
   }
 }

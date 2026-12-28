@@ -66,7 +66,15 @@ export function createModelMenuPicks(now: () => number = Date.now): ModelMenuPic
           caution: false,
           kind: 'radio',
         }));
-        return { control, agent, session, model: row.value, head, items, empty: '' };
+        return {
+          control,
+          agent,
+          session,
+          model: row.value,
+          head,
+          items,
+          empty: control === 'effort' ? row.picked!.noEffort : '',
+        };
       };
       // A Claude model pick turns off the Fast that an earlier press asked for.
       const overruled = row && speed && speed.press < model.press && menus.model?.agent === 'claude';
