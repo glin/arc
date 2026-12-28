@@ -247,11 +247,12 @@ test.each<[string, (h: ReturnType<typeof harness>) => void]>([
   assert.equal(h.live(), 0);
 });
 
-test('Codex compacts from 175,000 tokens and Claude from 150,000', async () => {
+test('both agents compact from 150,000 tokens', async () => {
   for (const [agent, tokens, compacts] of [
+    ['claude', 149_999, 0],
     ['claude', 150_000, 1],
-    ['codex', 174_999, 0],
-    ['codex', 175_000, 1],
+    ['codex', 149_999, 0],
+    ['codex', 150_000, 1],
   ] as const) {
     const h = harness(agent);
     h.state.contextTokens = tokens;
@@ -380,7 +381,7 @@ test('a request reads and changes the choice only for a session that can compact
   assert.equal((await ask('status')).status, 'off');
   const on = await ask('on');
   assert.equal(on.status, 'on');
-  assert.match(on.reason, /about 27 minutes after the last model request.*at least 175k tokens/);
+  assert.match(on.reason, /about 27 minutes after the last model request.*at least 150k tokens/);
   assert.equal((await ask('status')).status, 'on');
   assert.equal((await ask('off')).status, 'off');
   assert.equal((await ask('on', 'agent-run')).status, 'refused');

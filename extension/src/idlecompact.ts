@@ -15,16 +15,17 @@ const IDLE_COMPACT_REST_MS = 10 * MINUTE_MS;
 // The model request of a turn can carry a record time this long after the child reported the turn over.
 const RECORD_SLACK_MS = 5_000;
 
-// Each agent's shortest context that a compaction pays for, and its wait after the last model request.
-const IDLE_COMPACT: Record<AgentName, { minimum: number; waitMs: number }> = {
-  claude: { minimum: 150_000, waitMs: CACHE_LIFETIME_MS['1h'] - IDLE_COMPACT_LEAD_MS },
-  codex: { minimum: 175_000, waitMs: CACHE_LIFETIME_MS['30m'] - IDLE_COMPACT_LEAD_MS },
+// The smallest context that Arc compacts. A smaller session loses detail and becomes little smaller.
+const IDLE_COMPACT_MINIMUM = 150_000;
+// Each agent's wait after the last model request.
+const IDLE_COMPACT_WAIT_MS: Record<AgentName, number> = {
+  claude: CACHE_LIFETIME_MS['1h'] - IDLE_COMPACT_LEAD_MS,
+  codex: CACHE_LIFETIME_MS['30m'] - IDLE_COMPACT_LEAD_MS,
 };
 
 // The figures that the Compact when idle button names in its hint.
 export function idleCompactTerms(agent: AgentName): { minutes: number; minimum: number } {
-  const { minimum, waitMs } = IDLE_COMPACT[agent];
-  return { minutes: Math.round(waitMs / MINUTE_MS), minimum };
+  return { minutes: Math.round(IDLE_COMPACT_WAIT_MS[agent] / MINUTE_MS), minimum: IDLE_COMPACT_MINIMUM };
 }
 
 export interface IdleCompactReply {
@@ -181,7 +182,7 @@ export class IdleCompaction {
     this.wait(
       turn,
       turn.attempt,
-      Math.max(turn.endedAt + IDLE_COMPACT_REST_MS, turn.startedAt + IDLE_COMPACT[turn.agent].waitMs),
+      Math.max(turn.endedAt + IDLE_COMPACT_REST_MS, turn.startedAt + IDLE_COMPACT_WAIT_MS[turn.agent]),
     );
   }
 
@@ -249,7 +250,7 @@ export class IdleCompaction {
 function compactable(turn: ChildTurn, facts: KeepaliveFactsResult): facts is KeepaliveFacts {
   if (!facts || 'refusal' in facts || turn.endedAt === null) return false;
   if (facts.lastRequestAt < turn.startedAt || facts.lastRequestAt > turn.endedAt + RECORD_SLACK_MS) return false;
-  return (facts.contextTokens ?? 0) >= IDLE_COMPACT[turn.agent].minimum;
+  return (facts.contextTokens ?? 0) >= IDLE_COMPACT_MINIMUM;
 }
 
 // The child as an attempt uses it. `AgentSession` implements it.

@@ -36,7 +36,7 @@ Reader input ends the attempt until another turn ends. An edit of the draft, its
 
 Arc drops an attempt that is blocked when it is due, and does not try again in that wait. Work that ends before the due time blocks nothing. These conditions block it:
 
-- The context is unknown or under the minimum, which is 150,000 tokens for Claude and 175,000 for Codex.
+- The context is unknown or under the minimum, which is 150,000 tokens.
 - The cache lasts five minutes, is already cold, or belongs to another request. A computer that slept past the cold boundary compacts nothing on wake.
 - A turn, a question, queued input, unsent input, a requested self-compaction, or another delivery is open.
 - The session has background work, a keepalive loop, or an accepted `ScheduleWakeup` call that has not started its turn. A `stop: true` call ends that wait. A failed call changes nothing.
