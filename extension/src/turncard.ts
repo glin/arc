@@ -803,7 +803,7 @@ export { canMarkRead } from './domain/read.ts';
 
 // Native menu section names encode read-state and summary-copy availability.
 // Cards without either capability carry no section.
-// Card kind alone does not select the menu section.
+// A compaction has its own section, because its text is a summary and a turn's is a response.
 export const TURN_MENU_SECTIONS = {
   ...SHARED_TURN_MENU_SECTIONS,
 } as const;

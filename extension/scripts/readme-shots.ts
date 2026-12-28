@@ -336,7 +336,7 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
     if (!box) throw new Error('The response is not visible.');
     await page.mouse.click(box.x + 160, box.y + box.height / 2, { button: 'right' });
     await page.locator('.demo-menu').waitFor();
-    await menuHolds(page, ['Send to a New Session with the Same Labels', 'Send to a New Session', 'Copy the Summary']);
+    await menuHolds(page, ['Send to a New Session with the Same Labels', 'Send to a New Session', 'Copy Response']);
     await page.locator('.demo-menu [role="menuitem"]', { hasText: 'with the Same Labels' }).hover();
   }
   await page.evaluate(SETTLED);

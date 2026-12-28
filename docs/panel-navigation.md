@@ -123,4 +123,4 @@ Successful navigation releases only the invoking panel's clear redirect for the 
 
 Collapsed prose headlines enable session and HTTP(S) anchors. Escaped link examples and inline code remain literal. Disclosure headings retain link text alone. Headline HTML uses response enhancement for navigation and native context masking.
 
-An explicit `markdown` fence, matched without case, enables HTTP(S) link tokens in its collapsed headline. All other source syntax stays literal. Other fence languages, including `md`, keep every example literal. Headline extraction preserves these rules inside lists and blockquotes. Expanded fenced responses remain code blocks. Summary copy retains the complete Markdown source.
+An explicit `markdown` fence, matched without case, enables HTTP(S) link tokens in its collapsed headline. All other source syntax stays literal. Other fence languages, including `md`, keep every example literal. Headline extraction preserves these rules inside lists and blockquotes. Expanded fenced responses remain code blocks. Copy Response retains the complete Markdown source.

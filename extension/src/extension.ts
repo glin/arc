@@ -426,6 +426,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   reg('arc.showComposer', () => panel.setComposerHidden(false));
   // Copy the turn's rendered Markdown through the panel, without reading screen text.
   reg('arc.copyTurnSummary', (arg) => copyTurnSummary(panel, arg));
+  reg('arc.copyCompactionSummary', (arg) => copyTurnSummary(panel, arg));
   reg('arc.commentOnTurn', (arg) => commentOnTurn(panel, arg));
   // Open the panel's label editor for the session named by the context menu.
   reg('arc.labelSession', (arg) => labelSession(panel, arg));

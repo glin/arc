@@ -229,7 +229,11 @@
       },
       {
         "command": "arc.copyTurnSummary",
-        "title": "Copy the Summary"
+        "title": "Copy Response"
+      },
+      {
+        "command": "arc.copyCompactionSummary",
+        "title": "Copy Summary"
       },
       {
         "command": "arc.commentOnTurn",
@@ -479,6 +483,11 @@
           "group": "2_copy@1"
         },
         {
+          "command": "arc.copyCompactionSummary",
+          "when": "webviewSection == 'arcCompactionSummary'",
+          "group": "2_copy@1"
+        },
+        {
           "command": "arc.commentOnTurn",
           "when": "arcTurn",
           "group": "3_comment@1"
@@ -712,6 +721,10 @@
         },
         {
           "command": "arc.copyTurnSummary",
+          "when": "false"
+        },
+        {
+          "command": "arc.copyCompactionSummary",
           "when": "false"
         },
         {

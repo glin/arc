@@ -206,6 +206,7 @@
         break;
       }
       case 'arc.copyTurnSummary':
+      case 'arc.copyCompactionSummary':
         copy(card?.summary);
         break;
       case 'arc.commentOnTurn':

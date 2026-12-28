@@ -246,7 +246,7 @@ window.acquireVsCodeApi = () => ({
 installMenu(document, window.__arcExportMenu, (command, context) => {
   const session = String(context.session ?? '');
   if (command === 'arc.copySessionId') void navigator.clipboard?.writeText(session);
-  if (command === 'arc.copyTurnSummary') {
+  if (command === 'arc.copyTurnSummary' || command === 'arc.copyCompactionSummary') {
     const card = cards.find((value) => value.key === context.key);
     if (card) void navigator.clipboard?.writeText(card.summary);
   }

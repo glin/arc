@@ -6,6 +6,7 @@ export const TURN_MENU_SECTIONS = {
   readSummary: 'arcTurnReadSummary',
   unreadSummary: 'arcTurnUnreadSummary',
   summary: 'arcTurnSummary',
+  compaction: 'arcCompactionSummary',
 } as const;
 
 export const SESSION_MENU_SECTIONS = {
@@ -31,6 +32,9 @@ export function turnMenuSection(
   isRead: boolean,
 ): string | null {
   const summary = typeof card.summary === 'string' && card.summary.trim() !== '';
+  if (card.kind === 'compaction') {
+    return summary ? TURN_MENU_SECTIONS.compaction : null;
+  }
   if (!canMarkRead(card)) {
     return summary ? TURN_MENU_SECTIONS.summary : null;
   }

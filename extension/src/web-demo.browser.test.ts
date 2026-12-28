@@ -1452,7 +1452,7 @@ describe('read-only web demo', () => {
     if ((await heading.getAttribute('aria-expanded')) === 'false') await heading.click();
     const response = page.locator('#list .turn .summary p').first();
     await response.click({ button: 'right' });
-    await menu.getByRole('menuitem', { name: 'Copy the Summary' }).click();
+    await menu.getByRole('menuitem', { name: 'Copy Response' }).click();
     const summary = await page.evaluate(
       () =>
         (window as unknown as { __ARC_DEMO_SAMPLES__: { payloads: Record<string, { cards: { summary?: string }[] }> } })

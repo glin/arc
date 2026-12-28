@@ -33,6 +33,7 @@ export const DEMO_MENU_COMMANDS: ReadonlySet<string> = new Set([
   'arc.markTurnRead',
   'arc.markTurnUnread',
   'arc.copyTurnSummary',
+  'arc.copyCompactionSummary',
   'arc.commentOnTurn',
   'arc.sendSelectedTextWithLabels',
   'arc.sendSelectedText',

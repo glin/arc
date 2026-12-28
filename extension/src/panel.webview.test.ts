@@ -28947,7 +28947,8 @@ test('the card menu offers the read state and the copy, and none of it in the pa
   );
   assert.equal(titles.get('arc.markTurnRead'), 'Mark as Read');
   assert.equal(titles.get('arc.markTurnUnread'), 'Mark as Unread');
-  assert.equal(titles.get('arc.copyTurnSummary'), 'Copy the Summary');
+  assert.equal(titles.get('arc.copyTurnSummary'), 'Copy Response');
+  assert.equal(titles.get('arc.copyCompactionSummary'), 'Copy Summary');
   assert.equal(titles.get('arc.commentOnTurn'), 'Add a Comment');
 
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
@@ -28969,7 +28970,12 @@ test('the card menu offers the read state and the copy, and none of it in the pa
   assert.deepEqual(
     whenOf('arc.copyTurnSummary'),
     [on(S.readSummary, S.unreadSummary, S.summary)],
-    'Copy the summary is not offered on exactly the cards that hold one',
+    'Copy Response is not offered on exactly the turn cards that hold a response',
+  );
+  assert.deepEqual(
+    whenOf('arc.copyCompactionSummary'),
+    [on(S.compaction)],
+    'Copy Summary is not offered on exactly the compaction cards that hold one',
   );
   // The comment action uses arcTurn, including cards without a summary or read-state section.
   assert.deepEqual(
@@ -28991,7 +28997,13 @@ test('the card menu offers the read state and the copy, and none of it in the pa
 
   // Card context actions stay outside the command palette.
   const palette = manifest.contributes.menus.commandPalette as { command: string; when: string }[];
-  for (const command of ['arc.markTurnRead', 'arc.markTurnUnread', 'arc.copyTurnSummary', 'arc.commentOnTurn']) {
+  for (const command of [
+    'arc.markTurnRead',
+    'arc.markTurnUnread',
+    'arc.copyTurnSummary',
+    'arc.copyCompactionSummary',
+    'arc.commentOnTurn',
+  ]) {
     assert.ok(
       palette.some((m) => m.command === command && m.when === 'false'),
       `${command} is in the command palette, where it has no card to act on`,

@@ -9850,12 +9850,12 @@ test('a card names the section its own menu is matched on, from both of the two 
   assert.equal(turnMenuSection(finished, false), 'arcTurnUnreadSummary');
   assert.equal(turnMenuSection(finished, true), 'arcTurnReadSummary');
 
-  // Running turns and compactions with summaries use the summary-only menu section.
+  // A running turn copies its response, and a compaction copies its summary, so each has its own section.
 
   const running = toCard(turn({ finished: false, endedAt: NOW - 60_000, summary: 'Halfway.' }), true, NOW);
   assert.equal(running.live, true, 'the fixture is not a running turn, so it cannot see the rule');
   assert.equal(turnMenuSection(running, false), 'arcTurnSummary');
-  assert.equal(turnMenuSection(toCompactionCard(compaction(), NOW), false), 'arcTurnSummary');
+  assert.equal(turnMenuSection(toCompactionCard(compaction(), NOW), false), 'arcCompactionSummary');
 
   // A compaction with no summary supplies no turn-menu section.
 
@@ -9874,6 +9874,7 @@ test('a card names the section its own menu is matched on, from both of the two 
     turnMenuSection(finished, false),
     turnMenuSection(finished, true),
     turnMenuSection(running, false),
+    turnMenuSection(toCompactionCard(compaction(), NOW), false),
     turnMenuSection(blank, false),
     turnMenuSection(blank, true),
   ]) {
@@ -9881,8 +9882,8 @@ test('a card names the section its own menu is matched on, from both of the two 
   }
   assert.equal(
     new Set(Object.values(TURN_MENU_SECTIONS)).size,
-    5,
-    'the table no longer holds five names, so one of the two axes lost a state',
+    6,
+    'the table no longer holds six names, so a card lost its own menu section',
   );
 });
 
