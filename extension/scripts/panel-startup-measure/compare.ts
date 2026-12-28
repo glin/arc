@@ -611,23 +611,20 @@ export interface ComparisonDependencies {
   discard?: (scratch: string) => void;
 }
 
-// A generated fixture with launches of other repositories bounds these measures. The measured launch skips both foreign
-// and hosted launches using the key index. Reading foreign launches instead rejects them at their requesters and indexes
-// their keys, so both of those counts must stay at 0.
+// A generated fixture with launches of other repositories bounds these measures. The measured launch skips the
+// foreign launches using the key index. The hosted launches of a fixture have no working folder, so no build has to skip
+// them. Reading foreign launches instead rejects them at their requesters and indexes their keys, so both of those
+// counts must stay at 0.
 export const SKIPPED_BY_SCOPE = 'receiptLaunchesSkippedByScope';
 export const REJECTED_AT_REQUESTER = 'receiptLaunchesRejectedAtRequester';
 export const KEYS_INDEXED = 'receiptKeysIndexed';
 
 // Add the bounds that a fixture manifest names to `bounds`. A measure that the command line bounds keeps its own bound.
-export function manifestBounds(
-  manifest: { generated?: { expected?: { foreignLaunches?: unknown; hostedLaunches?: unknown } } },
-  bounds: Bounds,
-) {
-  const { foreignLaunches, hostedLaunches } = manifest.generated?.expected ?? {};
+export function manifestBounds(manifest: { generated?: { expected?: { foreignLaunches?: unknown } } }, bounds: Bounds) {
+  const { foreignLaunches } = manifest.generated?.expected ?? {};
   if (typeof foreignLaunches !== 'number' || foreignLaunches <= 0) return;
-  const hosted = typeof hostedLaunches === 'number' && hostedLaunches > 0 ? hostedLaunches : 0;
   const named: Bounds = {
-    [SKIPPED_BY_SCOPE]: { floor: foreignLaunches + hosted },
+    [SKIPPED_BY_SCOPE]: { floor: foreignLaunches },
     [REJECTED_AT_REQUESTER]: { limit: 0 },
     [KEYS_INDEXED]: { limit: 0 },
   };

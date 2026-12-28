@@ -15106,7 +15106,7 @@ const RECEIPT_CHILDREN = { claude: 'claude-child', codex: '01a1de77-e3e6-7ed0-a2
 const receiptLink = (
   agent: 'claude' | 'codex',
   reservedAt: number | undefined,
-  over: { parentSessionId?: string; toolUseIds?: string[] } = {},
+  over: { parentSessionId?: string; toolUseIds?: string[]; name?: string | null } = {},
 ) => ({
   kind: 'dispatch' as const,
   agent,
@@ -15114,7 +15114,7 @@ const receiptLink = (
   sessionId: RECEIPT_CHILDREN[agent],
   file: `${agent}.jsonl`,
   toolUseIds: [],
-  name: `Review by ${agent}`,
+  name: `Review by ${agent}` as string | null,
   owned: false,
   ...(reservedAt === undefined ? {} : { reservedAt }),
   ...over,
@@ -15217,6 +15217,36 @@ test.each(['claude', 'codex'] as const)(
       assert.deepEqual(receiptCards(references, turns), [{ rows: [child], cost: '$2.00' }, NO_CARD, NO_CARD]);
       assert.deepEqual(receiptLifetime(references), [child]);
     }
+  },
+);
+
+test.each(['launch output', 'receipt'] as const)(
+  'a session whose %s records no name shows the name that its other link records',
+  (nameless) => {
+    const child = RECEIPT_CHILDREN.codex;
+    const over = (link: typeof nameless) => (link === nameless ? { name: null } : {});
+    const receipt = (parentSessionId: string) =>
+      receiptLink('codex', RECEIPT_STARTS[1] + 1, { parentSessionId, ...over('receipt') });
+    const marker = (parentSessionId: string) =>
+      receiptLink('codex', undefined, { parentSessionId, toolUseIds: ['launch'], ...over('launch output') });
+    const named = (references: Parameters<typeof countedDispatchReferences>[0], t: Turn) => ({
+      rows: dispatchedRowReferences(references, t, new Set(['launch']), undefined).map(({ name }) => name),
+      costs: countedDispatchedCosts(t, references, new Set(['launch']), receiptCosts, false).map(({ name }) => name),
+    });
+    const own = { ...receiptTurns[0], dispatchToolUseIds: ['launch'] };
+    // The subagent of this turn has its own launch output, and the receipt is placed under the subagent.
+    const subagent = { parentSessionId: RECEIPT_PARENT, sessionId: 'agent', toolUseIds: ['launch'] };
+    for (const links of [
+      [marker, receipt],
+      [receipt, marker],
+    ]) {
+      const under = (parent: string) => links.map((link) => link(parent));
+      assert.deepEqual(named(under(RECEIPT_PARENT), own), { rows: ['Review by codex'], costs: ['Review by codex'] });
+      assert.deepEqual(named([subagent, ...under('agent')], own), { rows: [], costs: ['Review by codex'] });
+    }
+    // The receipt of another parent supplies no name.
+    const other = [marker(RECEIPT_PARENT), receipt('other')];
+    assert.deepEqual(named(other, own).costs, [nameless === 'receipt' ? 'Review by codex' : child]);
   },
 );
 

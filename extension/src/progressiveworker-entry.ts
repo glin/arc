@@ -155,7 +155,7 @@ import {
   type DispatchStartupRevision,
   type DispatchStoreRevisions,
 } from './dispatchreceipts';
-import { admittedDispatchReferences } from './turnrail';
+import { admittedDispatchReferences, receiptsUnderSubagents } from './turnrail';
 import {
   compressedPollItem,
   compressedStoreLine,
@@ -2579,7 +2579,10 @@ async function execute(
     keptReceiptScan = activeReceipts;
     receiptScanClosed = 'completion';
     indexReceiptKeys(activeReceipts, scope);
-    const references = [...transcriptReferences, ...activeReceipts.references.values()];
+    // The turn card reads these claims without the parent index, so they already carry the parent that the index gives.
+    const references = [
+      ...receiptsUnderSubagents([...transcriptReferences, ...activeReceipts.references.values()], found.children),
+    ];
     const admittedReferences = admittedDispatchReferences(references, found.children, request.codexChildren);
     retainCodexDispatchSpendRoots(
       new Set(admittedReferences.flatMap((reference) => (reference.file ? [reference.file] : []))),

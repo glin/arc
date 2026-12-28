@@ -2,7 +2,7 @@ import type { WireEvent, NativeEvent } from './agentwire';
 import { recordedAnswerText } from './codex';
 import type { DispatchLaunch, DispatchEvent } from './dispatchreceipts';
 import { DispatchReceipts } from './dispatchreceipts';
-import { payloadSha256, type SessionWriteParams } from './sessionwrites';
+import { payloadSha256, requesterOf, type AttributedRequest, type SessionWriteParams } from './sessionwrites';
 import { cleanPrompt, isSlashPrompt, launchPromptMatches } from './transcript';
 
 export interface DispatchChild {
@@ -60,6 +60,23 @@ export class HostedDispatch {
     ) => SavedDispatchResponse | null,
     private readonly revision: (provider: string, session: string) => string | null,
   ) {}
+  // Reserves the receipt of a session that this window starts. It records what a link of the launch shows later.
+  reserve(
+    origin: string,
+    request: Omit<AttributedRequest, 'id'>,
+    draft: { cwd: string; policy?: DispatchLaunch['policy'] },
+  ): string {
+    const { prompt, completion, reportPath, name, agentRun } = request.params;
+    return this.receipts.reserve({
+      origin,
+      requester: requesterOf(request),
+      policy: draft.policy ?? null,
+      promptSha256: payloadSha256(prompt!),
+      completion: completion ?? 'manual',
+      alias: reportPath ?? null,
+      hosted: { cwd: draft.cwd, name: name ?? null, agentRun: agentRun === true },
+    }).launchId;
+  }
   register(launchId: string, child: DispatchChild, prompt: string | null): void {
     const launch = this.receipts.launch(launchId);
     if (this.assignments.has(launchId)) throw new Error('This dispatch launch already has a worker.');

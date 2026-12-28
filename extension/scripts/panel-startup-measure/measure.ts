@@ -1339,10 +1339,10 @@ export async function keepWarmUpOpen(options: {
   }
 }
 
-// The worker writes the key index of the dispatch store to `cache/dispatch-keys.json` in the Arc home, as
-// `keyIndexFile` in `extension/src/dispatchreceipts.ts` names it.
-export function keyIndexFile(home: string): string {
-  return path.join(home, 'cache', 'dispatch-keys.json');
+// The files that hold the key index of the dispatch store in the Arc home, as `keyIndexFile` in
+// `extension/src/dispatchreceipts.ts` names them. The build decides which one its worker writes.
+export function keyIndexFiles(home: string): string[] {
+  return ['dispatch-keys-2.json', 'dispatch-keys.json'].map((name) => path.join(home, 'cache', name));
 }
 
 // The modification time of a file in milliseconds, or null when it does not exist.
@@ -1820,7 +1820,7 @@ async function measure(commandLine: string, workspace: string, options: Options)
       const warmTempBefore = compressedTempNames(listTemp());
       const pending = await compressedPendingInput(options, workspace, ARC_STORE);
       // A key index left in the seeded store does not count. Only a write after the warm-up launch does.
-      const keyIndexBefore = modifiedAt(keyIndexFile(ARC_STORE));
+      const keyIndexBefore = keyIndexFiles(ARC_STORE).map(modifiedAt);
       const warmAt = Date.now();
       const warmLaunch = launchEditor(commandLine, workspace, WARM_USER_DATA, warmRun);
       let warmInstance: string | null = null;
@@ -1863,10 +1863,11 @@ async function measure(commandLine: string, workspace: string, options: Options)
         // The measured launch skips the launches of other repositories only when the warm-up wrote their key index.
         if (foreignLaunches > 0) {
           const missingIndex = await awaitKeyIndex({
-            written: () => {
-              const at = modifiedAt(keyIndexFile(ARC_STORE));
-              return at !== null && at !== keyIndexBefore;
-            },
+            written: () =>
+              keyIndexFiles(ARC_STORE).some((file, index) => {
+                const at = modifiedAt(file);
+                return at !== null && at !== keyIndexBefore[index];
+              }),
             launchedAt: warmAt,
             warmUntil: options.warmUntil,
             warmCapMinutes: options.warmCapMinutes,

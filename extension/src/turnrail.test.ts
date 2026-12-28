@@ -2480,6 +2480,33 @@ test('receipt admission shares parent conflicts, duplicate ownership and self-li
   assert.deepEqual(admittedDispatchReferences([reference, { ...reference, owned: true }]), [
     { ...reference, owned: true },
   ]);
+  // A receipt that records no ownership and no name takes both from the transcript evidence, in either order.
+  const silent = { ...reference, name: null, ownerUnknown: true as const, reservedAt: 1 };
+  assert.deepEqual(admittedDispatchReferences([silent]), [silent]);
+  for (const owned of [true, false]) {
+    const marker = { ...reference, toolUseIds: ['tool'], owned };
+    for (const pair of [
+      [marker, silent],
+      [silent, marker],
+    ])
+      assert.deepEqual(
+        admittedDispatchReferences(pair).map(
+          (link) => link.kind === 'dispatch' && [link.name, link.owned, link.ownerUnknown, link.toolUseIds],
+        ),
+        [['worker', owned, undefined, ['tool']]],
+      );
+    const key = (references: Parameters<typeof sessionParentIndex>[0]) =>
+      sessionParentsKey(sessionParentIndex(references));
+    assert.equal(key([silent, marker]), key([marker]));
+    assert.notEqual(key([silent]), key([marker]), 'recorded ownership left the refresh key unchanged');
+  }
+  assert.deepEqual(
+    admittedDispatchReferences([
+      { ...reference, name: null },
+      { ...reference, owned: true },
+    ]),
+    [{ ...reference, owned: true }],
+  );
   assert.deepEqual(admittedDispatchReferences([reference, { ...reference, parentSessionId: 'other' }]), []);
   assert.deepEqual(admittedDispatchReferences([{ ...reference, parentSessionId: 'child' }]), []);
   assert.deepEqual(admittedDispatchReferences([reference], [{ sessionId: 'child', parentSessionId: 'parent' }]), []);
@@ -2526,6 +2553,65 @@ test('receipt admission shares parent conflicts, duplicate ownership and self-li
     ).length,
     1,
   );
+});
+
+test('the launch output of a nested Claude subagent places the receipt that names its main session', () => {
+  // The shell of a Claude subagent holds the ID of the main session, so the receipt names `main`.
+  const receipt = {
+    kind: 'dispatch' as const,
+    agent: 'codex' as const,
+    parentSessionId: 'main',
+    sessionId: 'worker',
+    file: '/worker.jsonl',
+    toolUseIds: [] as string[],
+    name: 'Review' as string | null,
+    owned: true,
+    reservedAt: 1,
+  };
+  const { reservedAt: _reservedAt, ...claim } = receipt;
+  const marker = { ...claim, parentSessionId: 'nested', toolUseIds: ['tool'], name: null, owned: false };
+  const children = [
+    { sessionId: 'agent', parentSessionId: 'main' },
+    { sessionId: 'nested', parentSessionId: 'agent' },
+  ];
+  const links = (references: (typeof receipt | typeof marker)[], natives = children) => {
+    const admitted = admittedDispatchReferences(references, natives).map(
+      (link) => link.kind === 'dispatch' && [link.parentSessionId, link.name, link.owned, link.toolUseIds],
+    );
+    // The panel's parent edge and the admitted link agree.
+    assert.equal(
+      sessionParentIndex(references, natives).get('worker')?.parent,
+      admitted[0] ? admitted[0][0] : undefined,
+    );
+    return admitted;
+  };
+  const both = <T>(left: T, right: T) => [
+    [left, right],
+    [right, left],
+  ];
+  for (const pair of both<typeof receipt | typeof marker>(receipt, marker))
+    assert.deepEqual(links(pair), [['nested', 'Review', true, ['tool']]]);
+  // A receipt without launch output still links the worker to the main session.
+  assert.deepEqual(links([receipt]), [['main', 'Review', true, []]]);
+  for (const pair of [
+    // The receipt of an unrelated session, and the receipt of a session below the launcher.
+    ...both<typeof receipt | typeof marker>({ ...receipt, parentSessionId: 'other' }, marker),
+    ...both<typeof receipt | typeof marker>(receipt, { ...marker, parentSessionId: 'other' }),
+    ...both<typeof receipt | typeof marker>(
+      { ...receipt, parentSessionId: 'nested' },
+      { ...marker, parentSessionId: 'agent' },
+    ),
+    // Launch output in the main session is no receipt, so it conflicts with launch output in its subagent.
+    ...both<typeof receipt | typeof marker>({ ...marker, parentSessionId: 'main' }, marker),
+  ])
+    assert.deepEqual(links(pair), []);
+  assert.deepEqual(links([receipt, marker, { ...marker, parentSessionId: 'agent' }]), []);
+  // Saved child links that form a cycle end the walk.
+  const cycle = [
+    { sessionId: 'agent', parentSessionId: 'nested' },
+    { sessionId: 'nested', parentSessionId: 'agent' },
+  ];
+  assert.deepEqual(links([receipt, marker], cycle), []);
 });
 
 // Resolved dispatch references link the child heading to its parent row.

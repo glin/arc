@@ -271,6 +271,32 @@ export function receiptDispatchFixture(root: string, parentAgent: 'claude' | 'co
     if (accepted) accept(result.launchId, target, cwd);
     return result;
   };
+  // A launch that a window hosts. Without `options` its receipt holds no working folder, name or ownership.
+  const hosted = (
+    requester = parent,
+    target = child,
+    options?: import('./dispatchreceipts').HostedOptions,
+    accepted = true,
+  ) => {
+    const result = receipts.reserve({
+      origin: 'a'.repeat(24),
+      requester: { provider: requester.agent, id: requester.sessionId },
+      policy: null,
+      promptSha256: payloadSha256('Review the assigned work.'),
+      completion: 'manual',
+      alias: null,
+      ...(options ? { hosted: options } : {}),
+    });
+    const bind = () =>
+      receipts.bind(result.launchId, {
+        provider: target.agent,
+        sessionId: target.sessionId,
+        submissionId: 1,
+        nativeTurnId: '1',
+      });
+    if (accepted) bind();
+    return { ...result, bind };
+  };
   return {
     home,
     projects,
@@ -281,6 +307,7 @@ export function receiptDispatchFixture(root: string, parentAgent: 'claude' | 'co
     grandchild,
     receipts,
     launch,
+    hosted,
     accept,
     write,
     catalog: [parent, child, grandchild],

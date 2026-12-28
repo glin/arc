@@ -66,6 +66,8 @@ export interface DispatchLaunch {
   alias: string | null;
   aliasParent?: FileIdentity;
   standalone?: StandaloneOptions;
+  // A hosted receipt can lack it. Its launch then links without a name, a working folder or an ownership claim.
+  hosted?: HostedOptions;
   // Epoch milliseconds when `reserve` wrote the receipt. A relationship read of a receipt without it takes the receipt's
   // birth time instead.
   reservedAt?: number;
@@ -75,6 +77,12 @@ export const APPEND_SYSTEM_PROMPT_FILE = '--append-system-prompt-file';
 type ReservationInput = Omit<DispatchLaunch, 'launchId' | 'transport' | 'reservedAt'> & {
   transport?: DispatchLaunch['transport'];
 };
+export interface HostedOptions {
+  cwd: string;
+  // The name that the request asked for, or null.
+  name: string | null;
+  agentRun: boolean;
+}
 export interface StandaloneOptions {
   provider: 'claude' | 'codex';
   command: string;
@@ -316,7 +324,8 @@ export interface DispatchRelationshipStep extends DispatchRelationshipAllowance 
   // in the launch directory, the read does not check that entry.
   absent?: string[];
   // The final step of a launch whose receipt parsed names what the key index holds for it: the working folder of a
-  // standalone launch, or `never` for a receipt that never links. A read that ends before the parse names nothing.
+  // launch, or `never` for a receipt that never links. A read that ends before the parse names nothing, and so does the
+  // read of a hosted receipt without a working folder.
   keyed?: { cwd: string } | 'never';
   // The final step of a launch that the scope of a scan skipped. The scan read no file of the launch.
   skipped?: true;
@@ -335,8 +344,8 @@ export interface DispatchLaunchProof {
   real?: string;
   identities?: DispatchRelationshipIdentities;
   requester?: DispatchRelationshipIdentities['requester'];
-  // The startup file and the startup ancestor. A read that reached the lookup of the dispatched session names the file,
-  // and a read that reached the ancestor names both.
+  // The startup file and the startup ancestor of a standalone launch. A read that reached the lookup of the dispatched
+  // session names the file, and a read that reached the ancestor names both. A hosted launch has neither.
   file?: string;
   ancestor?: string;
   startup?: DispatchStartupRevision;
@@ -349,7 +358,7 @@ export interface DispatchLaunchProof {
   saved?: string;
 }
 // The parts of a dispatch reference that the receipt alone gives.
-type DispatchReceiptLink = Pick<ClaudeDispatchSessionReference, 'name' | 'owned' | 'reservedAt'>;
+type DispatchReceiptLink = Pick<ClaudeDispatchSessionReference, 'name' | 'owned' | 'ownerUnknown' | 'reservedAt'>;
 // The proofs of a store as their file holds them. `text` holds each path, each absent name and each folder state one
 // time. The other parts hold positions in it. A NUL in a text stands for the launch ID, so the launches share their
 // paths in the store.
@@ -388,7 +397,7 @@ export interface DispatchLaunchProofs {
   proof(launchId: string): DispatchLaunchProof | undefined;
   shared: DispatchSharedStates;
 }
-// What the key index holds for one launch, or null for a launch that never links. A standalone launch holds the repository
+// What the key index holds for one launch, or null for a launch that never links. Any other launch holds the repository
 // key root and the real path of its working folder in key form, and its working folder as written in the form that the
 // catalog compares.
 export type DispatchLaunchKey = { repository: string; folder: string; written: string } | null;
@@ -415,9 +424,12 @@ export interface DispatchStatedSessions {
   child: string | null;
   unsaved: boolean;
 }
-// The version of the key index file. It changes whenever a rule of `repositoryKeyRoot` or the entry format changes, so a
-// reader drops a file whose entries follow other rules.
-const KEY_INDEX_VERSION = 1;
+// The version of the key index file. It changes whenever a rule of `repositoryKeyRoot`, the entry format or the set of
+// launches that never link changes, so a reader drops a file whose entries follow other rules. The file name holds it, so
+// windows of two Arc builds each keep their own file in one store.
+const KEY_INDEX_VERSION = 2;
+// The version whose file has no version in its name. It marks each hosted launch as one that never links.
+const UNHOSTED_KEY_INDEX_VERSION = 1;
 const RECEIPT_CACHE_BYTES = 64 * 1024 * 1024;
 // An unchanged file of saved proofs gets a new time once it is this old, so a window in use keeps its file.
 const LAUNCH_PROOF_REFRESH_MS = 24 * 60 * 60_000;
@@ -512,11 +524,12 @@ export function dispatchFileKey(file: string, platform: NodeJS.Platform): string
 }
 const requesterRows = (rows: readonly SessionFile[], requester: DispatchRelationshipIdentities['requester']) =>
   rows.filter((value) => value.agent === requester.agent && value.sessionId === requester.sessionId);
-// The two catalog rows of a launch, or the stop of a launch that its rows do not link. `file` is the startup file.
+// The two catalog rows of a launch, or the stop of a launch that its rows do not link. `file` is the startup file. A hosted
+// launch has none, and a compressed rollout counts as no row of its session.
 function dispatchedRows(
   rows: readonly SessionFile[],
   { requester, child }: Required<DispatchRelationshipIdentities>,
-  file: string,
+  file: string | undefined,
   platform: NodeJS.Platform,
 ): { parent: SessionFile; child: SessionFile } | 'session' | 'file' {
   const parents = requesterRows(rows, requester);
@@ -525,10 +538,12 @@ function dispatchedRows(
     parents.length !== 1 ||
     children.length !== 1 ||
     children[0].childTranscript ||
+    (file === undefined && isCompressedRollout(children[0].file)) ||
     requester.sessionId === child.sessionId
   )
     return 'session';
-  if (dispatchFileKey(file, platform) !== dispatchFileKey(children[0].file, platform)) return 'file';
+  if (file !== undefined && dispatchFileKey(file, platform) !== dispatchFileKey(children[0].file, platform))
+    return 'file';
   return { parent: parents[0], child: children[0] };
 }
 const dispatchReference = (
@@ -619,12 +634,12 @@ function restoredLaunchProof(
     valid(!identities);
     session(requester);
   }
-  valid(!identities?.child === (file === undefined));
+  valid(identities?.child || file === undefined);
   if (link)
     valid(
       identities?.child &&
-        startup &&
-        ancestor !== undefined &&
+        !startup === (file === undefined) &&
+        (ancestor === undefined) === (file === undefined) &&
         (link.name === null || typeof link.name === 'string') &&
         typeof link.owned === 'boolean' &&
         (link.reservedAt === undefined || Number.isSafeInteger(link.reservedAt)),
@@ -648,6 +663,7 @@ function restoredLaunchProof(
           link: {
             name: link.name,
             owned: link.owned,
+            ...(link.ownerUnknown ? { ownerUnknown: true as const } : {}),
             ...(link.reservedAt !== undefined ? { reservedAt: link.reservedAt } : {}),
           },
         }
@@ -660,8 +676,9 @@ function restoredLaunchProof(
 }
 
 // The version of the saved launch proofs. Raise it with each change of what `RelationshipReader` or `readRelationship`
-// checks, and with each change of the format, so a reader drops each proof of another rule.
-const RECEIPT_PROOF_VERSION = 1;
+// checks, and with each change of the format, so a reader drops each proof of another rule. The file name depends on it, so
+// windows of two Arc builds each keep their own file.
+const RECEIPT_PROOF_VERSION = 2;
 // Each next call grants one filesystem operation. Zero grants preserve its position.
 class RelationshipReader {
   progress = emptyRelationshipStep();
@@ -899,35 +916,44 @@ export class DispatchReceipts {
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
     return paths.join(paths.dirname(this.root), 'cache', 'dispatch-relationships', `${id}.json`);
   }
-  private keyIndexFile(): string {
+  private keyIndexFile(version = KEY_INDEX_VERSION): string {
     const paths = this.platform === 'win32' ? path.win32 : path.posix;
-    return paths.join(paths.dirname(this.root), 'cache', 'dispatch-keys.json');
+    const name = version === UNHOSTED_KEY_INDEX_VERSION ? 'dispatch-keys.json' : `dispatch-keys-${version}.json`;
+    return paths.join(paths.dirname(this.root), 'cache', name);
   }
   // The launch keys of the index file of this store. The relationships iterator never reads them. A file of another store
   // identity or another version, or one that does not parse, gives none. An entry that does not validate is left out, so its
-  // launch stays unknown. A valid entry holds positions of three paths that are absolute and in comparison form.
+  // launch stays unknown. A valid entry holds positions of three paths that are absolute and in comparison form. Without
+  // a usable file, the paths of the unhosted version stand in, so the first scan reads no launch of another repository
+  // that they place. Their marks stay out, because they cover hosted launches.
   readKeyIndex(store = this.storeIdentity()): Map<string, DispatchLaunchKey> {
+    return (
+      this.keyIndexOf(store, KEY_INDEX_VERSION) ??
+      new Map([...(this.keyIndexOf(store, UNHOSTED_KEY_INDEX_VERSION) ?? [])].filter(([, key]) => key !== null))
+    );
+  }
+  private keyIndexOf(store: string, version: number): Map<string, DispatchLaunchKey> | null {
+    if (!store) return null;
     const keys = new Map<string, DispatchLaunchKey>();
-    if (!store) return keys;
     let value: unknown;
     try {
-      value = JSON.parse(read(this.keyIndexFile(), RECEIPT_CACHE_BYTES, true));
+      value = JSON.parse(read(this.keyIndexFile(version), RECEIPT_CACHE_BYTES, true));
     } catch {
-      return keys;
+      return null;
     }
     const index = value as { version?: unknown; store?: unknown; keys?: unknown; launches?: unknown } | null;
     const roots = index?.keys;
     if (
       !index ||
       typeof index !== 'object' ||
-      index.version !== KEY_INDEX_VERSION ||
+      index.version !== version ||
       index.store !== store ||
       !Array.isArray(roots) ||
       !roots.every((root) => typeof root === 'string') ||
       !index.launches ||
       typeof index.launches !== 'object'
     )
-      return keys;
+      return null;
     const forms = ['key', 'key', 'written'] as const;
     const valid = (position: unknown, slot: number) =>
       Number.isSafeInteger(position) &&
@@ -1020,7 +1046,9 @@ export class DispatchReceipts {
     const keys = (present.length ? present : roots).map(
       (root) => repositoryKeyRoot(root, this.platform) ?? comparableKeyPath(root, this.platform),
     );
-    const name = payloadSha256(JSON.stringify([this.platform, ...[...new Set(keys)].sort()])).slice(0, 32);
+    const name = payloadSha256(
+      JSON.stringify([RECEIPT_PROOF_VERSION, this.platform, ...[...new Set(keys)].sort()]),
+    ).slice(0, 32);
     return paths.join(paths.dirname(this.root), 'cache', 'dispatch-proofs', `${name}.json`);
   }
   // The proofs that a worker saved for the repositories of `roots`, with the state of that save. The first line of the
@@ -1161,16 +1189,19 @@ export class DispatchReceipts {
     };
     try {
       const launch = (await record('receipt.json')) as DispatchLaunch;
-      if (launch.transport !== 'standalone' || !launch.requester || !launch.standalone)
+      const { standalone } = launch;
+      if (!launch.requester || (launch.transport === 'standalone') !== !!standalone)
         return { requester: null, child: null, unsaved: false };
       const requester = launch.requester.id;
       const child = ((await record('accepted.json')) as { sessionId?: unknown }).sessionId;
       if (typeof requester !== 'string' || typeof child !== 'string') return null;
+      // A hosted link needs no saved verification.
+      if (!standalone) return { requester, child, unsaved: false };
       const saved = await stat(this.relationshipCacheFile(id));
       const unsaved =
         !(saved && saved.mtimeMs >= changed) &&
         !!(await stat(path.join(directory, 'startup.json'))) &&
-        !!(await stat(launch.standalone.cwd));
+        !!(await stat(standalone.cwd));
       return { requester, child, unsaved };
     } catch {
       return null;
@@ -1286,7 +1317,7 @@ export class DispatchReceipts {
     if (requester && requesterRows(rows, requester).length !== 1) return { identities: { requester }, ...keyed };
     if (!identities) return { ...absent, ...keyed };
     const { child } = identities;
-    if (!child || file === undefined) return null;
+    if (!child) return null;
     const found = dispatchedRows(rows, { requester: identities.requester, child }, file, this.platform);
     if (typeof found === 'string') return { identities, stop: found, ...absent, ...keyed };
     if (!link) return null;
@@ -1515,21 +1546,22 @@ export class DispatchReceipts {
       return null;
     const launch = JSON.parse(text) as DispatchLaunch;
     const options = launch.standalone;
+    const { hosted } = launch;
     // The anchor binds the receipt text, so what the checks below find never changes for this launch.
     reader.keyed = 'never';
     if (
       launch.launchId !== id ||
       !/^[a-f0-9]{24}$/.test(launch.origin) ||
-      launch.transport !== 'standalone' ||
-      !options ||
+      !['hosted', 'standalone'].includes(launch.transport) ||
+      (launch.transport === 'standalone') !== !!options ||
       !launch.requester ||
       !DISPATCH_ID.test(launch.requester.id) ||
       !['claude', 'codex'].includes(launch.requester.provider) ||
-      !['claude', 'codex'].includes(options.provider) ||
-      typeof options.agentRun !== 'boolean'
+      (options && (!['claude', 'codex'].includes(options.provider) || typeof options.agentRun !== 'boolean'))
     )
       return null;
-    reader.keyed = typeof options.cwd === 'string' && paths.isAbsolute(options.cwd) ? { cwd: options.cwd } : undefined;
+    const written = (options ?? hosted)?.cwd;
+    reader.keyed = typeof written === 'string' && paths.isAbsolute(written) ? { cwd: written } : undefined;
     const requester = { agent: launch.requester.provider, sessionId: launch.requester.id };
     const sessions = () => (typeof catalog === 'function' ? catalog() : catalog);
     // The catalog lookup needs one row for the requester, so the read ends here without one. The final step names the
@@ -1557,6 +1589,39 @@ export class DispatchReceipts {
         throw new Error('The committed dispatch identity changed.');
       return value;
     };
+    if (!options) {
+      const accepted = yield* binding('accepted');
+      if (
+        !['claude', 'codex'].includes(accepted.provider as string) ||
+        typeof accepted.sessionId !== 'string' ||
+        !DISPATCH_ID.test(accepted.sessionId) ||
+        !Number.isSafeInteger(accepted.submissionId) ||
+        (accepted.submissionId as number) < 1
+      )
+        return null;
+      // The window that hosts a session takes its ID from the running agent. So the binding needs no startup evidence, and
+      // the catalog rows alone decide the rest.
+      const child = { agent: accepted.provider as 'claude' | 'codex', sessionId: accepted.sessionId };
+      reader.identities = { requester, child };
+      const lookup = () => dispatchedRows(sessions(), { requester, child }, undefined, this.platform);
+      let current = lookup();
+      if (typeof current !== 'string') {
+        yield* reader.recheck();
+        current = lookup();
+      }
+      if (typeof current === 'string') {
+        reader.stop = current;
+        return null;
+      }
+      const agentRun = hosted?.agentRun;
+      reader.link = {
+        name: typeof hosted?.name === 'string' ? hosted.name : null,
+        owned: agentRun === false,
+        ...(typeof agentRun === 'boolean' ? {} : { ownerUnknown: true as const }),
+        ...reservationTime(launch, receipt),
+      };
+      return dispatchReference(current, child, reader.link);
+    }
     const refusals = [`${id}.startup-refused.json`, `${id}.startup-refused.accepting.json`];
     for (const refused of [
       paths.join(directory, 'startup-refused.json'),

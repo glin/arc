@@ -2603,15 +2603,25 @@ function dispatchReferenceIndex<R extends ChildSessionReference>(
   // A session whose links name more than one parent, or whose link lacks a reservation time, has no receipt placement.
   const subagentIds = new Set<string>();
   const links = new Map<string, R[]>();
+  // A link without a name takes the first name that another link of the same parent and session holds.
+  const names = new Map<string, string>();
+  const dispatches: R[] = [];
   for (const reference of references) {
     if (reference.kind !== 'dispatch') {
       push(index.subagents, reference.parentSessionId, reference);
       subagentIds.add(reference.sessionId);
       continue;
     }
+    dispatches.push(reference);
+    const pair = `${reference.parentSessionId}\0${reference.sessionId}`;
+    if (reference.name && !names.has(pair)) names.set(pair, reference.name);
+  }
+  for (const link of dispatches) {
+    const receipt = `${link.parentSessionId}\0${link.sessionId}`;
+    const name = link.name || names.get(receipt);
+    const reference = name && name !== link.name ? { ...link, name } : link;
     push(index.dispatches, reference.parentSessionId, reference);
     push(links, reference.sessionId, reference);
-    const receipt = `${reference.parentSessionId}\0${reference.sessionId}`;
     if (reference.toolUseIds.length && !index.receipts.has(receipt)) {
       index.receipts.set(receipt, reference.toolUseIds[0]);
     }

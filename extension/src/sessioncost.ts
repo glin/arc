@@ -3117,12 +3117,7 @@ function* sessionSourceSteps(
         if (!entry.isDirectory()) continue;
         try {
           const launch = receiptStore.launch(entry.name);
-          if (
-            launch.transport === 'standalone' &&
-            launch.requester &&
-            !parents.has(`${launch.requester.provider}\0${launch.requester.id}`)
-          )
-            return true;
+          if (launch.requester && !parents.has(`${launch.requester.provider}\0${launch.requester.id}`)) return true;
         } catch {
           /* An unavailable launch supplies no qualified requester. */
         }

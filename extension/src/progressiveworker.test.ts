@@ -87,7 +87,17 @@ import {
 } from './codex';
 import { readRolloutStat, scanCodexDispatchReferences } from './codex';
 import { railCacheMarkOf, sessionParentIndex, agentRunAnswer } from './turnrail';
-import { logOf, nextTurnBasisOf, sessionStatsFromFacts, toCard, turnCost, TURN_QUIET_MS } from './turncard';
+import {
+  countedDispatchReferences,
+  dispatchedRowReferences,
+  logOf,
+  nextTurnBasisOf,
+  receiptSpans,
+  sessionStatsFromFacts,
+  toCard,
+  turnCost,
+  TURN_QUIET_MS,
+} from './turncard';
 import { closeReadWindow, openReadWindow } from './readmeter';
 import { quoteUsage } from './pricing';
 import { codexAgentSpendVersion, codexSpendIndex, type CodexSubagentFile } from './codex';
@@ -858,7 +868,7 @@ test.each(['claude', 'codex'] as const)(
 
 // The key index file of a receipt store once it holds each named launch. The worker writes it after its complete reply.
 async function indexedReceiptKeys(home: string, launchIds: readonly string[]) {
-  const file = path.join(home, 'cache', 'dispatch-keys.json');
+  const file = path.join(home, 'cache', 'dispatch-keys-2.json');
   return vi.waitFor(
     () => {
       const index = JSON.parse(fs.readFileSync(file, 'utf8')) as {
@@ -1154,6 +1164,169 @@ test('a reply that asks for more spend work keeps the link of an unknown launch,
   }
 });
 
+test.each(['claude', 'codex'] as const)(
+  'a hosted %s worker shows under its parent when the parent cut the output of its start',
+  async (childAgent) => {
+    const root = tempDir('receipt-hosted-cut-');
+    const fx = receiptDispatchFixture(root, 'claude', childAgent);
+    const started = JSON.stringify({ version: 1, status: 'accepted', sessionId: fx.child.sessionId, agentRun: true });
+    fs.appendFileSync(
+      fx.parent.file,
+      claudeDispatchTranscript(
+        `arc start ${childAgent} --prompt-file task.md --agent-run --arc-dispatch --json | head -n 1 | cut -c 1-60`,
+        started.slice(0, 60),
+        'start-1',
+      )
+        .map((row) => JSON.stringify(row).replace('2026-01-01T00:', '2026-01-01T01:') + '\n')
+        .join(''),
+    );
+    Object.assign(fx.parent, revisionOf(fs.statSync(fx.parent.file, { bigint: true })));
+    fx.hosted(fx.parent, fx.child, { cwd: root, name: 'Review', agentRun: true });
+    ageReceiptStore(fx);
+    const { result } = await settledReceiptView(fx.home, fx.catalog, [root]);
+    assert.deepEqual(receiptParents(result.references), [[fx.child.sessionId, fx.parent.sessionId]]);
+    // The reservation is later than every prompt of the parent, so its last turn holds the row.
+    const { turns } = readSession(fx.parent.file, fx.parent.sessionId);
+    assert.ok(turns.length > 1);
+    const rows = turns.map((turn) =>
+      dispatchedRowReferences(
+        result.references,
+        turn,
+        new Set(turn.dispatchToolUseIds ?? []),
+        receiptSpans(turns, []),
+      ).map((reference) => ('name' in reference ? reference.name : null)),
+    );
+    assert.deepEqual(
+      rows,
+      turns.map((_, index) => (index === turns.length - 1 ? ['Review'] : [])),
+    );
+  },
+);
+
+test.each(['hosted', 'standalone'] as const)(
+  'a %s worker of a nested Claude subagent keeps its link when the receipt names the main session',
+  async (transport) => {
+    const root = tempDir('receipt-nested-');
+    const fx = receiptDispatchFixture(root, 'claude', 'codex');
+    const lines = (rows: object[]) => rows.map((row) => JSON.stringify(row) + '\n').join('');
+    const agentCall = (agentId: string, at: string) =>
+      lines([
+        { type: 'user', cwd: root, timestamp: at, message: { role: 'user', content: 'Review it.' }, promptId: agentId },
+        {
+          type: 'assistant',
+          timestamp: at,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', name: 'Agent', id: `launch-${agentId}`, input: {} }],
+          },
+        },
+        {
+          type: 'user',
+          timestamp: at,
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `launch-${agentId}` }] },
+          toolUseResult: { agentId },
+        },
+      ]);
+    const subagents = path.join(path.dirname(fx.parent.file), fx.parent.sessionId, 'subagents');
+    fs.mkdirSync(subagents, { recursive: true });
+    fs.appendFileSync(fx.parent.file, agentCall('outer', '2026-01-01T01:00:00Z'));
+    fs.writeFileSync(path.join(subagents, 'agent-outer.jsonl'), agentCall('inner', '2026-01-01T01:00:01Z'));
+    fs.writeFileSync(
+      path.join(subagents, 'agent-inner.jsonl'),
+      lines([
+        { type: 'user', cwd: root },
+        ...claudeDispatchTranscript(
+          'arc start codex --prompt-file task.md --arc-dispatch',
+          `ARC_DISPATCH_SESSION={"agent":"codex","session_id":"${fx.child.sessionId}"}`,
+        ),
+      ]),
+    );
+    Object.assign(fx.parent, revisionOf(fs.statSync(fx.parent.file, { bigint: true })));
+    if (transport === 'hosted') fx.hosted(fx.parent, fx.child, { cwd: root, name: 'Review', agentRun: true });
+    else fx.launch();
+    ageReceiptStore(fx);
+    const { result } = await settledReceiptView(fx.home, fx.catalog, [root]);
+    // The turn card reads the published links without the child list, so they carry the parent on their own.
+    const links = result.references.filter((reference) => reference.kind === 'dispatch');
+    assert.equal(links.length, 2);
+    assert.deepEqual([...new Set(links.map((link) => link.parentSessionId))], ['inner']);
+    assert.deepEqual(receiptParents(result.references), [[fx.child.sessionId, 'inner']]);
+    assert.deepEqual(
+      result.dispatchFacts.map((facts) => facts.sessionId),
+      [fx.child.sessionId],
+    );
+    const { turns } = readSession(fx.parent.file, fx.parent.sessionId);
+    assert.deepEqual(
+      turns.map((turn) =>
+        countedDispatchReferences(result.references, turn, new Set(), [], receiptSpans(turns, [])).map(
+          ({ reference }) => 'name' in reference && reference.name,
+        ),
+      ),
+      turns.map((_, index) => (index === turns.length - 1 ? ['Review'] : [])),
+    );
+  },
+);
+
+test('a hosted launch follows the scope of its working folder, whatever the key index of an older version marks', async () => {
+  const two = twoRepositoryReceipts('receipt-keys-hosted-');
+  const { fx } = two;
+  const [ownA, ownB, bare] = ['11111111', '22222222', '33333333'].map((part) =>
+    fx.write('codex', `${part}-1111-2222-3333-444444444444`),
+  );
+  const options = (cwd: string) => ({ cwd, name: 'Review', agentRun: true });
+  const hostedA = fx.hosted(fx.parent, ownA, options(two.a)).launchId;
+  const hostedB = fx.hosted(fx.parent, ownB, options(two.b)).launchId;
+  const old = fx.hosted(fx.parent, bare).launchId;
+  const catalog = [...two.catalog, ownA, ownB, bare];
+  const linked = (...sessions: { sessionId: string }[]) =>
+    sessions.map(({ sessionId }) => [sessionId, fx.parent.sessionId]).sort();
+  // Another window of an older version keeps this file. It places the launch in `b` and marks each hosted launch.
+  fs.mkdirSync(path.join(fx.home, 'cache'), { recursive: true });
+  const olderFile = path.join(fx.home, 'cache', 'dispatch-keys.json');
+  const older = JSON.stringify({
+    version: 1,
+    store: fx.receipts.storeIdentity(),
+    keys: [keyForm(two.b), writtenKeyPath(two.b, process.platform)],
+    launches: { [two.launchB]: [0, 0, 1], [hostedA]: -1, [hostedB]: -1, [old]: -1 },
+  });
+  fs.writeFileSync(olderFile, older);
+  ageReceiptStore(fx);
+  const first = await settledReceiptView(fx.home, catalog, [two.a], {
+    indexed: [two.launchA, two.launchB, hostedA, hostedB],
+    firstSettled: true,
+  });
+  assert.equal(first.counts.receiptLaunchesSkippedByScope, 1, 'the paths of the older index skipped no launch');
+  assert.deepEqual(receiptParents(first.result.references), linked(two.inA, ownA, ownB, bare));
+  assert.equal(fs.readFileSync(olderFile, 'utf8'), older);
+  assert.equal(indexedPaths(fx.home).has(old), false, 'a launch without a working folder got an entry');
+  assert.deepEqual(indexedPaths(fx.home).get(hostedB), keyPaths(two.b));
+  // The next worker skips the hosted launch of `b`, and a root change of a running worker drops and restores it.
+  const touched: string[] = [];
+  const next = await settledReceiptView(fx.home, catalog, [two.a], {
+    code: fileCallProbe(hostedB),
+    heard: (message) => {
+      if (message.startsWith('touched ')) touched.push(message);
+    },
+  });
+  assert.deepEqual(touched, []);
+  assert.equal(next.counts.receiptLaunchesSkippedByScope, 2);
+  assert.deepEqual(receiptParents(next.result.references), linked(two.inA, ownA, bare));
+  const worker = new ProgressiveWorker(
+    `process.env.ARC_HOME=${JSON.stringify(fx.home)};${quietReceiptClock()}` + source,
+  );
+  try {
+    for (const [index, roots] of [[two.a, two.b], [two.a], [two.a, two.b]].entries()) {
+      const { result } = await settledReceiptReply(worker, catalog, roots, index + 1);
+      assert.deepEqual(
+        receiptParents(result.value.references),
+        roots.length === 1 ? linked(two.inA, ownA, bare) : linked(two.inA, two.inB, ownA, ownB, bare),
+      );
+    }
+  } finally {
+    worker.stop();
+  }
+});
+
 // The first worker reads both launches. The catalog lacks the session of the launch in `b`, so that read gives a proof.
 test('once the key index holds two repositories, a scan of one makes no file call on the launch of the other', async () => {
   const two = twoRepositoryReceipts('receipt-keys-two-');
@@ -1342,7 +1515,7 @@ test('a forged key index entry gives no link', async () => {
 
 // The entry of each launch in the key index file, as its three paths or -1.
 function indexedPaths(home: string) {
-  const index = JSON.parse(fs.readFileSync(path.join(home, 'cache', 'dispatch-keys.json'), 'utf8')) as {
+  const index = JSON.parse(fs.readFileSync(path.join(home, 'cache', 'dispatch-keys-2.json'), 'utf8')) as {
     store: string;
     keys: string[];
     launches: Record<string, [number, number, number] | -1>;
@@ -1434,7 +1607,7 @@ test('an indexing whose store is replaced after the complete reply writes no key
     `const swapStat=swapFs.statSync;swapFs.statSync=function(file,...rest){if(!swapped&&String(file)===${JSON.stringify(marker)}){swapped=true;` +
     `swapFs.renameSync(${JSON.stringify(store)},${JSON.stringify(`${store}.old`)});swapFs.renameSync(${JSON.stringify(other.receipts.root)},${JSON.stringify(store)});` +
     `swapPort.postMessage({repeatedCoverage:'store-replaced'});}return swapStat.call(this,file,...rest)};` +
-    `const swapRename=swapFs.renameSync;swapFs.renameSync=function(from,to,...rest){if(String(to).endsWith('dispatch-keys.json'))` +
+    `const swapRename=swapFs.renameSync;swapFs.renameSync=function(from,to,...rest){if(String(to).endsWith('dispatch-keys-2.json'))` +
     `swapPort.postMessage({repeatedCoverage:'index-written '+swapFs.readFileSync(from,'utf8')});return swapRename.call(this,from,to,...rest)};`;
   const heard: string[] = [];
   const worker = new ProgressiveWorker(
@@ -1709,7 +1882,7 @@ test('a verified read corrects an entry that another window changed in the file 
   const two = twoRepositoryReceipts('receipt-keys-disk-');
   await settledReceiptView(two.fx.home, two.catalog, [two.a, two.b], { indexed: [two.launchA, two.launchB] });
   // The other window writes, as the scan opens the store, an entry for the launch of a that names b.
-  const file = path.join(two.fx.home, 'cache', 'dispatch-keys.json');
+  const file = path.join(two.fx.home, 'cache', 'dispatch-keys-2.json');
   const index = JSON.parse(fs.readFileSync(file, 'utf8')) as { launches: Record<string, unknown> };
   const wrong = JSON.stringify({
     ...index,
@@ -3351,6 +3524,51 @@ test('a completed receipt scan follows a moved store root and reads only the lau
   }
 });
 
+test.each(['with', 'without'] as const)(
+  'a hosted worker that starts after a completed scan links at the next follow, %s a working folder in its receipt',
+  async (folder) => {
+    const { fx, root, worker, host, pass, settle, age } = await receiptWalkHarness();
+    try {
+      const options = folder === 'with' ? { cwd: root, name: 'Review', agentRun: true } : undefined;
+      fx.launch(fx.parent, fx.child);
+      await settle();
+      const reserved = fx.hosted(fx.parent, fx.grandchild, options, false);
+      const unlisted = fx.write('claude', 'eeeeeeee-1111-2222-3333-444444444444');
+      fx.hosted(fx.parent, unlisted, options);
+      age();
+      const waiting = await receiptCounted(host, pass);
+      assert.equal(linkedParent(waiting.value, fx.grandchild.sessionId), undefined);
+      reserved.bind();
+      age();
+      const bound = await receiptCounted(host, pass);
+      assert.equal(linkedParent(bound.value, fx.grandchild.sessionId), fx.parent.sessionId);
+      assert.equal(linkedParent(bound.value, unlisted.sessionId), undefined);
+      // A reused scan of an unchanged store reads neither hosted launch again.
+      const reused = await receiptCounted(host, pass);
+      assert.equal(linkedParent(reused.value, fx.grandchild.sessionId), fx.parent.sessionId);
+      // The row of a worker reaches the catalog after its receipt.
+      host.claudeParents = [...fx.catalog, unlisted];
+      const listed = await receiptCounted(host, pass);
+      assert.equal(linkedParent(listed.value, unlisted.sessionId), fx.parent.sessionId);
+      assert.deepEqual(
+        [waiting, bound, reused, listed].map(({ discovery }) => [
+          discovery.receiptScanOpens,
+          discovery.receiptLaunchesRead,
+        ]),
+        [
+          [0, 1],
+          [0, 1],
+          [0, 0],
+          [0, 1],
+        ],
+      );
+    } finally {
+      worker.stop();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 // A launch that a catalog change sends to be read again and whose root names change reads once in the follow.
 test('a follow sends no launch that the same scan already read', async () => {
   const { fx, worker, host, once, settle, age } = await receiptWalkHarness();
@@ -4093,7 +4311,7 @@ const proofFaults: ProofFault[] = [
   },
   {
     name: 'a deleted key index',
-    change: ({ fx }) => fs.rmSync(path.join(fx.home, 'cache', 'dispatch-keys.json')),
+    change: ({ fx }) => fs.rmSync(path.join(fx.home, 'cache', 'dispatch-keys-2.json')),
     linked: true,
     proved: 2,
     after: ({ fx, launchId }) => indexedReceiptKeys(fx.home, [launchId]),

@@ -447,6 +447,11 @@ test('the final step of a launch names what the key index holds for it', () => {
     completion: 'manual',
     alias: null,
   });
+  const placed = fx.receipts.reserve({
+    ...hosted,
+    hosted: { cwd: path.join(fx.home, 'Hosted'), name: null, agentRun: true },
+  });
+  const unasked = fx.receipts.reserve({ ...hosted, requester: null });
   const unmatched = fx.receipts.reserve({
     ...fx.launch,
     transport: 'standalone',
@@ -465,7 +470,9 @@ test('the final step of a launch names what the key index holds for it', () => {
   const { steps } = scanTouching(fx.receipts.relationships(fx.catalog), '\0');
   for (const step of steps) if (step.launchId) keyed.set(step.launchId, step.keyed);
   assert.ok(keyed.has(torn.launchId) && keyed.get(torn.launchId) === undefined, 'a read before the parse named a key');
-  assert.equal(keyed.get(hosted.launchId), 'never');
+  assert.ok(keyed.has(hosted.launchId) && keyed.get(hosted.launchId) === undefined, 'a hosted launch named no folder');
+  assert.deepEqual(keyed.get(placed.launchId), { cwd: path.join(fx.home, 'Hosted') });
+  assert.equal(keyed.get(unasked.launchId), 'never');
   assert.deepEqual(keyed.get(unmatched.launchId), { cwd: path.join(fx.home, 'Elsewhere') });
   assert.ok(
     steps.some((step) => step.reference),
@@ -506,9 +513,9 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
       [two, null],
     ].sort(),
   );
-  const file = path.join(fx.home, 'cache', 'dispatch-keys.json');
+  const file = path.join(fx.home, 'cache', 'dispatch-keys-2.json');
   const written = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(written.version, 1);
+  assert.equal(written.version, 2);
   assert.equal(written.store, fx.receipts.storeIdentity());
   assert.deepEqual(written.keys, [a.repository, a.folder, b.folder]);
   assert.deepEqual(written.launches[one], [0, 1, 1]);
@@ -536,8 +543,8 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
   // A file of another store, another version, or one that does not parse gives no keys.
   for (const text of [
     JSON.stringify({ ...written, store: '1:2' }),
-    JSON.stringify({ ...written, version: 2 }),
-    '{"version":1',
+    JSON.stringify({ ...written, version: 3 }),
+    '{"version":2',
   ]) {
     fs.writeFileSync(file, text);
     assert.equal(fx.receipts.readKeyIndex().size, 0, text);
@@ -572,6 +579,49 @@ test('the key index binds its store, replaces the entries of a write, keeps the 
   assert.equal(fx.receipts.readKeyIndex().size, process.platform === 'win32' ? 0 : 1);
 });
 
+test('two versions of the key index and of the saved proofs stand beside each other in one store', () => {
+  const fx = savedProofFixture();
+  const [placed, marked, added] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map(
+    (part) => `${part}-9999-2222-3333-444444444444`,
+  );
+  const key = comparableKeyPath(fx.home, process.platform);
+  const paths = { repository: key, folder: key, written: writtenKeyPath(fx.home, process.platform) };
+  const cache = path.join(fx.home, 'cache');
+  // The files of a build that settles each hosted launch without a link.
+  const olderIndex = path.join(cache, 'dispatch-keys.json');
+  const indexText = JSON.stringify({
+    version: 1,
+    store: fx.receipts.storeIdentity(),
+    keys: [paths.repository, paths.written],
+    launches: { [placed]: [0, 0, 1], [marked]: -1 },
+  });
+  fs.writeFileSync(olderIndex, indexText);
+  const repository = comparableKeyPath(fx.roots[0], process.platform);
+  const olderProofs = path.join(
+    cache,
+    'dispatch-proofs',
+    `${payloadSha256(JSON.stringify([process.platform, repository])).slice(0, 32)}.json`,
+  );
+  const save = fx.write();
+  fs.writeFileSync(olderProofs, 'proofs of the older version');
+  // The paths of the older index stand in until this version writes a file. Its marks never do.
+  assert.deepEqual([...fx.receipts.readKeyIndex()], [[placed, paths]]);
+  assert.equal(fx.receipts.writeKeyIndex(new Map([[added, null]]))?.added, 1);
+  const own = [
+    [placed, paths],
+    [added, null],
+  ].sort();
+  assert.deepEqual([...fx.receipts.readKeyIndex()].sort(), own);
+  assert.notEqual(save.file, olderProofs);
+  assert.deepEqual([...fx.restore().launches.keys()].sort(), [...fx.proofs.keys()].sort());
+  // Neither version replaces the file of the other.
+  assert.equal(fs.readFileSync(olderIndex, 'utf8'), indexText);
+  fs.writeFileSync(olderIndex, JSON.stringify({ ...JSON.parse(indexText), launches: { [added]: -1 } }));
+  assert.deepEqual([...fx.receipts.readKeyIndex()].sort(), own);
+  fx.write();
+  assert.equal(fs.readFileSync(olderProofs, 'utf8'), 'proofs of the older version');
+});
+
 test('a key index merge reads the file, writes only a change, and prunes only with a listing that is not older than the file', () => {
   const fx = relationshipFixture('claude', 'codex');
   const [one, two, three, four] = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd'].map(
@@ -584,7 +634,7 @@ test('a key index merge reads the file, writes only a change, and prunes only wi
     written: writtenKeyPath(path.join(fx.home, folder), platform),
   });
   const [a, b] = [key('A'), key('B')];
-  const file = path.join(fx.home, 'cache', 'dispatch-keys.json');
+  const file = path.join(fx.home, 'cache', 'dispatch-keys-2.json');
   assert.equal(fx.receipts.writeKeyIndex(new Map([[one, a]]))?.written, true);
   // A window that holds a stale entry of its own in memory still merges with the file. Another window wrote a newer entry
   // for one launch, and a merge of an unrelated launch keeps it.
@@ -634,7 +684,7 @@ test.each(['temporary file write', 'rename retry'] as const)(
       folder: comparableKeyPath(path.join(home, folder), process.platform),
       written: writtenKeyPath(path.join(home, folder), process.platform),
     });
-    const file = path.join(home, 'cache', 'dispatch-keys.json');
+    const file = path.join(home, 'cache', 'dispatch-keys-2.json');
     let swapped = false;
     let held = '';
     const swap = () => {
@@ -1927,6 +1977,115 @@ test('a saved verification gives a revision only when it was equal, unchanged an
   assert.equal(saved(), false, 'a repaired file gave a revision');
 });
 
+const hostedOptions = (home: string) => ({ cwd: path.join(home, 'work'), name: 'Review', agentRun: true });
+// A hosted launch of a Claude session by a Codex session. The clock reads an hour after the real time, so a read of the
+// launch gives a proof.
+function hostedLaunchFixture(options?: (home: string) => ReturnType<typeof hostedOptions>, submission = 1) {
+  const home = scratch('arc-dispatch-hosted-');
+  const receipts = new DispatchReceipts(home);
+  const host = new HostedDispatch(
+    receipts,
+    () => null,
+    () => null,
+  );
+  const request = { requester: session, requesterProvider: 'codex' as const };
+  const id = options
+    ? host.reserve(
+        origin,
+        { ...request, params: { prompt: 'review', name: options(home).name, agentRun: options(home).agentRun } },
+        { cwd: options(home).cwd },
+      )
+    : receipts.reserve({
+        origin,
+        requester: { provider: 'codex', id: session },
+        policy: null,
+        promptSha256: payloadSha256('review'),
+        completion: 'manual',
+        alias: null,
+      }).launchId;
+  const bind = () =>
+    receipts.bind(id, { provider: 'claude', sessionId: turn, submissionId: submission, nativeTurnId: '1' });
+  const row = (agent: 'claude' | 'codex', sessionId: string, name: string): SessionFile => ({
+    agent,
+    sessionId,
+    file: path.join(home, name),
+    size: 0,
+    mtimeMs: 0,
+  });
+  const catalog = [row('codex', session, 'parent.jsonl'), row('claude', turn, 'child.jsonl')];
+  const now = Date.now() + 3_600_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const read = (rows = catalog, proof?: DispatchLaunchProof) =>
+    readOneLaunch(
+      new DispatchReceipts(home).relationship(id, rows, undefined, false, {
+        proof: () => proof,
+        shared: { run: 0, states: new Map() },
+      }),
+    ).last!;
+  return { home, receipts, id, bind, row, catalog, read };
+}
+
+test.each([
+  ['with its working folder, name and ownership', hostedOptions],
+  ['without them', undefined],
+] as const)('a hosted launch links from its receipt and its binding %s', (_name, options) => {
+  const fx = hostedLaunchFixture(options, 3);
+  const pending = fx.read();
+  assert.deepEqual([pending.reference, pending.absent], [undefined, [`${fx.id}.accepted.json`]]);
+  fx.bind();
+  const { reservedAt } = fx.receipts.launch(fx.id);
+  const linked = fx.read();
+  assert.deepEqual(linked.reference, {
+    kind: 'dispatch',
+    agent: 'claude',
+    parentSessionId: session,
+    sessionId: turn,
+    file: fx.catalog[1].file,
+    toolUseIds: [],
+    name: options ? 'Review' : null,
+    owned: false,
+    ...(options ? {} : { ownerUnknown: true }),
+    reservedAt,
+  });
+  assert.deepEqual(linked.keyed, options ? { cwd: hostedOptions(fx.home).cwd } : undefined);
+  // The link needs one row for each end, a plain transcript of a session of its own, and two different sessions.
+  const [parent, child] = fx.catalog;
+  for (const [name, rows] of [
+    ['no row of the worker', [parent]],
+    ['two rows of the worker', [parent, child, fx.row('claude', turn, 'copy.jsonl')]],
+    ['a child transcript', [parent, { ...child, childTranscript: true }]],
+    ['a compressed transcript', [parent, { ...child, file: `${child.file}.zst` }]],
+  ] as const)
+    assert.deepEqual([fx.read([...rows]).reference, fx.read([...rows]).stop], [undefined, 'session'], name);
+  const twice = fx.read([parent, child, fx.row('codex', session, 'copy.jsonl')]);
+  assert.deepEqual([twice.reference, twice.identities?.child], [undefined, undefined]);
+  // The saved proof of the link settles the launch for every catalog, and a changed binding breaks it.
+  const roots = [fx.home];
+  assert.ok(linked.proof);
+  assert.ok(fx.receipts.writeLaunchProofs(roots, new Map([[fx.id, linked.proof]]), null));
+  const proof = fx.receipts.readLaunchProofs(roots).launches.get(fx.id);
+  assert.deepEqual(proof, linked.proof);
+  const proved = fx.read(fx.catalog, proof);
+  assert.deepEqual([proved.proved, proved.reference], [true, linked.reference]);
+  assert.deepEqual([fx.read([parent], proof).proved, fx.read([parent], proof).stop], [true, 'session']);
+  const binding = path.join(fx.receipts.root, fx.id, 'accepted.json');
+  fs.writeFileSync(binding, fs.readFileSync(binding, 'utf8').replace(turn, session));
+  assert.deepEqual([fx.read(fx.catalog, proof).proved, fx.read(fx.catalog, proof).reference], [undefined, undefined]);
+});
+
+test('a hosted launch whose worker is its own requester gives no link', () => {
+  const fx = hostedLaunchFixture(hostedOptions);
+  fx.receipts.bind(fx.id, { provider: 'codex', sessionId: session, submissionId: 1, nativeTurnId: 'turn' });
+  const last = fx.read();
+  assert.deepEqual([last.reference, last.stop], [undefined, 'session']);
+});
+
+test('a hosted launch that the reader asked for claims reader ownership', () => {
+  const fx = hostedLaunchFixture((home) => ({ ...hostedOptions(home), agentRun: false }));
+  fx.bind();
+  assert.equal(fx.read().reference?.owned, true);
+});
+
 // The proofs of five launch IDs, one of each kind: a link, a link whose working folder is gone, a missing binding, a
 // stop at the requester and a stop at the dispatched session.
 function savedProofFixture() {
@@ -2007,7 +2166,7 @@ test.each<[string, number, (saved: Record<string, any>, text: string[]) => void,
   ['an unknown provider', 0, (saved) => (saved.identities.child.agent = 'other')],
   ['a session that is no ID', 0, (saved) => (saved.identities.requester.sessionId = 'other')],
   ['an invalid requester on a negative proof', 2, (saved) => (saved.requester.sessionId = 'other')],
-  ['no startup file', 4, (saved) => delete saved.file],
+  ['a link without its startup file', 0, (saved) => delete saved.file],
   ['a link without its startup revision', 1, (saved) => delete saved.startup],
   ['a link without its owner', 1, (saved) => delete saved.link.owned],
   ['an extra field in its link', 0, (saved) => (saved.link.file = 'other'), true],

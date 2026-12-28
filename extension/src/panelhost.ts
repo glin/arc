@@ -23256,8 +23256,9 @@ export class PanelProvider implements vscode.Disposable {
     if (session.childTranscript !== true && prompted && savedSessionIdSet(prompted).has(session.sessionId))
       return false;
     if (agentRuns && savedSessionIdSet(agentRuns).has(session.sessionId)) return true;
+    // A link whose receipt records no ownership says nothing about who runs the session, so its own evidence decides.
     const edge = edges.get(session.sessionId);
-    const dispatched = edge?.relation === 'dispatched';
+    const dispatched = edge?.relation === 'dispatched' && !edge.ownerUnknown;
     const meta = this.metaFor(session);
     const guessed =
       meta.size < 0 ||
@@ -23287,7 +23288,7 @@ export class PanelProvider implements vscode.Disposable {
       if (display === 'row') held.files.delete(session.file);
       return answer;
     }
-    if (edge) {
+    if (edge && !edge.ownerUnknown) {
       if (display === 'row') {
         source.negative = false;
         source.pending = true;

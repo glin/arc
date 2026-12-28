@@ -1538,7 +1538,8 @@ function childReference(value: unknown, parentSessionId: string): value is Claud
     (value.agent !== 'codex' || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.sessionId)) &&
     value.file === null &&
     (value.name === null || typeof value.name === 'string') &&
-    typeof value.owned === 'boolean'
+    typeof value.owned === 'boolean' &&
+    (value.ownerUnknown === undefined || value.ownerUnknown === true)
   );
 }
 

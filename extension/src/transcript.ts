@@ -1020,6 +1020,8 @@ export interface ClaudeDispatchSessionReference {
   // opted-in wrapper's receipt can say. A native background line or JSON result says nothing
   // of who asked, so it is false there.
   owned: boolean;
+  // True when the receipt behind the link does not record whether agents own the run, so `owned` answers nothing.
+  ownerUnknown?: true;
   // Epoch milliseconds when the dispatch receipt reserved the launch. Only a receipt link carries it. It comes from the
   // time the receipt records, or else from the birth time of the receipt file.
   reservedAt?: number;
@@ -1052,6 +1054,7 @@ export function sameClaudeChildReference(
     left.agent === right.agent &&
     left.name === right.name &&
     left.owned === right.owned &&
+    left.ownerUnknown === right.ownerUnknown &&
     left.reservedAt === right.reservedAt
   );
 }

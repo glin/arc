@@ -4,7 +4,6 @@ import { ApiErrorResumer } from './apierrorresume';
 import { DispatchReceipts } from './dispatchreceipts';
 import { HostedDispatch } from './dispatchhost';
 import { savedDispatchResponse, savedDispatchRevision } from './sessionreads';
-import { payloadSha256, requesterOf } from './sessionwrites';
 import { MEASUREMENT_ENVIRONMENT } from './identity';
 import { askIdleDefaults } from './agenthost';
 import { hostedPanelLink } from './hostedpanel';
@@ -549,15 +548,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     (provider, session, turn) => savedDispatchResponse(panel.dispatchSource(provider, session), turn),
     (provider, session) => savedDispatchRevision(panel.dispatchSource(provider, session)),
   );
-  panel.onReserveDispatch = (request, draft) =>
-    dispatch.receipts.reserve({
-      origin: channel!.hostId,
-      requester: requesterOf(request),
-      policy: draft.policy ?? null,
-      promptSha256: payloadSha256(request.params.prompt!),
-      completion: request.params.completion ?? 'manual',
-      alias: request.params.reportPath ?? null,
-    }).launchId;
+  panel.onReserveDispatch = (request, draft) => dispatch.reserve(channel!.hostId, request, draft);
   channel?.setDispatchHandler((request) =>
     dispatch.request(channel.hostId, request.params, request.filterContext!.signal),
   );

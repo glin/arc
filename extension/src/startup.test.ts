@@ -2505,11 +2505,10 @@ test('a generated fixture with launches of other repositories bounds the launche
     bounds: { receiptLaunchesSkippedByScope: { floor: 2 }, ...limits },
   });
   fs.writeFileSync(manifest, JSON.stringify({ generated: { expected: { foreignLaunches: 4, hostedLaunches: 2 } } }));
-  assert.deepEqual(await compare('hosted short', [5, 6], 6), {
-    status: 1,
-    bounds: { receiptLaunchesSkippedByScope: { floor: 6 }, ...limits },
+  assert.deepEqual(await compare('hosted held', [4, 4], 6), {
+    status: 0,
+    bounds: { receiptLaunchesSkippedByScope: { floor: 4 }, ...limits },
   });
-  assert.equal((await compare('hosted held', [6, 6], 6)).status, 0);
 });
 
 test('a comparison that proves its scale leaves a run below a floor of the manifest incomplete', async () => {
@@ -5988,14 +5987,13 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
       if (launch.transport === 'hosted') {
         assert.equal(cwd, undefined);
         assert.ok(launch.requester);
-        assert.deepEqual([step.keyed, step.identities, step.absent], ['never', undefined, undefined]);
+        assert.deepEqual([step.keyed, step.stop, step.absent], [undefined, 'session', undefined]);
+        assert.equal(step.identities?.requester.sessionId, launch.requester.id);
         assert.deepEqual(fs.readdirSync(path.join(receipts.root, id)).sort(), [
           'accepted.json',
           'receipt.json',
           'state.json',
         ]);
-        keys.set(id, null);
-        skipped.push(id);
         locations.hosted++;
         continue;
       }
@@ -6082,7 +6080,7 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     );
     assert.equal(expected.compressedLaunchBytes, compressedLaunchBytes);
     assert.equal(rebound.folders, folderRecords.length);
-    assert.equal(receipts.writeKeyIndex(keys)?.added, ids.length);
+    assert.equal(receipts.writeKeyIndex(keys)?.added, ids.length - locations.hosted);
     const scope = repositoryScopeKeys([plan.workspace], process.platform);
     const index = receipts.readKeyIndex();
     const scoped = scan((id) => {

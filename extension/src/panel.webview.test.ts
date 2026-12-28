@@ -15564,6 +15564,12 @@ test("the host counts a dispatched session in its parent's cost once and files i
   assert.equal(drawn.agentRunFor(rows[0], edges), false, 'the session that dispatched a child was filed as a run');
   drawn.startedHere.add('child');
   assert.equal(drawn.agentRunFor(rows[1], edges), false, 'a session this window started was filed as a run');
+  // A receipt without an ownership record leaves a session where its own transcript files it, in a window that did not
+  // start it.
+  const silent = hostWith([{ ...(launch('parent', 'child') as object), ownerUnknown: true }]);
+  const silentEdges = silent.sessionParentEdges(rows).edges;
+  assert.ok(silentEdges.get('child'), 'the receipt gave no parent');
+  assert.equal(silent.agentRunFor(rows[1], silentEdges), false, "the reader's session was filed as a run");
   const orphan = hostWith([launch('gone', 'child')]);
   assert.equal(
     orphan.agentRunFor(rows[1], orphan.sessionParentEdges(rows).edges),

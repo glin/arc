@@ -107,7 +107,7 @@ test('cost receipt discovery reads every launch whatever the key index holds', (
     const original = fs[name] as (...args: unknown[]) => unknown;
     const spy = vi.spyOn(fs, name) as unknown as { mockImplementation(next: (...args: unknown[]) => unknown): void };
     spy.mockImplementation((file: unknown, ...args: unknown[]) => {
-      if (String(file).includes('dispatch-keys.json')) touched.push(`${name} ${String(file)}`);
+      if (String(file).includes('dispatch-keys-2.json')) touched.push(`${name} ${String(file)}`);
       return original(file, ...args);
     });
   }
@@ -1683,6 +1683,67 @@ test('a cooperative report sees a competing launch that is accepted after the id
     enumerate.mockRestore();
     syncBuiltinESMExports();
   }
+});
+
+test('a session cost counts the workers that a window hosts for its session and its native subagent', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'codex');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  const { launchId } = fx.hosted();
+  assert.deepEqual(await fx.receipts.statedSessions(launchId), {
+    requester: fx.parent.sessionId,
+    child: fx.child.sessionId,
+    unsaved: false,
+  });
+  const cost = await sessionCostReportAsync(fx.parent.file, { roots });
+  assert.deepEqual(
+    cost.children.map(({ sessionId }) => sessionId),
+    [fx.child.sessionId],
+  );
+
+  // The subagent holds the launch output. The command line sends the ID of the main session for it, so the receipt names
+  // the main session.
+  const launchOutput = (fixture: typeof fx) =>
+    claudeDispatchTranscript(
+      'arc start codex --prompt-file task.md --arc-dispatch',
+      `ARC_DISPATCH_SESSION={"agent":"codex","session_id":"${fixture.child.sessionId}"}`,
+      'dispatch-2',
+    )
+      .map((row) => JSON.stringify(row) + '\n')
+      .join('');
+  const asSubagentOf = (fixture: typeof fx, parent: typeof fx.parent) => {
+    const subagents = path.join(path.dirname(parent.file), parent.sessionId, 'subagents');
+    fs.mkdirSync(subagents, { recursive: true });
+    const file = path.join(subagents, `agent-${fixture.grandchild.sessionId}.jsonl`);
+    fs.renameSync(fixture.grandchild.file, file);
+    return file;
+  };
+  for (const transport of ['hosted', 'standalone'] as const) {
+    const nested = receiptDispatchFixture(directory(), 'claude', 'codex');
+    vi.stubEnv('ARC_HOME', nested.home);
+    fs.appendFileSync(asSubagentOf(nested, nested.parent), launchOutput(nested));
+    if (transport === 'hosted') nested.hosted();
+    else nested.launch();
+    assert.deepEqual(
+      await sameSources(nested.parent.file, { projects: nested.projects, codexSessions: nested.codexSessions }),
+      [nested.parent.sessionId, nested.grandchild.sessionId, nested.child.sessionId],
+      transport,
+    );
+  }
+
+  // A subagent of another session also asked for the worker that this parent names, so the two claims conflict. Only the
+  // walk of the native subagents finds that requester.
+  const claimed = receiptDispatchFixture(directory(), 'claude', 'codex');
+  vi.stubEnv('ARC_HOME', claimed.home);
+  fs.appendFileSync(claimed.parent.file, launchOutput(claimed));
+  const claimedRoots = { projects: claimed.projects, codexSessions: claimed.codexSessions };
+  assert.equal((await sessionSourcesAsync(claimed.parent.file, claimedRoots)).length, 2);
+  asSubagentOf(claimed, claimed.write('claude', 'dddddddd-1111-2222-3333-444444444444'));
+  claimed.hosted(claimed.grandchild, claimed.child);
+  assert.deepEqual(
+    (await sessionSourcesAsync(claimed.parent.file, claimedRoots)).map((source) => source.sessionId),
+    [claimed.parent.sessionId],
+  );
 });
 
 test('a cooperative report does not load an oversized launch record', async () => {

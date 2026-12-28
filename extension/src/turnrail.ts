@@ -850,41 +850,130 @@ export function claudeChildWriteIndex(
 export type SessionParentRelation = 'dispatched' | 'subagent';
 
 // The session that started a session, and how. `owned` is set on a dispatched edge whose
-// launch recorded that the reader asked for the session.
+// launch recorded that the reader asked for the session. `ownerUnknown` is set when no claim of the
+// edge records whether agents own the run.
 export interface SessionParentEdge {
   parent: string;
   relation: SessionParentRelation;
   owned?: true;
+  ownerUnknown?: true;
+}
+
+// The dispatch claims with each receipt of a subagent's launch under that subagent. The shell of a Claude subagent holds the
+// session ID of its main session, so the receipt of its launch names the main session, while the launch output is in the
+// transcript of the subagent. A receipt claim moves to the parent of the transcript claims when those claims name one
+// parent and that parent is a native subagent below the session of the receipt, at any depth. Every other claim stays, so a
+// receipt of an unrelated session still conflicts. A Codex subagent needs no such rule, because its shell holds the ID of
+// its own thread. Only a receipt claim has an empty `toolUseIds`. The result is `references` itself when no claim moves.
+export function receiptsUnderSubagents<
+  R extends { kind?: string; parentSessionId: string; sessionId: string; toolUseIds?: readonly string[] },
+>(references: readonly R[], claudeChildren: readonly { sessionId: string; parentSessionId: string }[]): readonly R[] {
+  const fromReceipt = (reference: R) => reference.kind === 'dispatch' && reference.toolUseIds?.length === 0;
+  if (!claudeChildren.length || !references.some(fromReceipt)) return references;
+  // The one parent that the transcript claims of a session name, or null when they name several.
+  const launchers = new Map<string, string | null>();
+  for (const reference of references) {
+    if (reference.kind !== 'dispatch' || fromReceipt(reference)) continue;
+    const held = launchers.get(reference.sessionId);
+    launchers.set(
+      reference.sessionId,
+      held === undefined || held === reference.parentSessionId ? reference.parentSessionId : null,
+    );
+  }
+  if (!launchers.size) return references;
+  const parentsOf = new Map<string, string[]>();
+  for (const child of claudeChildren) {
+    const parents = parentsOf.get(child.sessionId);
+    if (parents) parents.push(child.parentSessionId);
+    else parentsOf.set(child.sessionId, [child.parentSessionId]);
+  }
+  const isBelow = (session: string, ancestor: string): boolean => {
+    const chain = new Set([session]);
+    for (const id of chain) {
+      for (const parent of parentsOf.get(id) ?? []) {
+        if (parent === ancestor) return true;
+        chain.add(parent);
+      }
+    }
+    return false;
+  };
+  let moved = false;
+  const placed = references.map((reference) => {
+    const launcher = fromReceipt(reference) ? launchers.get(reference.sessionId) : undefined;
+    if (!launcher || launcher === reference.parentSessionId || !isBelow(launcher, reference.parentSessionId))
+      return reference;
+    moved = true;
+    return { ...reference, parentSessionId: launcher };
+  });
+  return moved ? placed : references;
 }
 
 // Indexes parent relationships by child session id.
 // Dispatch references, resolved Claude child files, and Codex children supply edges.
 // Claude subagent edges require resolved child files. Unresolved dispatch claims still participate in conflicts.
 // Codex background reviews supply no session edge.
-// Duplicate claims with the same parent and relation combine reader ownership.
+// Duplicate claims with the same parent and relation combine reader ownership. A claim that records ownership answers for
+// one that does not. `receiptsUnderSubagents` places the receipts of subagent launches when dispatch claims conflict.
 // Conflicting parents or relations remove the edge.
 export function sessionParentIndex(
-  references: readonly { kind?: string; parentSessionId: string; sessionId: string; owned?: boolean }[],
+  references: readonly {
+    kind?: string;
+    parentSessionId: string;
+    sessionId: string;
+    toolUseIds?: readonly string[];
+    owned?: boolean;
+    ownerUnknown?: true;
+  }[],
   claudeChildren: readonly { sessionId: string; parentSessionId: string }[] = [],
   codexChildren: readonly { threadId: string; parentThreadId: string | null; backgroundReview: boolean }[] = [],
 ): Map<string, SessionParentEdge> {
   const claimed = new Map<string, SessionParentEdge | null>();
-  const claim = (child: string, parent: string, relation: SessionParentRelation, owned = false): void => {
+  let conflicting = false;
+  const claim = (
+    child: string,
+    parent: string,
+    relation: SessionParentRelation,
+    owned = false,
+    ownerUnknown = false,
+  ): void => {
     if (child === parent) {
       return;
     }
     const held = claimed.get(child);
     if (held === undefined) {
-      claimed.set(child, owned ? { parent, relation, owned } : { parent, relation });
+      claimed.set(child, {
+        parent,
+        relation,
+        ...(owned ? { owned } : {}),
+        ...(ownerUnknown ? { ownerUnknown } : {}),
+      });
     } else if (held !== null && (held.parent !== parent || held.relation !== relation)) {
       claimed.set(child, null);
-    } else if (held !== null && owned && !held.owned) {
-      claimed.set(child, { ...held, owned });
+      conflicting = true;
+    } else if (held !== null && !ownerUnknown && (held.ownerUnknown || (owned && !held.owned))) {
+      claimed.set(child, owned || held.owned ? { parent, relation, owned: true } : { parent, relation });
     }
   };
-  for (const reference of references) {
-    if (reference.kind === 'dispatch') {
-      claim(reference.sessionId, reference.parentSessionId, 'dispatched', reference.owned === true);
+  const claimDispatches = (claims: typeof references): void => {
+    for (const reference of claims) {
+      if (reference.kind === 'dispatch') {
+        claim(
+          reference.sessionId,
+          reference.parentSessionId,
+          'dispatched',
+          reference.owned === true,
+          reference.ownerUnknown,
+        );
+      }
+    }
+  };
+  claimDispatches(references);
+  // A receipt moves only when another claim names a different parent for its session, and those two claims conflict.
+  if (conflicting) {
+    const placed = receiptsUnderSubagents(references, claudeChildren);
+    if (placed !== references) {
+      claimed.clear();
+      claimDispatches(placed);
     }
   }
   for (const child of claudeChildren) {
@@ -910,8 +999,9 @@ export function admittedDispatchReferences(
   claudeChildren: readonly { sessionId: string; parentSessionId: string }[] = [],
   codexChildren: readonly { threadId: string; parentThreadId: string | null; backgroundReview: boolean }[] = [],
 ): import('./transcript').ClaudeChildSessionReference[] {
-  const resolved = references.filter((reference) => reference.kind !== 'dispatch' || reference.file !== null);
-  const parents = sessionParentIndex(references, claudeChildren, codexChildren);
+  const claims = receiptsUnderSubagents(references, claudeChildren);
+  const resolved = claims.filter((reference) => reference.kind !== 'dispatch' || reference.file !== null);
+  const parents = sessionParentIndex(claims, claudeChildren, codexChildren);
   const duplicatesBySession = new Map<string, import('./transcript').ClaudeDispatchSessionReference[]>();
   for (const reference of resolved) {
     if (reference.kind !== 'dispatch') continue;
@@ -929,7 +1019,10 @@ export function admittedDispatchReferences(
     const duplicates = duplicatesBySession.get(reference.sessionId)!;
     if (new Set(duplicates.map((item) => item.file)).size !== 1) return [];
     const toolUseIds = [...new Set(duplicates.flatMap((item) => item.toolUseIds))].sort();
-    return [{ ...reference, toolUseIds, owned: edge.owned === true }];
+    const name = duplicates.find((item) => item.name)?.name ?? null;
+    const merged = { ...reference, toolUseIds, name, owned: edge.owned === true };
+    if (!edge.ownerUnknown) delete merged.ownerUnknown;
+    return [merged];
   });
 }
 
@@ -965,7 +1058,10 @@ export function dispatchedParents(edges: ReadonlyMap<string, SessionParentEdge>)
 // heading changed. Sorted, because the worker's order is not a fact the panel draws.
 export function sessionParentsKey(edges: ReadonlyMap<string, SessionParentEdge>): string {
   return [...edges]
-    .map(([child, edge]) => `${child}>${edge.parent}:${edge.relation}${edge.owned ? ':owned' : ''}`)
+    .map(
+      ([child, edge]) =>
+        `${child}>${edge.parent}:${edge.relation}${edge.owned ? ':owned' : edge.ownerUnknown ? ':unknown' : ''}`,
+    )
     .sort()
     .join(',');
 }
