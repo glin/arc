@@ -7175,17 +7175,22 @@ button.railfilterlabel:focus-visible {
   margin-top: 0.6em;
   padding: 0;
 }
-.context-idle-own + .context-idle.railfiltermatch {
-  margin-top: 0.3em;
-}
 .context-idle .railfilterlabel {
   flex: 1;
   text-align: center;
 }
-.context-idle-own {
-  margin-top: 0.6em;
-  text-align: center;
-  color: var(--idle);
+.context-idle-words {
+  position: relative;
+}
+.context-idle .picktick {
+  position: absolute;
+  right: 100%;
+  margin-right: 0.4em;
+  color: inherit;
+  font-size: inherit;
+}
+.context-idle [aria-pressed='false'] .picktick {
+  display: none;
 }
 .context-notes {
   margin: 0.7em 0;

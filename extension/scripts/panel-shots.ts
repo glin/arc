@@ -1815,7 +1815,7 @@ export async function shoot(
           : [near ? 350_000 : 68_000, 1_000_000];
     const on = shot.contextDetail === 'claude-idle-on';
     const terms = idleCompactTerms(provider, settingDefault('autoCompact.idleMinimum'));
-    const idle = { ...terms, on, own: on, setting: false };
+    const idle = { ...terms, on };
     composer.context = { ...composer.context, used, capacity, generation: 1, idle };
     await page.evaluate((message) => window.postMessage(message, '*'), payload);
     await page.evaluate(SETTLED);

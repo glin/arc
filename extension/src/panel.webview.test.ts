@@ -32141,7 +32141,7 @@ test('the Compact when idle button needs its terms, and its hint changes at the 
       return node;
     },
   } as unknown as Document;
-  const draw = (used: number, idle: boolean) => {
+  const draw = (used: number, idle: boolean, on = false) => {
     const host = document.createElement('div');
     const view = {
       used,
@@ -32152,13 +32152,20 @@ test('the Compact when idle button needs its terms, and its hint changes at the 
       compact: false,
       run() {},
       ...(idle
-        ? { idle: { on: false, own: false, minutes: 57, minimum: 150_000, toggle: (on: boolean) => ({ on, own: on }) } }
+        ? // A host of an earlier build also says that the choice is the session's own.
+          { idle: { on, minutes: 57, minimum: 150_000, toggle: (next: boolean) => next, ...({ own: true } as object) } }
         : {}),
     };
     drawContextDetail(document, host, view);
     const row = fakeFind(host as unknown as FakeElement, '.context-idle');
+    // The button is the only part that shows the choice.
+    assert.equal(fakeFind(host as unknown as FakeElement, '.context-idle-own'), null);
     return row && fakeFind(row, 'button');
   };
+  assert.deepEqual(
+    [draw(200_000, true, true)!.getAttribute('aria-pressed'), draw(200_000, true)!.getAttribute('aria-pressed')],
+    ['true', 'false'],
+  );
   assert.equal(draw(200_000, false), null);
   const hint = (used: number) => draw(used, true)!.dataset.hintDetail;
   assert.equal(hint(150_000), hint(200_000));
@@ -47826,18 +47833,18 @@ test('only a session that the reader runs gets the Compact when idle button', as
   const values: Record<string, unknown> = { 'autoCompact.whenIdle': false, 'autoCompact.idleMinimum': 150_000 };
   Object.assign(vscode.workspace, { getConfiguration: () => ({ get: (key: string) => values[key] ?? null }) });
   try {
-    const followed = { on: false, own: false, setting: false, minutes: 57, minimum: 150_000, press: undefined };
+    const followed = { on: false, minutes: 57, minimum: 150_000, press: undefined };
     assert.deepEqual(shown(), followed);
     Object.assign(values, { 'autoCompact.whenIdle': true, 'autoCompact.idleMinimum': 90_000 });
-    assert.deepEqual(shown(), { ...followed, on: true, setting: true, minimum: 90_000 });
+    assert.deepEqual(shown(), { ...followed, on: true, minimum: 90_000 });
     assert.equal(provider.idleCompactTermsOf('source')?.minimum, 90_000);
     pick(false);
-    assert.deepEqual([shown()?.on, shown()?.own], [false, true]);
+    assert.equal(shown()?.on, false);
   } finally {
     Object.assign(vscode.workspace, { getConfiguration });
   }
   pick(true);
-  assert.deepEqual([shown()?.on, shown()?.own], [true, true]);
+  assert.equal(shown()?.on, true);
   let press = 0;
   const choose = (on: boolean) =>
     provider.onMessage({ type: 'compactWhenIdle', session: 'source', on, press: ++press }, host);

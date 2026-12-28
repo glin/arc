@@ -841,9 +841,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       pop.setAttribute('aria-label', 'Context details');
       pop.tabIndex = -1;
       pop.removeAttribute('aria-describedby');
-      drawContextDetail(document, pop, listValue.context, () => {
-        if (anchor && !pop.hidden) place(anchor);
-      });
+      drawContextDetail(document, pop, listValue.context);
       const messages = pop.querySelector<HTMLDetailsElement>('.context-messages');
       if (messages) messages.open = contextMessagesOpen;
       return;

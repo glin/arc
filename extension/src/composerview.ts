@@ -1088,9 +1088,8 @@ export interface ComposerContext {
   idle?: IdleCompactChoice;
 }
 
-export interface IdleCompactChoice extends IdleChoice {
-  // The VS Code setting, which a session without its own choice follows.
-  setting: boolean;
+export interface IdleCompactChoice {
+  on: boolean;
   // The wait after the last model request, and the smallest context that Arc compacts.
   minutes: number;
   minimum: number;
@@ -1146,7 +1145,8 @@ export interface ComposerState {
   context: { used: number; max: number } | null;
   contextGeneration?: number;
   // The figures of the Compact when idle button. Null for a session that an agent runs.
-  idleCompact?: Omit<IdleCompactChoice, keyof IdleChoice> | null;
+  // The terms of the choice with the VS Code setting, which a session without its own choice follows.
+  idleCompact?: (Omit<IdleCompactChoice, 'on'> & { setting: boolean }) | null;
   answeredPicks?: AnsweredPicks;
   // The session's connected Remote Control and its checked link, kept in host memory only.
   // Absent or null while Remote Control is off, connecting, or unknown.
@@ -5161,7 +5161,9 @@ export function composerView(
             ...figure,
             generation: state.contextGeneration ?? 0,
             ...(figure.compact && state.idleCompact
-              ? { idle: { ...state.idleCompact, ...idleChoice(state.settings, state.idleCompact.setting) } }
+              ? (({ setting, ...terms }) => ({ idle: { ...terms, on: idleChoice(state.settings, setting).on } }))(
+                  state.idleCompact,
+                )
               : {}),
           };
         })(),

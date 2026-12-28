@@ -88,7 +88,7 @@ test('Tab reaches the Compact when idle button, and a saved choice leaves it foc
     await page.setContent(themed(pageHtml(), 'dark'));
     const payload = renderPayload();
     const { context } = (payload.usage as { composer: { context: Record<string, unknown> } }).composer;
-    context.idle = { on: false, own: false, setting: false, minutes: 57, minimum: 150_000 };
+    context.idle = { on: false, minutes: 57, minimum: 150_000 };
     await post(page, payload);
     await page.locator('.cctx').focus();
     const pop = page.locator('#composer-context-detail');
@@ -105,7 +105,7 @@ test('Tab reaches the Compact when idle button, and a saved choice leaves it foc
     const [{ press }] = sent;
     assert.deepEqual(sent, [{ type: 'compactWhenIdle', session: 's1', on: true, press }]);
     for (const on of [true, false]) {
-      context.idle = { on, own: on, setting: false, press, minutes: 57, minimum: 150_000 };
+      context.idle = { on, press, minutes: 57, minimum: 150_000 };
       await post(page, payload);
       assert.deepEqual([await focused(), await control!.getAttribute('aria-pressed')], [true, String(on)]);
     }
@@ -127,7 +127,7 @@ test('a late saved state never moves the Compact when idle choice back', async (
     const { context } = (payload.usage as { composer: { context: Record<string, unknown> } }).composer;
     // The host answers with the choice it saved and the last press that it handled.
     const answer = (on: boolean, press?: number) => {
-      context.idle = { on, own: on, setting: false, press, minutes: 57, minimum: 150_000 };
+      context.idle = { on, press, minutes: 57, minimum: 150_000 };
       return post(page, payload);
     };
     await answer(false);
@@ -178,64 +178,6 @@ test('a late saved state never moves the Compact when idle choice back', async (
     await answer(false, sent[2].press + 1);
     await page.locator('.cctx').focus();
     assert.equal(await shown(), 'false', 'a press that another session answered held the choice');
-  } finally {
-    await browser.close();
-  }
-});
-
-test('the Context popover says when a session has its own Compact when idle choice', async (t) => {
-  const browser = await browserOrNone();
-  if (!browser) {
-    t.skip('no browser installed');
-    return;
-  }
-  try {
-    const page = await browser.newPage();
-    await page.setContent(themed(pageHtml(), 'dark'));
-    const payload = nextTurnPayload('warm');
-    const { context } = (payload.usage as { composer: { context: Record<string, unknown> } }).composer;
-    const answer = (on: boolean, own: boolean, press?: number) => {
-      context.idle = { on, own, setting: true, press, minutes: 57, minimum: 150_000 };
-      return post(page, payload);
-    };
-    await answer(true, false);
-    await page.locator('.cctx').focus();
-    const pop = page.locator('#composer-context-detail');
-    const control = pop.locator('.context-idle button');
-    const note = pop.locator('.context-idle-own');
-    const read = async () => [await control.getAttribute('aria-pressed'), ...(await note.allTextContents())];
-    const bottom = () => pop.evaluate((node) => Math.round(node.getBoundingClientRect().bottom));
-    const end = await bottom();
-    assert.deepEqual(await read(), ['true']);
-    await control.click();
-    assert.deepEqual([await read(), await bottom()], [['false', 'Off for this session'], end]);
-    const press = await page.evaluate(
-      () => (window as any).__posted.filter((m: { type: string }) => m.type === 'compactWhenIdle').at(-1).press,
-    );
-    await answer(false, true, press);
-    assert.deepEqual(await read(), ['false', 'Off for this session']);
-    assert.equal(await control.evaluate((node) => node === document.activeElement), true, 'the note took the focus');
-
-    // A state that arrives during a press shows at once, and the button stays under the pointer.
-    const top = () => control.evaluate((node) => Math.round(node.getBoundingClientRect().top));
-    const held = await top();
-    await control.hover();
-    await page.mouse.down();
-    await answer(true, false, press);
-    assert.deepEqual([await read(), await top()], [['true'], held], 'the note moved the button');
-    await page.mouse.up();
-    assert.deepEqual([await read(), await top()], [['false', 'Off for this session'], held]);
-    const again = await page.evaluate(
-      () => (window as any).__posted.filter((m: { type: string }) => m.type === 'compactWhenIdle').at(-1).press,
-    );
-
-    // A saved choice stays the session's own when the setting later moves to the same state.
-    await answer(true, true, again);
-    assert.deepEqual(await read(), ['true', 'On for this session']);
-    await control.press('Space');
-    assert.deepEqual(await read(), ['false', 'Off for this session']);
-    await control.press('Space');
-    assert.deepEqual(await read(), ['true'], 'a session that asks for the state of the setting kept its own choice');
   } finally {
     await browser.close();
   }

@@ -14,32 +14,18 @@ export interface ContextDetailView {
   // The Compact when idle button, absent where Arc offers none.
   idle?: {
     on: boolean;
-    // The session has its own choice, so it does not follow the VS Code setting.
-    own: boolean;
     minutes: number;
     minimum: number;
     // Gives the choice that the session has after the press.
-    toggle(on: boolean): { on: boolean; own: boolean };
+    toggle(on: boolean): boolean;
   };
 }
 
-// Shows the current choice in a drawn popover, on the button and in the note above it. A change of the choice alone
-// redraws nothing, so the focus and the hint stay on the button. The popover grows upward from its foot, so the note never
-// moves the button from under a pointer.
-export function showIdleChoice(host: ParentNode, idle: { on: boolean; own: boolean } | undefined): void {
+// Shows the current choice on the button of a drawn popover. A change of the choice alone redraws nothing, so the focus
+// and the hint stay on the button.
+export function showIdleChoice(host: ParentNode, idle: { on: boolean } | undefined): void {
   const row = idle && host.querySelector('.context-idle');
-  if (!row) return;
-  row.querySelector('button')!.setAttribute('aria-pressed', String(idle.on));
-  const words = idle.own ? `${idle.on ? 'On' : 'Off'} for this session` : '';
-  const shown = host.querySelector('.context-idle-own');
-  if ((shown?.textContent ?? '') === words) return;
-  shown?.remove();
-  if (words) {
-    const note = row.ownerDocument.createElement('div');
-    note.className = 'context-idle-own';
-    note.textContent = words;
-    row.before(note);
-  }
+  if (row) row.querySelector('button')!.setAttribute('aria-pressed', String(idle.on));
 }
 
 const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
@@ -48,13 +34,7 @@ const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
     'Context that Arc cannot assign to a category, such as uncounted tool results and hidden inputs.',
 };
 
-// `resized` runs after a press that can change the height.
-export function drawContextDetail(
-  document: Document,
-  host: HTMLElement,
-  value: ContextDetailView,
-  resized?: () => void,
-): void {
+export function drawContextDetail(document: Document, host: HTMLElement, value: ContextDetailView): void {
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
     const node = document.createElement(tag);
     node.className = cls;
@@ -262,8 +242,14 @@ export function drawContextDetail(
   const { idle } = value;
   if (idle) {
     const row = el('div', 'railfiltermatch context-idle');
-    const toggle = el('button', 'railfilterlabel', 'Compact when idle');
+    const toggle = el('button', 'railfilterlabel');
     toggle.type = 'button';
+    // The tick stands before the words while the choice is on, and the words keep their place.
+    const words = el('span', 'context-idle-words');
+    const tick = el('span', 'picktick', '\u2713');
+    tick.setAttribute('aria-hidden', 'true');
+    words.append(tick, 'Compact when idle');
+    toggle.append(words);
     const hint = 'Compacts just before the prompt cache expires';
     const detail =
       used < idle.minimum
@@ -274,8 +260,7 @@ export function drawContextDetail(
     toggle.dataset.hintDescription = `${hint}. ${detail}`;
     toggle.addEventListener('click', (event) => {
       event.stopPropagation();
-      showIdleChoice(host, idle.toggle(toggle.getAttribute('aria-pressed') !== 'true'));
-      resized?.();
+      showIdleChoice(host, { on: idle.toggle(toggle.getAttribute('aria-pressed') !== 'true') });
     });
     row.append(toggle);
     host.append(row);
