@@ -134,8 +134,6 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   let lastBar: PanelUsage['bar'] = null;
   let lastMenus: PanelUsage['menus'] = {};
   let nextTurnFigure: ComposerNextTurn | null = null;
-  // The saved Compact when idle choice of the session on screen, which the next-turn line names while it is on.
-  let compactsWhenIdle = false;
   let floorEm = clampPromptFloor(options.initialFloor, Number.POSITIVE_INFINITY);
   let drawnFloorEm = PROMPT_FLOOR_MIN_EM;
   let ceilingEm = PROMPT_FLOOR_MIN_EM;
@@ -206,7 +204,7 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   };
   const faceName = (face: NextTurnFace, figure: ComposerNextTurn, now: number): string => {
     const sentence = face.lead + face.price + trailText(face.trail, figure, now);
-    return `${sentence}${sentence.endsWith('.') ? '' : '.'}${compactsWhenIdle ? ' Compacts when idle.' : ''} ${figure.disclosure}.`;
+    return `${sentence}${sentence.endsWith('.') ? '' : '.'} ${figure.disclosure}.`;
   };
   const detailList = () => {
     if (!nextTurnFigure) {
@@ -286,13 +284,6 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
         continue;
       }
       line.classList.toggle('is-off', one.state !== face.state);
-      const idle = line.querySelector('.cnextturnidle');
-      if (!compactsWhenIdle) idle?.remove();
-      else if (!idle) {
-        const words = wordsNode('Compacts when idle');
-        words.classList.add('cnextturnidle');
-        line.append(words);
-      }
       if (typeof one.trail !== 'string') {
         const near = nearAt(figure, now);
         const lead = line.querySelector('.cnextturnlead');
@@ -619,7 +610,6 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
       attachments.update(view);
       const staging = view && attachments.isStaging(view.sessionId) ? attachments.pendingLabel(view.sessionId) : '';
       const print = JSON.stringify([shape, staging]);
-      compactsWhenIdle = view?.context?.idle?.on === true;
       if (print === slotsPrint) {
         tickNextTurn(Date.now());
         measure();

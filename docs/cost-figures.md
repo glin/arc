@@ -112,7 +112,7 @@ GPT-5.5 and `gpt-5.5-2026-04-23` support only `24h` retention. Arc uses thirty m
 
 ## Read the next-turn starting price
 
-`Next turn starts at` estimates the minimum input-side list-price cost of existing context, before new prompt text or output.
+`Next turn from` estimates the minimum input-side list-price cost of existing context, before new prompt text or output.
 
 For the Claude status command, a warm cache prices `context_window.total_input_tokens` at the model's cache-read rate. A cold cache prices Claude Code's `prompt_cache.recache_tokens_if_cold` at the applicable cache-write rate. When that native re-cache count is absent, the command prices the recorded input context at the cold rate. Native cache state selects the displayed amount.
 

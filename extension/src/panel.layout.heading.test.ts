@@ -751,7 +751,7 @@ test('the next-turn line keeps one height through every state it can wear', { ti
         assert.ok(measured.rows <= 1, `the ${state} face wraps to ${measured.rows} rows at ${width}px`);
         assert.match(
           measured.name ?? '',
-          /^Next turn starts at \$\d/,
+          /^Next turn from \$\d/,
           `the price name does not open on the figure at ${width}px`,
         );
         // The accessible name must announce that price details can be opened.
@@ -760,12 +760,12 @@ test('the next-turn line keeps one height through every state it can wear', { ti
       }
       assert.match(
         seen.warm.text,
-        /^Next turn starts at \$[\d.]+, cached for another \d+[mhdwy]$/,
+        /^Next turn from \$[\d.]+, cached for \d+[mhdwy]$/,
         `the warm line reads "${seen.warm.text}" at ${width}px`,
       );
       assert.match(
         seen.cold.text,
-        /^Next turn starts at \$[\d.]+, uncached$/,
+        /^Next turn from \$[\d.]+, uncached$/,
         `the cold line reads "${seen.cold.text}" at ${width}px`,
       );
       assert.equal(seen.warm.statusTitle, 'Opus 5 cache lifetime: 1 hour', 'the cached status names no model lifetime');
@@ -774,7 +774,7 @@ test('the next-turn line keeps one height through every state it can wear', { ti
         'Opus 5 cache lifetime: 1 hour',
         'the uncached status names no model lifetime',
       );
-      assert.match(seen.warm.name ?? '', /cached for another/, 'the warm name does not carry its state');
+      assert.match(seen.warm.name ?? '', /, cached for \d/, 'the warm name does not carry its state');
       assert.match(seen.cold.name ?? '', /uncached/, 'the cold name does not carry its state');
       // Cache expiry must preserve the line height and prompt text field position.
 
@@ -906,7 +906,7 @@ test('pressing the next-turn price opens its working inside the panel', { timeou
       assert.equal(pop.describes, 'chippop', `the working is not tied to the price at ${width}px`);
       assert.match(
         pop.heading ?? '',
-        /^Next turn starts at \$[\d.]+, uncached$/,
+        /^Next turn from \$[\d.]+, uncached$/,
         `the working does not repeat the visible cold status at ${width}px`,
       );
       assert.equal(
@@ -1316,7 +1316,7 @@ test('the next-turn line enters cached-for-under-two-minutes wording on its tick
     };
     assert.match(
       before.heading ?? '',
-      /^Next turn starts at \$[\d.]+, cached for another \d+m$/,
+      /^Next turn from \$[\d.]+, cached for \d+m$/,
       `the open working does not begin with the line status: ${before.heading}`,
     );
     assert.equal(before.pinned, true, 'the open working is not pinned before the ticker moves');
@@ -1338,7 +1338,7 @@ test('the next-turn line enters cached-for-under-two-minutes wording on its tick
     assert.equal(nearWarm.span, '2m', 'the warm line does not keep the near figure');
     assert.match(
       nearWarm.heading ?? '',
-      /^Next turn starts at \$[\d.]+, cached for under 2m$/,
+      /^Next turn from \$[\d.]+, cached for under 2m$/,
       `the pinned working kept its prior status: ${nearWarm.heading}`,
     );
     assert.equal(nearWarm.pinned, true, 'the ticker unpinned the open working');

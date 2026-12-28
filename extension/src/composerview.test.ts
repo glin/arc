@@ -8140,12 +8140,12 @@ test('an explicit model choice with no exact public price removes the previous e
 test('the line names one figure and its cached status while it is warm', () => {
   const figure = nextTurnOf();
   assert.ok(figure?.warm, 'a recorded lifetime carries a warm face');
-  assert.equal(figure.warm.lead, 'Next turn starts at ');
+  assert.equal(figure.warm.lead, 'Next turn from ');
   assert.equal(figure.warm.price, '$0.31');
   // The panel ticker updates the remaining cache time in place.
   // The complete cache lifetime appears in a native tooltip.
   assert.deepEqual(figure.warm.trail, {
-    lead: ', cached for another ',
+    lead: ', cached for ',
     count: 'left',
     title: 'Opus 5 cache lifetime: 1 hour',
     near: { lead: ', cached for under ', value: '2m', trail: '' },
@@ -8282,7 +8282,7 @@ test('a cache that has only been written says so, so the first turn does not rea
     'a cache written by the first request is not treated as cold because no request read it back',
   );
   assert.ok(figure?.warm && typeof figure.warm.trail !== 'string');
-  assert.match(figure.warm.trail.lead, /^, cached for another /);
+  assert.match(figure.warm.trail.lead, /^, cached for $/);
 });
 
 test('the words follow the lifetime the record names, not the hour alone', () => {

@@ -2489,7 +2489,7 @@ const TIER_WORDS: Record<CacheTier, { bought: string; noun: string; window: stri
 const NEXT_TURN_DISCLOSURE = 'Details';
 
 // Shared text before the price on every estimate face.
-const NEXT_TURN_LEAD = 'Next turn starts at ';
+const NEXT_TURN_LEAD = 'Next turn from ';
 
 const NEXT_TURN_NOTES = ['Conservative API list-price estimates. Actual charges can differ.'];
 
@@ -2543,7 +2543,7 @@ function nextTurnFaces(
     statusTitle,
     // Show remaining cache time on the warm face.
     trail: {
-      lead: ', cached for another ',
+      lead: ', cached for ',
       count: 'left',
       title: lifetime,
       near: { lead: ', cached for under ', value: '2m', trail: '' },
