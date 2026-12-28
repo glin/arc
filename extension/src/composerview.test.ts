@@ -347,11 +347,6 @@ const CLAUDE_EXTENSION_BINARY = `${CLAUDE_EXTENSION_ROOT}/resources/native-binar
 const CLAUDE_EXTENSION_MUSL = `${CLAUDE_EXTENSION_ROOT}/resources/native-binaries/linux-x64-musl/claude`;
 const CLAUDE_EXTENSION_LEGACY = `${CLAUDE_EXTENSION_ROOT}/resources/native-binary/claude`;
 
-// A row of the Model menu with its default mark, as the New session menu writes the same row.
-function markedLabel(item: { label: string; byDefault?: boolean }): string {
-  return `${item.label}${item.byDefault ? ' (default)' : ''}`;
-}
-
 test('the reader setting decides what starts, whatever else is installed', () => {
   const launch = claudeLaunch(
     '  D:\\tools\\claude.exe ',
@@ -4742,7 +4737,7 @@ test('a session that started on the defaults offers the effort its draft named',
     const effort = (over: ComposerStateInput) => {
       const pick = drawn({ ...started, ...over }).picks.find((one) => one.control === 'model')!;
       const { model: aimed, items } = menu('effort', { ...started, ...over });
-      return [pick.suffix, aimed, items.filter((item) => item.checked).map(markedLabel)];
+      return [pick.suffix, aimed, items.filter((item) => item.checked).map((item) => item.label)];
     };
     const named = ['HIGH', 'listed', ['HIGH (default)']];
     assert.deepEqual(effort({ profile: draftProfile({ agent, model: '' }) }), named, 'the draft');
@@ -7816,7 +7811,7 @@ test("a running child's model names the prompt box, the live card and the price 
     // No row of the menu names the child's model, so none is chosen. The saved selection stays the alias in a setup that
     // inherits it, and at launch.
     const chosen = (state: ComposerState) =>
-      pickMenu('model', state)!.items.flatMap((item) => (item.checked ? [markedLabel(item)] : []));
+      pickMenu('model', state)!.items.flatMap((item) => (item.checked ? [item.label] : []));
     assert.deepEqual(chosen(running), [], at);
     assert.deepEqual(chosen(base), [`${listed} (default)`], at);
     // A list that names the child's model in its own row chooses that row, which then never folds away.
@@ -8519,7 +8514,7 @@ test('an effort whose model is not listed reads the saved pick and never claims 
   const settings = { ...base.settings, confirmedModel: 'claude-retired-1', confirmedEffort: 'high' };
   const pick = composerView({ ...base, settings })!.picks[0];
   assert.equal(pick.suffix, 'max');
-  assert.equal(pick.hint, 'Model');
+  assert.equal(pick.hint, 'Model and speed');
   assert.ok(
     pick.name.includes('The effort cannot change until Claude lists the model this session runs on.'),
     pick.name,
@@ -8818,14 +8813,9 @@ test('native Claude window defaults label and select the catalog model in drafts
     defaults: NATIVE_WINDOW_DEFAULTS,
   });
   const menu = pickMenu('model', state)!;
-  // The label leaves the default mark to the row, which draws it apart.
   assert.deepEqual(
-    menu.items.map((item) => [item.label, item.byDefault ?? false]),
-    [
-      ['Opus 5.5', true],
-      ['Sonnet 5.5', false],
-      ['Opus 4.6', false],
-    ],
+    menu.items.map((item) => item.label),
+    ['Opus 5.5 (default)', 'Sonnet 5.5', 'Opus 4.6'],
   );
   assert.deepEqual(
     menu.items.filter((item) => item.checked).map((item) => item.value),
@@ -8837,7 +8827,7 @@ test('native Claude window defaults label and select the catalog model in drafts
   });
   assert.deepEqual(
     launcher.agents.find((item) => item.value === 'claude')?.models.map((item) => item.label),
-    menu.items.map(markedLabel),
+    menu.items.map((item) => item.label),
   );
   assert.equal(selectedModelPick(NATIVE_WINDOW_MODELS, '', NATIVE_WINDOW_DEFAULTS)?.value, 'opus');
   assert.equal(modelLabel(NATIVE_WINDOW_MODELS, '', NATIVE_WINDOW_DEFAULTS), 'Opus 5.5');
@@ -8852,14 +8842,9 @@ test('native Claude window defaults tag and check the live catalog model without
     defaults: NATIVE_WINDOW_DEFAULTS,
   });
   const menu = pickMenu('model', state)!;
-  // The label leaves the default mark to the row, which draws it apart.
   assert.deepEqual(
-    menu.items.map((item) => [item.label, item.byDefault ?? false]),
-    [
-      ['Opus 5.5', true],
-      ['Sonnet 5.5', false],
-      ['Opus 4.6', false],
-    ],
+    menu.items.map((item) => item.label),
+    ['Opus 5.5 (default)', 'Sonnet 5.5', 'Opus 4.6'],
   );
   assert.deepEqual(
     menu.items.filter((item) => item.checked).map((item) => item.value),
@@ -8878,14 +8863,8 @@ test('native Claude window defaults give omitted drafts the catalog efforts and 
   });
   const menu = pickMenu('effort', state)!;
   assert.deepEqual(
-    menu.items.map((item) => [item.label, item.byDefault ?? false]),
-    [
-      ['low', false],
-      ['medium', false],
-      ['high', true],
-      ['xhigh', false],
-      ['max', false],
-    ],
+    menu.items.map((item) => item.label),
+    ['low', 'medium', 'high (default)', 'xhigh', 'max'],
   );
   assert.deepEqual(
     menu.items.filter((item) => item.checked).map((item) => item.value),
@@ -8972,18 +8951,18 @@ test.each(['claude-opus-4-20250514', 'claude-opus-5-20260115', 'claude-sonnet-5-
     const state = composerState({ models: catalog, model: '', effort: '', profile, defaults });
     const menu = pickMenu('model', state)!;
     assert.deepEqual(
-      menu.items.map((item) => [item.value, markedLabel(item), item.checked]),
+      menu.items.map((item) => [item.value, item.label, item.checked]),
       [['snapshot', 'Dated model (default)', true]],
     );
     assert.equal(composerView(state)?.picks.find((item) => item.control === 'model')?.label, 'Dated model (default)');
     const launcher = sessionLauncherView(null, [profile], { claude: catalog }, [], { claude: defaults });
     assert.deepEqual(
       launcher.agents.find((item) => item.value === 'claude')?.models.map((item) => item.label),
-      menu.items.map(markedLabel),
+      menu.items.map((item) => item.label),
     );
     const live = pickMenu('model', composerState({ models: catalog, model: '', effort: '', defaults }))!;
     assert.deepEqual(
-      live.items.map((item) => [item.value, markedLabel(item), item.checked]),
+      live.items.map((item) => [item.value, item.label, item.checked]),
       [['snapshot', 'Dated model (default)', true]],
     );
     assert.deepEqual(modelAfterPick(catalog, '', '', 'snapshot', defaults), { model: '', effort: '' });
@@ -10890,7 +10869,7 @@ test('the speed menu lists what the next model offers and never hides the speed 
     claudeSpeedState('standard', { selectedModel: model, ...speed });
   assert.deepEqual(speeds(claude('claude-opus-5')), ['Standard chosen', 'Fast']);
   assert.deepEqual(speeds(claude('claude-opus-5', { fastMode: true })), ['Standard', 'Fast chosen']);
-  assert.deepEqual(speeds(claude('claude-opus-4-8')), []);
+  assert.deepEqual(speeds(claude('claude-opus-4-8')), ['Standard chosen'], 'the section left with the model');
 });
 
 test('a model row carries the efforts and speeds that its pick leaves', () => {
@@ -10906,7 +10885,11 @@ test('a model row carries the efforts and speeds that its pick leaves', () => {
     pickMenu('model', state)!.items.map((item) =>
       item.checked ? `${item.label} chosen` : [item.label, words(item.picked?.effort), words(item.picked?.speed)],
     );
-  const expected = ['A chosen', ['B', ['low', 'high'], []], ['C', ['max chosen'], ['Standard chosen', 'Fast']]];
+  const expected = [
+    'A chosen',
+    ['B', ['low', 'high'], ['Standard chosen']],
+    ['C', ['max chosen'], ['Standard chosen', 'Fast']],
+  ];
   const live = composerState({ agent: 'codex', models, model: 'a', effort: 'max' });
   assert.deepEqual(picked(live), expected);
   const profile = draftProfile({ agent: 'codex', model: 'a', effort: 'max' });

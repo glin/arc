@@ -7453,9 +7453,9 @@ test(
         ['effort', 'low'],
         ['speed', 'fast'],
       ]);
-      // A model without speeds takes the Speed section away, and the focus moves to the section above it.
+      // A model with Standard alone keeps the Speed section, and the focus moves to that speed.
       await answer(at('Luna 6', 'low'));
-      assert.equal(await focused(), 'effort:low', 'the section that left took the focus with it');
+      assert.equal(await focused(), 'speed:standard', 'the speed that left took the focus with it');
       await page.keyboard.press('Tab');
       assert.deepEqual([await focused(), await menu.isHidden()], ['askmode', true]);
       await page.locator('#composer-model').click();
@@ -7479,7 +7479,11 @@ test(
       await page.locator('#composer-model').click();
       const before = ((await picks()) as unknown[]).length;
       await page.locator('[data-control="model:Luna 6"]').click();
-      assert.deepEqual(await chosen(), ['model:Luna 6', 'effort:high'], 'the menu did not follow the press');
+      assert.deepEqual(
+        await chosen(),
+        ['model:Luna 6', 'effort:high', 'speed:standard'],
+        'the menu did not follow the press',
+      );
       await page.locator('[data-control="model:Astra 6.3"]').click();
       await page.locator('[data-control="effort:low"]').click();
       await page.locator('[data-control="effort:high"]').click();

@@ -3722,6 +3722,10 @@ button.cctx:hover {
   margin-left: 0.2em;
   color: var(--vscode-descriptionForeground);
 }
+.cpick.has-speed:hover:not([disabled]) .choice-suffix,
+.cpick.has-speed[aria-expanded='true'] .choice-suffix {
+  color: inherit;
+}
 .cpick.has-speed .cchev {
   flex: none;
 }
@@ -5619,12 +5623,22 @@ button.sbread:hover {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }
-/* The default of the agent's settings, as a quiet word after the name. */
-.modeldefault {
-  margin-left: 0.4em;
+/* Hidden pills of the other models lie under the shown ones, so the section keeps the room of the tallest set. */
+.modelslot {
+  display: grid;
+}
+.modelslot > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.modelroom {
+  visibility: hidden;
+}
+.modelnone {
+  padding: 4px 10px;
   color: var(--idle);
-  font-size: var(--t-small);
-  font-weight: 400;
+  font-size: var(--t-body);
+  line-height: 1.4;
 }
 /* Pills that need two lines share them evenly, so no pill stands alone on the last line. */
 .modelpop .railfiltermatch {

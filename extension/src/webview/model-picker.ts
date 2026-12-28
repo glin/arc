@@ -41,43 +41,50 @@ function ModelRow({ item, press }: { item: Item; press(): void }) {
     [
       h('span', { class: 'picktick', 'aria-hidden': 'true' }, item.checked ? '\u2713' : ''),
       h('span', { class: 'pickbody' }, [
-        h('span', { class: 'pickname' }, [
-          item.label,
-          item.byDefault ? [' ', h('span', { class: 'modeldefault' }, 'default')] : null,
-        ]),
+        h('span', { class: 'pickname' }, item.label),
         item.description ? [' ', h('span', { class: 'pickwhy' }, item.description)] : null,
       ]),
     ],
   );
 }
 
-function PillSection({ menu, choose }: { menu: Menu; choose(item: Item): void }) {
+// `sets` holds the choices that the other models leave. Hidden copies keep their room, so the menu does not move when
+// the reader picks another model.
+function PillSection({ menu, sets, choose }: { menu: Menu; sets: readonly string[][]; choose(item: Item): void }) {
   const nameId = `composer-${menu.control}-name`;
   return h('div', { class: 'railfiltersection' }, [
     h('div', { class: 'railfiltersectionname', id: nameId }, menu.head),
-    h(
-      'div',
-      { class: 'railfiltermatch', role: 'radiogroup', 'aria-labelledby': nameId },
-      menu.items.map((item) =>
+    h('div', { class: 'modelslot' }, [
+      ...sets.map((labels) =>
         h(
-          'button',
-          {
-            key: item.value,
-            type: 'button',
-            class: 'railfilterlabel',
-            role: 'radio',
-            'aria-checked': String(item.checked),
-            tabIndex: item.checked ? 0 : -1,
-            'data-control': `${menu.control}:${item.value}`,
-            // A pill has no room for the default mark, so its hover and its name carry it.
-            'aria-label': item.byDefault ? `${item.label}, default` : undefined,
-            'data-hint': item.byDefault ? `Default ${menu.head.toLowerCase()}` : undefined,
-            onClick: () => choose(item),
-          },
-          item.label,
+          'div',
+          { key: labels.join(), class: 'railfiltermatch modelroom', 'aria-hidden': 'true' },
+          labels.map((label) => h('span', { class: 'railfilterlabel' }, label)),
         ),
       ),
-    ),
+      menu.items.length
+        ? h(
+            'div',
+            { key: 'choices', class: 'railfiltermatch', role: 'radiogroup', 'aria-labelledby': nameId },
+            menu.items.map((item) =>
+              h(
+                'button',
+                {
+                  key: item.value,
+                  type: 'button',
+                  class: 'railfilterlabel',
+                  role: 'radio',
+                  'aria-checked': String(item.checked),
+                  tabIndex: item.checked ? 0 : -1,
+                  'data-control': `${menu.control}:${item.value}`,
+                  onClick: () => choose(item),
+                },
+                item.label,
+              ),
+            ),
+          )
+        : h('div', { key: 'none', class: 'modelnone' }, menu.empty),
+    ]),
   ]);
 }
 
@@ -85,6 +92,8 @@ function ModelMenu(props: {
   models: Menu;
   tails: readonly Menu[];
   unfolded: boolean;
+  // The value of the model that was chosen when the menu opened.
+  first: string | undefined;
   fold(): void;
   choose(menu: Menu, item: Item): void;
 }) {
@@ -93,7 +102,14 @@ function ModelMenu(props: {
   const newest = models.items.filter((item) => !item.older);
   const older = models.items.filter((item) => item.older);
   // The chosen older model never folds away, so the fold line counts only the others.
-  const folded = older.filter((item) => !item.checked);
+  // The model that was chosen when the menu opened stays too, so the rows do not move under the pointer.
+  const kept = older.filter((item) => item.checked || item.value === props.first);
+  const folded = older.filter((item) => !kept.includes(item));
+  const sets = (control: Menu['control']) => {
+    if (control !== 'effort' && control !== 'speed') return [];
+    const all = models.items.map((item) => (item.picked?.[control] ?? []).map((choice) => choice.label));
+    return [...new Map(all.filter((labels) => labels.length).map((labels) => [labels.join(), labels])).values()];
+  };
   return [
     // The agent can hide every model that it lists and still offer efforts for the one in use.
     models.items.length
@@ -101,7 +117,7 @@ function ModelMenu(props: {
           h('div', { class: 'pickhead', id: `${ID}-name` }, models.head),
           h('div', { class: 'modellist', role: 'radiogroup', 'aria-labelledby': `${ID}-name` }, [
             ...newest.map(row),
-            ...(unfolded ? [] : older.filter((item) => item.checked).map(row)),
+            ...(unfolded ? [] : kept.map(row)),
             folded.length
               ? h(
                   'button',
@@ -127,9 +143,12 @@ function ModelMenu(props: {
           ]),
         ])
       : null,
-    ...props.tails.map((menu) =>
-      h(PillSection, { key: menu.control, menu, choose: (item: Item) => props.choose(menu, item) }),
-    ),
+    ...props.tails
+      .map((menu) => ({ menu, sets: sets(menu.control) }))
+      .filter(({ menu, sets }) => menu.items.length || sets.length)
+      .map(({ menu, sets }) =>
+        h(PillSection, { key: menu.control, menu, sets, choose: (item: Item) => props.choose(menu, item) }),
+      ),
   ];
 }
 
@@ -140,6 +159,7 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
   const [unfolded, setUnfolded] = useState(false);
   const focused = useRef(false);
   const opened = useRef(false);
+  const first = useRef<string>();
   const search = useRef({ text: '', at: 0 });
   const current = useRef(props);
   current.current = props;
@@ -243,15 +263,28 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
       return;
     }
     node.hidden = false;
-    if (!opened.current) node.style.maxHeight = '';
-    const tails = [props.efforts, props.speeds].filter((menu): menu is Menu => !!menu?.items.length);
+    if (!opened.current) {
+      node.style.maxHeight = '';
+      first.current = models.items.find((item) => item.checked)?.value;
+    }
+    const tails = [props.efforts, props.speeds].filter((menu): menu is Menu => !!menu);
     // A pressed model can offer other sections than the one that the button still names.
     node.setAttribute(
       'aria-label',
       modelMenuSections(models.items, props.efforts?.items ?? [], props.speeds?.items ?? []),
     );
     keepRadioFocus(node, () =>
-      render(h(ModelMenu, { models, tails, unfolded, fold: () => setUnfolded(!unfolded), choose: props.choose }), node),
+      render(
+        h(ModelMenu, {
+          models,
+          tails,
+          unfolded,
+          first: first.current,
+          fold: () => setUnfolded(!unfolded),
+          choose: props.choose,
+        }),
+        node,
+      ),
     );
     place();
     if (!opened.current) {
