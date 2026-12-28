@@ -17155,7 +17155,7 @@ test('performance diagnostics are a redacted read-only snapshot of held state', 
   assert.equal(sent.length, 1, 'a webview message bypasses the one path that records its type and serialized bytes');
   sourceMatch(
     panelHostSource,
-    /const serializedBytes = budget === null \? null : serializedMessageBytes\(message\);/,
+    /const serializedBytes =\s*budget === null\s*\? null\s*: timedHostStep\(this\.performanceCounters, 'messageBytes', \(\) => serializedMessageBytes\(message\)\);/,
     'an unbudgeted message pays for a serialization that diagnostics cannot use',
   );
   sourceMatch(
@@ -17181,7 +17181,7 @@ test('performance diagnostics are a redacted read-only snapshot of held state', 
   );
   const measuredAt = layoutIndexOf(
     sendBody,
-    'const serializedBytes = budget === null ? null : serializedMessageBytes(message);',
+    "const serializedBytes = budget === null ? null : timedHostStep(this.performanceCounters, 'messageBytes', () => serializedMessageBytes(message));",
   );
   assert.ok(
     postedAt >= 0 && measuredAt > postedAt,

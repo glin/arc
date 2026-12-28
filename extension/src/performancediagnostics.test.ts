@@ -1238,6 +1238,66 @@ test('a late tick lists the longest steps that ended while it was overdue with t
   }
 });
 
+test('a cost load reports the longest turn up to the turn of its list post, and a load that ends without a post reports none', () => {
+  vi.useFakeTimers();
+  let at = 0;
+  const delay = {
+    count: 0,
+    max: 0,
+    enable: vi.fn<() => boolean>(),
+    disable: vi.fn<() => boolean>(),
+    percentile: () => 0,
+  };
+  const counters = new PanelPerformanceCounters(
+    0,
+    undefined,
+    undefined,
+    () => at,
+    undefined,
+    undefined,
+    () => delay,
+  );
+  const measures = () => {
+    const { costLoadMs, costLoadTurnMaxMs } = counters.snapshot().gauges;
+    return [costLoadMs, costLoadTurnMaxMs];
+  };
+  try {
+    counters.costLoadBegan();
+    at = 1_700;
+    counters.costLoadTurnEnded();
+    at = 5_000;
+    counters.costLoadPosted();
+    // The monitor holds a short turn until it takes the sample behind the turn of the post.
+    delay.max = 30e6;
+    vi.advanceTimersByTime(100);
+    assert.deepEqual(measures(), [5_000, undefined]);
+    Object.assign(delay, { count: 1, max: 2_100e6 });
+    vi.advanceTimersByTime(100);
+    assert.deepEqual(measures(), [5_000, 2_100]);
+    assert.equal(delay.disable.mock.calls.length, 1, 'the monitor still runs');
+
+    // A load that posts in its own turn has no later turn.
+    Object.assign(delay, { count: 0, max: 0 });
+    counters.costLoadBegan();
+    at = 5_400;
+    counters.costLoadPosted();
+    at = 5_500;
+    counters.costLoadTurnEnded();
+    assert.deepEqual(measures(), [400, 500]);
+
+    counters.costLoadBegan();
+    counters.costLoadTurnEnded();
+    counters.dispose();
+    counters.costLoadPosted();
+    vi.advanceTimersByTime(100);
+    assert.deepEqual(measures(), [400, 500]);
+    assert.equal(delay.disable.mock.calls.length, 3, 'the disposal left the monitor of the load running');
+  } finally {
+    counters.dispose();
+    vi.useRealTimers();
+  }
+});
+
 test('a step that spans a wait records its full span, and a late tick sums its steps by name', () => {
   const { counters, clock, advance, largest, done } = lateTicks();
   try {

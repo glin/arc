@@ -20,6 +20,8 @@ Panel session and turn estimates retain safely attributable priced usage when ot
 
 Session headings read lifetime spend independently of parsed timeline windows. `turnCardCost` adds dispatched contributions to `turnCost` in [`turncard.ts`](../extension/src/turncard.ts). Cost detail uses the retained lifetime projection. Execution figures and Activity tool counts do not establish billing request counts.
 
+A figures pass computes the lifetime figures of many changed sessions in slices, so the panel host answers a click between two slices. A pass is due after the cost ledger loads, after the saved spend sources are admitted, and after the first complete discovery reply of a workspace. It opens at the next read for the session list when more than eight sessions changed and the cost ledger is loaded. Every other change computes in one turn. While a pass is open, the session list keeps the figures of the last complete read. A dispatched cost in a turn card keeps its `+`. After the last changed session, the pass compares the present inputs again. With at most eight changed sessions, it computes them and publishes every figure at once. With more, it starts another round. After three rounds it publishes the figures of its last round, and another pass is due. A change of the workspace folders ends the pass, and nothing publishes.
+
 ### Warning scopes
 
 [`cacheWriteWarnings`](../extension/src/turncard.ts) owns cache-write thresholds and eligibility. Main and identified delegated scopes qualify separately. Never pool delegated identities. Compactions, supplemental usage, and advisor consultations stay outside this calculation.

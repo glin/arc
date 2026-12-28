@@ -2,6 +2,7 @@ import { codexLeadingCompactionRecords } from './turnfixtures';
 import { syncBuiltinESMExports } from 'node:module';
 import { describe, test, vi, onTestFinished } from 'vitest';
 import { IntegrityScheduler } from './scheduler';
+import { publicPricingValidUntil } from './pricing';
 import {
   costStateDependency,
   costStateIdentity,
@@ -108,6 +109,7 @@ import {
   type SpendSessionFile,
   type SpendFileIndex,
   type SpendRecordView,
+  type SpendSourcePending,
   type UsageEvent,
   type UsageCounts,
   type UsageReducerFactory,
@@ -619,9 +621,13 @@ function sessionFactsOf(
 }
 
 // Recalculate lifetime figures for all sessions from the complete project sources.
-function projectFactsOf(files: readonly SpendFileIndex[], sources: readonly SessionSpendSource[]) {
+function projectFactsOf(
+  files: readonly SpendFileIndex[],
+  sources: readonly SessionSpendSource[],
+  pending?: () => boolean,
+) {
   const awaiting = new Set<string>();
-  const parts = sessionSpendPartsBySession(files, sources, awaiting);
+  const parts = sessionSpendPartsBySession(files, sources, awaiting, pending);
   const turns = sessionTurnStatsBySession(files, sources);
   const cache = sessionCacheFactsBySession(files, sources);
   const ids = new Set([...Object.keys(parts), ...Object.keys(turns), ...Object.keys(cache)]);
@@ -940,7 +946,7 @@ test('a grown transcript recalculates the lifetime figures of the one session th
   assert.deepEqual(calculated, ['c']);
 });
 
-test('lifetime figures held per session equal a calculation from scratch after any sequence of changes', () => {
+test('lifetime figures held or filled per session equal a calculation from scratch after any sequence of changes', () => {
   // A small seeded generator, so a failure names a sequence that can be replayed.
   let seed = 0x5eed;
   const random = (below: number) => {
@@ -960,11 +966,38 @@ test('lifetime figures held per session equal a calculation from scratch after a
     const listed = layout % 5 === 4 ? own.filter((source) => source.sessionId !== 'c') : own;
     return [...listed, agent, other, ...dispatched];
   };
-  const { read, calculated } = sessionFiguresReader();
+  // Each session's figures carry the end of their price window, and the projection adds the present name.
+  type Figures = NonNullable<ReturnType<typeof sessionFactsOf>> & { pricedUntil: number };
+  const calculated: string[] = [];
   let sources = sourcesFor(0);
   let files: SpendFileIndex[] = [];
+  let quotedAt = Date.parse('2027-02-01T00:00:00Z');
+  let name = 'name-0';
+  let open = true;
+  const inputs = () => {
+    const [present, held] = [name, open];
+    return {
+      calculate: (
+        id: string,
+        own: readonly SpendRecordView[],
+        from: readonly SessionSpendSource[],
+        reads: SpendSourcePending,
+        at: number,
+      ) => {
+        calculated.push(id);
+        const facts = sessionFactsOf(id, own, from, reads);
+        return facts && { ...facts, pricedUntil: publicPricingValidUntil(at) };
+      },
+      assemble: (figures: ReadonlyMap<string, unknown>) => Object.fromEntries(figures),
+      pending: () => held,
+      projection: { input: present, project: (figures: Figures) => ({ ...figures, name: present }) },
+    };
+  };
+  const cache = new SessionFiguresCache<Figures, Record<string, unknown>, Figures & { name: string }>();
   let ops = 0;
   let recalculated = 0;
+  let taken = 0;
+  let filled = new Set<string>();
   for (let step = 0; step < 1_000; step++) {
     const change = random(10);
     const file = paths[random(paths.length)];
@@ -983,11 +1016,40 @@ test('lifetime figures held per session equal a calculation from scratch after a
       files = [];
       sources = sourcesFor(random(30));
     }
+    if (random(8) === 0) name = `name-${random(3)}`;
+    if (random(8) === 0) open = !open;
+    // The clock crosses the price change of 2027-03-01 in both directions.
+    if (random(20) === 0)
+      quotedAt = Date.parse(quotedAt < Date.parse('2027-03-01T08:00:00Z') ? '2027-04-01' : '2027-02-01');
+    // A slice computes some changed sessions, and more changes follow before the next read.
+    if (random(2) === 0) {
+      const { calculate, pending, projection } = inputs();
+      const compared = cache.compare(files, sources, pending, projection.input, quotedAt);
+      for (const session of compared?.changed ?? []) {
+        if (random(3) === 0) continue;
+        cache.fill(compared!, session, calculate, projection.project);
+        filled.add(session.sessionId);
+      }
+      if (random(2) === 0) continue;
+    }
+    const { calculate, assemble, pending, projection } = inputs();
+    const pricedUntil = publicPricingValidUntil(quotedAt);
+    const scratch = Object.fromEntries(
+      Object.entries(projectFactsOf(files, sources, pending)).map(([id, facts]) => [
+        id,
+        { ...facts, pricedUntil, name },
+      ]),
+    );
     calculated.length = 0;
-    assert.deepEqual(read(files, sources), projectFactsOf(files, sources), `step ${step} after change ${change}`);
+    const figures = cache.read(files, sources, calculate, assemble, pending, projection, quotedAt);
+    assert.deepEqual(figures, scratch, `step ${step} after change ${change}`);
+    assert.deepEqual(cache.last(), scratch);
     ops++;
     recalculated += calculated.length;
+    taken += [...filled].filter((session) => !calculated.includes(session)).length;
+    filled = new Set();
   }
+  assert.ok(taken > 0, 'no read took a filled result');
   assert.ok(recalculated < ops * sessions.length, 'every change recalculated every session');
   assert.ok(recalculated > 0, 'the sequence changed nothing the figures read');
 });

@@ -679,7 +679,11 @@ import {
   type SpendRecordView,
   type SpendPendingAnswers,
   type SpendSourcePending,
+  FIGURES_IN_ONE_TURN,
+  FIGURES_ROUNDS,
+  FIGURES_SLICE_MS,
   SessionFiguresCache,
+  type SessionFiguresComparison,
   SpendCoverage,
   type SessionRailFacts,
   SubagentDirectoryCache,
@@ -1075,7 +1079,8 @@ type DispatchedCostsCaller =
   | 'childrenProgress'
   | 'childrenComplete'
   | 'spendRefined'
-  | 'historyCutoff';
+  | 'historyCutoff'
+  | 'lifetimeFigures';
 
 // The writer that last set members pending, named in the performance counters of a grown member miss.
 type DiscoveryPendingWriter =
@@ -1775,6 +1780,27 @@ interface SessionHeldFigures {
 interface SessionPricedFigures {
   lifetime?: (labels: ModelLabels | undefined) => SessionLifetimeFigures;
   dispatched?: Record<string, HeldDispatchedCost>;
+}
+
+// The inputs of one round of a figures pass, compared with the figures that the host holds. Null means that nothing
+// changed.
+interface FiguresRound {
+  labels: ModelLabels | undefined;
+  compared: SessionFiguresComparison<SessionPricedFigures, SessionHeldFigures> | null;
+}
+
+// A calculation of many sessions' lifetime figures in slices. The figures of the last complete read show until it
+// publishes.
+interface FiguresPass {
+  epoch: number;
+  // The rounds since the pass opened, or since the last event that makes a pass due.
+  rounds: number;
+  round: FiguresRound;
+  // The changed sessions of the round that a slice computed.
+  filled: number;
+  compare: () => FiguresRound;
+  fill: (round: FiguresRound, at: number) => void;
+  settle: (round: FiguresRound) => LifetimeFigures;
 }
 
 interface SessionLifetimeFigures {
@@ -3442,6 +3468,12 @@ export class PanelProvider implements vscode.Disposable {
   private projectSpendFirstIndexEnd = false;
   private lifetimeFigures = new SessionFiguresCache<SessionPricedFigures, LifetimeFigures, SessionHeldFigures>();
   private discoveredCardFigures?: typeof this.lifetimeFigures;
+  private figuresPass?: FiguresPass;
+  // Set by the cost load, the admission of the saved sources, and the first complete discovery reply of a workspace
+  // epoch.
+  private figuresPassDue = false;
+  // The workspace epoch whose first complete discovery reply was applied.
+  private figuresReplyEpoch: number | null = null;
   private dispatchedCardPrints = new Map<string, string>();
   // The cache-expiry warning each drawn turn card shows, by card key.
   private cacheExpiryCardPrints = new Map<string, string>();
@@ -5147,6 +5179,7 @@ export class PanelProvider implements vscode.Disposable {
     this.rowSenders = undefined;
     if (this.disposed) return;
     this.disposed = true;
+    this.figuresPass = undefined;
     this.orphanTabListener?.dispose();
     this.orphanTabListener = undefined;
     this.cancelOrphanTabCheck();
@@ -5441,7 +5474,7 @@ export class PanelProvider implements vscode.Disposable {
   // Poll while the panel is visible to detect transcript changes without a watcher event.
   private startPolling(): void {
     this.watching = true;
-    this.spendIntegrity?.start();
+    if (this.projectSpendHydrated) this.spendIntegrity?.start();
     if ((this.projectSpendQueue?.length || this.projectSpendIndexing) && !this.projectSpendTick)
       this.scheduleNextProjectSpendFile();
     if (this.poll) {
@@ -6443,6 +6476,9 @@ export class PanelProvider implements vscode.Disposable {
     for (const host of this.hosts) this.performanceCounters?.abandonSelection?.(host, 'workspace-changed');
     this.cancelProjectSpendHydration();
     this.projectSpendHydrationReady = false;
+    // A pass over the figures of the previous folders publishes nothing.
+    this.figuresPass = undefined;
+    this.performanceCounters?.costLoadStopped?.();
     this.repositoryScopeReady = false;
     this.repositoryScopeRoots = [];
     for (const work of this.selectionWorks?.values() ?? []) work.controller.abort();
@@ -8018,7 +8054,10 @@ export class PanelProvider implements vscode.Disposable {
     const posted = timedHostStep(this.performanceCounters, `webviewPost:${kind}`, post);
     const budget = messageByteBudget(kind);
     const measuring = budget === null ? 0 : this.health?.begin('serialize');
-    const serializedBytes = budget === null ? null : serializedMessageBytes(message);
+    const serializedBytes =
+      budget === null
+        ? null
+        : timedHostStep(this.performanceCounters, 'messageBytes', () => serializedMessageBytes(message));
     if (measuring) this.health?.settle(measuring);
     this.performanceCounters.recordMessage(kind, serializedBytes, host);
     measured?.(serializedBytes);
@@ -17807,9 +17846,11 @@ export class PanelProvider implements vscode.Disposable {
       now < held.pricingUntil
     )
       return held.picked;
-    const picked = this.compressedSpendPick(
-      sessionLifetimeDisplayFiles(this.projectSpendBusy(), this.projectSpendFiles, this.projectSpendVisibleFiles),
-      now,
+    const picked = this.hostStep('lifetimeDisplayPick', () =>
+      this.compressedSpendPick(
+        sessionLifetimeDisplayFiles(this.projectSpendBusy(), this.projectSpendFiles, this.projectSpendVisibleFiles),
+        now,
+      ),
     );
     this.lifetimeDisplayPick = {
       files: this.projectSpendFiles,
@@ -17828,7 +17869,10 @@ export class PanelProvider implements vscode.Disposable {
   // The session figures combine admitted saved or discovered sources with new sessions awaiting discovery.
   // Project cost, cost-state indexing, and dispatch ownership use discovered session sources for relationships.
   private rowSpendSources(): readonly SessionSpendSource[] {
-    if (this.savedRowSources === undefined) this.savedRowSources = this.admitSavedSpendSources();
+    if (this.savedRowSources === undefined) {
+      this.savedRowSources = this.hostStep('spendSources:admit', () => this.admitSavedSpendSources());
+      if (this.savedRowSources) this.figuresPassDue = true;
+    }
     const base = this.savedRowSources ?? this.sessionSpendSources;
     return this.newSessionSpendSources.offered.length ? this.newSessionSpendSources.merged(base) : base;
   }
@@ -17914,142 +17958,243 @@ export class PanelProvider implements vscode.Disposable {
     return admitted.sources;
   }
 
-  // Turn cards read lifetime figures after the first complete reply retires the saved sources.
+  // Turn cards read lifetime figures after the first complete reply retires the saved sources, and outside a figures
+  // pass.
   private cardLifetimeFigures(): LifetimeFigures {
-    if (!this.claudeChildrenDiscovered || this.savedRowSources)
+    const rows = this.claudeChildrenDiscovered && !this.savedRowSources ? this.lifetimeFiguresBySession() : undefined;
+    if (!rows || this.figuresPass)
       return { stats: {}, costs: {}, contextDetails: {}, cacheExpiryCounts: {}, cacheExpiryFacts: {}, dispatched: {} };
     if (!this.newSessionSpendSources.offered.length) {
       this.discoveredCardFigures = undefined;
-      return this.lifetimeFiguresBySession();
+      return rows;
     }
+    // The row figures supply every session whose sources are equal, so this read computes only the offered sessions.
     return this.lifetimeFiguresBySession(
       this.sessionSpendSources,
-      (this.discoveredCardFigures ??= new SessionFiguresCache()),
+      (this.discoveredCardFigures ??= new SessionFiguresCache(this.lifetimeFigures)),
     );
   }
 
+  // Without `sources`, reads the figures of the session list. This read alone opens a figures pass: when one is due
+  // and more than `FIGURES_IN_ONE_TURN` sessions changed. While a pass is open it returns the figures of the last
+  // complete read.
   private lifetimeFiguresBySession(
     sources?: readonly SessionSpendSource[],
     cache = this.lifetimeFigures,
   ): LifetimeFigures {
     return this.hostStep('lifetimeFigures', () => {
+      const calculate = (
+        sessionId: string,
+        files: readonly SpendRecordView[],
+        sources: readonly SessionSpendSource[],
+        pending: SpendSourcePending,
+        quotedAt: number,
+      ): SessionPricedFigures | undefined => {
+        // The contributions are priced here, once per change, so a card draw only looks them up.
+        const contributions = sources.some((source) => source.dispatchedVia !== undefined)
+          ? dispatchedSpendPartsBySession(files, sources, pending)[sessionId]
+          : undefined;
+        const dispatched = contributions
+          ? Object.fromEntries(
+              Object.entries(contributions).map(([via, contribution]): [string, HeldDispatchedCost] => [
+                via,
+                {
+                  costs: priceDispatchedParts(
+                    Object.values(contribution.parts).flatMap((parts) =>
+                      parts.map((part): DispatchedCostUsage => {
+                        const usage = sessionCostUsageOf(part);
+                        return contribution.own?.parts.includes(part) ? { ...usage, own: true } : usage;
+                      }),
+                    ),
+                    quotedAt,
+                  ),
+                  short: contribution.short,
+                  ...(contribution.own
+                    ? { own: { file: contribution.own.file, record: contribution.own.record } }
+                    : {}),
+                },
+              ]),
+            )
+          : undefined;
+        const coverage = new Map<string, SessionSpendCoverage>();
+        const indexed = sessionSpendPartsBySession(files, sources, undefined, pending, coverage)[sessionId];
+        const unsettled = sources.some((source) => source.unsettled);
+        const turnStats = sessionTurnStatsBySession(files, sources)[sessionId];
+        const turns = unsettled && turnStats ? { ...turnStats, compactionCount: null } : turnStats;
+        const cache = unsettled ? undefined : sessionCacheFactsBySession(files, sources)[sessionId];
+        if (!indexed && !turns && !cache) {
+          return dispatched ? { dispatched } : undefined;
+        }
+        const parts = (indexed ?? []).map(sessionCostUsageOf);
+        const covered = coverage.get(sessionId);
+        const later: SessionStatChip[] = [
+          ...sessionTurnStats(turns),
+          ...sessionCacheExpiryStats(
+            cache?.expiry ?? {
+              counts: { '5m': 0, '30m': 0, '1h': 0 },
+              longestGapMs: null,
+              returns: [],
+              excluded: 0,
+              unavailable: 0,
+              truncated: false,
+            },
+          ),
+        ];
+        const contextDetail = sessionCompactionContextDetail(cache?.compactions ?? []);
+        // The cost projection is the step that reads the model display names. A post carries the
+        // cost form of a shown session only, and the projection builds that form at its first read.
+        const lifetime = (labels: ModelLabels | undefined): SessionLifetimeFigures => {
+          const cost = sessionCostProjection(parts, covered, {
+            compactionCount: turns?.compactionCount ?? null,
+            expiry: cache?.expiry ?? null,
+            labels,
+            quotedAt,
+            costForm: 'onRead',
+          });
+          return {
+            stats: [...cost.stats, ...later],
+            cost: cost.total,
+            contextDetail,
+            // Cache-expiry counts remain unknown without available complete primary-source cache facts.
+            cacheExpiryCount: cache ? cacheExpiryReturnCount(cache.expiry) : null,
+            cacheExpiryFacts: cache?.expiry ?? null,
+          };
+        };
+        return { lifetime, ...(dispatched ? { dispatched } : {}) };
+      };
+      const assemble = (held: ReadonlyMap<string, SessionHeldFigures>): LifetimeFigures => {
+        const stats: Record<string, SessionStatChip[]> = {};
+        const costs: Record<string, SessionCostTotal> = {};
+        const contextDetails: Record<string, SessionContextDetail> = {};
+        const cacheExpiryCounts: Record<string, CacheExpiryCountFact | null> = {};
+        const cacheExpiryFacts: Record<string, CacheExpiryFacts> = {};
+        const dispatched: Record<string, Record<string, HeldDispatchedCost>> = {};
+        for (const [sessionId, { lifetime: figure, dispatched: contributions }] of held) {
+          if (contributions) {
+            dispatched[sessionId] = contributions;
+          }
+          if (!figure) {
+            continue;
+          }
+          stats[sessionId] = figure.stats;
+          costs[sessionId] = figure.cost;
+          cacheExpiryCounts[sessionId] = figure.cacheExpiryCount;
+          if (figure.cacheExpiryFacts) {
+            cacheExpiryFacts[sessionId] = figure.cacheExpiryFacts;
+          }
+          if (figure.contextDetail) {
+            contextDetails[sessionId] = figure.contextDetail;
+          }
+        }
+        return { stats, costs, contextDetails, cacheExpiryCounts, cacheExpiryFacts, dispatched };
+      };
+      const pending: SpendSourcePending = (file, record) => this.projectSpendHolds(file, record);
+      // New display names draw the held figures again. They read no file, run no spend-part function, and price no
+      // dispatched cost.
+      const project = (
+        labels: ModelLabels | undefined,
+        { lifetime, dispatched }: SessionPricedFigures,
+      ): SessionHeldFigures => ({
+        ...(lifetime ? { lifetime: lifetime(labels) } : {}),
+        ...(dispatched ? { dispatched } : {}),
+      });
+      if (!sources) {
+        const last = () => cache.last() ?? assemble(new Map());
+        if (this.figuresPass) return last();
+        // The admission of the saved sources makes a pass due, so it runs before the test.
+        if (this.savedRowSources === undefined) this.rowSpendSources();
+        if (this.figuresPassDue && this.projectSpendHydrated) {
+          this.figuresPassDue = false;
+          const compare = (): FiguresRound =>
+            this.hostStep('lifetimeFigures:round', () => {
+              const labels = this.modelLabels;
+              const quotedAt = Date.now();
+              const files = this.lifetimeDisplayFiles(quotedAt);
+              return { labels, compared: cache.compare(files, this.rowSpendSources(), pending, labels, quotedAt) };
+            });
+          const settle = ({ labels, compared }: FiguresRound): LifetimeFigures =>
+            compared ? cache.settle(compared, calculate, assemble, (figures) => project(labels, figures)) : last();
+          const round = compare();
+          if (!round.compared || round.compared.changed.length <= FIGURES_IN_ONE_TURN) return settle(round);
+          const pass: FiguresPass = {
+            epoch: this.projectSpendEpoch,
+            rounds: 1,
+            round,
+            filled: 0,
+            compare,
+            fill: ({ labels, compared }, at) =>
+              cache.fill(compared!, compared!.changed[at], calculate, (figures) => project(labels, figures)),
+            settle,
+          };
+          this.figuresPass = pass;
+          this.performanceCounters?.recordWork('lifetimeFiguresPasses');
+          this.performanceCounters?.recordWork('lifetimeFiguresRounds');
+          setImmediate(() => this.figuresPassSlice(pass));
+          return last();
+        }
+      }
       const labels: ModelLabels | undefined = this.modelLabels;
       const quotedAt = Date.now();
       // Cache lifetime figures by session sources, displayed records, pending-source state, and model display names.
       return cache.read(
         this.lifetimeDisplayFiles(quotedAt),
         sources ?? this.rowSpendSources(),
-        (sessionId, files, sources, pending, quotedAt): SessionPricedFigures | undefined => {
-          // The contributions are priced here, once per change, so a card draw only looks them up.
-          const contributions = sources.some((source) => source.dispatchedVia !== undefined)
-            ? dispatchedSpendPartsBySession(files, sources, pending)[sessionId]
-            : undefined;
-          const dispatched = contributions
-            ? Object.fromEntries(
-                Object.entries(contributions).map(([via, contribution]): [string, HeldDispatchedCost] => [
-                  via,
-                  {
-                    costs: priceDispatchedParts(
-                      Object.values(contribution.parts).flatMap((parts) =>
-                        parts.map((part): DispatchedCostUsage => {
-                          const usage = sessionCostUsageOf(part);
-                          return contribution.own?.parts.includes(part) ? { ...usage, own: true } : usage;
-                        }),
-                      ),
-                      quotedAt,
-                    ),
-                    short: contribution.short,
-                    ...(contribution.own
-                      ? { own: { file: contribution.own.file, record: contribution.own.record } }
-                      : {}),
-                  },
-                ]),
-              )
-            : undefined;
-          const coverage = new Map<string, SessionSpendCoverage>();
-          const indexed = sessionSpendPartsBySession(files, sources, undefined, pending, coverage)[sessionId];
-          const unsettled = sources.some((source) => source.unsettled);
-          const turnStats = sessionTurnStatsBySession(files, sources)[sessionId];
-          const turns = unsettled && turnStats ? { ...turnStats, compactionCount: null } : turnStats;
-          const cache = unsettled ? undefined : sessionCacheFactsBySession(files, sources)[sessionId];
-          if (!indexed && !turns && !cache) {
-            return dispatched ? { dispatched } : undefined;
-          }
-          const parts = (indexed ?? []).map(sessionCostUsageOf);
-          const covered = coverage.get(sessionId);
-          const later: SessionStatChip[] = [
-            ...sessionTurnStats(turns),
-            ...sessionCacheExpiryStats(
-              cache?.expiry ?? {
-                counts: { '5m': 0, '30m': 0, '1h': 0 },
-                longestGapMs: null,
-                returns: [],
-                excluded: 0,
-                unavailable: 0,
-                truncated: false,
-              },
-            ),
-          ];
-          const contextDetail = sessionCompactionContextDetail(cache?.compactions ?? []);
-          // The cost projection is the step that reads the model display names. A post carries the
-          // cost form of a shown session only, and the projection builds that form at its first read.
-          const lifetime = (labels: ModelLabels | undefined): SessionLifetimeFigures => {
-            const cost = sessionCostProjection(parts, covered, {
-              compactionCount: turns?.compactionCount ?? null,
-              expiry: cache?.expiry ?? null,
-              labels,
-              quotedAt,
-              costForm: 'onRead',
-            });
-            return {
-              stats: [...cost.stats, ...later],
-              cost: cost.total,
-              contextDetail,
-              // Cache-expiry counts remain unknown without available complete primary-source cache facts.
-              cacheExpiryCount: cache ? cacheExpiryReturnCount(cache.expiry) : null,
-              cacheExpiryFacts: cache?.expiry ?? null,
-            };
-          };
-          return { lifetime, ...(dispatched ? { dispatched } : {}) };
-        },
-        (held) => {
-          const stats: Record<string, SessionStatChip[]> = {};
-          const costs: Record<string, SessionCostTotal> = {};
-          const contextDetails: Record<string, SessionContextDetail> = {};
-          const cacheExpiryCounts: Record<string, CacheExpiryCountFact | null> = {};
-          const cacheExpiryFacts: Record<string, CacheExpiryFacts> = {};
-          const dispatched: Record<string, Record<string, HeldDispatchedCost>> = {};
-          for (const [sessionId, { lifetime: figure, dispatched: contributions }] of held) {
-            if (contributions) {
-              dispatched[sessionId] = contributions;
-            }
-            if (!figure) {
-              continue;
-            }
-            stats[sessionId] = figure.stats;
-            costs[sessionId] = figure.cost;
-            cacheExpiryCounts[sessionId] = figure.cacheExpiryCount;
-            if (figure.cacheExpiryFacts) {
-              cacheExpiryFacts[sessionId] = figure.cacheExpiryFacts;
-            }
-            if (figure.contextDetail) {
-              contextDetails[sessionId] = figure.contextDetail;
-            }
-          }
-          return { stats, costs, contextDetails, cacheExpiryCounts, cacheExpiryFacts, dispatched };
-        },
-        (file, record) => this.projectSpendHolds(file, record),
-        // New display names draw the held figures again. They read no file, run no spend-part function, and price no dispatched cost.
-        {
-          input: labels,
-          project: ({ lifetime, dispatched }) => ({
-            ...(lifetime ? { lifetime: lifetime(labels) } : {}),
-            ...(dispatched ? { dispatched } : {}),
-          }),
-        },
+        calculate,
+        assemble,
+        pending,
+        { input: labels, project: (figures) => project(labels, figures) },
         quotedAt,
       );
     });
+  }
+
+  // Computes the changed sessions of a figures pass for `FIGURES_SLICE_MS`, at least one. After the last session of a
+  // round it compares the present inputs. Few changed sessions end the pass, and more start another round. After
+  // `FIGURES_ROUNDS` rounds the pass publishes the figures of its last round and another pass is due.
+  private figuresPassSlice(pass: FiguresPass): void {
+    if (pass !== this.figuresPass) return;
+    if (this.disposed || pass.epoch !== this.projectSpendEpoch) {
+      this.figuresPass = undefined;
+      return;
+    }
+    const count = pass.round.compared!.changed.length;
+    this.performanceCounters?.recordWork('lifetimeFiguresSlices');
+    this.hostStep('lifetimeFigures:slice', () => {
+      const started = performance.now();
+      let ended = started;
+      do {
+        const began = ended;
+        pass.fill(pass.round, pass.filled++);
+        ended = performance.now();
+        this.performanceCounters?.raiseGauge?.('lifetimeFiguresSessionMaxMs', ended - began);
+      } while (pass.filled < count && ended - started < FIGURES_SLICE_MS);
+    });
+    if (pass.filled < count) {
+      // A timer can wait 15 ms on Windows for each slice.
+      setImmediate(() => this.figuresPassSlice(pass));
+      return;
+    }
+    const present = pass.compare();
+    // An event that makes a pass due joins this one, and its rounds count from the start again.
+    if (this.figuresPassDue) {
+      this.figuresPassDue = false;
+      pass.rounds = 0;
+    }
+    const many = (present.compared?.changed.length ?? 0) > FIGURES_IN_ONE_TURN;
+    if (many && pass.rounds < FIGURES_ROUNDS) {
+      pass.rounds++;
+      pass.round = present;
+      pass.filled = 0;
+      this.performanceCounters?.recordWork('lifetimeFiguresRounds');
+      setImmediate(() => this.figuresPassSlice(pass));
+      return;
+    }
+    this.figuresPass = undefined;
+    this.hostStep('lifetimeFigures', () => pass.settle(many ? pass.round : present));
+    this.figuresPassDue = many;
+    this.postRail(true, 'lifetimeFigures', undefined, false);
+    this.performanceCounters?.costLoadPosted?.();
+    this.postDispatchedCostsIfMoved('lifetimeFigures');
   }
 
   // Project dispatched costs from cached lifetime contributions. Pending source reads withhold the settled-turn timestamp.
@@ -18080,7 +18225,9 @@ export class PanelProvider implements vscode.Disposable {
 
   // Redraws turn cards whose dispatched cost or cache-expiry warning moved since they were drawn. The caller names the
   // publication in the counters, so a capture says which caller publishes and how often a publication moved nothing.
+  // An open figures pass calls this again when it publishes.
   private postDispatchedCostsIfMoved(caller: DispatchedCostsCaller): void {
+    if (this.figuresPass) return;
     this.performanceCounters?.recordWork('dispatchedCostsPost');
     this.performanceCounters?.recordWork(`dispatchedCostsPost:${caller}`);
     if (!this.cards?.length) return;
@@ -18119,7 +18266,14 @@ export class PanelProvider implements vscode.Disposable {
       turns.set(card.key, recorded);
       if (!dispatchedPrints.has(card.key)) continue;
       const counted = this.dispatchedCostsForTurn(turn, costs);
-      current.set(card.key, dispatchedCostPrint(counted, this.projectSpendHydrated, this.dispatchedDiscoveryWaiting()));
+      current.set(
+        card.key,
+        dispatchedCostPrint(
+          counted,
+          this.projectSpendHydrated,
+          this.dispatchedDiscoveryWaiting() || !!this.figuresPass,
+        ),
+      );
     }
     const moved = new Set([
       ...movedDispatchedCards(dispatchedPrints, current),
@@ -18233,7 +18387,7 @@ export class PanelProvider implements vscode.Disposable {
         ...turn.steps.map((step) => step.sourceId).filter((id): id is string => !!id),
       ]),
       () => costs()[turn.sessionId],
-      !this.projectSpendHydrated || this.dispatchedDiscoveryWaiting(),
+      !this.projectSpendHydrated || this.dispatchedDiscoveryWaiting() || !!this.figuresPass,
       this.codexSubagents ?? [],
       this.receiptSpansBySession?.get(turn.sessionId),
     );
@@ -18259,6 +18413,8 @@ export class PanelProvider implements vscode.Disposable {
     caller: 'spendOffer' | 'integrityCheck' | 'indexIdle',
     costInputsMoved = true,
   ): void {
+    // The publication of an open figures pass supplies the list and the cards.
+    if (this.figuresPass) return;
     // One setting read serves every source the check asks about.
     const cutoff = this.projectSpendHistoryCutoff();
     const holds: SpendSourcePending = (file, record) => this.projectSpendHolds(file, record, cutoff);
@@ -18372,7 +18528,7 @@ export class PanelProvider implements vscode.Disposable {
     const buildRail = (hostInput: RailPayloadInput) => {
       const held = heldPayloads?.get(hostInput.showing) ?? new RailPayloadRows(heldPayloads?.values().next().value);
       this.heldRailPayloads!.set(hostInput.showing, held);
-      return held.read(hostInput, railPayload);
+      return this.hostStep('railRows', () => held.read(hostInput, railPayload));
     };
     const sharedRail = buildRail(input);
     let largestRailBytes: number | null = null;
@@ -18467,7 +18623,11 @@ export class PanelProvider implements vscode.Disposable {
     };
     const kind = message.type;
     const outgoing =
-      kind === 'selection' ? message : sender.encode(message as Record<string, unknown> & RowLists, globals);
+      kind === 'selection'
+        ? message
+        : timedHostStep(this.performanceCounters, 'rowEncode', () =>
+            sender.encode(message as Record<string, unknown> & RowLists, globals),
+          );
     // The sender described what it encoded. Record it beside the bytes the post measured.
     const encoding = kind === 'selection' ? null : sender.lastEncoding;
     const selectionTiming = selectionReady
@@ -18537,6 +18697,12 @@ export class PanelProvider implements vscode.Disposable {
     this.spendChecks = new SpendCoverage();
     this.spendCoverageAt = null;
     this.projectSpendEpoch++;
+    // The new workspace holds no figure of the previous one, and a pass over them publishes nothing.
+    this.figuresPass = undefined;
+    this.figuresPassDue = false;
+    this.lifetimeFigures = new SessionFiguresCache();
+    this.discoveredCardFigures = undefined;
+    this.performanceCounters?.costLoadStopped?.();
     this.projectSpendWorkspace = workspace;
     this.projectSpendSnapshot = workspace ? this.unknownProjectSpendSnapshot() : null;
     this.projectSpendSnapshotDate = localDate(Date.now());
@@ -18617,6 +18783,7 @@ export class PanelProvider implements vscode.Disposable {
       const epoch = this.projectSpendEpoch;
       const revision = this.projectSpendRevision;
       const storageDir = this.projectSpendStorageDir;
+      this.performanceCounters?.costLoadBegan?.();
       let readBytes = null as number | null;
       const ledger = timedHostStep(this.performanceCounters, 'spendLedgerLoad', () =>
         loadSpendLedger(storageDir, workspace, (bytes) => (readBytes = bytes)),
@@ -18628,6 +18795,7 @@ export class PanelProvider implements vscode.Disposable {
         this.performanceCounters?.recordWork?.('storeReadRecords:spendLedger', ledger.files.length);
       }
       if (epoch !== this.projectSpendEpoch || revision !== this.projectSpendRevision) {
+        this.performanceCounters?.costLoadStopped?.();
         this.scheduleProjectSpendHydration(this.refreshGeneration);
         return;
       }
@@ -18640,6 +18808,7 @@ export class PanelProvider implements vscode.Disposable {
       this.projectSpendVisibleFiles = visible.files;
       this.spendRecordsByFile = new Map(this.projectSpendFiles.map((record, index) => [record.file, index]));
       this.projectSpendHydrated = true;
+      this.figuresPassDue = true;
       this.projectSpendFirstIndexEnd = true;
       // The catalog refresh before this load had no records to test.
       this.noteOutsideSpend();
@@ -18659,7 +18828,12 @@ export class PanelProvider implements vscode.Disposable {
       this.postProjectSpend();
       // Hydration adds lifetime figures without replacing catalog-derived order or status.
       this.postRail(true, 'hydrateProjectSpend', undefined, false);
+      // The costs of this load reach the list in the post above or in the publication of the open pass. A pass that is
+      // still due found no host to post to.
+      if (this.figuresPassDue) this.performanceCounters?.costLoadStopped?.();
+      else if (!this.figuresPass) this.performanceCounters?.costLoadPosted?.();
       this.postDispatchedCostsIfMoved('hydrate');
+      this.performanceCounters?.costLoadTurnEnded?.();
     });
   }
 
@@ -21242,6 +21416,10 @@ export class PanelProvider implements vscode.Disposable {
     this.epochMembers = undefined;
     this.settledDiscovery = undefined;
     const offeredBefore = this.newSessionSpendSources.offered;
+    if (this.figuresReplyEpoch !== this.projectSpendEpoch) {
+      this.figuresReplyEpoch = this.projectSpendEpoch;
+      this.figuresPassDue = true;
+    }
     this.updateSessionSpendSources(codex, sessions);
     if (membersSettled) this.newSessionSpendSources.settle();
     else this.offerNewSessionSpendSources(sessions);
@@ -24944,7 +25122,11 @@ export class PanelProvider implements vscode.Disposable {
     if (counted.length || this.dispatchedCardPrints?.has(turnKey(recordedTurn))) {
       (this.dispatchedCardPrints ??= new Map()).set(
         turnKey(recordedTurn),
-        dispatchedCostPrint(counted, this.projectSpendHydrated, this.dispatchedDiscoveryWaiting()),
+        dispatchedCostPrint(
+          counted,
+          this.projectSpendHydrated,
+          this.dispatchedDiscoveryWaiting() || !!this.figuresPass,
+        ),
       );
     }
     const expiry = this.cardCacheExpiryWarning(recordedTurn, turn, cacheExpiryFacts, childCosts, now);

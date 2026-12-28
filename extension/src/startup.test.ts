@@ -2075,6 +2075,9 @@ test('the named counters hold every counter that the measure table lists', () =>
     'compressedMerge',
     'compressedMergeMs',
     'compressedMergeMaxMs',
+    'lifetimeFiguresPasses',
+    'lifetimeFiguresRounds',
+    'lifetimeFiguresSlices',
   ])
     assert.ok((NAMED_COUNTERS as readonly string[]).includes(name), name);
 });
@@ -2106,6 +2109,9 @@ test('soak measures read the counters a saved diagnostics snapshot carries', () 
       'refreshCount:compressed-facts': 3,
       compressedLoadMs: 0,
       backfillMs: 0,
+      lifetimeFiguresPasses: 0,
+      lifetimeFiguresRounds: 0,
+      lifetimeFiguresSlices: 0,
       loopDelayMaxMs: 120,
       loopDelayP99Ms: 30,
     },
@@ -6620,7 +6626,8 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   if (out.includes('attach')) out.push('checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
   if (out.includes('dispose')) out.push('cancelOrphanTabCheck');
   if (out.includes('continueDiscovery')) out.push('canStartDiscoveryRun', 'startDiscoveryRun', 'endDiscoveryRun');
-  if (out.includes('lifetimeFiguresBySession')) out.push('rowSpendSources', 'admitSavedSpendSources');
+  if (out.includes('lifetimeFiguresBySession'))
+    out.push('rowSpendSources', 'admitSavedSpendSources', 'figuresPassSlice');
   if (out.includes('refresh') || out.includes('prepareClaudeChildren')) out.push('offerNewSessionSpendSources');
   if (out.includes('queueProjectSpendIndex') || out.includes('prepareClaudeChildren'))
     out.push('startProjectSpendIndex');
@@ -6947,6 +6954,10 @@ function completeDiscoveryHarness(
   assert.ok(owner);
   scope = {
     CommitRepositories,
+    FIGURES_IN_ONE_TURN: spendConsumers.FIGURES_IN_ONE_TURN,
+    FIGURES_ROUNDS: spendConsumers.FIGURES_ROUNDS,
+    FIGURES_SLICE_MS: spendConsumers.FIGURES_SLICE_MS,
+    SessionFiguresCache,
     decideOrphanTab,
     MAX_ORPHAN_TAB_REPAIRS,
     timedHostStep,
@@ -28371,6 +28382,123 @@ test('a workspace folder change drops the admitted saved sources and the sources
   }
 });
 
+test.each([
+  ['unsettled', false],
+  ['settled', true],
+] as const)(
+  'the first complete reply, %s, calculates its changed sessions in slices and marks a dispatched cost',
+  async (_state, settled) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const clock = countedTurns();
+    try {
+      const calculated: number[] = [];
+      let during: (() => void) | undefined;
+      const f = savedFiguresHarness(
+        (fixture) => {
+          fixture.saved.references = [];
+          fixture.saved.children = [];
+        },
+        {
+          sessionSpendPartsBySession: (...args: Parameters<typeof sessionSpendPartsBySession>) => {
+            calculated.push(clock.turn());
+            if (during) setImmediate(during);
+            during = undefined;
+            clock.move(20);
+            return sessionSpendPartsBySession(...args);
+          },
+          pressOfKind,
+          toCard,
+          colorActivityCommands,
+          renderedReplies,
+          renderStoredMarkdown: (text: string) => text,
+          dispatchedAgentCard: cardConsumers.dispatchedAgentCard,
+          dispatchedChip: cardConsumers.dispatchedChip,
+          dispatchedState: cardConsumers.dispatchedState,
+          dispatchedCostPrint: cardConsumers.dispatchedCostPrint,
+          movedDispatchedCards: cardConsumers.movedDispatchedCards,
+          turnCacheExpiryWarning: cardConsumers.turnCacheExpiryWarning,
+          cacheExpiryWarningPrint: cardConsumers.cacheExpiryWarningPrint,
+          turnKey,
+        },
+        [
+          'renderTurnCard',
+          'postDispatchedCostsIfMoved',
+          'postRedrawnCards',
+          'dispatchedTurnCosts',
+          'dispatchedCostsForTurn',
+          'dispatchedDiscoveryWaiting',
+          'cardCacheExpiryWarning',
+          'childExpiryCosts',
+        ],
+      );
+      const { provider, claude, claudeWalk, saved, native, work, now } = f;
+      provider.sessionNames = { ...provider.sessionNames, get: () => null };
+      const parents = Array.from({ length: 12 }, (_, index) => ({
+        ...claude,
+        file: `fixture/parent-${index}.jsonl`,
+        sessionId: `6f2c1d9e-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`,
+      }));
+      claudeWalk.push(...parents);
+      for (const [index, parent] of parents.entries()) {
+        const child = { ...claude, file: `fixture/child-${index}.jsonl` };
+        const records = [savedFiguresRecord(parent.file, parent, 3), savedFiguresRecord(child.file, child, 4)];
+        provider.projectSpendFiles.push(...records);
+        provider.projectSpendVisibleFiles.push(...records);
+        saved.sources.push({ sessionId: parent.sessionId, file: parent.file, primary: true });
+        saved.files.push(parent);
+        // The reply adds this source to the session.
+        native.push({ sessionId: parent.sessionId, file: child.file, primary: false });
+      }
+      vi.setSystemTime(now);
+      const published = () => work.get('railPost:lifetimeFigures') ?? 0;
+      await provider.refresh(true);
+      while (!published()) await clock.next();
+      assert.ok(provider.newSessionSpendSources.offered.length > 0, 'no new session is on offer');
+      assert.equal(postedSpendCost(lastSpendList(provider), parents[1].sessionId)?.label, '$3.00');
+
+      const recorded = turn({ sessionId: claude.sessionId, startedAt: 5, dispatchToolUseIds: ['launch'] });
+      Object.assign(provider, {
+        turnsByKey: new Map(),
+        newestBySession: new Map([[recorded.sessionId, recorded]]),
+        withActivity: (value: Turn) => value,
+        runningSessions: () => new Set(),
+      });
+      const costOf = (card: any) => card.chips.find((chip: any) => chip.metric === 'cost')?.label;
+      let drawn: string | undefined;
+      during = () => {
+        const card = provider.renderTurnCard(recorded, true, 'Parent', now);
+        drawn = costOf(card);
+        provider.cards = [card];
+      };
+      const reference = {
+        kind: 'dispatch',
+        agent: 'claude',
+        parentSessionId: claude.sessionId,
+        sessionId: parents[0].sessionId,
+        file: parents[0].file,
+        toolUseIds: ['launch'],
+        name: 'dispatched',
+        owned: false,
+      };
+      const before = calculated.length;
+      await f.settle({ membershipSettled: settled, continuation: !settled, references: [reference] }, () =>
+        assert.equal(postedSpendCost(lastSpendList(provider), parents[1].sessionId)?.label, '$7.00'),
+      );
+      const turns = calculated.slice(before);
+      assert.ok(turns.length >= 12);
+      const largest = Math.max(...turns.map((turn) => turns.filter((other) => other === turn).length));
+      assert.ok(largest <= 8, `one turn calculated ${largest} sessions`);
+      assert.equal(postedSpendCost(lastSpendList(provider), parents[1].sessionId)?.label, '$7.00');
+      assert.match(drawn!, /[+]$/, 'a card showed a dispatched cost without its mark during the calculation');
+      const cards = provider.messages.filter((message: any) => message.type === 'activity').map((m: any) => m.cards[0]);
+      assert.ok(cards.length, 'the publication redrew no card');
+      assert.equal(costOf(cards.at(-1)), '$7.00', 'the publication left the mark on the dispatched cost');
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 test.each([true, false])(
   'a dropped complete reply with an early offer %s keeps saved figures out of turn cards',
   async (offer) => {
@@ -42399,6 +42527,402 @@ test('Project cost hydration updates lifetime figures without moving sessions or
   } finally {
     vi.useRealTimers();
   }
+});
+
+// The time and the immediates of a test. The clock of `performance.now()` moves only when the test moves it. `turn`
+// numbers the last immediate that ran.
+function countedTurns() {
+  let elapsed = 0;
+  let turn = 0;
+  let waiting = 0;
+  const nextTurn = setImmediate;
+  const steady = vi.spyOn(performance, 'now').mockImplementation(() => 1_000 + elapsed);
+  const immediates = vi.spyOn(globalThis, 'setImmediate').mockImplementation(((run: (...args: unknown[]) => void) => {
+    waiting++;
+    return nextTurn(() => {
+      waiting--;
+      turn++;
+      run();
+    });
+  }) as unknown as typeof setImmediate);
+  onTestFinished(() => {
+    steady.mockRestore();
+    immediates.mockRestore();
+  });
+  const next = () => new Promise<void>((resolve) => nextTurn(resolve));
+  return {
+    elapsed: () => elapsed,
+    move: (milliseconds: number) => (elapsed += milliseconds),
+    turn: () => turn,
+    next,
+    // Runs the event loop until no immediate waits.
+    async idle() {
+      for (;;) {
+        await next();
+        if (!waiting) return;
+      }
+    },
+  };
+}
+
+// A panel over `count` listed sessions whose cost ledger loads after the first list. Every session has a source and a
+// ledger record. The clock moves only when a session's figures are calculated, by 20 ms. The spend, selection and
+// list code is the production code. `queue` puts an event into the event loop when a numbered calculation runs.
+function costLoadHarness(
+  count: number,
+  scope: Record<string, unknown> = {},
+  methods: string[] = [],
+  start = new Date(2026, 0, 15, 18, 0).getTime(),
+) {
+  const clock = countedTurns();
+  const wall = vi.spyOn(Date, 'now').mockImplementation(() => start + clock.elapsed());
+  onTestFinished(() => wall.mockRestore());
+  const calculated: { session: string; turn: number }[] = [];
+  const events = new Map<number, { run: () => void; queued: number }>();
+  const work = new Map<string, number>();
+  let each: (() => void) | undefined;
+  const provider = switchHarness(
+    count,
+    {
+      parsePanelToHost,
+      dispatchPanelToHost,
+      READER_INSTRUCTIONS: new Set(),
+      sessionLifetimeDisplayFiles,
+      SessionFiguresCache,
+      sessionSpendPartsBySession: (...args: Parameters<typeof sessionSpendPartsBySession>) => {
+        calculated.push({ session: args[1][0].sessionId, turn: clock.turn() });
+        if (each) setImmediate(each);
+        const event = events.get(calculated.length);
+        if (event) {
+          event.queued = clock.elapsed();
+          setImmediate(event.run);
+        }
+        clock.move(20);
+        return sessionSpendPartsBySession(...args);
+      },
+      sessionTurnStatsBySession: spendConsumers.sessionTurnStatsBySession,
+      sessionCacheFactsBySession: spendConsumers.sessionCacheFactsBySession,
+      dispatchedSpendPartsBySession: spendConsumers.dispatchedSpendPartsBySession,
+      cacheExpiryReturnCount: cardConsumers.cacheExpiryReturnCount,
+      sessionCostUsageOf: cardConsumers.sessionCostUsageOf,
+      sessionCostProjection: cardConsumers.sessionCostProjection,
+      sessionTurnStats: cardConsumers.sessionTurnStats,
+      sessionCacheExpiryStats: cardConsumers.sessionCacheExpiryStats,
+      sessionCompactionContextDetail: cardConsumers.sessionCompactionContextDetail,
+      priceDispatchedParts: cardConsumers.priceDispatchedParts,
+      normalizeWorkspace,
+      normalizeSpendFile,
+      pruneSpendFilesWithResult: (files: unknown[]) => ({ files, pruned: false }),
+      loadSpendLedger: () => ({ files: provider.ledger, completeFiles: provider.ledger }),
+      ...scope,
+    },
+    [
+      'onMessage',
+      'hydrateProjectSpend',
+      'lifetimeFiguresBySession',
+      'lifetimeDisplayFiles',
+      'cardLifetimeFigures',
+      ...methods,
+    ],
+  );
+  const rows: { sessionId: string; file: string; size: number; mtimeMs: number }[] = provider.partial;
+  const holds = new Set<string>();
+  Object.assign(provider, {
+    disposed: false,
+    ledger: rows.map((row, index) => savedFiguresRecord(row.file, row, 1 + index / 100)),
+    lifetimeFigures: new SessionFiguresCache(),
+    savedRowSources: null,
+    claudeChildrenDiscovered: true,
+    sessionSpendSources: rows.map(({ sessionId, file }) => ({ sessionId, file, primary: true })),
+    projectSpendWorkspace: 'project',
+    projectSpendStorageDir: 'storage',
+    projectSpendHydrated: false,
+    projectSpendRevision: 0,
+    projectSpendQueued: new Set(),
+    projectSpendHolds: (file: string) => holds.has(file),
+    scheduleProjectSpendMidnight() {},
+    scheduleProjectSpendSave() {},
+    panelSession: (session: string) => session,
+  });
+  provider.performanceCounters.recordWork = (name: string, amount = 1) =>
+    work.set(name, (work.get(name) ?? 0) + amount);
+  const panel = openSwitchPanel(provider);
+  const posts: { at: number; type: string; showing: string | null; costs: Record<string, string> }[] = [];
+  const labels = (stats: Record<string, unknown>): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(stats).flatMap(([session, chips]) => {
+        const cost = (chips as { metric?: string; label: string }[]).find((chip) => chip.metric === 'cost');
+        return cost ? [[session, cost.label]] : [];
+      }),
+    );
+  const costs = () => labels(panel.state.stats);
+  const post = panel.host.webview.postMessage;
+  panel.host.webview.postMessage = (message: any) => {
+    const sent = post(message);
+    posts.push({ at: clock.elapsed(), type: message.type, showing: panel.state.showing, costs: costs() });
+    return sent;
+  };
+  const figures = () => {
+    const held = provider.lifetimeFiguresBySession();
+    return { labels: labels(held.stats), figures: JSON.parse(JSON.stringify(held)) };
+  };
+  return {
+    provider,
+    panel,
+    posts,
+    calculated,
+    holds,
+    work,
+    now: clock.elapsed,
+    move: clock.move,
+    idle: clock.idle,
+    async until(done: () => boolean, what: string) {
+      for (let turns = 0; !done(); turns++) {
+        assert.ok(turns < 20_000, `the event loop ran empty before ${what}`);
+        await clock.next();
+      }
+    },
+    // Queues `run` when the calculation of this number from now starts. `queued` then holds its time.
+    queue: (calculation: number, run: () => void) => {
+      const event = { run, queued: Infinity };
+      events.set(calculated.length + calculation, event);
+      return event;
+    },
+    // Queues `run` when each calculation starts.
+    eachCalculation: (run: () => void) => (each = run),
+    load: () => setImmediate(() => provider.hydrateProjectSpend('project', provider.refreshGeneration, null)),
+    // The most sessions that one turn calculated.
+    largestTurn: () => {
+      const turns = new Map<number, number>();
+      for (const { turn } of calculated) turns.set(turn, (turns.get(turn) ?? 0) + 1);
+      return Math.max(...turns.values());
+    },
+    costs,
+    figures,
+    // The figures of every session from the present inputs, with no held figure. It adds no time and no calculation.
+    fromScratch: () => {
+      const { lifetimeFigures, figuresPass, figuresPassDue } = provider;
+      const [time, count, run] = [clock.elapsed(), calculated.length, each];
+      each = undefined;
+      Object.assign(provider, {
+        lifetimeFigures: new SessionFiguresCache(),
+        figuresPass: undefined,
+        figuresPassDue: false,
+      });
+      const scratch = figures();
+      Object.assign(provider, { lifetimeFigures, figuresPass, figuresPassDue });
+      clock.move(time - clock.elapsed());
+      calculated.length = count;
+      each = run;
+      return scratch;
+    },
+  };
+}
+
+test('a session click during the cost calculation after a start draws or reads its session before the costs publish', async () => {
+  const f = costLoadHarness(200, {}, [
+    'completeSelectedWindow',
+    'currentSelectedSession',
+    'acceptSelectedMetadataRead',
+    'dropHistoryOfOtherPath',
+    'windowCheckpoint',
+  ]);
+  const { provider } = f;
+  await provider.refresh(true);
+  f.calculated.length = 0;
+  assert.deepEqual(f.costs(), {}, 'the list showed a cost before the ledger loaded');
+  // The host holds the transcript of every session but one.
+  const unread = 'switch-7';
+  provider.progressiveCurrent = (row: { sessionId: string }) => row.sessionId !== unread;
+  let readAt = Infinity;
+  provider.progressiveWorker.run = (request: ProgressiveRequest) => {
+    if (request.kind === 'window' && request.input.session.sessionId === unread) readAt = Math.min(readAt, f.now());
+    // The worker still reads when the test ends.
+    return new Promise(() => {});
+  };
+  const clicks = (
+    [
+      [1, 'switch-5'],
+      [100, 'switch-6'],
+      [150, unread],
+    ] as const
+  ).map(([calculation, session]) => ({
+    session,
+    event: f.queue(calculation, () => void provider.onMessage({ type: 'showSession', session }, f.panel.host)),
+  }));
+  const before = f.posts.length;
+  f.load();
+  const published = () => f.posts.findIndex((post, at) => at >= before && Object.keys(post.costs).length > 0);
+  await f.until(
+    () => published() >= 0 && clicks.every(({ session }) => f.posts.some((post) => post.showing === session)),
+    'the costs and the clicks were posted',
+  );
+  for (const { session, event } of clicks) {
+    const drawn = f.posts.findIndex((post) => post.showing === session);
+    const waited = f.posts[drawn].at - event.queued;
+    assert.ok(waited <= 100, `the click on ${session} waited ${waited} ms for its render`);
+    assert.ok(drawn < published(), `the costs were posted before the render of ${session}`);
+  }
+  const waited = readAt - clicks[2].event.queued;
+  assert.ok(waited <= 100, `the click on ${unread} waited ${waited} ms for its read`);
+  const changes = f.posts.filter((post, at) => at > 0 && !isDeepStrictEqual(post.costs, f.posts[at - 1].costs));
+  assert.equal(changes.length, 1, 'the costs reached the list in more than one post');
+  assert.deepEqual(
+    f.calculated.map(({ session }) => session).sort(),
+    provider.partial.map((row: any) => row.sessionId).sort(),
+    'a session was calculated twice or never',
+  );
+  assert.deepEqual(changes[0].costs, f.fromScratch().labels);
+  assert.equal(Object.keys(changes[0].costs).length, 200);
+});
+
+test.each([
+  ['record', 1],
+  ['source', 1],
+  ['pending answer', 1],
+  ['price window', 200],
+  ['set of model names', 0],
+] as const)(
+  'the costs that a cost load publishes hold a %s that changes during their calculation',
+  async (change, recalculated) => {
+    // The price of the first session's usage changes at this time.
+    const boundary = Date.parse('2027-03-01T08:00:00Z');
+    const f = costLoadHarness(200, {}, [], boundary - 60_000);
+    const { provider } = f;
+    const [target] = provider.partial;
+    const dispatched = 'dispatched.jsonl';
+    if (change === 'pending answer') {
+      f.holds.add(normalizeSpendFile(dispatched));
+      provider.sessionSpendSources.push({
+        sessionId: target.sessionId,
+        file: dispatched,
+        primary: false,
+        dispatchedFrom: 'dispatched',
+        dispatchedVia: 'dispatched',
+        dispatchedPrimary: true,
+      });
+    }
+    if (change === 'price window')
+      provider.ledger[0].lifetimeBuckets = aggregateUsageEvents([
+        {
+          timestamp: boundary - 120_000,
+          agent: 'Codex',
+          provider: 'openai',
+          model: 'gpt-6.2-sol',
+          contextWindow: null,
+          billingClass: 'metered',
+          inferenceClass: null,
+          serviceTier: 'ultrafast',
+          reportedCost: null,
+          requestKey: null,
+          usage: { input: 100_000, output: 0, thinking: 0, cacheRead: 0, cacheWrite1h: 0, cacheWrite5m: 0 },
+        },
+      ]);
+    await provider.refresh(true);
+    f.calculated.length = 0;
+    let before: unknown;
+    f.queue(100, () => {
+      assert.ok(f.calculated.some(({ session }) => session === target.sessionId));
+      before = f.fromScratch();
+      if (change === 'record') {
+        const files = provider.projectSpendFiles.with(0, savedFiguresRecord(target.file, target, 50));
+        Object.assign(provider, { projectSpendFiles: files, projectSpendVisibleFiles: files });
+        provider.projectSpendRevision++;
+      }
+      if (change === 'source')
+        provider.sessionSpendSources = provider.sessionSpendSources.with(0, {
+          ...provider.sessionSpendSources[0],
+          unsettled: true,
+        });
+      if (change === 'pending answer') f.holds.clear();
+      if (change === 'price window') f.move(120_000);
+      if (change === 'set of model names')
+        provider.modelLabels = modelLabels([[{ value: 'claude-opus-4-1', label: 'Renamed model' }]]);
+    });
+    f.load();
+    await f.until(() => f.work.has('railPost:lifetimeFigures'), 'the costs were posted');
+    const scratch = f.fromScratch();
+    assert.notDeepEqual(scratch, before, 'the change moved no figure');
+    assert.deepEqual(f.costs(), scratch.labels, 'the posted costs lack the change');
+    assert.deepEqual(f.figures(), scratch, 'the held figures lack the change');
+    assert.equal(f.calculated.length, 200 + recalculated);
+    assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
+  },
+);
+
+test('a full refresh during the cost calculation after a start adds no pass and no second publication', async () => {
+  const f = costLoadHarness(200);
+  await f.provider.refresh(true);
+  f.calculated.length = 0;
+  let refreshed = false;
+  f.queue(100, () => void f.provider.refresh(true).then(() => (refreshed = true)));
+  f.load();
+  await f.until(() => refreshed && Object.keys(f.costs()).length > 0, 'the refresh and the costs were posted');
+  await f.idle();
+  assert.equal(f.work.get('railPost:lifetimeFigures'), 1, 'the costs did not come from one publication of the pass');
+  assert.equal(f.work.get('lifetimeFiguresPasses'), 1);
+  assert.equal(f.calculated.length, 200);
+  assert.deepEqual(f.costs(), f.fromScratch().labels);
+});
+
+test('a folder change during the cost calculation after a start publishes no cost of the previous folders', async () => {
+  const f = costLoadHarness(200, { repositoryRoots: () => [] }, ['workspaceFoldersChanged']);
+  const { provider } = f;
+  await provider.refresh(true);
+  f.calculated.length = 0;
+  Object.assign(provider, {
+    repositoryScope: { snapshot: () => ({ ready: true, roots: ['other'] }) },
+    allowThemeFiles() {},
+    refreshFrom() {},
+  });
+  f.queue(100, () => provider.workspaceFoldersChanged());
+  f.load();
+  await f.until(() => f.calculated.length >= 100, 'the calculation reached the folder change');
+  await f.idle();
+  assert.ok(f.calculated.length <= 108, `${f.calculated.length} sessions were calculated`);
+  assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the ended pass published');
+  assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
+});
+
+test('costs publish while more than eight sessions change in every round of their calculation', async () => {
+  const f = costLoadHarness(20);
+  const { provider } = f;
+  await provider.refresh(true);
+  f.calculated.length = 0;
+  // Each version replaces every record. The dollars of each cost name its version.
+  let version = 1;
+  let changing = true;
+  f.eachCalculation(() => {
+    if (!changing) return;
+    version++;
+    const files = provider.partial.map((row: any) => savedFiguresRecord(row.file, row, version));
+    Object.assign(provider, { projectSpendFiles: files, projectSpendVisibleFiles: files });
+    provider.projectSpendRevision++;
+  });
+  f.load();
+  await f.until(() => f.work.has('railPost:lifetimeFigures'), 'the first costs were posted');
+  const first = f.costs();
+  assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
+  assert.equal(Object.keys(first).length, 20);
+  assert.equal(new Set(Object.values(first)).size, 1, 'the posted costs belong to different moments');
+  assert.equal(f.work.get('lifetimeFiguresRounds'), 4, 'the first pass published before or after its third round');
+  changing = false;
+  await f.until(() => f.work.get('railPost:lifetimeFigures')! > 1, 'the newest costs were posted');
+  await f.idle();
+  assert.deepEqual(f.costs(), f.fromScratch().labels);
+  assert.notDeepEqual(f.costs(), first);
+  assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
+});
+
+test('polling that starts before the cost load starts no source check until the load ends', async () => {
+  let started = 0;
+  const f = costLoadHarness(3, {}, ['startPolling']);
+  await f.provider.refresh(true);
+  Object.assign(f.provider, { spendIntegrity: { start: () => started++, promote() {} }, poll: {} });
+  f.provider.startPolling();
+  assert.equal(started, 0, 'a source check started before the load, and the load replaces its results');
+  f.provider.hydrateProjectSpend('project', f.provider.refreshGeneration, null);
+  assert.equal(started, 1);
 });
 
 for (const race of ['stale generation', 'replaced workspace', 'disposed provider'] as const) {

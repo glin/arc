@@ -361,6 +361,19 @@ export interface HostSamplers {
 // The parts of an event loop delay histogram that the counters use.
 export type LoopDelayHistogram = Pick<IntervalHistogram, 'enable' | 'disable' | 'count' | 'max' | 'percentile'>;
 
+// The sample period of the event loop delay monitor of a cost load.
+const COST_LOAD_SAMPLE_MS = 10;
+
+// A cost load from the start of its ledger read. `turnMs` is the length of the turn that read the ledger, or null in
+// it.
+interface CostLoad {
+  startedAt: number;
+  turnMs: number | null;
+  posted: boolean;
+  delay: LoopDelayHistogram;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 // The timer ticks once a second. A tick more than one second past its due time keeps its delay. The five largest stay.
 // Each reason list of a kept delay holds at most `LOOP_DELAY_REASONS` distinct names, in order of first occurrence.
 export const LOOP_DELAY_PERIOD_MS = 1000;
@@ -929,6 +942,7 @@ export class PanelPerformanceCounters {
   private settledSource: (() => StartupSettledSource) | null = null;
   private hostMapsSource: (() => Record<string, number>) | null = null;
   private sessionsAtCompleteRender: number | null = null;
+  private costLoad: CostLoad | null = null;
   private disposed = false;
   // The counter, total and longest wait names of each worker message kind.
   private readonly workerWaitNames = new Map<string, { count: string; totalMs: string; maxMs: string }>();
@@ -967,6 +981,9 @@ export class PanelPerformanceCounters {
     // The event loop delay histogram, which reads nanoseconds.
     loopDelay: LoopDelayHistogram = monitorEventLoopDelay({ resolution: 10 }),
     private readonly samplers: HostSamplers = systemSamplers,
+    // The event loop delay histogram of one cost load.
+    private readonly costLoadDelay: () => LoopDelayHistogram = () =>
+      monitorEventLoopDelay({ resolution: COST_LOAD_SAMPLE_MS }),
   ) {
     this.sourceId = typeof sourceIdOrSink === 'string' ? sourceIdOrSink : randomUUID();
     this.sink = typeof sourceIdOrSink === 'string' ? sink : sourceIdOrSink;
@@ -1022,6 +1039,7 @@ export class PanelPerformanceCounters {
     for (const panel of this.pendingSelections.keys()) this.abandonSelection(panel, 'host-disposed');
     this.disposed = true;
     this.hostMapsSource = null;
+    this.costLoadStopped();
     this.loopDelay.disable();
     if (this.loopTimer) clearTimeout(this.loopTimer);
     this.loopTimer = null;
@@ -1092,7 +1110,7 @@ export class PanelPerformanceCounters {
         const [work, gauge] = HOST_STEP_TOTALS[total];
         const elapsed = ended - started;
         this.recordWork(work, elapsed);
-        if (elapsed > (this.gauges.get(gauge) ?? -Infinity)) this.recordGauge(gauge, elapsed);
+        this.raiseGauge(gauge, elapsed);
       }
       this.noteHostStep(name, started, ended, HOST_STEP_FLOOR_MS);
     }
@@ -1107,8 +1125,7 @@ export class PanelPerformanceCounters {
     const elapsed = this.now() - this.projectSpendViewStarted;
     this.projectSpendViewStarted = null;
     this.recordWork('projectSpendViewWallMs', elapsed);
-    if (elapsed > (this.gauges.get('projectSpendViewWallMaxMs') ?? -Infinity))
-      this.recordGauge('projectSpendViewWallMaxMs', elapsed);
+    this.raiseGauge('projectSpendViewWallMaxMs', elapsed);
   }
 
   // A host step that started at `startedAt` on the clock of `clockMs` ends now. A step that spans a wait times its whole
@@ -1618,6 +1635,59 @@ export class PanelPerformanceCounters {
   recordGauge(name: string, value: number | null | undefined): void {
     if (typeof value === 'number' && Number.isFinite(value)) this.gauges.set(name, value);
     else this.gauges.delete(name);
+  }
+
+  // Keep the larger of the held value and `value`.
+  raiseGauge(name: string, value: number): void {
+    if (value > (this.gauges.get(name) ?? -Infinity)) this.recordGauge(name, value);
+  }
+
+  // The host starts the load of the cost ledger. `costLoadPosted` and `costLoadTurnEnded` end its measures. The gauge
+  // `costLoadTurnMaxMs` holds the longest host turn between the two times of `costLoadMs`.
+  costLoadBegan(): void {
+    this.costLoadStopped();
+    if (this.disposed) return;
+    const delay = this.costLoadDelay();
+    delay.enable();
+    this.costLoad = { startedAt: this.now(), turnMs: null, posted: false, delay, timer: null };
+  }
+
+  // The list post with the costs of the load ended.
+  costLoadPosted(): void {
+    const load = this.costLoad;
+    if (!load || load.posted) return;
+    load.posted = true;
+    this.recordGauge('costLoadMs', this.now() - load.startedAt);
+    if (load.turnMs === null) return;
+    // The monitor records the turn of this post at its next sample.
+    const { count } = load.delay;
+    const sampled = () => {
+      if (load.delay.count === count) load.timer = setTimeout(sampled, COST_LOAD_SAMPLE_MS);
+      else this.endCostLoad(load);
+    };
+    load.timer = setTimeout(sampled, COST_LOAD_SAMPLE_MS);
+  }
+
+  // The turn that loaded the ledger ended. The caller's turn is timed directly, because the monitor takes no sample
+  // in it.
+  costLoadTurnEnded(): void {
+    const load = this.costLoad;
+    if (!load) return;
+    load.turnMs = this.now() - load.startedAt;
+    if (load.posted) this.endCostLoad(load);
+  }
+
+  // A load whose costs reach no list records no measure.
+  costLoadStopped(): void {
+    const load = this.costLoad;
+    this.costLoad = null;
+    load?.delay.disable();
+    if (load?.timer) clearTimeout(load.timer);
+  }
+
+  private endCostLoad({ turnMs, delay }: CostLoad): void {
+    this.recordGauge('costLoadTurnMaxMs', Math.max(turnMs ?? 0, delay.count ? delay.max / 1e6 : 0));
+    this.costLoadStopped();
   }
 
   // `unknownPaths` holds the shape and extension of each path that decided `unknownPath`. `walkListedPaths` counts the

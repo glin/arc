@@ -343,6 +343,13 @@ export interface SpendLedger {
   outsideFolders: ReadonlyMap<string, string>;
 }
 
+// A pass over many changed sessions computes them in slices of this length, in milliseconds. At most
+// `FIGURES_IN_ONE_TURN` changed sessions need no pass. After `FIGURES_ROUNDS` rounds that each end with more changed
+// sessions, a pass publishes the figures of its last round.
+export const FIGURES_SLICE_MS = 4;
+export const FIGURES_IN_ONE_TURN = 8;
+export const FIGURES_ROUNDS = 3;
+
 // Cache session figures by their source lists, record identities, and pending ownership.
 // Source changes recalculate only sessions that reference them, including dispatched sources.
 // Records retain their identity until the ledger replaces them.
@@ -353,6 +360,9 @@ export interface SpendLedger {
 // Pending answers are watched only for dispatched sources that await the ledger.
 // Matching records, sources, normalization generation, and projection input reuse the cached value without resolving paths.
 // Invalidating a cached path advances the generation and forces source resolution.
+// A caller can compute the changed sessions before the read: `compare` lists them, `fill` computes one, and `settle`
+// reads from the comparison. A filled result enters the value only while its inputs equal those of that read.
+// `shared` is another cache whose held figures this one takes for equal inputs.
 export class SessionFiguresCache<T, R, P = T> {
   private files: readonly SpendRecordView[] | null = null;
   private sources: readonly SessionSpendSource[] | null = null;
@@ -361,35 +371,47 @@ export class SessionFiguresCache<T, R, P = T> {
   private watched: SpendPendingAnswers = new Map();
   private groups = new Map<string, SessionSourceGroup>();
   private held = new Map<string, HeldSessionFigures<T, P>>();
+  private readonly filled = new Map<string, FilledSessionFigures<T, P>>();
   private value!: R;
   private input: unknown;
   private pricedAt = Date.now();
   private pricingUntil = publicPricingValidUntil(this.pricedAt);
 
+  constructor(private readonly shared?: SessionFiguresCache<T, unknown, P>) {}
+
   read(
     files: readonly SpendRecordView[],
     sources: readonly SessionSpendSource[],
-    calculate: (
-      sessionId: string,
-      files: readonly SpendRecordView[],
-      sources: readonly SessionSpendSource[],
-      pending: SpendSourcePending,
-      quotedAt: number,
-    ) => T | undefined,
+    calculate: SessionFiguresCalculation<T>,
     assemble: (figures: ReadonlyMap<string, P>) => R,
     pending: SpendSourcePending = () => true,
     projection?: { input: unknown; project: (figures: T) => P },
     quotedAt = Date.now(),
   ): R {
-    const input = projection?.input;
-    const project = projection?.project ?? ((figures: T) => figures as unknown as P);
-    const inputMoved = input !== this.input;
-    const now = quotedAt;
-    const pricingMoved = now < this.pricedAt || now >= this.pricingUntil;
+    const compared = this.compare(files, sources, pending, projection?.input, quotedAt);
+    if (compared) return this.settle(compared, calculate, assemble, projection?.project);
+    this.filled.clear();
+    return this.value;
+  }
+
+  // The value of the last complete read, without a check of its inputs. Undefined before the first read.
+  last(): R | undefined {
+    return this.value;
+  }
+
+  // Compares the held and filled figures with these inputs. Null means that the value of the last read is current.
+  compare(
+    files: readonly SpendRecordView[],
+    sources: readonly SessionSpendSource[],
+    pending: SpendSourcePending = () => true,
+    input?: unknown,
+    quotedAt = Date.now(),
+  ): SessionFiguresComparison<T, P> | null {
+    const pricingMoved = quotedAt < this.pricedAt || quotedAt >= this.pricingUntil;
     const heldFiles = this.files;
     if (
       heldFiles &&
-      !inputMoved &&
+      input === this.input &&
       !pricingMoved &&
       !this.pendingMoved(pending) &&
       sources === this.sources &&
@@ -397,16 +419,15 @@ export class SessionFiguresCache<T, R, P = T> {
       files.length === heldFiles.length &&
       files.every((record, at) => record === heldFiles[at])
     ) {
-      return this.value;
+      return null;
     }
-    if (sources !== this.sources) {
-      this.groups = sessionSourceGroups(sources);
-    }
+    const generation = spendFileNormalizationGeneration;
+    const groups = sources === this.sources ? this.groups : sessionSourceGroups(sources);
     const records = new Map(files.map((record) => [spendRecordKey(record), record]));
-    const next = new Map<string, HeldSessionFigures<T, P>>();
     const watched = new Map<string, { record: SpendRecordView | undefined; answer: boolean }>();
-    let moved = heldFiles === null;
-    for (const [sessionId, group] of this.groups) {
+    const sessions: ComparedSession<T, P>[] = [];
+    const changed: ComparedSession<T, P>[] = [];
+    for (const [sessionId, group] of groups) {
       const keys = group.sources.map((source, at) =>
         records.has(group.lexical[at]) ? group.lexical[at] : normalizeSpendFile(source.file),
       );
@@ -419,50 +440,72 @@ export class SessionFiguresCache<T, R, P = T> {
           watched.set(keys[at], { record: found[at], answer });
         }
       }
-      const previous = this.held.get(sessionId);
-      if (
-        previous &&
-        !pricingMoved &&
-        sameSessionSources(previous.sources, group.sources) &&
-        found.every((record, at) => record === previous.records[at]) &&
-        sameWaiting(previous.waiting, waiting)
-      ) {
-        if (inputMoved && previous.value !== undefined) {
-          next.set(sessionId, { ...previous, projected: project(previous.value) });
-          moved = true;
-        } else {
-          next.set(sessionId, previous);
-        }
-        continue;
-      }
-      moved = true;
-      const own = [...new Set(found.filter((record): record is SpendRecordView => record !== undefined))];
-      const held: ReadonlyMap<string, boolean> | null = waiting;
-      const value = calculate(
+      const session: ComparedSession<T, P> = {
         sessionId,
-        own,
-        group.sources,
-        (file, record) => held?.get(file) ?? pending(file, record),
-        now,
-      );
-      next.set(sessionId, {
         sources: group.sources,
         records: found,
-        waiting: held,
-        value,
-        projected: value === undefined ? undefined : project(value),
-      });
+        waiting,
+        entry: undefined,
+        current: false,
+      };
+      this.match(session, input, quotedAt);
+      sessions.push(session);
+      if (!session.current) changed.push(session);
+    }
+    return {
+      // The list is copied, because the ledger edits its own array in place.
+      files: files.slice(),
+      sources,
+      groups,
+      generation,
+      watched,
+      pending,
+      input,
+      quotedAt,
+      pricingUntil: pricingMoved ? publicPricingValidUntil(quotedAt) : this.pricingUntil,
+      sessions,
+      changed,
+    };
+  }
+
+  // Computes one session of a comparison and keeps the result aside for a later read with equal inputs.
+  fill(
+    compared: SessionFiguresComparison<T, P>,
+    session: ComparedSession<T, P>,
+    calculate: SessionFiguresCalculation<T>,
+    project?: (figures: T) => P,
+  ): void {
+    session.entry = this.made(compared, session, calculate, project);
+    session.current = true;
+    const { input, quotedAt: pricedAt, pricingUntil } = compared;
+    this.filled.set(session.sessionId, { entry: session.entry, input, pricedAt, pricingUntil });
+  }
+
+  // Reads from a comparison: computes each changed session that no fill computed, and replaces the value.
+  settle(
+    compared: SessionFiguresComparison<T, P>,
+    calculate: SessionFiguresCalculation<T>,
+    assemble: (figures: ReadonlyMap<string, P>) => R,
+    project?: (figures: T) => P,
+  ): R {
+    const next = new Map<string, HeldSessionFigures<T, P>>();
+    let moved = this.files === null;
+    for (const session of compared.sessions) {
+      const entry = session.current ? session.entry! : this.made(compared, session, calculate, project);
+      moved ||= entry !== this.held.get(session.sessionId);
+      next.set(session.sessionId, entry);
     }
     moved ||= next.size !== this.held.size;
     this.held = next;
-    this.watched = watched;
-    // The list is copied, because the ledger edits its own array in place.
-    this.files = files.slice();
-    this.sources = sources;
-    this.generation = spendFileNormalizationGeneration;
-    this.input = input;
-    this.pricedAt = now;
-    if (pricingMoved) this.pricingUntil = publicPricingValidUntil(now);
+    this.watched = compared.watched;
+    this.files = compared.files;
+    this.sources = compared.sources;
+    this.groups = compared.groups;
+    this.generation = compared.generation;
+    this.input = compared.input;
+    this.pricedAt = compared.quotedAt;
+    this.pricingUntil = compared.pricingUntil;
+    this.filled.clear();
     if (moved) {
       this.value = assemble(
         new Map(
@@ -473,6 +516,48 @@ export class SessionFiguresCache<T, R, P = T> {
       );
     }
     return this.value;
+  }
+
+  // Finds figures that were made from exactly the sources, records, answers and price window of a compared session,
+  // in the held, the filled and then the shared figures. They are current when their projection read the same input,
+  // or when they hold no value to project.
+  private match(session: ComparedSession<T, P>, input: unknown, quotedAt: number): void {
+    const take = (
+      entry: HeldSessionFigures<T, P> | undefined,
+      madeWith: unknown,
+      pricedAt: number,
+      pricingUntil: number,
+    ): boolean => {
+      if (!entry || quotedAt < pricedAt || quotedAt >= pricingUntil || !sameSessionInputs(entry, session)) return false;
+      session.entry = entry;
+      session.current = madeWith === input || entry.value === undefined;
+      return session.current;
+    };
+    const { filled, held, shared } = this;
+    if (take(held.get(session.sessionId), this.input, this.pricedAt, this.pricingUntil)) return;
+    const kept = filled.get(session.sessionId);
+    if (kept && take(kept.entry, kept.input, kept.pricedAt, kept.pricingUntil)) return;
+    if (shared) take(shared.held.get(session.sessionId), shared.input, shared.pricedAt, shared.pricingUntil);
+  }
+
+  // The figures of one compared session. Figures that lack only the present projection input run the projection alone.
+  private made(
+    compared: SessionFiguresComparison<T, P>,
+    session: ComparedSession<T, P>,
+    calculate: SessionFiguresCalculation<T>,
+    project: (figures: T) => P = (figures) => figures as unknown as P,
+  ): HeldSessionFigures<T, P> {
+    const { sessionId, sources, records, waiting, entry } = session;
+    if (entry?.value !== undefined) return { ...entry, projected: project(entry.value) };
+    const own = [...new Set(records.filter((record): record is SpendRecordView => record !== undefined))];
+    const value = calculate(
+      sessionId,
+      own,
+      sources,
+      (file, record) => waiting?.get(file) ?? compared.pending(file, record),
+      compared.quotedAt,
+    );
+    return { sources, records, waiting, value, projected: value === undefined ? undefined : project(value) };
   }
 
   // The pending answers used by the last read.
@@ -491,6 +576,17 @@ export class SessionFiguresCache<T, R, P = T> {
     }
     return false;
   }
+}
+
+function sameSessionInputs(
+  entry: HeldSessionFigures<unknown, unknown>,
+  session: Pick<HeldSessionFigures<unknown, unknown>, 'sources' | 'records' | 'waiting'>,
+): boolean {
+  return (
+    sameSessionSources(entry.sources, session.sources) &&
+    session.records.every((record, at) => record === entry.records[at]) &&
+    sameWaiting(entry.waiting, session.waiting)
+  );
 }
 
 function sameWaiting(held: ReadonlyMap<string, boolean> | null, next: ReadonlyMap<string, boolean> | null): boolean {
@@ -577,6 +673,45 @@ interface HeldSessionFigures<T, P> {
   value: T | undefined;
   // The projection of `value` with the input of the read that made it.
   projected: P | undefined;
+}
+
+// A result that `fill` keeps aside, with the projection input and the price window that made it.
+interface FilledSessionFigures<T, P> {
+  entry: HeldSessionFigures<T, P>;
+  input: unknown;
+  pricedAt: number;
+  pricingUntil: number;
+}
+
+type SessionFiguresCalculation<T> = (
+  sessionId: string,
+  files: readonly SpendRecordView[],
+  sources: readonly SessionSpendSource[],
+  pending: SpendSourcePending,
+  quotedAt: number,
+) => T | undefined;
+
+// One session of a comparison. `entry` holds the figures that its inputs made, and `current` says whether they need
+// neither a calculation nor a projection.
+interface ComparedSession<T, P> extends Pick<HeldSessionFigures<T, P>, 'sources' | 'records' | 'waiting'> {
+  sessionId: string;
+  entry: HeldSessionFigures<T, P> | undefined;
+  current: boolean;
+}
+
+// The inputs of one moment, resolved for each session. `changed` lists the sessions that were not current then.
+export interface SessionFiguresComparison<T, P> {
+  files: readonly SpendRecordView[];
+  sources: readonly SessionSpendSource[];
+  groups: Map<string, SessionSourceGroup>;
+  generation: number;
+  watched: SpendPendingAnswers;
+  pending: SpendSourcePending;
+  input: unknown;
+  quotedAt: number;
+  pricingUntil: number;
+  sessions: readonly ComparedSession<T, P>[];
+  changed: readonly ComparedSession<T, P>[];
 }
 
 // A record's file in the form sources are matched against. The file of a record never changes,

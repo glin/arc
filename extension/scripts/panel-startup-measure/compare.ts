@@ -13,6 +13,7 @@ import {
   COMPRESSED_PROOF_PREFIX,
   DERIVED_CACHE_WRITE_MEASURES,
   DISCOVERY_CAUSE_MEASURES,
+  FIGURES_PASS_COUNTERS,
   PROCESS_START_COUNTER_PREFIXES,
   PROJECT_SPEND_COUNTERS,
   REQUIRED_DISCOVERY_MEASURES,
@@ -106,6 +107,7 @@ const COUNTS = new Set([
   'heldPressesFailed',
   'heldPressesNotShown',
   'spendLedgerSaveFailures',
+  ...FIGURES_PASS_COUNTERS,
   ...DISCOVERY_CAUSE_MEASURES.filter((name) => !name.endsWith('Bytes')),
 ]);
 const BYTES = new Set([
@@ -152,6 +154,10 @@ export const REPORT_ONLY = new Set([
   'compressedLoadApplyMaxMs',
   ...SPEND_LEDGER_MEASURES,
   'spendLedgerSaveSliceMaxMs',
+  'costLoadMs',
+  'costLoadTurnMaxMs',
+  'lifetimeFiguresSessionMaxMs',
+  ...FIGURES_PASS_COUNTERS,
   ...DERIVED_CACHE_WRITE_MEASURES,
   ...DISCOVERY_CAUSE_MEASURES,
 ]);
