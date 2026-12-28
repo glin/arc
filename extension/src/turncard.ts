@@ -3964,8 +3964,9 @@ export function compactionTriggerLabel(trigger: string | null | undefined): stri
 }
 
 // The trigger that the reader sees. An idle compaction that Arc starts reads as automatic, because nobody asked for it.
+// The mark is enough without a trigger, which Codex leaves unknown until its compaction turn ends.
 function shownCompactionTrigger<T extends string | null>(compaction: { trigger: T; idle?: true }): T | 'auto' {
-  return compaction.idle && compaction.trigger === 'manual' ? 'auto' : compaction.trigger;
+  return compaction.idle && (compaction.trigger === 'manual' || !compaction.trigger) ? 'auto' : compaction.trigger;
 }
 
 export function sessionCompactionContextDetail(facts: readonly CompactionFact[]): SessionContextDetail | null {
