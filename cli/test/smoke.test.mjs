@@ -20,6 +20,7 @@ import { readSkillPayload, skillTemporaryRoots } from '../src/skillfiles.ts';
 import { operateSkill } from '../src/skills.ts';
 import { shellQuote } from '../src/standalone.ts';
 import { runCollect } from '../src/collect.ts';
+import * as sessionRequests from '../../extension/src/sessionrequests.ts';
 import { SESSION_PAGE_ERRORS } from '../../extension/src/sessionreads.ts';
 import {
   skillFiles,
@@ -273,6 +274,48 @@ test('collector bounds admission, concurrency and escaped output with outcomes f
   assert.equal(calls, 1);
   assert.equal(expired.listing.stop, 'deadline');
   assert.equal(expired.outcomes[0].reason, 'deadline');
+  // Each step gives the clock at the reply. The next request starts at that time.
+  const waits = [];
+  const steps = [
+    [45_000, collectPage([collectRow('one')], { next: 'second', complete: false })],
+    [59_000, collectPage([collectRow('two')], { next: 'third', complete: false })],
+    [64_000, new Error('The selected Arc window did not answer in time.')],
+  ];
+  const step = async (method, params, window, answerMs) => {
+    waits.push([method, answerMs]);
+    const [at, reply] = steps.shift();
+    now = at;
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  now = 0;
+  const late = JSON.parse(await runCollect(collectArgs, { now: () => now, request: step }));
+  assert.deepEqual(waits, [
+    ['sessions', 20_000],
+    ['sessions', 15_000],
+    ['sessions', 5_000],
+  ]);
+  assert.equal(late.listing.stop, 'deadline');
+  assert.equal(late.rows.length, 2);
+  now = 0;
+  waits.length = 0;
+  steps.push([52_000, collectPage([collectRow('one')])], [52_000, collectTurns('one')]);
+  const read = JSON.parse(await runCollect([...collectArgs, '--turns', '1'], { now: () => now, request: step }));
+  assert.deepEqual(waits, [
+    ['sessions', 20_000],
+    ['session', 8_000],
+  ]);
+  assert.equal(read.outcomes[0].status, 'completed');
+  const channel = vi.spyOn(sessionRequests, 'requestWindow').mockResolvedValue(collectPage([]));
+  try {
+    await runCollect([...collectArgs, '--deadline-ms', '5000']);
+    assert.deepEqual(
+      channel.mock.calls.map((call) => [call[0], call[6]]),
+      [['sessions', 5_000]],
+    );
+  } finally {
+    channel.mockRestore();
+  }
   let page = 0;
   let active = 0;
   let peak = 0;

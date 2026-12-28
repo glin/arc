@@ -59,6 +59,10 @@ export const SESSION_REQUEST_LIMITS = {
   connections: 16,
   inFlight: 32,
 } as const;
+// A busy window answers between its other work, so a read that needs the answer waits `answerMs`.
+// Terminal ownership asks every window, and dispatch status only refreshes a saved report, so both wait `shortMs`.
+// No read waits past `connectMs` for a connection.
+export const WINDOW_READ_LIMITS = { answerMs: 20_000, shortMs: 5_000, connectMs: 5_000 } as const;
 const HOST_ID = /^[a-f0-9]{24}$/;
 const TOKEN = /^[a-f0-9]{64}$/;
 const REGISTRY_BYTES = 64 * 1024;
@@ -1182,6 +1186,7 @@ async function exchangeWindow(
   onTimeout?: () => void,
   onFailure?: (code: WindowDiagnostic['code']) => void,
   terminalOrigin?: TerminalOrigin,
+  connectMs = deadlineMs,
 ): Promise<unknown | null> {
   if (process.platform === 'win32' && (!Number.isSafeInteger(entry.transportPid) || entry.transportPid! <= 0))
     return null;
@@ -1211,11 +1216,13 @@ async function exchangeWindow(
   // A line above the channel bound would close the connection after the write. Refuse it before connecting.
   if (Buffer.byteLength(line) > SESSION_REQUEST_LIMITS.lineBytes)
     throw new Error('The request exceeds the Arc window channel limit. Nothing was sent.');
+  // The Windows helper retries a missing pipe until its limit, so a window whose process ended never reaches it.
+  if (process.platform === 'win32' && processIsDead(entry.pid)) return null;
   let socket: Duplex;
   try {
     socket =
       process.platform === 'win32'
-        ? await WindowsPipeServer.connect(entry.address, entry.pid, entry.transportPid!, registrationFile, deadlineMs)
+        ? await WindowsPipeServer.connect(entry.address, entry.pid, entry.transportPid!, registrationFile, connectMs)
         : net.createConnection(entry.address);
   } catch (error) {
     const code = windowFailureCode(error);
@@ -1230,10 +1237,12 @@ async function exchangeWindow(
     const finish = (info: unknown | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(opening);
       clearTimeout(deadline);
       socket.destroy();
       resolve(info);
     };
+    const opening = setTimeout(() => finish(null), connectMs);
     const deadline = setTimeout(() => {
       if (connected) onTimeout?.();
       finish(null);
@@ -1309,6 +1318,7 @@ async function exchangeWindow(
     });
     socket.on('connect', () => {
       connected = true;
+      clearTimeout(opening);
       socket.write(JSON.stringify({ challenge }) + '\n');
     });
   });
@@ -1349,6 +1359,7 @@ function threadParams<T extends object>(entry: WindowInfo, method: string, param
 export class WindowUnavailableError extends Error {}
 
 // Guarded starts carry requester identity. Dispatch fields require dispatchResults admission.
+// `answerMs` shortens a read that needs the window's answer. Writes, waits and the short reads ignore it.
 export async function requestWindow(
   method: Exclude<SessionRequest['method'], 'ping'>,
   params: SessionRequest['params'],
@@ -1356,6 +1367,7 @@ export async function requestWindow(
   home = arcHome(),
   requestId?: string,
   guardedStart = false,
+  answerMs: number = WINDOW_READ_LIMITS.answerMs,
 ): Promise<unknown> {
   if (method === 'read' && !requestId) throw new Error('Marking read requires an explicit request ID.');
   if (!selector && (method.startsWith('compact-') || method === 'dispatch' || method === 'performance-capture'))
@@ -1513,17 +1525,20 @@ export async function requestWindow(
       (method === 'idle-compact' && params.idleCompact !== 'status');
     const attributed =
       method === 'send' || method === 'read' || method === 'session' || (method === 'start' && guardedStart);
-    let timedOut = false;
-    let failureCode: WindowDiagnostic['code'] | undefined;
-    const result = await exchangeWindow(
-      entry,
+    const short = method === 'terminal-owner' || method === 'dispatch';
+    const fixedMs =
       method === 'filter'
         ? FILTER_LIMITS.transportMs
         : method === 'dispatch' && params.dispatchAction === 'wait'
           ? (params.deadlineMs ?? 110_000) + 5_000
           : write
             ? 120_000
-            : 5_000,
+            : undefined;
+    let timedOut = false;
+    let failureCode: WindowDiagnostic['code'] | undefined;
+    const result = await exchangeWindow(
+      entry,
+      fixedMs ?? (short ? WINDOW_READ_LIMITS.shortMs : answerMs),
       file,
       method,
       threadParams(entry, method, params),
@@ -1536,6 +1551,7 @@ export async function requestWindow(
         failureCode = code;
       },
       origin,
+      fixedMs ?? WINDOW_READ_LIMITS.connectMs,
     );
     if (result === null) {
       if (method === 'dispatch' && params.dispatchAction === 'wait')

@@ -245,7 +245,7 @@ const ANSWERABLE = new Set([COMMAND_APPROVAL, FILE_APPROVAL, USER_INPUT]);
 // Bounds the read of another thread's parent, because that thread's approval requests wait for it.
 const THREAD_READ_DEADLINE_MS = 10_000;
 
-// Bounds the whole thread check of one launch token request. The CLI waits five seconds for an unread reply.
+// Bounds the whole thread check of one launch token request. The CLI waits 20 seconds for an unread reply.
 const THREAD_ADMISSION_DEADLINE_MS = 4_000;
 
 // Bounds the wait for a connection after an enable. Codex retries a failed connection by itself in that time.

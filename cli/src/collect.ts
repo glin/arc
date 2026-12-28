@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { RAIL_FILTER_QUERY_LIMIT } from '../../extension/src/domain/rail-filters.ts';
 import { listingQueryError } from '../../extension/src/domain/session-query.ts';
 import { SESSION_PAGE_ERRORS, type SessionPage } from '../../extension/src/sessionreads.ts';
-import { requestWindow, SESSION_CURSOR } from '../../extension/src/sessionrequests.ts';
+import { requestWindow, SESSION_CURSOR, WINDOW_READ_LIMITS } from '../../extension/src/sessionrequests.ts';
 
 const OUTPUT_BYTES = 8 * 1024 * 1024;
 const REPLY_BYTES = 64 * 1024;
@@ -26,6 +26,7 @@ interface Dependencies {
     method: 'sessions' | 'session',
     params: Parameters<typeof requestWindow>[1],
     window: string,
+    answerMs: number,
   ) => Promise<unknown>;
   now: () => number;
 }
@@ -100,7 +101,11 @@ function retryable(message: string): boolean {
 
 export async function runCollect(
   args: string[],
-  dependencies: Dependencies = { request: requestWindow, now: () => performance.now() },
+  dependencies: Dependencies = {
+    request: (method, params, window, answerMs) =>
+      requestWindow(method, params, window, undefined, undefined, false, answerMs),
+    now: () => performance.now(),
+  },
 ): Promise<string> {
   const flags = new Map<string, string>();
   const bounds: Record<string, [number, number, number]> = {
@@ -161,6 +166,9 @@ export async function runCollect(
   const cursors = new Set<string>();
   const admission = (reservation: number): string | null =>
     dependencies.now() >= deadline ? 'deadline' : charged + reservation > OUTPUT_BYTES ? 'output-limit' : null;
+  // The wait for an answer ends at the deadline, or after `shortMs` when less time remains.
+  const answerMs = (): number =>
+    Math.min(WINDOW_READ_LIMITS.answerMs, Math.max(WINDOW_READ_LIMITS.shortMs, deadline - dependencies.now()));
   const requestPage = async (): Promise<Observation> => {
     charged += REPLY_BYTES + 2048;
     try {
@@ -168,6 +176,7 @@ export async function runCollect(
         'sessions',
         { limit, ...(query !== undefined && { query }), ...(cursor && { cursor }) },
         window,
+        answerMs(),
       );
       if (Buffer.byteLength(JSON.stringify(reply)) > REPLY_BYTES)
         return { generation, error: 'The listing reply exceeds the response limit.' };
@@ -285,7 +294,7 @@ export async function runCollect(
           const at = reads.push(observation) - 1;
           outcome.observations.push(at);
           try {
-            const reply = await dependencies.request('session', { sessionId: row.id!, turns }, window);
+            const reply = await dependencies.request('session', { sessionId: row.id!, turns }, window, answerMs());
             if (Buffer.byteLength(JSON.stringify(reply)) > REPLY_BYTES)
               observation.error = 'The turn reply exceeds the response limit.';
             else observation.reply = reply;

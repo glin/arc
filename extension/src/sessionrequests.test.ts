@@ -287,73 +287,93 @@ test(
   },
 );
 
-test.each(['sessions', 'session', 'setups', 'compact-ready', 'compact-status', 'compact-cancel'] as const)(
-  'a busy ready window answers %s reads after the discovery deadline',
+function readParams(method: SessionRequest['method'], hostId: string): SessionRequest['params'] {
+  const requestId = hostId + ':aaaaaaaa-1111-2222-3333-444444444444';
+  const params: Partial<Record<SessionRequest['method'], SessionRequest['params']>> = {
+    session: { sessionId: 'known', turns: 1 },
+    'session-unread': { token: 'a'.repeat(32) },
+    keepalive: { sessionId: 'known', keepaliveAction: 'status' },
+    'idle-compact': { sessionId: 'known', idleCompact: 'status' },
+    dispatch: { dispatchAction: 'status', launchId: 'aaaaaaaa-1111-2222-3333-444444444444' },
+    'compact-status': { requestId },
+    'compact-cancel': { requestId, window: hostId, self: true },
+    'compact-ready': { ...compactPayload, window: hostId, requestId },
+  };
+  return params[method] ?? {};
+}
+
+test.each([
+  'sessions',
+  'session',
+  'session-unread',
+  'setups',
+  'performance-capture',
+  'keepalive',
+  'idle-compact',
+  'compact-status',
+  'compact-ready',
+  'compact-cancel',
+] as const)('a busy ready window answers %s reads after six seconds', { tags: ['subprocess'] }, async (method) => {
+  const { home, channel } = await fixture();
+  await channel.update({ ...state, panelReady: true, panelVisible: true });
+  let answer!: (value: unknown) => void;
+  const handler = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  channel.setRequestHandler(handler);
+  channel.setCompactRequestHandler(handler);
+  channel.setUnreadHandler(handler);
+  channel.setPerformanceCaptureHandler(handler);
+  channel.setKeepaliveHandler(handler);
+  channel.setIdleCompactHandler(handler);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const result = requestWindow(method, readParams(method, channel.hostId), channel.hostId, home);
+  const completed = result.then(
+    (value) => ({ value }),
+    (error: Error) => ({ error: error.message }),
+  );
+  await vi.waitFor(() => assert.equal(typeof answer, 'function'));
+  await vi.advanceTimersByTimeAsync(6_000);
+  answer({ sessionId: 'known', turns: [{ responseSummary: 'Still available.' }] });
+  assert.deepEqual(await completed, {
+    value: { sessionId: 'known', turns: [{ responseSummary: 'Still available.' }] },
+  });
+});
+
+test.each([
+  ['sessions', 20_000, undefined],
+  ['sessions', 7_000, 7_000],
+  ['session', 20_000, undefined],
+  ['compact-ready', 20_000, undefined],
+  ['compact-cancel', 20_000, undefined],
+  ['dispatch', 5_000, undefined],
+] as const)(
+  'a silent ready window bounds %s reads at %i ms and names the timeout',
   { tags: ['subprocess'] },
-  async (method) => {
-    const { home, channel } = await fixture();
+  async (method, limitMs, answerMs) => {
+    const { home, channel, file } = await fixture();
+    let admitted = false;
+    const handler = () => {
+      admitted = true;
+      return new Promise(() => {});
+    };
+    channel.setDispatchHandler(handler);
     await channel.update({ ...state, panelReady: true, panelVisible: true });
-    let answer!: (value: unknown) => void;
-    const handler = () =>
-      new Promise((resolve) => {
-        answer = resolve;
-      });
     channel.setRequestHandler(handler);
     channel.setCompactRequestHandler(handler);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const params =
-      method === 'session'
-        ? { sessionId: 'known', turns: 1 }
-        : method === 'compact-status'
-          ? { requestId: channel.hostId + ':aaaaaaaa-1111-2222-3333-444444444444' }
-          : method === 'compact-cancel'
-            ? {
-                requestId: channel.hostId + ':aaaaaaaa-1111-2222-3333-444444444444',
-                window: channel.hostId,
-                self: true as const,
-              }
-            : method === 'compact-ready'
-              ? {
-                  ...compactPayload,
-                  window: channel.hostId,
-                  requestId: channel.hostId + ':aaaaaaaa-1111-2222-3333-444444444444',
-                }
-              : {};
-    const result = requestWindow(method, params, channel.hostId, home);
-    const completed = result.then(
-      (value) => ({ value }),
-      (error: Error) => ({ error: error.message }),
-    );
-    await vi.waitFor(() => assert.equal(typeof answer, 'function'));
-    await vi.advanceTimersByTimeAsync(2_100);
-    answer({ sessionId: 'known', turns: [{ responseSummary: 'Still available.' }] });
-    assert.deepEqual(await completed, {
-      value: { sessionId: 'known', turns: [{ responseSummary: 'Still available.' }] },
+    let settled = false;
+    const params = readParams(method, channel.hostId);
+    const result = requestWindow(method, params, channel.hostId, home, undefined, false, answerMs).finally(() => {
+      settled = true;
     });
-  },
-);
-
-test.each(['sessions', 'session'] as const)(
-  'a silent ready window bounds %s reads and names the timeout',
-  { tags: ['subprocess'] },
-  async (method) => {
-    const { home, channel, file } = await fixture();
-    await channel.update({ ...state, panelReady: true, panelVisible: true });
-    let admitted = false;
-    channel.setRequestHandler(() => {
-      admitted = true;
-      return new Promise(() => {});
-    });
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const result = requestWindow(
-      method,
-      method === 'session' ? { sessionId: 'known', turns: 1 } : {},
-      channel.hostId,
-      home,
-    );
-    const rejection = assert.rejects(result, /The selected Arc window did not answer in time\./);
+    const rejection = assert.rejects(result, { message: 'The selected Arc window did not answer in time.' });
     await vi.waitFor(() => assert.equal(admitted, true));
-    await vi.advanceTimersByTimeAsync(5_000);
+    // The wait for admission advances the fake clock by less than its one-second limit.
+    await vi.advanceTimersByTimeAsync(limitMs - 1_000);
+    assert.equal(settled, false);
+    await vi.advanceTimersByTimeAsync(1_000);
     await rejection;
     assert.equal(fs.existsSync(file), true);
   },
@@ -380,15 +400,42 @@ test.runIf(process.platform === 'win32')(
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const result = requestWindow('session', { sessionId: 'known', turns: 1 }, hostId, home);
-    const completed = result.then(
-      (value) => ({ value }),
-      (error: Error) => ({ error: error.message }),
+    let outcome: unknown;
+    void result.then(
+      (value) => (outcome = { value }),
+      (error: Error) => (outcome = { error: error.message }),
     );
     await vi.waitFor(() => assert.ok(socket));
     await vi.advanceTimersByTimeAsync(5_000);
-    assert.deepEqual(await completed, { error: 'The selected Arc window is unavailable.' });
+    await vi.waitFor(() => assert.deepEqual(outcome, { error: 'The selected Arc window is unavailable.' }));
     assert.equal(connected, false);
     assert.equal(fs.existsSync(file), true);
+  },
+);
+
+test.runIf(process.platform === 'win32')(
+  'a request to a window whose process ended makes no connection attempt and keeps the refusal of an oversized write',
+  { tags: ['subprocess', 'platform'] },
+  async () => {
+    const { home, entry, file } = await fixture();
+    fs.writeFileSync(file, JSON.stringify({ ...entry, pid: 424242 }));
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('Stopped'), { code: 'ESRCH' });
+    });
+    const connection = vi.spyOn(WindowsPipeServer, 'connect');
+    try {
+      await assert.rejects(requestWindow('sessions', {}, entry.hostId, home), {
+        message: 'The selected Arc window is unavailable.',
+      });
+      await assert.rejects(
+        requestWindow('start', { prompt: 'x'.repeat(SESSION_REQUEST_LIMITS.lineBytes) }, entry.hostId, home),
+        { message: 'The request exceeds the Arc window channel limit. Nothing was sent.' },
+      );
+      assert.equal(connection.mock.calls.length, 0);
+    } finally {
+      kill.mockRestore();
+      connection.mockRestore();
+    }
   },
 );
 
