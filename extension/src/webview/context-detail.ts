@@ -23,30 +23,23 @@ export interface ContextDetailView {
   };
 }
 
-// Shows the current choice in a drawn popover, on the button and in the note under it. A change of the choice alone
-// redraws nothing, so the focus and the hint stay on the button. The note changes the height of the popover, which moves
-// the button. While `pressed` is true the note stays as it is, and the result is false. The click that ends a press is past
-// that point.
-export function showIdleChoice(
-  host: ParentNode,
-  idle: { on: boolean; own: boolean } | undefined,
-  pressed = false,
-): boolean {
+// Shows the current choice in a drawn popover, on the button and in the note above it. A change of the choice alone
+// redraws nothing, so the focus and the hint stay on the button. The popover grows upward from its foot, so the note never
+// moves the button from under a pointer.
+export function showIdleChoice(host: ParentNode, idle: { on: boolean; own: boolean } | undefined): void {
   const row = idle && host.querySelector('.context-idle');
-  if (!row) return true;
+  if (!row) return;
   row.querySelector('button')!.setAttribute('aria-pressed', String(idle.on));
   const words = idle.own ? `${idle.on ? 'On' : 'Off'} for this session` : '';
-  const shown = row.nextElementSibling;
-  if ((shown?.textContent ?? '') === words) return true;
-  if (pressed) return false;
+  const shown = host.querySelector('.context-idle-own');
+  if ((shown?.textContent ?? '') === words) return;
   shown?.remove();
   if (words) {
     const note = row.ownerDocument.createElement('div');
     note.className = 'context-idle-own';
     note.textContent = words;
-    row.after(note);
+    row.before(note);
   }
-  return true;
 }
 
 const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {

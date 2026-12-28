@@ -216,18 +216,21 @@ test('the Context popover says when a session has its own Compact when idle choi
     assert.deepEqual(await read(), ['false', 'Off for this session']);
     assert.equal(await control.evaluate((node) => node === document.activeElement), true, 'the note took the focus');
 
-    // The note moves the button, so a state that arrives during a press waits for its release.
+    // A state that arrives during a press shows at once, and the button stays under the pointer.
+    const top = () => control.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+    const held = await top();
     await control.hover();
     await page.mouse.down();
     await answer(true, false, press);
-    assert.deepEqual(await note.allTextContents(), ['Off for this session'], 'the note went away under a press');
-    await pop.locator('.context-remaining').hover();
+    assert.deepEqual([await read(), await top()], [['true'], held], 'the note moved the button');
     await page.mouse.up();
-    await vi.waitFor(async () => assert.deepEqual(await read(), ['true']));
-    assert.equal(await bottom(), end);
+    assert.deepEqual([await read(), await top()], [['false', 'Off for this session'], held]);
+    const again = await page.evaluate(
+      () => (window as any).__posted.filter((m: { type: string }) => m.type === 'compactWhenIdle').at(-1).press,
+    );
 
     // A saved choice stays the session's own when the setting later moves to the same state.
-    await answer(true, true, press);
+    await answer(true, true, again);
     assert.deepEqual(await read(), ['true', 'On for this session']);
     await control.press('Space');
     assert.deepEqual(await read(), ['false', 'Off for this session']);
