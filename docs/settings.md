@@ -1,6 +1,6 @@
 # Settings
 
-Search for **Arc** in VS Code settings. [Development](development.md#environment-overrides) documents environment overrides. [Performance diagnostics](performance.md#performance-capture) documents performance capture.
+Search for **Arc** in VS Code settings. The gear in a session heading opens Settings, which changes the Timeline layout and Auto Compact settings. [Development](development.md#environment-overrides) documents environment overrides. [Performance diagnostics](performance.md#performance-capture) documents performance capture.
 
 | Setting | Default | Effect |
 | --- | --- | --- |

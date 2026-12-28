@@ -10,7 +10,6 @@ import {
 import { readKeepaliveFacts, type KeepaliveFacts, type KeepaliveFactsResult, type KeepalivePorts } from './keepalive';
 import { CACHE_LIFETIME_MS } from './pricing';
 import type { IdleCompactParams } from './sessionwrites';
-import { settingDefault } from './settings';
 import type { FileRevision } from './transcript';
 import { formatTokens } from './view/tokens';
 
@@ -22,20 +21,11 @@ const IDLE_COMPACT_REST_MS = 10 * MINUTE_MS;
 // The model request of a turn can carry a record time this long after the child reported the turn over.
 const RECORD_SLACK_MS = 5_000;
 
-// The lowest value of the minimum context setting. A smaller session loses detail and becomes little smaller.
-export const IDLE_COMPACT_MINIMUM_FLOOR = 50_000;
 // Each agent's wait after the last model request.
 const IDLE_COMPACT_WAIT_MS: Record<AgentName, number> = {
   claude: CACHE_LIFETIME_MS['1h'] - IDLE_COMPACT_LEAD_MS,
   codex: CACHE_LIFETIME_MS['30m'] - IDLE_COMPACT_LEAD_MS,
 };
-
-// The smallest context that Arc compacts. VS Code reports a limit of a setting to the reader and still passes the value.
-export function idleCompactMinimum(setting: unknown): number {
-  return typeof setting === 'number' && Number.isFinite(setting)
-    ? Math.max(IDLE_COMPACT_MINIMUM_FLOOR, Math.round(setting))
-    : settingDefault('autoCompact.idleMinimum');
-}
 
 // The figures that the Compact when idle button names in its hint.
 export function idleCompactTerms(agent: AgentName, minimum: number): { minutes: number; minimum: number } {

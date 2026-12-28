@@ -281,6 +281,7 @@ const RENDER: Extract<HostToPanel, { type: 'render' }> = {
   diagnosis: null,
   startup: null,
   timelineLayout: { cardLayout: 'compact', promptPosition: 'above', response: 'latest' },
+  autoCompact: { whenIdle: false, idleMinimum: 150_000 },
 };
 
 const SELECTION: Extract<HostToPanel, { type: 'selection' }> = {
@@ -377,6 +378,10 @@ const HOST: Array<{ raw: unknown; parsed: HostToPanel }> = [
   {
     raw: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below', response: 'replies' } },
     parsed: { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'below', response: 'replies' } },
+  },
+  {
+    raw: { type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 175_000, extra: 1 } },
+    parsed: { type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 175_000 } },
   },
   {
     raw: { type: 'labelEditor', session: 's1', heading: 'Labels for one', rows: [LABEL_ROW] },
@@ -770,6 +775,11 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
     parsed: { type: 'setLayout', key: 'cardLayout', value: 'two-columns' },
   },
   {
+    raw: { type: 'setAutoCompact', key: 'idleMinimum', value: 200_000 },
+    parsed: { type: 'setAutoCompact', key: 'idleMinimum', value: 200_000 },
+  },
+  { raw: { type: 'openSettings', extra: 1 }, parsed: { type: 'openSettings' } },
+  {
     raw: { type: 'saveState', state: { open: ['s1:1'] } },
     parsed: { type: 'saveState', state: { open: ['s1:1'] } },
   },
@@ -851,6 +861,7 @@ function hostRecorder(seen: string[]): HostToPanelHandlers {
     askRejected: take('askRejected'),
     projectSpend: take('projectSpend'),
     layout: take('layout'),
+    autoCompact: take('autoCompact'),
     linkIcon: take('linkIcon'),
     linkIconsChanged: take('linkIconsChanged'),
     live: take('live'),
@@ -946,6 +957,8 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     setRailFilters: take('setRailFilters'),
     sessionMembership: take('sessionMembership'),
     setLayout: take('setLayout'),
+    setAutoCompact: take('setAutoCompact'),
+    openSettings: take('openSettings'),
     exportSession: take('exportSession'),
     saveState: take('saveState'),
     panelUsageMetrics: take('panelUsageMetrics'),
@@ -1368,6 +1381,8 @@ test('a malformed message from the extension is refused', () => {
     { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'beside', response: 'latest' } },
     { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above', response: 'above' } },
     { type: 'layout', layout: { cardLayout: 'one-column', promptPosition: 'above' } },
+    { type: 'autoCompact', autoCompact: { whenIdle: 'on', idleMinimum: 150_000 } },
+    { type: 'autoCompact', autoCompact: { whenIdle: true } },
     { type: 'live', live: [LIVE] },
     { type: 'live', session: 's1' },
     { type: 'live', session: 's1', live: { kind: 'prompt' } },
@@ -1525,6 +1540,10 @@ test('a saved rail filter crossing the wire is checked field by field', () => {
     { type: 'setLayout', key: 'promptPosition', value: 'compact' },
     { type: 'setLayout', key: 'maxSessions', value: 'chips' },
     { type: 'setLayout', key: 'cardLayout' },
+    { type: 'setAutoCompact', key: 'whenIdle', value: 150_000 },
+    { type: 'setAutoCompact', key: 'idleMinimum', value: true },
+    { type: 'setAutoCompact', key: 'idleMinimum', value: 49_999 },
+    { type: 'setAutoCompact', key: 'maxSessions', value: 150_000 },
   ]) {
     assert.equal(parsePanelToHost(raw), null, JSON.stringify(raw));
   }

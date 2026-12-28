@@ -1,8 +1,8 @@
 // The timeline layout: where an open turn card draws its record and its prompt, and which texts its response shows.
 //
 // Three settings, each a VS Code setting under `arc.timeline`. The extension reads them and
-// sends them with every render and after each setting change. The panel draws the Timeline
-// layout dialog from those values, so the dialog, Settings editor and open cards agree.
+// sends them with every render and after each setting change. The panel draws the Settings
+// dialog from those values, so the dialog, Settings editor and open cards agree.
 
 export type CardLayout = 'compact' | 'one-column' | 'two-columns';
 export type PromptPosition = 'above' | 'below';
@@ -29,10 +29,6 @@ export const DEFAULT_TIMELINE_LAYOUT: TimelineLayout = {
 // The words the dialog draws, and the words the Settings editor shows for each value. Reader-facing
 // copy never says chip: Compact names the setting, and the explanation names what the figures hold.
 export const TIMELINE_LAYOUT_WORDS = {
-  title: 'Timeline layout',
-  hintDetail: 'How an open turn shows its subagents, commits, files, prompt and response',
-  // The dialog of a saved page has no Response section.
-  savedHintDetail: 'How an open turn shows its subagents, commits, files and prompt',
   // The dialog's section headings.
   sections: {
     cardLayout: 'Card layout',
@@ -61,7 +57,7 @@ export const TIMELINE_LAYOUT_WORDS = {
       'replies-and-messages': 'Replies and messages',
     } satisfies Record<ResponseTexts, string>,
   },
-  // One sentence per value. The dialog shows it on its row, and the Settings editor shows it
+  // One sentence per value. The dialog shows it as the hint of the value, and the Settings editor shows it
   // under the value in focus.
   explanations: {
     cardLayout: {
@@ -103,7 +99,7 @@ export function timelineLayoutNotSaved(key: TimelineLayoutKey, value: string): s
   );
 }
 
-// Save one layout setting. Report a refused write because the dialog selects a row only after the saved setting returns.
+// Save one layout setting. Report a refused write because the dialog selects a choice only after the saved setting returns.
 export function saveTimelineLayout(
   key: TimelineLayoutKey,
   value: string,

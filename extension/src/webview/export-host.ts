@@ -1,6 +1,7 @@
 import { EXPORT_HOST_POLICY, type SiteManifest } from './export-model.ts';
 import type { CardView } from './payload-contracts.ts';
 import { parsePanelToHost, type RenderMessage } from './protocol.ts';
+import { DEFAULT_AUTO_COMPACT } from '../view/idle-compaction.ts';
 import { DEFAULT_TIMELINE_LAYOUT } from '../view/timeline-layout.ts';
 import { STATIC_PAGE_RAIL_WIDTH } from '../view/static-page.ts';
 import { installMenu, type MenuEntry } from './static-menu.ts';
@@ -130,6 +131,7 @@ function show(session: string, index = 0, turn?: string, visit = true, append = 
     usage: null,
     startup: { generation: stamp, complete: false },
     timelineLayout: layout,
+    autoCompact: DEFAULT_AUTO_COMPACT,
   } satisfies RenderMessage);
   queueMicrotask(() => {
     if (stamp !== generation) return;
@@ -185,6 +187,7 @@ function show(session: string, index = 0, turn?: string, visit = true, append = 
       usage: null,
       startup: { generation: stamp, complete: true },
       timelineLayout: layout,
+      autoCompact: DEFAULT_AUTO_COMPACT,
     } satisfies RenderMessage);
     if (turn)
       requestAnimationFrame(() =>

@@ -16535,6 +16535,63 @@ test('a link icon request answers its own panel, with no default icon for a name
   }
 });
 
+test('a press in the Settings dialog saves the user setting, and a changed setting reaches the open dialogs', async () => {
+  const values: Record<string, unknown> = { 'autoCompact.whenIdle': false, 'autoCompact.idleMinimum': 20_000 };
+  const { getConfiguration, onDidChangeConfiguration, onDidChangeWorkspaceFolders } = vscode.workspace;
+  const { onDidChangeActiveColorTheme } = vscode.window;
+  const { executeCommand } = vscode.commands;
+  const stub: Record<string, unknown> = vscode;
+  const { ConfigurationTarget } = stub;
+  const none = { dispose() {} };
+  const targets: unknown[] = [];
+  const commands: unknown[][] = [];
+  let configuration!: (change: { affectsConfiguration(key: string): boolean }) => void;
+  Object.assign(vscode.workspace, {
+    getConfiguration: () => ({
+      get: (key: string) => values[key],
+      update: async (key: string, value: unknown, target: unknown) => {
+        values[key] = value;
+        targets.push(target);
+        configuration({ affectsConfiguration: (name) => name === `arc.${key}` });
+      },
+    }),
+    onDidChangeConfiguration: (listener: typeof configuration) => ((configuration = listener), none),
+    onDidChangeWorkspaceFolders: () => none,
+  });
+  Object.assign(vscode.window, { onDidChangeActiveColorTheme: () => none });
+  Object.assign(vscode.commands, { executeCommand: async (...args: unknown[]) => void commands.push(args) });
+  Object.assign(stub, { ConfigurationTarget: { Global: 1, Workspace: 2 } });
+  const sent: unknown[] = [];
+  const host = { webview: {} };
+  const provider = Object.assign(Object.create(PanelProvider.prototype), {
+    disposables: [],
+    hosts: [host],
+    readyHosts: new Set([host]),
+    post: async (message: unknown) => sent.push(message),
+  });
+  try {
+    provider.wireEditorListeners();
+    await provider.onMessage({ type: 'setAutoCompact', key: 'whenIdle', value: true }, host);
+    // The dialog shows the size that Arc uses, which is never under the lowest value of the setting.
+    await vi.waitFor(() =>
+      assert.deepEqual(sent.splice(0), [{ type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 50_000 } }]),
+    );
+    await provider.onMessage({ type: 'setAutoCompact', key: 'idleMinimum', value: 200_000 }, host);
+    await vi.waitFor(() =>
+      assert.deepEqual(sent, [{ type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 200_000 } }]),
+    );
+    assert.deepEqual(targets, [1, 1], 'a press saved the setting outside the user scope');
+    await provider.onMessage({ type: 'openSettings' }, host);
+    assert.deepEqual(commands, [['workbench.action.openSettings', '@ext:glin.arc']]);
+  } finally {
+    Object.assign(vscode.workspace, { getConfiguration, onDidChangeConfiguration, onDidChangeWorkspaceFolders });
+    Object.assign(vscode.window, { onDidChangeActiveColorTheme });
+    Object.assign(vscode.commands, { executeCommand });
+    Object.assign(stub, { ConfigurationTarget });
+    for (const held of provider.disposables) held.dispose();
+  }
+});
+
 test('the reader icon theme reaches the rows the Files popover draws', () => {
   // Resolve the card's file icons through themedFor before reading its Files detail rows.
   const recorded = FIXTURE_TURNS.find((one) => one.files.length > 1)!;
@@ -38472,6 +38529,7 @@ test('startup shows only the restored selected quick filter until the workspace 
   const noop = () => {};
   const scope = {
     DEFAULT_TIMELINE_LAYOUT: {},
+    DEFAULT_AUTO_COMPACT: {},
     composerRenderer: { prune: noop, adoptSessionIdentity: noop },
     sessionState: { adopt: noop, showing: () => null },
     commentsRenderer: { adopt: noop },
@@ -38479,6 +38537,7 @@ test('startup shows only the restored selected quick filter until the workspace 
     composerPresentation: { update: noop },
     render: noop,
     timelineLayout: (value: unknown) => value,
+    autoCompactSettings: (value: unknown) => value,
     layoutDialog: { sync: noop },
     railRenderer: {
       update(
@@ -38518,7 +38577,7 @@ test('startup shows only the restored selected quick filter until the workspace 
     `let ${declarationSource(script, 'latest')};`,
     `let ${declarationSource(script, 'workspaceCatalogAvailable')};`,
     `let ${declarationSource(script, 'queryContext')};`,
-    'let usageState = null, layout = null;',
+    'let usageState = null, layout = null, autoCompact = null;',
     ...['firstSelection', 'repaint'].map((name) => declarationSource(script, name)),
     `return { selection(msg) {${handlerBody(script, 'selection')}}, rail(msg) {${handlerBody(script, 'rail')}}, render(msg) {${handlerBody(script, 'render')}} };`,
   ].join('\n');

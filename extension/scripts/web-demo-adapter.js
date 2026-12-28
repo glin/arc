@@ -6,6 +6,7 @@
   const placeRules = sample.placeRules;
   let trail = placeRules.visitPlace(placeRules.emptyTrail(), selected);
   let layout = { cardLayout: 'two-columns', promptPosition: 'above', response: 'latest' };
+  let autoCompact = { whenIdle: false, idleMinimum: 150_000 };
   let views = sample.payloads[selected].views;
   let railFilters = sample.payloads[selected].railFilters;
   const pinnedTop = new Set(sample.payloads[selected].pinnedTop);
@@ -129,6 +130,7 @@
       hidden: [...hidden],
       pinnedTop: [...pinnedTop],
       timelineLayout: layout,
+      autoCompact,
     });
   }
   function labelEditorReply(session) {
@@ -300,6 +302,10 @@
             layout = { ...layout, response: message.value };
           else break;
           deliver({ type: 'layout', layout });
+          break;
+        case 'setAutoCompact':
+          autoCompact = { ...autoCompact, [message.key]: message.value };
+          deliver({ type: 'autoCompact', autoCompact });
           break;
         case 'saveState':
           browserState = message.state;

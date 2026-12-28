@@ -65,6 +65,8 @@ export const DEMO_HOST_POLICY = {
   setRailFilters: 'handled',
   sessionMembership: 'handled',
   setLayout: 'handled',
+  setAutoCompact: 'handled',
+  openSettings: 'noop',
   exportSession: 'handled',
   saveState: 'handled',
   panelUsageMetrics: 'noop',

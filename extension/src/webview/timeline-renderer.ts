@@ -15,8 +15,7 @@ import {
 import type { StatDetailList } from './stat-detail.ts';
 import { inlineText } from './inline-text.ts';
 import { StatChip } from './stat-chip.ts';
-import { TIMELINE_LAYOUT_WORDS } from '../view/timeline-layout.ts';
-import { LAYOUT_DIALOG_ID } from './layout-dialog.ts';
+import { LAYOUT_DIALOG_ID, SETTINGS_DIALOG_WORDS } from './layout-dialog.ts';
 import { ROVING_SELECTOR } from './navigation.ts';
 import { nativeMenuIcon, pressNativeMenu } from './native-menu.ts';
 import { uncoveredBounds } from './dom.ts';
@@ -250,7 +249,7 @@ export function syncShownLines(
   }
 }
 
-// Stroked gear for Timeline layout. Its larger drawing keeps the strokes visible beside the menu dots.
+// Stroked gear for Settings. Its larger drawing keeps the strokes visible beside the menu dots.
 function layoutIcon() {
   return h('svg', { class: 'sessionlayouticon', viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' }, [
     h('circle', { cx: '8', cy: '8', r: '4', 'stroke-width': '2.1' }),
@@ -742,7 +741,7 @@ function SessionHeading({
           },
           nativeMenuIcon(),
         ),
-        // Every session heading opens the shared Timeline layout dialog. The dialog marks its opener expanded.
+        // Every session heading opens the shared Settings dialog. The dialog marks its opener expanded.
         h(
           'button',
           {
@@ -752,11 +751,11 @@ function SessionHeading({
             'aria-haspopup': 'dialog',
             'aria-controls': LAYOUT_DIALOG_ID,
             'aria-expanded': 'false',
-            'aria-label': TIMELINE_LAYOUT_WORDS.title,
-            'data-hint': TIMELINE_LAYOUT_WORDS.title,
+            'aria-label': SETTINGS_DIALOG_WORDS.title,
+            'data-hint': SETTINGS_DIALOG_WORDS.title,
             'data-hint-detail': options.cardOptions.readOnly
-              ? TIMELINE_LAYOUT_WORDS.savedHintDetail
-              : TIMELINE_LAYOUT_WORDS.hintDetail,
+              ? SETTINGS_DIALOG_WORDS.savedHintDetail
+              : SETTINGS_DIALOG_WORDS.hintDetail,
             onClick(event: MouseEvent) {
               options.toggleLayoutDialog(event.currentTarget as HTMLElement);
             },

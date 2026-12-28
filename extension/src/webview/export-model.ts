@@ -81,6 +81,8 @@ export const EXPORT_HOST_POLICY = {
   setRailFilters: 'blocked',
   sessionMembership: 'blocked',
   setLayout: 'local',
+  setAutoCompact: 'blocked',
+  openSettings: 'blocked',
   exportSession: 'blocked',
   saveState: 'local',
   panelUsageMetrics: 'blocked',

@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import * as ts from '../test/source-parser.mjs';
 import { SECTION, SETTING_KEYS, settingName, settingDefault } from './settings.ts';
 import { HISTORY_BUDGET_MAX_MIB, HISTORY_BUDGET_MIN_MIB } from './historypages.ts';
-import { IDLE_COMPACT_MINIMUM_FLOOR } from './idlecompact.ts';
+import { IDLE_COMPACT_MINIMUM_FLOOR, idleMinimumChoices, saveAutoCompact } from './view/idle-compaction.ts';
 import {
   CARD_LAYOUTS,
   PROMPT_POSITIONS,
@@ -456,5 +456,28 @@ test('a layout press saves the setting its key names, and a refused save tells t
     'Arc: The Prompt position setting did not change to Below the response. The timeline keeps its current layout.',
     'Arc: The Card layout setting did not change to Compact. The timeline keeps its current layout.',
     'Arc: The Response setting did not change to Replies and messages. The timeline keeps its current layout.',
+  ]);
+});
+
+test('the Settings dialog shows a context size in use that is not among its own sizes', () => {
+  const labels = (current: number) => idleMinimumChoices(current).map((choice) => choice.label);
+  assert.deepEqual(labels(150_000), ['100k', '150k', '200k', '300k']);
+  assert.deepEqual(labels(175_000), ['100k', '150k', '175k', '200k', '300k']);
+  assert.deepEqual(labels(50_000), ['50k', '100k', '150k', '200k', '300k']);
+});
+
+test('a refused idle compaction save tells the reader which setting stayed as it was', async () => {
+  const told: string[] = [];
+  const refuse = async () => {
+    throw new Error('Unable to write into user settings');
+  };
+  const tell = (message: string) => void told.push(message);
+  await saveAutoCompact(async () => {}, { key: 'whenIdle', value: true }, tell);
+  assert.deepEqual(told, []);
+  await saveAutoCompact(refuse, { key: 'whenIdle', value: true }, tell);
+  await saveAutoCompact(refuse, { key: 'idleMinimum', value: 200_000 }, tell);
+  assert.deepEqual(told, [
+    'Arc: The Compact when idle setting did not change to On. Arc keeps the current value.',
+    'Arc: The From context size setting did not change to 200k. Arc keeps the current value.',
   ]);
 });

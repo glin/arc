@@ -41,7 +41,8 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of session name, file path and web address hints, the icon column of a link hint, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
 | `webview/history-control.ts` | Typed owner for empty and archived timeline presentation, semantic footer reuse, older-history requests, and viewport prefetch | no |
 | `webview/host.ts` | Private VS Code API closure, host posting, and browser state ports | no |
-| `webview/layout-dialog.ts` | Page-lifetime Timeline layout dialog, gear anchoring, keyboard and focus handling, and host setting requests | no |
+| `webview/layout-dialog.ts` | Page-lifetime Settings dialog with the Timeline layout and idle compaction settings, its wording, gear anchoring, focus handling, and host setting requests | no |
+| `webview/radio-popover.ts` | Keyboard, Tab stops, and focus through a redraw for a popover of radio groups | no |
 | `webview/inline-text.ts` | Wrapper-free literal spaces between explicitly supplied textual siblings | no |
 | `webview/bootstrap.ts` | Sole browser bootstrap, owner of global startup side effects, and sender of browser readiness after owners mount | no |
 | `webview/development-state.ts` | Development reload choice, browser-state preference, and render-driven scroll restoration | no |
@@ -253,6 +254,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/session-query.ts` | Browser-safe label suggestions, unknown search-area wording, identity resolution notes, and the cost and cache-expiry invalid-value notes | no |
 | `view/stat-detail.ts` | Browser-safe cost-line suffix shared by host and panel renderers, including cached-input share and request scale. Selects which line-count figures appear. Defines the subagent-row figures sent over the wire | no |
 | `view/export-facts.ts` | Browser-safe readable labels and exact captured values with shared figure formatting | no |
+| `view/idle-compaction.ts` | Browser-safe idle compaction setting values, defaults, sizes, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
 | `view/timeline-layout.ts` | Browser-safe Timeline layout values, defaults, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
 | `view/time.ts` | Browser-safe relative-time ladder with compact and verbose recency formatters, including `formatRelativeShort` for a compact session list row and the instant at which a relative age changes its wording, the cache-span figure, and the duration formatter | no |
 | `view/tokens.ts` | Browser-safe compact token-count formatter shared by host and panel renderers | no |

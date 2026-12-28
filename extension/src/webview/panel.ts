@@ -10,6 +10,7 @@ import { createProjectSpendRenderer } from './projectspend.ts';
 import { createRailRenderer } from './rail.ts';
 import { createTimelineRenderer } from './timeline-renderer.ts';
 import { createLayoutDialog } from './layout-dialog.ts';
+import { DEFAULT_AUTO_COMPACT, autoCompactSettings } from '../view/idle-compaction.ts';
 import { DEFAULT_TIMELINE_LAYOUT, timelineLayout, type TimelineLayout } from '../view/timeline-layout.ts';
 import { createReadState } from './read-state.ts';
 import { createCommentRenderer } from './comments.ts';
@@ -633,10 +634,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
 
   // Retain the Timeline layout from the latest host render.
   let layout: TimelineLayout = DEFAULT_TIMELINE_LAYOUT;
+  let autoCompact = DEFAULT_AUTO_COMPACT;
   const layoutDialog = createLayoutDialog({
     document,
     events: { document: onDocument, window: onWindow },
     layout: () => layout,
+    autoCompact: () => autoCompact,
+    withoutHint: hints.press,
     readOnly: kernel.readOnly,
     post(message) {
       vscode.postMessage(message);
@@ -1185,6 +1189,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     // Measure the prompt box before laying out the timeline, so its final card has the correct bottom clearance.
     composerPresentation.update(usageState);
     layout = timelineLayout(latest.timelineLayout);
+    autoCompact = autoCompactSettings(latest.autoCompact);
     render(latest.cards, latest.diagnosis, latest.sessions, latest.showing, latest.olderHistory);
     layoutDialog.sync();
     railRenderer.update(
@@ -1228,6 +1233,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       usage: null,
       startup: null,
       timelineLayout: DEFAULT_TIMELINE_LAYOUT,
+      autoCompact: DEFAULT_AUTO_COMPACT,
     };
   }
 
@@ -1471,6 +1477,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           latest.timelineLayout = msg.layout;
         }
         timelineRenderer.refresh();
+        layoutDialog.sync();
+      },
+      autoCompact: function (msg) {
+        autoCompact = msg.autoCompact;
+        if (latest) {
+          latest.autoCompact = msg.autoCompact;
+        }
         layoutDialog.sync();
       },
       // Updates temporary live cards through their owner without rebuilding prompt controls.

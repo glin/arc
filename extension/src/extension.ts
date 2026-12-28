@@ -157,7 +157,8 @@ import {
 import { hostHeapUsed, type ProcessStartRecorder, type ProcessStartSite } from './performancediagnostics';
 import { CompactHost, currentTokenChild, promptAsReader, readerPrompt, routeCompactionEvent } from './compactrequest';
 import { CompactStore } from './compactstore';
-import { IdleCompaction, idleCompactHostPorts, idleCompactMinimum, idleCompactRequest } from './idlecompact';
+import { IdleCompaction, idleCompactHostPorts, idleCompactRequest } from './idlecompact';
+import { idleCompactMinimum } from './view/idle-compaction';
 import { KeepaliveLoops, endKeepaliveOnReaderInput, keepaliveHostPorts, keepaliveRequest } from './keepalive';
 import {
   GuardedSends,

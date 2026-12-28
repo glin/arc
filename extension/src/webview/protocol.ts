@@ -56,6 +56,7 @@ import {
   type PromptPosition,
   type ResponseTexts,
 } from '../view/timeline-layout.ts';
+import { isIdleMinimum, type AutoCompactChange, type AutoCompactSettings } from '../view/idle-compaction.ts';
 import type { CardIcon, CardView, RailCardView } from './payload-contracts.ts';
 import { READ_LIMIT, type ReaderReadEvent } from '../domain/read.ts';
 
@@ -255,6 +256,8 @@ export interface RenderMessage extends Record<string, unknown> {
   selectionTiming?: { id: number; sessionId: string };
   // The initial render carries Timeline layout settings. Configuration changes arrive as layout messages.
   timelineLayout: TimelineLayout;
+  // Idle compaction settings. Configuration changes arrive as autoCompact messages.
+  autoCompact: AutoCompactSettings;
   // The row delta header. A message without it carries complete `sessions`, `rail` and `stats`.
   rows?: RowDeltaHeader;
 }
@@ -339,6 +342,7 @@ export type HostToPanel =
   | { type: 'askRejected'; session: string; id: string }
   | { type: 'projectSpend'; projectSpend: ProjectSpend | null }
   | { type: 'layout'; layout: TimelineLayout }
+  | { type: 'autoCompact'; autoCompact: AutoCompactSettings }
   // The file icon theme's answer for one linked file. Null means that the theme has none.
   | { type: 'linkIcon'; path: string; icon: LinkIconAnswer | null }
   // The file icon theme or the color theme changed, so earlier answers no longer hold.
@@ -406,6 +410,7 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
   askRejected: true,
   projectSpend: true,
   layout: true,
+  autoCompact: true,
   linkIcon: true,
   linkIconsChanged: true,
   live: true,
@@ -528,6 +533,9 @@ export type PanelToHost =
   | { type: 'setLayout'; key: 'cardLayout'; value: CardLayout }
   | { type: 'setLayout'; key: 'promptPosition'; value: PromptPosition }
   | { type: 'setLayout'; key: 'response'; value: ResponseTexts }
+  | ({ type: 'setAutoCompact' } & AutoCompactChange)
+  // Opens the Settings editor on Arc's settings.
+  | { type: 'openSettings' }
   | { type: 'exportSession'; session: string }
   | { type: 'saveState'; state: unknown }
   // Panel usage metrics: the counts since the page last posted, and its committed queries in commit order.
@@ -992,6 +1000,12 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
       const { cardLayout, promptPosition, response } = layout;
       return isCardLayout(cardLayout) && isPromptPosition(promptPosition) && isResponseTexts(response)
         ? { type: 'layout', layout: { cardLayout, promptPosition, response } }
+        : null;
+    }
+    case 'autoCompact': {
+      const { whenIdle, idleMinimum } = record(m.autoCompact) ?? {};
+      return typeof whenIdle === 'boolean' && isIdleMinimum(idleMinimum)
+        ? { type: 'autoCompact', autoCompact: { whenIdle, idleMinimum } }
         : null;
     }
     case 'live':
@@ -1591,6 +1605,15 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         return { type: 'setLayout', key: 'response', value: m.value };
       }
       return null;
+    case 'setAutoCompact':
+      if (m.key === 'whenIdle' && typeof m.value === 'boolean') {
+        return { type: 'setAutoCompact', key: 'whenIdle', value: m.value };
+      }
+      return m.key === 'idleMinimum' && isIdleMinimum(m.value)
+        ? { type: 'setAutoCompact', key: 'idleMinimum', value: m.value }
+        : null;
+    case 'openSettings':
+      return { type: 'openSettings' };
     case 'exportSession':
       return isString(m.session) && m.session.length > 0 ? { type: 'exportSession', session: m.session } : null;
     case 'saveState':
@@ -1726,6 +1749,8 @@ export function dispatchHostToPanel(message: HostToPanel, handlers: HostToPanelH
       return handlers.projectSpend(message);
     case 'layout':
       return handlers.layout(message);
+    case 'autoCompact':
+      return handlers.autoCompact(message);
     case 'linkIcon':
       return handlers.linkIcon(message);
     case 'linkIconsChanged':
@@ -1903,6 +1928,10 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.sessionMembership(message);
     case 'setLayout':
       return handlers.setLayout(message);
+    case 'setAutoCompact':
+      return handlers.setAutoCompact(message);
+    case 'openSettings':
+      return handlers.openSettings(message);
     case 'exportSession':
       return handlers.exportSession(message);
     case 'saveState':

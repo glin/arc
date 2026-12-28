@@ -615,7 +615,7 @@ export const SHOTS: Shot[] = [
     openCard: LONG_CARD_HEAD,
     layout: { cardLayout: 'two-columns', promptPosition: 'above' },
   },
-  // Capture the Timeline layout dialog under the session heading.
+  // Capture the Settings dialog under the session heading.
   {
     name: 'wide-layout-dialog',
     width: 1350,

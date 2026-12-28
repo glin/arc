@@ -14,6 +14,7 @@ import { LabelCount, labelCounts } from './turnlabels';
 import { RailCacheMark, RailCard, UnsentInput, railSessions, sessionStatsOf } from './turnrail';
 import { NewCount } from './turnread';
 import type { RailStatus } from './view/rail.ts';
+import { autoCompactSettings } from './view/idle-compaction.ts';
 import { timelineLayout } from './view/timeline-layout.ts';
 
 // One session row in session list order, as read by railSessions.
@@ -457,6 +458,8 @@ export interface RenderPayloadInput {
   diagnosis: unknown;
   // Reader Timeline layout settings supplied on each render.
   timelineLayout: unknown;
+  // Reader idle compaction settings supplied on each render.
+  autoCompact: unknown;
 }
 
 // Build render fields shared across panel hosts.
@@ -490,6 +493,7 @@ export function renderPayload(input: RenderPayloadInput): Record<string, unknown
     projectSpend: input.projectSpend,
     diagnosis: input.diagnosis,
     timelineLayout: timelineLayout(input.timelineLayout),
+    autoCompact: autoCompactSettings(input.autoCompact),
   };
 }
 

@@ -174,6 +174,7 @@ import {
 } from './codexopenings';
 import { baselineUri, turnFileUri, PATCH_SCHEME } from './uris';
 import { readSetting, writeSetting } from './config';
+import { autoCompactSettings, idleCompactMinimum, saveAutoCompact } from './view/idle-compaction';
 import { saveTimelineLayout, timelineLayout } from './view/timeline-layout';
 import { relativeChangeAt } from './view/time';
 import { exportSavedSession, savedExportSource, writeSavedSession } from './sessionexport';
@@ -640,7 +641,7 @@ import {
 } from './domain/read.ts';
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
 import { keepaliveFactsOf, type KeepaliveFactsResult } from './keepalive';
-import { idleCompactMinimum, idleCompactTerms } from './idlecompact';
+import { idleCompactTerms } from './idlecompact';
 import { RowDeltaSender, type RowLists } from './webview/row-deltas.ts';
 import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
 import {
@@ -6228,6 +6229,18 @@ export class PanelProvider implements vscode.Disposable {
               cardLayout: readSetting('timeline.cardLayout'),
               promptPosition: readSetting('timeline.promptPosition'),
               response: readSetting('timeline.response'),
+            }),
+          });
+        }
+        if (
+          change.affectsConfiguration(settingName('autoCompact.whenIdle')) ||
+          change.affectsConfiguration(settingName('autoCompact.idleMinimum'))
+        ) {
+          void this.post({
+            type: 'autoCompact',
+            autoCompact: autoCompactSettings({
+              whenIdle: readSetting('autoCompact.whenIdle'),
+              idleMinimum: readSetting('autoCompact.idleMinimum'),
             }),
           });
         }
@@ -15842,6 +15855,10 @@ export class PanelProvider implements vscode.Disposable {
             cardLayout: readSetting('timeline.cardLayout'),
             promptPosition: readSetting('timeline.promptPosition'),
             response: readSetting('timeline.response'),
+          },
+          autoCompact: {
+            whenIdle: readSetting('autoCompact.whenIdle'),
+            idleMinimum: readSetting('autoCompact.idleMinimum'),
           },
           olderHistory,
           diagnosis,
@@ -25656,12 +25673,24 @@ export class PanelProvider implements vscode.Disposable {
             void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
           });
         },
-        // The Timeline layout dialog writes the reader's setting. The configuration listener
+        // The Settings dialog writes the reader's setting. The configuration listener
         // sends its new value to every host. A refused write reaches the reader as an error message.
         setLayout: (msg) => {
           void saveTimelineLayout(msg.key, msg.value, writeSetting, (message) => {
             void vscode.window.showErrorMessage(message);
           });
+        },
+        setAutoCompact: (msg) => {
+          const save = () =>
+            msg.key === 'whenIdle'
+              ? writeSetting('autoCompact.whenIdle', msg.value)
+              : writeSetting('autoCompact.idleMinimum', msg.value);
+          void saveAutoCompact(save, msg, (message) => {
+            void vscode.window.showErrorMessage(message);
+          });
+        },
+        openSettings: () => {
+          void vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${ARC_IDENTITY.extensionId}`);
         },
         exportSession: (msg) => {
           return this.exportSession(msg.session);

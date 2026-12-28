@@ -7629,7 +7629,7 @@ test('a turn arriving beside the card the reader is reading draws at once', asyn
   }
 });
 
-test('the gear opens Timeline layout with radio rows and keyboard dismissal', async (t) => {
+test('the gear opens Settings with option pills and keyboard dismissal', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -7645,7 +7645,7 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
     assert.equal(await gear.getAttribute('aria-haspopup'), 'dialog');
     assert.equal(await gear.getAttribute('aria-controls'), 'layoutpop');
     assert.equal(await gear.getAttribute('aria-expanded'), 'false');
-    assert.equal(await gear.getAttribute('aria-label'), 'Timeline layout');
+    assert.equal(await gear.getAttribute('aria-label'), 'Settings');
 
     await gear.click();
     await page.evaluate(SETTLED);
@@ -7660,7 +7660,7 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
         groups: [...pop.querySelectorAll('[role="radiogroup"]')]
           .map((group) => document.getElementById(group.getAttribute('aria-labelledby')).textContent),
         checked: [...pop.querySelectorAll('[role="radio"][aria-checked="true"]')].map((row) => row.dataset.control),
-        rows: [...pop.querySelectorAll('[role="radio"] .launchname')].map((name) => [name.textContent, name.title]),
+        rows: [...pop.querySelectorAll('[data-control^="layout:"]')].map((pill) => [pill.textContent, pill.dataset.hint]),
         focused: document.activeElement?.dataset.control ?? null,
         expanded: document.querySelector('#list .sessionlayout').getAttribute('aria-expanded'),
       };
@@ -7678,10 +7678,15 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
     assert.deepEqual(opened, {
       hidden: false,
       role: 'dialog',
-      label: 'Timeline layout',
-      groups: ['Card layout', 'Prompt', 'Response'],
-      checked: ['layout:cardLayout:two-columns', 'layout:promptPosition:below', 'layout:response:latest'],
-      // Each row names its value and explains it on hover, in the words the Settings editor shows.
+      label: 'Settings',
+      groups: ['Card layout', 'Prompt', 'Response', 'Compact when idle'],
+      checked: [
+        'layout:cardLayout:two-columns',
+        'layout:promptPosition:below',
+        'layout:response:latest',
+        'autocompact:whenIdle:false',
+      ],
+      // Each pill names its value and explains it in its hint, in the words the Settings editor shows.
       rows: [
         [
           'Auto',
@@ -7730,7 +7735,30 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
       'layout:cardLayout:one-column',
       'layout:promptPosition:above',
       'layout:response:replies',
+      'autocompact:whenIdle:false',
     ]);
+
+    // The size shows only while idle compaction is on, and the focus stays on a control of the dialog.
+    const autoCompact = async (whenIdle: boolean, idleMinimum: number) => {
+      await page.evaluate(
+        `window.postMessage({ type: 'autoCompact', autoCompact: ${JSON.stringify({ whenIdle, idleMinimum })} }, '*')`,
+      );
+      await page.evaluate(SETTLED);
+      return read();
+    };
+    await dialog.getByRole('radio', { name: 'On', exact: true }).click();
+    assert.deepEqual(await page.evaluate(`window.__posted.filter((message) => message.type === 'setAutoCompact')`), [
+      { type: 'setAutoCompact', key: 'whenIdle', value: true },
+    ]);
+    const on = await autoCompact(true, 175_000);
+    assert.equal(on.focused, 'autocompact:whenIdle:true', 'the size row took the focus from the pressed pill');
+    assert.deepEqual(on.checked.slice(3), ['autocompact:whenIdle:true', 'autocompact:idleMinimum:175000']);
+    await page.keyboard.press('Tab');
+    assert.equal((await read()).focused, 'autocompact:idleMinimum:175000');
+    assert.equal((await autoCompact(true, 200_000)).focused, 'autocompact:idleMinimum:200000');
+    const off = await autoCompact(false, 200_000);
+    assert.deepEqual([off.hidden, off.groups.length], [false, 4]);
+    assert.equal(off.focused, 'autocompact:whenIdle:false', 'the size row took the focus with it');
 
     await page.keyboard.press('Escape');
     await page.evaluate(SETTLED);
@@ -7762,6 +7790,10 @@ test('the gear opens Timeline layout with radio rows and keyboard dismissal', as
     );
     await page.keyboard.press('Tab');
     assert.equal((await read()).focused, 'layout:response:replies', 'Tab did not reach the Response row');
+    await page.keyboard.press('Tab');
+    assert.equal((await read()).focused, 'autocompact:whenIdle:false');
+    await page.keyboard.press('Tab');
+    assert.equal((await read()).focused, 'settings-open');
     await page.evaluate(
       `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))`,
     );

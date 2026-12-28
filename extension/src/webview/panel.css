@@ -989,7 +989,7 @@ button.railtermmore:hover {
 .sessionrow.is-archived .session:not(:hover, :focus-visible) .name {
   opacity: 0.72;
 }
-/* The gear that opens the Timeline layout dialog. It is the one item pushed to the row's right
+/* The gear that opens the Settings dialog. It is the one item pushed to the row's right
    end, by its own margin, and it never shrinks. The title is the one thing that gives way, so
    nothing overlaps in a narrow sidebar. The session's age is not drawn here: the rail row and
    the newest card head draw it. */
@@ -5578,17 +5578,18 @@ button.sbread:hover {
   padding-bottom: 0.333em;
   overflow-y: auto;
 }
-/* The Timeline layout dialog borrows the View menu's head, sections and radio rows. */
+/* The Settings dialog borrows the View menu's head, sections and option pills. */
 #layoutpop {
   width: min(23em, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
   padding-bottom: 0.333em;
+}
+/* A second named row in one section stands clear of the pills above it. */
+#layoutpop .railfiltermatch + .railfiltersectionname {
+  padding-top: 6px;
 }
 #layoutpop .railfiltersection:last-child {
   border-bottom: 0;
-}
-.layoutchoices {
-  display: flex;
-  flex-direction: column;
 }
 #railfilterpop .launchhead {
   position: sticky;

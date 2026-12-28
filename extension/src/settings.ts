@@ -1,6 +1,7 @@
 // Extension settings and their defaults.
 
 import { ARC_IDENTITY } from './identity';
+import { DEFAULT_AUTO_COMPACT } from './view/idle-compaction';
 import { DEFAULT_TIMELINE_LAYOUT } from './view/timeline-layout';
 
 export const SECTION = ARC_IDENTITY.settingsSection;
@@ -15,10 +16,9 @@ const SETTINGS = {
   // Reload the window to apply a change.
   'diagnostics.log': false,
   agentIdleMinutes: 60,
-  // Whether sessions without a choice of their own compact shortly before their prompt cache expires.
-  'autoCompact.whenIdle': false,
-  // The smallest context, in tokens, that Arc compacts in an idle session.
-  'autoCompact.idleMinimum': 150_000,
+  // When Arc compacts an idle session. `view/idle-compaction.ts` defines the values.
+  'autoCompact.whenIdle': DEFAULT_AUTO_COMPACT.whenIdle,
+  'autoCompact.idleMinimum': DEFAULT_AUTO_COMPACT.idleMinimum,
   // How much memory, in MiB, keeps recently viewed sessions ready.
   sessionCacheMiB: 16,
   // How many days back Project cost reads transcripts. 0 reads all history.

@@ -59,6 +59,8 @@ const MESSAGE_COUNTED: Record<PanelToHost['type'], boolean> = {
   setRailFilters: true,
   sessionMembership: true,
   setLayout: true,
+  setAutoCompact: true,
+  openSettings: true,
   exportSession: true,
   openLink: true,
   openDirectory: true,

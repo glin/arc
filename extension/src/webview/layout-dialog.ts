@@ -1,5 +1,6 @@
-// One Timeline layout dialog serves every session-heading gear in the panel.
-// Radio rows post setLayout and reflect the latest host settings. Their labels expose native tooltips from the Settings editor.
+// One Settings dialog serves every session-heading gear in the panel.
+// Its option pills post a setting change and reflect the latest host settings. Each hint is the explanation that the
+// Settings editor shows, or says what the choice does.
 
 import { Fragment, h, render } from 'preact';
 import {
@@ -10,10 +11,25 @@ import {
   type TimelineLayout,
   type TimelineLayoutKey,
 } from '../view/timeline-layout.ts';
+import {
+  AUTO_COMPACT_WORDS,
+  WHEN_IDLE_CHOICES,
+  idleMinimumChoices,
+  type AutoCompactSettings,
+} from '../view/idle-compaction.ts';
 import { placeFloat } from './dom.ts';
 import type { PanelToHost } from './protocol.ts';
+import { keepRadioFocus, wireRadioPopover } from './radio-popover.ts';
 
 export const LAYOUT_DIALOG_ID = 'layoutpop';
+
+export const SETTINGS_DIALOG_WORDS = {
+  title: 'Settings',
+  hintDetail: 'Timeline layout and idle compaction, for all sessions',
+  // The dialog of a saved page has no Response section and no idle compaction.
+  savedHintDetail: 'How an open turn shows its subagents, commits, files and prompt',
+  openEditor: 'Open in VS Code settings',
+} as const;
 
 export interface LayoutDialogOptions {
   document: Document;
@@ -22,15 +38,18 @@ export interface LayoutDialogOptions {
     window(type: string, listener: EventListener, options?: boolean | AddEventListenerOptions): void;
   };
   layout(): TimelineLayout;
-  // A saved page draws its response in one way, so its dialog has no Response section.
+  autoCompact(): AutoCompactSettings;
+  // A saved page draws its response in one way and compacts nothing, so its dialog has only the first two sections.
   readOnly?: boolean;
   post(message: PanelToHost): void;
+  // Focus that opens the dialog shows no hint, which would cover the pills.
+  withoutHint(target: HTMLElement): void;
 }
 
 export interface LayoutDialog {
   // Opens the dialog under a gear, or closes it when that gear already holds it open.
   toggle(gear: HTMLElement): void;
-  // Redraws the checked rows and the gears' expanded state after a render.
+  // Redraws the chosen pills and the gears' expanded state after a render.
   sync(): void;
   close(returnFocus: boolean): void;
   isOpen(): boolean;
@@ -42,43 +61,100 @@ const VALUES = {
   response: RESPONSE_TEXTS,
 } satisfies Record<TimelineLayoutKey, readonly string[]>;
 
-function Section({
-  setting,
-  layout,
-  post,
-}: {
+interface Pill {
+  value: string;
+  label: string;
+  hint: string;
+  checked: boolean;
+  press(): void;
+}
+
+// The visible name of one setting, and its values as pills.
+function pillGroup(key: string, control: string, name: string, pills: readonly Pill[]) {
+  const nameId = `${LAYOUT_DIALOG_ID}-${key}`;
+  return [
+    h('div', { class: 'railfiltersectionname', id: nameId, key: nameId }, name),
+    h(
+      'div',
+      { class: 'railfiltermatch', role: 'radiogroup', 'aria-labelledby': nameId, key },
+      pills.map((pill) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'railfilterlabel',
+            role: 'radio',
+            'aria-checked': String(pill.checked),
+            tabIndex: pill.checked ? 0 : -1,
+            'data-control': `${control}:${key}:${pill.value}`,
+            'data-hint': pill.hint,
+            'aria-description': pill.hint,
+            key: pill.value,
+            onClick: pill.press,
+          },
+          pill.label,
+        ),
+      ),
+    ),
+  ];
+}
+
+function LayoutSection(props: {
   setting: TimelineLayoutKey;
   layout: TimelineLayout;
   post(message: PanelToHost): void;
 }) {
-  const nameId = `${LAYOUT_DIALOG_ID}-${setting}`;
+  const { setting, layout, post } = props;
   const words = TIMELINE_LAYOUT_WORDS.values[setting] as Record<string, string>;
   const explanations = TIMELINE_LAYOUT_WORDS.explanations[setting] as Record<string, string>;
-  return h('div', { class: 'railfiltersection' }, [
-    h('div', { class: 'railfiltersectionname', id: nameId }, TIMELINE_LAYOUT_WORDS.sections[setting]),
-    h(
-      'div',
-      { class: 'layoutchoices', role: 'radiogroup', 'aria-labelledby': nameId },
-      VALUES[setting].map((value) => {
-        const checked = layout[setting] === value;
-        return h(
-          'button',
-          {
-            type: 'button',
-            class: 'launchrow railfilterchoice',
-            role: 'radio',
-            'aria-checked': String(checked),
-            tabIndex: checked ? 0 : -1,
-            'data-control': `layout:${setting}:${value}`,
-            key: value,
-            onClick() {
-              post({ type: 'setLayout', key: setting, value } as PanelToHost);
-            },
-          },
-          h('span', { class: 'launchname', title: explanations[value] }, words[value]),
-        );
-      }),
+  return h(
+    'div',
+    { class: 'railfiltersection' },
+    pillGroup(
+      setting,
+      'layout',
+      TIMELINE_LAYOUT_WORDS.sections[setting],
+      VALUES[setting].map((value) => ({
+        value,
+        label: words[value],
+        hint: explanations[value],
+        checked: layout[setting] === value,
+        press: () => post({ type: 'setLayout', key: setting, value } as PanelToHost),
+      })),
     ),
+  );
+}
+
+// The size applies only while idle compaction is on, so its row shows only then.
+function IdleSection(props: { settings: AutoCompactSettings; post(message: PanelToHost): void }) {
+  const { settings, post } = props;
+  return h('div', { class: 'railfiltersection' }, [
+    ...pillGroup(
+      'whenIdle',
+      'autocompact',
+      AUTO_COMPACT_WORDS.names.whenIdle,
+      WHEN_IDLE_CHOICES.map(({ value, label, hint }) => ({
+        value: String(value),
+        label,
+        hint,
+        checked: settings.whenIdle === value,
+        press: () => post({ type: 'setAutoCompact', key: 'whenIdle', value }),
+      })),
+    ),
+    ...(settings.whenIdle
+      ? pillGroup(
+          'idleMinimum',
+          'autocompact',
+          AUTO_COMPACT_WORDS.names.idleMinimum,
+          idleMinimumChoices(settings.idleMinimum).map(({ value, label, hint }) => ({
+            value: String(value),
+            label,
+            hint,
+            checked: settings.idleMinimum === value,
+            press: () => post({ type: 'setAutoCompact', key: 'idleMinimum', value }),
+          })),
+        )
+      : []),
   ]);
 }
 
@@ -89,7 +165,8 @@ export function createLayoutDialog(options: LayoutDialogOptions): LayoutDialog {
   pop.className = 'pop';
   pop.hidden = true;
   pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', TIMELINE_LAYOUT_WORDS.title);
+  pop.setAttribute('aria-label', SETTINGS_DIALOG_WORDS.title);
+  pop.tabIndex = -1;
   document.body.appendChild(pop);
   let anchor: HTMLElement | null = null;
 
@@ -97,10 +174,31 @@ export function createLayoutDialog(options: LayoutDialogOptions): LayoutDialog {
     render(
       anchor
         ? h(Fragment, {}, [
-            h('div', { class: 'launchhead', key: 'head' }, TIMELINE_LAYOUT_WORDS.title),
+            h('div', { class: 'launchhead', key: 'head' }, SETTINGS_DIALOG_WORDS.title),
             ...(Object.keys(VALUES) as TimelineLayoutKey[])
               .filter((setting) => setting !== 'response' || !options.readOnly)
-              .map((setting) => h(Section, { setting, layout: options.layout(), post: options.post, key: setting })),
+              .map((setting) =>
+                h(LayoutSection, { setting, layout: options.layout(), post: options.post, key: setting }),
+              ),
+            ...(options.readOnly
+              ? []
+              : [
+                  h(IdleSection, { settings: options.autoCompact(), post: options.post, key: 'idle' }),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'launchrow railfilterchoice',
+                      'data-control': 'settings-open',
+                      key: 'open',
+                      onClick() {
+                        close(true);
+                        options.post({ type: 'openSettings' });
+                      },
+                    },
+                    h('span', { class: 'launchname' }, SETTINGS_DIALOG_WORDS.openEditor),
+                  ),
+                ]),
           ])
         : null,
       pop,
@@ -141,44 +239,14 @@ export function createLayoutDialog(options: LayoutDialogOptions): LayoutDialog {
     draw();
     markGears();
     place();
-    pop.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+    const chosen = pop.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
+    if (chosen) {
+      options.withoutHint(chosen);
+      chosen.focus();
+    }
   };
 
-  pop.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-      return;
-    }
-    // Tab past either edge closes the dialog before focus leaves, including when no other panel control follows.
-    if (event.key === 'Tab') {
-      const stops = Array.from(pop.querySelectorAll<HTMLElement>('button:not([tabindex="-1"])'));
-      const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
-      if (event.target === edge) {
-        close(false);
-      }
-      return;
-    }
-    const step =
-      event.key === 'ArrowDown' || event.key === 'ArrowRight'
-        ? 1
-        : event.key === 'ArrowUp' || event.key === 'ArrowLeft'
-          ? -1
-          : 0;
-    const row = (event.target as HTMLElement).closest<HTMLElement>('[role="radio"]');
-    const group = row?.closest<HTMLElement>('[role="radiogroup"]');
-    if (!step || !row || !group) {
-      return;
-    }
-    event.preventDefault();
-    const rows = Array.from(group.querySelectorAll<HTMLElement>('[role="radio"]'));
-    const next = rows[(rows.indexOf(row) + step + rows.length) % rows.length];
-    for (const one of rows) {
-      one.tabIndex = one === next ? 0 : -1;
-    }
-    next.focus();
-  });
+  wireRadioPopover(pop, close);
   // Focus moving to another control closes the dialog. A window blur with no focus target leaves it open.
   pop.addEventListener('focusout', (event) => {
     const to = event.relatedTarget as Node | null;
@@ -223,7 +291,7 @@ export function createLayoutDialog(options: LayoutDialogOptions): LayoutDialog {
         }
         anchor = replacement;
       }
-      draw();
+      keepRadioFocus(pop, draw);
       markGears();
       place();
     },

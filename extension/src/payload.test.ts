@@ -293,6 +293,7 @@ function renderMessage(input: Fixture): Record<string, unknown> {
       projectSpend: null,
       diagnosis: null,
       timelineLayout: { cardLayout: 'compact', promptPosition: 'above' },
+      autoCompact: { whenIdle: false, idleMinimum: 150_000 },
     }),
     // Cards belong only to the selected session. This fixed fixture measures card detail without scaling it by session count.
 

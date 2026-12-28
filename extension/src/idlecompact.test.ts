@@ -3,15 +3,10 @@ import { test } from 'vitest';
 import type { AgentName } from './agenthost';
 import type { CompactionOutcome, ReaderCompaction } from './agentwire';
 import { idleChoice } from './composerview';
-import {
-  IdleCompaction,
-  idleCompactHostPorts,
-  idleCompactMinimum,
-  idleCompactRequest,
-  idleCompactTerms,
-} from './idlecompact';
+import { IdleCompaction, idleCompactHostPorts, idleCompactRequest, idleCompactTerms } from './idlecompact';
 import type { KeepaliveFactsResult } from './keepalive';
 import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing';
+import { idleCompactMinimum } from './view/idle-compaction';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
