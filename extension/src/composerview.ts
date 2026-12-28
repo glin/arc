@@ -1170,6 +1170,8 @@ export interface ComposerState {
   // Queue entries currently crossing the agent acceptance boundary. They remain persisted
   // owners until acceptance, but their live card replaces the waiting card on screen.
   queueHandoffs?: ReadonlySet<string>;
+  // Prompts on their way back to the prompt box after Stop. They show no card.
+  returningPrompts?: ReadonlySet<string>;
   // Submitted prompts, newest first. `promptHistory` combines recorded
   // prompts with submissions from this panel.
   history: readonly string[];
@@ -1614,6 +1616,17 @@ export function clearRequest(agent: string, text: string): ClearRequest | null {
 
 export function clearSubmission(agent: string, text: string): boolean {
   return clearRequest(agent, text) !== null;
+}
+
+// Whether the text is a command that Arc runs through a control instead of sending it as a prompt.
+export function composerCommand(agent: string, text: string): boolean {
+  return (
+    readerCompactSubmission(agent, text) ||
+    clearSubmission(agent, text) ||
+    renameRequest(agent, text) !== null ||
+    remoteControlRequest(agent, text) !== null ||
+    fastRequest(agent, text) !== null
+  );
 }
 
 export function clearAction(agent: string, text: string, running: boolean): 'clear' | 'queue' | null {
@@ -5329,7 +5342,7 @@ export function composerView(
     notice: state.notice ?? null,
     filePendingName: 'Files are still being attached. Wait before sending this prompt.',
     queue: state.queued
-      .filter((entry) => !state.queueHandoffs?.has(entry.id))
+      .filter((entry) => !state.queueHandoffs?.has(entry.id) && !state.returningPrompts?.has(entry.id))
       .filter(
         (entry) =>
           !(

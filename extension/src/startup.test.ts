@@ -29682,6 +29682,7 @@ async function sentPromptPosts(every: number | null): Promise<string | null> {
     false,
     [
       'send',
+      'returnStoppedPrompt',
       'noteLive',
       'noteSent',
       'adoptDraft',

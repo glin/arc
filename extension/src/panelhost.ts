@@ -494,6 +494,7 @@ import {
   clearAction,
   clearRequest,
   clearSubmission,
+  composerCommand,
   compactCommand,
   compactSubmission,
   readerCompactSubmission,
@@ -1695,7 +1696,12 @@ interface QueuedEditOffer {
   session: string;
   browserSession: string;
   revision: number;
+  // Set when Stop returns an unread prompt. The reader pressed nothing, and only an empty prompt box takes it.
+  returned?: true;
 }
+
+// Stands for the browser in an exchange that runs while no panel is ready.
+const NO_PANEL = {} as PanelHost;
 
 function panelHost(panel: vscode.WebviewPanel, onShown: () => void, onPageFailure?: (() => void) | false): PanelHost {
   // Focus changes also emit view-state events. Only visibility transitions notify the page.
@@ -1820,6 +1826,7 @@ interface ReaderDelivery {
   session: string;
   comments: readonly TurnComment[];
   prompt: AgentPrompt;
+  at: number;
   held: HeldPrompt | null;
 }
 
@@ -3033,6 +3040,10 @@ export class PanelProvider implements vscode.Disposable {
   private assetCompletions = new PromptAssetCompletionBook();
   private sessionAliases = new Map<string, SessionAlias>();
   private queuedEditOffers = new Map<PanelHost, QueuedEditOffer>();
+  // Prompts that Stop left unread and that can go back into the prompt box. They show no card until that is decided.
+  private returningPrompts?: Set<string>;
+  // The same prompts while one that the reader sent earlier is unsettled. These show their cards.
+  private waitingReturns?: Set<string>;
   private queuedEditReservations = new Set<string>();
   private deferredAssetDeletes: Record<string, { turnId: number | null; assets: StoredPromptAsset[] }[]> = {};
   private completedAssetTurns = new Set<number>();
@@ -8386,6 +8397,7 @@ export class PanelProvider implements vscode.Disposable {
       queued: this.queues[row.id] ?? [],
       draftCommentIds: this.draftCommentIds[row.id] ?? [],
       queueHandoffs: this.queueHandoffs,
+      returningPrompts: this.returningPrompts,
       history: promptHistory(this.promptsBySession.get(row.id) ?? [], this.sentPrompts[row.id] ?? []),
       running: this.running.has(activityKey),
       backgroundAgents: this.hostedObservations?.get(activityKey)?.backgroundAgents === true,
@@ -11752,6 +11764,82 @@ export class PanelProvider implements vscode.Disposable {
     if (!held.text.trim() && !held.commentIds.length && !held.assets.length) return;
     this.queues[session] = queueWithAside(this.queues[session] ?? [], asideSubmission(session, held, aside, reason));
     void this.writeDrafts();
+    if (aside !== 'stopped') return;
+    // One Stop can set several prompts aside in any order, so the choice follows the last of them.
+    (this.returningPrompts ??= new Set()).add(held.id);
+    queueMicrotask(() => this.returnStoppedPrompt(session));
+  }
+
+  // Puts the first prompt that Stop left unread back into an empty prompt box, through the exchange that Edit uses. The
+  // saved queue holds the prompt until the box has it. Every other prompt keeps its card.
+  private returnStoppedPrompt(source: string): void {
+    if (this.disposed || (!this.returningPrompts?.size && !this.waitingReturns?.size)) return;
+    const session = this.panelSession(source);
+    const candidates = this.stoppedReturns(session);
+    const offered = [...this.queuedEditOffers].find(
+      ([, offer]) => offer.returned && this.panelSession(offer.session) === session,
+    );
+    if (!candidates.length || offered) return;
+    const state = this.composerStateFor(session);
+    const first = state && candidates.find((entry) => !composerCommand(state.agent, entry.text));
+    if (first && this.unsettledBefore(session, first.at)) {
+      this.waitingReturns ??= new Set();
+      for (const { id } of candidates) if (this.returningPrompts?.delete(id)) this.waitingReturns.add(id);
+      void this.post({ type: 'usage', usage: this.usagePayload() });
+      return;
+    }
+    // Two panels can hold different text for one session, so the prompt keeps its card.
+    const ready = this.hosts.filter((host) => this.readyHosts.has(host));
+    const host = ready[0] ?? NO_PANEL;
+    if (!first || this.promptBoxHolds(state) || ready.length > 1 || this.queuedEditOffers.has(host)) {
+      this.keepStoppedCards(session);
+      return;
+    }
+    const revision = (this.draftRevisions?.get(session) ?? 0) + 1;
+    if (ready.length) {
+      this.requestQueuedEdit(first.id, session, revision, host, session, true);
+      return;
+    }
+    this.queuedEditReservations.add(first.id);
+    this.queuedEditOffers.set(host, { id: first.id, session, browserSession: session, revision, returned: true });
+    this.acceptQueuedEdit(first.id, session, revision, revision, true, host);
+  }
+
+  private stoppedReturns(session: string): QueuedSubmission[] {
+    return (this.queues[session] ?? []).filter(
+      ({ id }) => this.returningPrompts?.has(id) || this.waitingReturns?.has(id),
+    );
+  }
+
+  private keepStoppedCards(session: string): void {
+    for (const { id } of this.stoppedReturns(session)) {
+      this.returningPrompts?.delete(id);
+      this.waitingReturns?.delete(id);
+    }
+    // An accepted return finishes its exchange first, so no card shows for a moment.
+    queueMicrotask(() => void this.post({ type: 'usage', usage: this.usagePayload() }));
+  }
+
+  // Whether a prompt that the reader sent earlier can still come back unread.
+  private unsettledBefore(session: string, at: number): boolean {
+    return (
+      [...(this.openPrompts?.values() ?? [])].some(
+        (open) => open.session === session && !open.read && open.held.at < at,
+      ) || [...(this.readerDeliveries?.get(session) ?? [])].some((sent) => sent.at < at)
+    );
+  }
+
+  // Whether the prompt box holds text, a file or a comment beyond the prompt that is leaving it now.
+  private promptBoxHolds(state: ComposerState): boolean {
+    const session = state.sessionId;
+    const leaving = this.submittingDrafts?.get(session);
+    const textLeaves = leaving && (this.draftRevisions?.get(session) ?? 0) <= leaving.revision;
+    return (
+      (!textLeaves && [state.draft, state.onScreen].some((text) => text.trim() !== '')) ||
+      this.staging.has(session) ||
+      (this.assets[session] ?? []).some((asset) => !leaving?.assets?.some((one) => one.id === asset.id)) ||
+      commentsForActiveSubmission(state).some((comment) => !leaving?.commentIds.includes(comment.id))
+    );
   }
 
   // Prompts that the agent has not finished follow a draft to its session, and a session to its successor.
@@ -11810,6 +11898,7 @@ export class PanelProvider implements vscode.Disposable {
     } else if (!open.read) {
       open.read = true;
       void this.writeDrafts();
+      this.returnStoppedPrompt(open.session);
     }
   }
 
@@ -12904,6 +12993,7 @@ export class PanelProvider implements vscode.Disposable {
       session: state.sessionId,
       comments: carried,
       prompt: going,
+      at: queued?.at ?? pressed,
       held: queued ? null : held,
     };
     let pendingTurnId: number | undefined;
@@ -13043,6 +13133,7 @@ export class PanelProvider implements vscode.Disposable {
         for (const [session, sent] of this.readerDeliveries)
           if (sent.delete(inDelivery) && !sent.size) this.readerDeliveries.delete(session);
         this.onReaderUnsent?.(inDelivery.session);
+        this.returnStoppedPrompt(inDelivery.session);
         // The prompt set aside holds nothing back, and no turn end follows it to drain the prompts behind it.
         if (setAside) this.flushQueue(inDelivery.session);
         this.flushAgentQueue(inDelivery.session);
@@ -13145,6 +13236,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     for (const turnId of over) this.readTurns?.delete(turnId);
     if (unread) void this.writeDrafts();
+    this.returnStoppedPrompt(session);
     if (all) {
       this.assetCompletions.complete(session);
     }
@@ -13646,6 +13738,7 @@ export class PanelProvider implements vscode.Disposable {
     revision: number,
     host: PanelHost,
     browserSession: string = session,
+    returned = false,
   ): void {
     const state = this.composerStateFor(session);
     if (
@@ -13686,13 +13779,14 @@ export class PanelProvider implements vscode.Disposable {
       );
       return;
     }
-    this.onReaderDirected?.(state.sessionId);
+    if (!returned) this.onReaderDirected?.(state.sessionId);
     this.queuedEditReservations.add(id);
     this.queuedEditOffers.set(host, {
       id,
       session: state.sessionId,
       browserSession,
       revision,
+      ...(returned ? { returned } : {}),
     });
     void this.sendToHost(host, {
       type: 'takeQueuedDraft',
@@ -13700,6 +13794,7 @@ export class PanelProvider implements vscode.Disposable {
       text: wanted.text,
       revision,
       value: id,
+      ...(returned ? { whenEmpty: true } : {}),
     }).then((posted) => {
       if (!posted) {
         this.releaseQueuedEditOffer(host);
@@ -13714,6 +13809,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.queuedEditOffers.delete(host);
     this.queuedEditReservations.delete(offered.id);
+    if (offered.returned) this.keepStoppedCards(this.panelSession(offered.session));
     if (resumeQueue) {
       this.flushQueue(this.panelSession(offered.session));
     }
@@ -13768,7 +13864,7 @@ export class PanelProvider implements vscode.Disposable {
       { agent: state.agent, owner: state.sessionId },
     );
     const activeHasContent = activeText.trim().length > 0 || activeCommentIds.length > 0 || activeAssets.length > 0;
-    if (activeHasContent && !replacement) {
+    if ((activeHasContent && !replacement) || (offered.returned && this.promptBoxHolds(state))) {
       void this.sendToHost(host, {
         type: 'restoreDraft',
         session: offered.browserSession,
@@ -13795,7 +13891,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     const wanted = swap.submission;
     if (wanted.origin === 'agent') this.agentMessages.delete(id);
-    this.onReaderDirected?.(state.sessionId);
+    if (!offered.returned) this.onReaderDirected?.(state.sessionId);
     this.queues[state.sessionId] = swap.queued;
     if (!swap.queued.length) {
       delete this.queues[state.sessionId];
@@ -25845,7 +25941,9 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     // A reader instruction carries or cancels deferred compaction before any await in its own handler.
-    if ('session' in message && (READER_INSTRUCTIONS.has(message.type) || message.type === 'answerAsk'))
+    // The browser's answer to a prompt that Stop returns is no instruction.
+    const returned = message.type === 'acceptQueuedEdit' && this.queuedEditOffers?.get(host)?.returned;
+    if (!returned && 'session' in message && (READER_INSTRUCTIONS.has(message.type) || message.type === 'answerAsk'))
       this.onReaderAction?.(
         message.session,
         message.type === 'answerAsk',

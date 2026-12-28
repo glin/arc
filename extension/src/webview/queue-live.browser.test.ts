@@ -276,6 +276,24 @@ test('a host-accepted queued edit replaces the current draft once', async (t) =>
       1,
       'the browser accepted the same queued edit twice',
     );
+
+    // A prompt that Stop returns takes only an empty box, whatever revision the host last saw.
+    const returned = { ...success, revision: 1, whenEmpty: true };
+    const answered = () =>
+      page.evaluate(`window.__posted.filter((message) => message.type === 'acceptQueuedEdit').at(-1).accepted`);
+    await post(page, returned);
+    assert.equal(await prompt.inputValue(), 'newer edit after success', 'a returned prompt replaced typed text');
+    assert.equal(await answered(), false);
+    await prompt.fill('');
+    await page.locator('#composer-collapse').focus();
+    await post(page, returned);
+    assert.equal(await prompt.inputValue(), waiting.text);
+    assert.equal(await answered(), true);
+    assert.equal(
+      await page.evaluate('document.activeElement.id'),
+      'composer-collapse',
+      'a returned prompt took the focus',
+    );
   } finally {
     await browser.close();
   }

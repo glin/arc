@@ -1549,7 +1549,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       },
       takeQueuedDraft: function (msg) {
         const selected = composerRenderer.sessionIdentity(msg.session) === composerRenderer.session();
-        const target = composerRenderer.takeDraft(msg.session, msg.text, msg.revision);
+        const target = msg.whenEmpty
+          ? composerRenderer.takeDraftWhenEmpty(msg.session, msg.text)
+          : composerRenderer.takeDraft(msg.session, msg.text, msg.revision);
         const session = target ?? composerRenderer.sessionIdentity(msg.session);
         vscode.postMessage({
           type: 'acceptQueuedEdit',
@@ -1563,7 +1565,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
           return;
         }
         queueLiveRenderer.takeDraft(target);
-        if (selected) {
+        // A prompt that returns by itself leaves the focus where the reader put it.
+        if (selected && !msg.whenEmpty) {
           setComposerHidden(false);
           composerRenderer.focus(target);
         }

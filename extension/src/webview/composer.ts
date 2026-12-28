@@ -116,6 +116,7 @@ export interface ComposerRenderer {
   session(): string | null;
   focus(session: string): boolean;
   takeDraft(session: string, text: string, revision?: number): string | null;
+  takeDraftWhenEmpty(session: string, text: string): string | null;
   restoreDraft(session: string, text: string, revision: number): boolean;
   adoptSessionIdentity(provisional: string, durable: string): boolean;
   sessionIdentity(session: string): string;
@@ -1623,6 +1624,12 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       requestPath();
       drawSlash();
       return target;
+    },
+    // Reads the text that this page holds, because the host can still miss the last thing the reader typed.
+    takeDraftWhenEmpty(session, text) {
+      const target = sessionIdentity(session);
+      const held = [aim === target ? prompt.value : '', drafts.get(target) ?? ''];
+      return held.some((one) => one.trim()) ? null : controller.takeDraft(target, text);
     },
     restoreDraft(session, text, messageRevision) {
       const target = sessionIdentity(session);

@@ -368,7 +368,7 @@ export type HostToPanel =
     }
   | { type: 'openPick'; control: string }
   | { type: 'takeDraft'; session: string; text: string }
-  | { type: 'takeQueuedDraft'; session: string; text: string; revision: number; value: string }
+  | { type: 'takeQueuedDraft'; session: string; text: string; revision: number; value: string; whenEmpty?: true }
   | { type: 'promptRecovery'; submittedPrompts: SubmittedPrompt[] }
   | { type: 'requestPromptRecovery'; request: string }
   | { type: 'restoreDraft'; session: string; text: string; revision: number; notice?: string }
@@ -1075,6 +1075,7 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
             text: m.text,
             revision: m.revision as number,
             value: m.value,
+            ...(m.whenEmpty === true ? { whenEmpty: true as const } : {}),
           }
         : null;
     case 'promptRecovery':
