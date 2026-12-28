@@ -397,7 +397,7 @@ img { display: block; width: ${clip.width}px; height: ${clip.height}px; }
     await writeLosslessWebp(page.locator('#chippop'), file);
   } else if (scene === 'next-turn') {
     const face = await page.locator('.cnextturnface:not(.is-off)').boundingBox();
-    const ending = await page.locator('.cnextturnface:not(.is-off) .cnextturnwords:last-child').boundingBox();
+    const ending = await page.locator('.cnextturnface:not(.is-off) .cnextturnstatus').boundingBox();
     if (!face || !ending) throw new Error('The Composer next-turn price is not visible.');
     const detail = await page.locator('#chippop').boundingBox();
     if (!detail) throw new Error('The next-turn detail is not visible.');

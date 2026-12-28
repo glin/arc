@@ -134,6 +134,8 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   let lastBar: PanelUsage['bar'] = null;
   let lastMenus: PanelUsage['menus'] = {};
   let nextTurnFigure: ComposerNextTurn | null = null;
+  // The saved Compact when idle choice of the session on screen, which the next-turn line names while it is on.
+  let compactsWhenIdle = false;
   let floorEm = clampPromptFloor(options.initialFloor, Number.POSITIVE_INFINITY);
   let drawnFloorEm = PROMPT_FLOOR_MIN_EM;
   let ceilingEm = PROMPT_FLOOR_MIN_EM;
@@ -204,7 +206,7 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   };
   const faceName = (face: NextTurnFace, figure: ComposerNextTurn, now: number): string => {
     const sentence = face.lead + face.price + trailText(face.trail, figure, now);
-    return sentence + (sentence.endsWith('.') ? '' : '.') + ` ${figure.disclosure}.`;
+    return `${sentence}${sentence.endsWith('.') ? '' : '.'}${compactsWhenIdle ? ' Compacts when idle.' : ''} ${figure.disclosure}.`;
   };
   const detailList = () => {
     if (!nextTurnFigure) {
@@ -248,10 +250,13 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   const trailNode = (face: NextTurnFace, figure: ComposerNextTurn, now: number): HTMLElement => {
     const words = face.trail;
     if (typeof words === 'string') {
-      return wordsNode(words, face.statusTitle ?? null);
+      const node = wordsNode(words, face.statusTitle ?? null);
+      node.classList.add('cnextturnstatus');
+      return node;
     }
     const near = nearAt(figure, now);
     const node = wordsNode('');
+    node.classList.add('cnextturnstatus');
     const lead = el('span', 'cnextturnlead', near ? words.near.lead : words.lead);
     const span = el('span', 'cnextturnspan', spanText(words, figure, now));
     span.dataset.count = words.count;
@@ -281,6 +286,13 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
         continue;
       }
       line.classList.toggle('is-off', one.state !== face.state);
+      const idle = line.querySelector('.cnextturnidle');
+      if (!compactsWhenIdle) idle?.remove();
+      else if (!idle) {
+        const words = wordsNode('· compacts when idle');
+        words.classList.add('cnextturnidle');
+        line.append(words);
+      }
       if (typeof one.trail !== 'string') {
         const near = nearAt(figure, now);
         const lead = line.querySelector('.cnextturnlead');
@@ -327,14 +339,14 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
       return;
     }
     const before = node.dataset.state;
-    const shown = node.querySelector('.cnextturnface:not(.is-off) .cnextturnwords:last-child');
+    const shown = node.querySelector('.cnextturnface:not(.is-off) .cnextturnstatus');
     const beforeStatus = shown?.textContent ?? null;
     const state = writeNextTurn(node, nextTurnFigure, now);
     const arrived = node.querySelector<HTMLElement>(`.cnextturnface[data-state="${state}"] .cnextturnprice`);
     if (!arrived) {
       return;
     }
-    const status = node.querySelector('.cnextturnface:not(.is-off) .cnextturnwords:last-child');
+    const status = node.querySelector('.cnextturnface:not(.is-off) .cnextturnstatus');
     if (before === state) {
       if (beforeStatus !== (status?.textContent ?? null)) {
         statDetails.update(arrived, null, detailList);
@@ -607,7 +619,10 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
       attachments.update(view);
       const staging = view && attachments.isStaging(view.sessionId) ? attachments.pendingLabel(view.sessionId) : '';
       const print = JSON.stringify([shape, staging]);
+      compactsWhenIdle = view?.context?.idle?.on === true;
       if (print === slotsPrint) {
+        const line = composerBox.querySelector<HTMLElement>('.cnextturn');
+        if (line && nextTurnFigure) writeNextTurn(line, nextTurnFigure, Date.now());
         measure();
         composer.drawSlash(true);
         queueLive.update(view);

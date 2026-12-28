@@ -3996,6 +3996,13 @@ details[open] > summary > .foldmark > .shut {
 .cnextturnface.is-off {
   visibility: hidden;
 }
+/* On a narrow panel the words about idle compaction take a second line, so the price and the cache time stay whole. */
+.cnextturnface:has(> .cnextturnidle) {
+  flex-wrap: wrap;
+}
+.cnextturnidle {
+  margin-left: 0.35em;
+}
 /* The only pressable part of the line. The words beside it are ordinary text, so what the
    reader presses is the figure and nothing else. The dotted rule carries the affordance,
    which survives every tone the theme puts under it. */
