@@ -3762,7 +3762,7 @@ import * as path from 'node:path';
 import * as esbuild from 'esbuild';
 import { claudeCommandIsSkill, sameSkillList, withDirectorySkills } from './domain/claude-skills.ts';
 import * as ts from '../test/source-parser.mjs';
-import { mergePromptAssets } from './promptassets.ts';
+import { mergePromptAssets, PromptAssetCompletionBook, stagePromptAssets } from './promptassets.ts';
 import {
   TURN_MENU_SECTIONS,
   RAIL_MENU_SECTIONS,
@@ -3956,7 +3956,13 @@ import {
 } from './turncard.ts';
 import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
 import { sameCommitSha, listSessionFiles, readTurns } from './transcript.ts';
-import { busyInSession, handoffRefusalMessage, pressIsMidTurn, pressesAfter } from './composerview.ts';
+import {
+  busyInSession,
+  failedPromptDelivery,
+  handoffRefusalMessage,
+  pressIsMidTurn,
+  pressesAfter,
+} from './composerview.ts';
 import { compaction, livePress, powershellDispatchExecution, subagentCommitTurn, turn } from './turnfixtures.ts';
 import { ClaudeWire, ControlRefused } from './claudewire.ts';
 import {
@@ -4016,7 +4022,7 @@ import { answerSessionRename, sessionRenameTitle } from './sessionrename.ts';
 import { watchInitialCodexName } from './codex.ts';
 import * as renameTranscripts from './transcript.ts';
 import { claudeSkillPath } from './claudeskillpath.ts';
-import { GuardedAttempt, type PromptEntry } from './agentwire.ts';
+import { GuardedAttempt, PROMPT_STOPPED, type PromptEntry } from './agentwire.ts';
 import { drawnSessionCards } from './sessiondetails.ts';
 import { railPayload, renderPayload, selectionPayload } from './payload.ts';
 import { olderHistoryControl, olderHistoryPossible } from './historypages.ts';
@@ -24372,7 +24378,6 @@ test('rejected sends and queued edits reply to the retained browser identity', a
     remoteControlRequest,
   );
   const rejected = {
-    assetHandoffs: new Set<string>(),
     staging: new Set(['durable']),
     posted: [] as unknown[],
     stateFor(session: string) {
@@ -25982,7 +25987,6 @@ test('a failed fresh-session launch keeps its reader parent for a successful ret
         return 1;
       },
     },
-    assetHandoffs: new Set<string>(),
     assetIdsInHandoff: new Set<string>(),
     newDrafts: { draft },
     draftCommentIds: {},
@@ -26004,6 +26008,8 @@ test('a failed fresh-session launch keeps its reader parent for a successful ret
     },
     noteSent() {},
     clearAttachmentNotice() {},
+    takeAssetsFromBox() {},
+    returnAssetsToBox() {},
     dropCarriedComments() {},
     dropCarriedAssets() {},
     livePressAnswered() {},
@@ -31714,13 +31720,8 @@ test('pasted and dropped files use the staged byte bridge without changing text 
   const stopBody = extensionSource.slice(stopAt, extensionSource.indexOf('panel.setRefreshUsageHandler', stopAt));
   sourceMatch(
     stopBody,
-    /await liveSession\.interrupt\(\)[\s\S]*releaseDeliveredPromptAssets\(sessionId, true\)/,
-    'a successful Claude Stop leaves later canceled attachment batches staged',
-  );
-  sourceMatch(
-    panelHostSource,
-    /this\.assetHandoffs\.has\(state\.sessionId\)[\s\S]*restoreDraft'[\s\S]*revision/,
-    'an overlapping attachment handoff can carry the same visible files twice',
+    /await liveSession\.interrupt\([\s\S]*notePromptCanceled[\s\S]*releaseDeliveredPromptAssets\(sessionId, true\)/,
+    'Stop deletes the files of a prompt before that prompt returns, or leaves the files of the stopped turn staged',
   );
   const sendPromptAt = panelHostSource.indexOf('private sendPrompt(');
   const sendPromptBody = panelHostSource.slice(sendPromptAt, panelHostSource.indexOf('private send(', sendPromptAt));
@@ -31728,11 +31729,6 @@ test('pasted and dropped files use the staged byte bridge without changing text 
     sendPromptBody,
     /meant === 'nothing'[\s\S]*restoreDraft', session: browserSession, text, revision/,
     'a stale webview can clear a draft that the current host state refuses',
-  );
-  sourceMatch(
-    panelHostSource,
-    /finally\(\(\) => \{[\s\S]*this\.assetHandoffs\.delete\(state\.sessionId\);[\s\S]*queueHandoffs\.delete\(queued\.id\)/,
-    'the attachment handoff guard survives after its delivery answer',
   );
   sourceMatch(
     panelHostSource,
@@ -32490,7 +32486,6 @@ function queueRecoveryProvider(comments: ReturnType<typeof applyComment> = []) {
         return false;
       },
     },
-    assetHandoffs: new Set<string>(),
     assetIdsInHandoff: new Set<string>(),
     completedAssetTurns: new Set<number>(),
     deferredAssetDeletes: {},
@@ -35461,7 +35456,6 @@ function liveProviderFixture(press: LivePress, newest = turn({ startedAt: press.
         return 1;
       },
     },
-    assetHandoffs: new Set<string>(),
     assetIdsInHandoff: new Set<string>(),
     attachmentStorageDir: null,
     livePressHosts: new Map<string, object>(),
@@ -45832,7 +45826,6 @@ test('a reader rejection during unknown scope releases compaction without a rows
 test.each([
   'retention',
   'vanished',
-  'handoff',
   'staging',
   'unsupported',
   'unreadable',
@@ -45848,7 +45841,6 @@ test.each([
     };
   if (failure === 'vanished') p.importPromptRecovery = async () => h.vanish();
   if (failure === 'staging') p.staging.add('source');
-  if (failure === 'handoff') p.assetHandoffs.add('source');
   if (failure === 'unsupported' || failure === 'unreadable') {
     p.assets.source = [
       {
@@ -45874,6 +45866,112 @@ test.each([
   await h.finish();
   await vi.waitFor(() => assert.equal(h.writes(), 1));
 });
+
+// A Claude session with a running turn, whose sends wait until the test answers them.
+async function attachmentSends() {
+  const { provider } = queueRecoveryProvider();
+  delete provider.dropCarriedAssets;
+  const host = { webview: {} };
+  provider.hosts = [host];
+  provider.submissionsInFlight = new Set();
+  provider.assetCompletions = new PromptAssetCompletionBook();
+  provider.flushAgentQueue = () => {};
+  provider.attachmentStorageDir = tempDir('attachment-sends-');
+  provider.pendingResponseOwners = new Map();
+  provider.pendingResponsePosts = new Map();
+  const posted: any[] = [];
+  provider.post = async (message: unknown) => posted.push(message);
+  provider.membershipOf = () => 'present';
+  provider.stateFor = () => ({
+    ...COMPOSER_STATE,
+    agent: 'claude',
+    sessionId: 'source',
+    running: true,
+    assets: provider.promptAssets('source'),
+    queued: provider.queues.source ?? [],
+    draft: provider.drafts.source ?? '',
+    live: provider.live.source ?? [],
+  });
+  const sent: { text: string; files: string[]; answer: (delivery: PromptDelivery) => void }[] = [];
+  provider.onSendPrompt = (_agent: string, _session: string, _cwd: string, prompt: any) =>
+    new Promise((answer) => sent.push({ text: prompt.text, files: prompt.assets.map((one: any) => one.name), answer }));
+  const attach = async (name: string) => {
+    const png = Buffer.from('iVBORw0KGgo=', 'base64');
+    const staged = await stagePromptAssets(provider.attachmentStorageDir, [{ name, mime: 'image/png', bytes: png }]);
+    provider.assets.source = [...(provider.assets.source ?? []), ...staged];
+  };
+  let revision = 0;
+  const send = async (text: string) => {
+    revision += 1;
+    const attempt = { id: `send-${revision}`, order: revision, source: 'source', revision, text };
+    await provider.acceptSubmission(text, 'source', revision, 'source', host, attempt);
+  };
+  const box = () => (provider.promptAssets('source') as { name: string }[]).map((asset) => asset.name);
+  const settled = () => vi.waitFor(() => assert.equal(provider.readerDeliveries.size, 0));
+  return { provider, posted, sent, attach, send, box, settled };
+}
+
+test('prompts with images leave during a turn one after another, each with its own file', async () => {
+  const h = await attachmentSends();
+  await h.attach('one.png');
+  await h.send('look at this');
+  assert.deepEqual(h.box(), [], 'the prompt box still held a file on its way to Claude');
+  assert.deepEqual(
+    h.provider.assetsToSave().source.map((asset: { name: string }) => asset.name),
+    ['one.png'],
+    'a reload during delivery loses the file',
+  );
+  await h.attach('two.png');
+  await h.send('and this');
+  await h.send('go on');
+  assert.deepEqual(
+    h.sent.map(({ text, files }) => [text, files]),
+    [
+      ['look at this', ['one.png']],
+      ['and this', ['two.png']],
+      ['go on', []],
+    ],
+  );
+  assert.equal(
+    h.posted.some((message) => message.type === 'restoreDraft'),
+    false,
+  );
+  h.sent.forEach(({ answer }, index) => answer({ delivered: true, reason: '', turnId: index + 1 }));
+  await h.settled();
+  assert.deepEqual(h.provider.assetsToSave(), {});
+});
+
+test.each(['before Claude received them', 'before Claude read them'])(
+  'prompts stopped %s return to the prompt box with their files',
+  async (when) => {
+    const h = await attachmentSends();
+    await h.attach('one.png');
+    await h.send('look at this');
+    await h.attach('two.png');
+    await h.send('and this');
+    h.provider.drafts.source = 'a newer draft';
+    const answers = h.sent.map(({ answer }) => answer);
+    if (when === 'before Claude received them') {
+      // The later prompt can return first.
+      for (const answer of answers.reverse())
+        answer(failedPromptDelivery('claude', new Error(`the agent would not take the prompt: ${PROMPT_STOPPED}`)));
+      await h.settled();
+    } else {
+      answers.forEach((answer, index) => answer({ delivered: true, reason: '', turnId: index + 1 }));
+      await h.settled();
+      for (const turnId of [1, 2]) h.provider.notePromptCanceled('source', turnId);
+      h.provider.releaseDeliveredPromptAssets('source', true);
+    }
+    const text = 'look at this\n\nand this\n\na newer draft';
+    assert.equal(h.provider.drafts.source, text);
+    assert.equal(h.posted.filter((message) => message.type === 'takeDraft').at(-1)?.text, text);
+    assert.deepEqual(h.box().sort(), ['one.png', 'two.png']);
+    for (const asset of h.provider.assets.source)
+      assert.ok(fs.existsSync(path.join(h.provider.attachmentStorageDir, asset.id)), 'the thumbnail has no file');
+    assert.deepEqual(h.provider.live, {}, 'a stopped prompt stayed on a card');
+    assert.equal(h.sent.length, 2, 'a stopped prompt was sent again');
+  },
+);
 
 const PDF_6_5_MIB = 6.5 * 1024 * 1024;
 
@@ -50375,6 +50473,7 @@ function draftDeliveryCallback(panel: any, rejected: boolean): void {
         throw new Error('setup save refused');
       },
     },
+    promptWasStopped: () => false,
     failedPromptDelivery: (_agent: unknown, error: Error) => ({ delivered: false, reason: error.message }),
     vscode: { window: { showErrorMessage() {} } },
   };
@@ -55934,7 +56033,6 @@ function remoteControlProvider() {
     pendingQueueDrains: new Set<string>(),
     queueHandoffs: new Set<string>(),
     queuedEditReservations: new Set<string>(),
-    assetHandoffs: new Set<string>(),
     // Staging files must not hold a payload-free toggle.
     staging: new Set(['s1']),
     queues: {} as Record<string, any[]>,
@@ -56590,7 +56688,6 @@ test('saved drafts never carry a Remote Control link', async () => {
   const writeDrafts = compiledProviderMethod('function (sentPrompts)', 'private writeDrafts(', {
     normalizeDrafts: same,
     sentPromptsToSave: same,
-    normalizePromptAssetBook: same,
     normalizeQueuedSubmissions: same,
     normalizeDraftCommentIds: same,
   });
@@ -56602,6 +56699,7 @@ test('saved drafts never carry a Remote Control link', async () => {
     assets: {},
     queues: {},
     draftCommentIds: {},
+    assetsToSave: () => ({}),
     persistHostState(this: { saved: unknown }) {
       written.push(JSON.stringify(this.saved, (_key, value) => (value instanceof Map ? [...value] : value)));
       return Promise.resolve();

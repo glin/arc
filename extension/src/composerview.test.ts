@@ -3369,7 +3369,7 @@ test('the one button follows the box: Stop over an empty one, Send the moment an
   assert.equal(typing.actionLabel, 'Send');
   assert.equal(typing.actionControl, 'send');
   assert.equal(typing.actionKind, 'send');
-  assert.equal(typing.escapeStops, false);
+  assert.equal(typing.escapeStops, true, 'text in the prompt box takes the stop away');
   assert.ok(typing.actionName.includes('Claude'), 'the send name does not say which agent receives the prompt');
 
   // Queue routing does not change the button's Send label.

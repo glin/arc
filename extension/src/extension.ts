@@ -109,6 +109,7 @@ import {
   storedAskValue,
   busyInSession,
   failedPromptDelivery,
+  promptWasStopped,
   type PromptDelivery,
   failedCompactionDelivery,
   failedClearDelivery,
@@ -2326,7 +2327,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
       }
       if (report) report((error as Error).message);
-      else void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
+      else if (!promptWasStopped(error)) void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
       return failedPromptDelivery(agent, error);
     }
   };
@@ -2449,7 +2450,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           ...accepted,
         };
       if (start?.launchId) dispatch.unavailable(start.launchId);
-      void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
+      if (!promptWasStopped(error)) void vscode.window.showErrorMessage(`Arc: ${(error as Error).message}`);
       return failedPromptDelivery(draft.profile.agent, error);
     }
   };
@@ -2463,8 +2464,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (!liveSession) {
           continue;
         }
-        const stopped = await liveSession.interrupt();
-        for (const turnId of stopped)
+        const canceled = new Set<number>();
+        const stopped = await liveSession.interrupt((turnId) => {
+          canceled.add(turnId);
+          panel.notePromptCanceled(sessionId, turnId);
+        });
+        for (const turnId of stopped.filter((turnId) => !canceled.has(turnId)))
           panel.noteResponseEnded(
             sessionId,
             { status: 'interrupted', text: '', costUsd: null, turns: null, deniedTools: [] },

@@ -1485,7 +1485,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       }
       return;
     }
-    if (options.readOnly || !current?.box.escapeStops || prompt.value.trim() || options.isFileStaging(aim)) {
+    if (options.readOnly || !current?.box.escapeStops) {
       return;
     }
     // The button can read Send here, so Escape posts the stop itself.

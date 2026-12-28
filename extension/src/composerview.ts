@@ -36,6 +36,7 @@ import {
   PromptEntry,
   type RemoteControlAim,
   type RemoteControlResult,
+  PROMPT_STOPPED,
 } from './agentwire';
 import {
   assetKindWord,
@@ -1767,6 +1768,8 @@ function agentName(agent: string): string {
 export interface PromptDelivery {
   delivered: boolean;
   reason: string;
+  // Stop came before the prompt reached the agent, so nothing refused it.
+  stopped?: true;
   // Accepted submission identifier for matching completion to its staged files.
   turnId?: number;
   // Successor session used when another client owns the requested session.
@@ -2438,10 +2441,16 @@ export function activeWriterFailure(error: unknown): boolean {
   return /already has an active writer/i.test(message);
 }
 
+// Whether Stop kept a prompt from the agent. `AgentSession.prompt` puts its own words before the cause.
+export function promptWasStopped(error: unknown): boolean {
+  return error instanceof Error && error.message.endsWith(PROMPT_STOPPED);
+}
+
 // Translate prompt-delivery errors into recovery instructions for the failed-send card.
 export function failedPromptDelivery(agent: string, error: unknown): PromptDelivery {
   const name = agentName(agent);
   const message = error instanceof Error ? error.message : String(error ?? '');
+  if (promptWasStopped(error)) return { delivered: false, reason: '', stopped: true };
   if (activeWriterFailure(error)) {
     return {
       delivered: false,
@@ -4719,6 +4728,18 @@ function sentEffort(state: ComposerState, identity: string, row: ModelChoice | n
   return !row || row.efforts.some((one) => one.value === effort) ? effort : '';
 }
 
+// Whether a prompt joins a running Claude turn that was recorded at another effort than the selected one. That turn keeps
+// its effort, and the pick goes out after it.
+function joinsAtAnotherEffort(state: ComposerState): boolean {
+  const { selectedEffort, confirmedEffort } = state.settings;
+  return (
+    state.agent === 'claude' &&
+    state.running &&
+    Boolean(selectedEffort && confirmedEffort) &&
+    selectedEffort !== confirmedEffort
+  );
+}
+
 // `automatic` names a compaction that the agent runs on its own inside a turn.
 export function sentSettings(
   state: ComposerState,
@@ -4767,6 +4788,7 @@ export function sentSettings(
     confirmed && tierMatches ? speedName(state.settings.confirmedProvider, state.settings.confirmedServiceTier) : null;
   let effort = '';
   if (kept) effort = !row || row.efforts.some((one) => one.value === confirmedEffort) ? (confirmedEffort ?? '') : '';
+  else if (kind === 'prompt' && joinsAtAnotherEffort(state)) effort = '';
   else if (model && (kind === 'prompt' || (kind !== 'clear' && state.agent === 'claude')))
     effort = sentEffort(state, identity, row);
   return {
@@ -4941,9 +4963,8 @@ function sendState(state: ComposerState): {
   const sendable = sendAction(state) !== 'nothing';
   // Ordinary Stop requires a running turn or background subagents or workflows, and nothing to send.
   const stopping = cancelCompactionAt !== undefined || (working && !sendable);
-  // Waiting comments show Send and leave Escape its stop. Typed text and attached files keep the key.
-  const escapeStops =
-    cancelCompactionAt === undefined && working && !state.onScreen.trim() && !(state.assets?.length ?? 0);
+  // Text, files and comments that wait show Send, so Escape stops the turn whatever the prompt box holds.
+  const escapeStops = cancelCompactionAt === undefined && working;
   // Stop stays enabled. Send is enabled when sendAction accepts the submission.
   return { stopping, enabled: stopping || sendable, escapeStops, cancelCompactionAt };
 }
@@ -5002,7 +5023,7 @@ function composerBox(state: ComposerState, name: string, hasCommands: boolean): 
       ? cancelCompactionAt === undefined
         ? `Stop the ${running ? 'turn' : 'subagents'} ${name} is running.`
         : 'Cancel the compaction'
-      : `${sendName(state, name, enabled)}${overAsk ? ` ${overAsk}` : ''}`,
+      : `${sendName(state, name, enabled)}${overAsk ? ` ${overAsk}` : ''}${escapeStops ? ` Escape stops the ${running ? 'turn' : 'subagents'}.` : ''}`,
     actionControl: stopping ? 'stop' : 'send',
     actionKind: stopping ? 'stop' : 'send',
     actionEnabled: enabled,

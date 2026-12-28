@@ -77,6 +77,7 @@ import {
   type RemoteControlAim,
   type RemoteControlResult,
   type RemoteControlState,
+  PROMPT_STOPPED,
 } from './agentwire';
 import {
   AskMode,
@@ -442,6 +443,7 @@ export interface Driver {
   open(readUsageIdentity?: boolean): Promise<PromptEntry[]>;
   // A guarded prompt carries an attempt. The wire marks it written when it writes the input and settles it by its provider receipt.
   // `received` runs when the provider reports that it read the prompt. Claude reports it by its replay. Codex never reports it.
+  // `canceled` runs when Claude reports at Stop that it removed the prompt unread.
   // `modelAccepted` distinguishes acknowledged slash input that starts model work from a local command.
   prompt(
     prompt: AgentPromptInput,
@@ -449,6 +451,7 @@ export interface Driver {
     received?: () => void,
     modelAccepted?: () => void,
     written?: (generation: number) => void,
+    canceled?: () => void,
   ): Promise<void | string>;
   // Whether the provider positively reported that nothing runs. An absent report is not idle.
   idleEvidence?(): boolean;
@@ -786,8 +789,8 @@ export function claudePlan(
         setFastMode: (on) => wire.setFastMode(on),
         fastMode: () => wire.fastMode(),
         fastAvailability: () => wire.fastAvailability(),
-        prompt: async (prompt, guard, received, modelAccepted, written) =>
-          wire.prompt(prompt, guard, undefined, undefined, received, modelAccepted, written),
+        prompt: async (prompt, guard, received, modelAccepted, written, canceled) =>
+          wire.prompt(prompt, guard, undefined, undefined, received, modelAccepted, written, undefined, canceled),
         idleEvidence: () => wire.idleEvidence(),
         untouched: () => wire.untouched(),
         compact: async (beforeWrite) => wire.prompt(compactCommand('claude'), undefined, beforeWrite),
@@ -1577,6 +1580,8 @@ export class AgentSession {
   // The prompts waiting on the pick above. Each is booked as preparing, so the session reads
   // as working, but none of them is work the held level has to wait for.
   private readonly promptsBehindEffort = new Set<{ id: number }>();
+  // Prompts that Claude reported at Stop as removed before it read them.
+  private readonly canceledPrompts = new Set<number>();
   private readonly preparingTurns = new Set<{ id: number }>();
   private readonly openTurns = new Set<{ id: number }>();
   private readonly commandTurns = new WeakSet<{ id: number }>();
@@ -1877,8 +1882,9 @@ export class AgentSession {
     }
     this.busy = true;
     this.changed();
-    // Prompts waiting on a held effort pick must follow its command, so they run at the selected level.
-    const behindEffort = this.effortSent !== null;
+    // A prompt joins a running turn at once, although a held effort pick waits for that turn to end. Any other prompt
+    // follows the command, so it runs at the selected level.
+    const behindEffort = this.effortSent !== null && !this.takesPromptNow();
     if (behindEffort) {
       this.promptsBehindEffort.add(submitted);
       try {
@@ -1895,7 +1901,7 @@ export class AgentSession {
     try {
       // A Stop during the wait cancels this prompt the way it cancels one queued in the child.
       if (behindEffort && !this.driver.hasOpenTurns && !this.preparingTurns.has(submitted)) {
-        throw new Error('the prompt was stopped before it reached the agent');
+        throw new Error(PROMPT_STOPPED);
       }
       this.acceptingPrompts += 1;
       let nativeTurnId: void | string;
@@ -1914,6 +1920,7 @@ export class AgentSession {
               }
             : undefined,
           (generation) => this.inputGenerations.set(submitted, generation),
+          () => this.canceledPrompts.add(submitted.id),
         );
       } finally {
         this.acceptingPrompts -= 1;
@@ -1926,7 +1933,7 @@ export class AgentSession {
         this.changed();
       } else {
         if (!this.preparingTurns.delete(submitted)) {
-          throw new Error('the prompt was stopped before it reached the agent');
+          throw new Error(PROMPT_STOPPED);
         }
         if (!this.settledInputs.has(submitted)) this.openTurn(submitted);
         this.busy = this.countedBusy();
@@ -1945,7 +1952,8 @@ export class AgentSession {
       }
       const refusal = `the agent would not take the prompt: ${(error as Error).message}`;
       guard?.settle({ outcome: 'unknown', nativeTurnId: null, reason: (error as Error).message });
-      this.lastError = refusal;
+      // A prompt that Stop kept back is no failure of the session.
+      if ((error as Error).message !== PROMPT_STOPPED) this.lastError = refusal;
       this.changed();
       // A prompt refusal can leave the session idle. A successful held effort send retains this diagnostic.
       this.drainHeldEffort();
@@ -2244,7 +2252,8 @@ export class AgentSession {
     return answered;
   }
 
-  async interrupt(): Promise<number[]> {
+  // Answers with the prompts whose responses Stop ended. `canceled` receives those that Claude dropped before it read them.
+  async interrupt(canceled?: (turnId: number) => void): Promise<number[]> {
     const responses = [...this.respondingTurns];
     const interrupted = this.driver.interruptClearsOpenTurns ? new Set(this.openTurns) : null;
     const preparing = this.driver.interruptClearsOpenTurns ? new Set(this.preparingTurns) : null;
@@ -2289,6 +2298,8 @@ export class AgentSession {
       this.changed();
     }
     for (const id of responses) this.respondingTurns.delete(id);
+    for (const id of responses) if (this.canceledPrompts.has(id)) canceled?.(id);
+    this.canceledPrompts.clear();
     return responses;
   }
 
@@ -2507,6 +2518,14 @@ export class AgentSession {
       return true;
     }
     return [...this.preparingTurns].some((turn) => !this.promptsBehindEffort.has(turn));
+  }
+
+  // Whether Claude runs a turn that a prompt written now joins. Prompts already waiting on a held pick keep their place.
+  private takesPromptNow(): boolean {
+    return (
+      this.promptsBehindEffort.size === 0 &&
+      (this.agentRunning || [...this.openTurns].some((turn) => !this.commandTurns.has(turn)))
+    );
   }
 
   // Busy state for a driver that leaves turn counting to the host.

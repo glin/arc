@@ -63,6 +63,7 @@ import {
   GuardedAttempt,
   EARLIER_FOLLOW_UP_PENDING,
   normalizeAgentPrompt,
+  PROMPT_STOPPED,
   type CompactionOutcome,
   CompactionFailed,
   type ReaderCompaction,
@@ -628,6 +629,8 @@ export class ClaudeWire {
   private streamingMessageId: string | null = null;
   private counter = 0;
   private promptGeneration = 0;
+  // The newest prompt whose files are still being read. A later prompt waits for it, so prompts keep their order.
+  private readingFiles: Promise<unknown> | null = null;
   private nativeGeneration = 0;
   private readerCompaction: PendingCompaction | null = null;
   private readonly backgroundCommands = new Map<string, { generation: number; taskId?: string }>();
@@ -669,6 +672,7 @@ export class ClaudeWire {
       text?: string;
       received?: () => void;
       modelAccepted?: () => void;
+      canceled?: () => void;
       command?: string;
       acknowledged?: boolean;
       localSettled?: boolean;
@@ -801,7 +805,7 @@ export class ClaudeWire {
         if (this.skillFailure) throw this.skillFailure;
         if (!this.firstSkillFrame) await this.admitSessionSkill();
         if (this.closed) throw new Error('the agent is no longer running');
-        if (generation !== this.promptGeneration) throw new Error('the prompt was stopped before it reached the agent');
+        if (generation !== this.promptGeneration) throw new Error(PROMPT_STOPPED);
         const result = write();
         return result;
       });
@@ -813,7 +817,7 @@ export class ClaudeWire {
   // Every prompt carries a human origin. The transcript's `agentRunIn` rule uses it to identify reader-owned sessions across windows.
   // `received` runs once Claude replays the prompt, which it does when it reads the prompt. An ordinary
   // prompt with `received` carries a client UUID for that match, which is fresh without `clientUuid`. A guarded prompt
-  // uses its attempt's UUID.
+  // uses its attempt's UUID. `canceled` runs when Claude reports at Stop that the prompt will never run.
   prompt(
     input: AgentPromptInput,
     guard?: GuardedAttempt,
@@ -823,6 +827,7 @@ export class ClaudeWire {
     modelAccepted?: () => void,
     written?: (generation: number) => void,
     clientUuid?: string,
+    canceled?: () => void,
   ): Promise<void> {
     if (this.closed) {
       throw new Error('the agent is no longer running');
@@ -837,29 +842,10 @@ export class ClaudeWire {
         generation,
       );
     this.reportedState = null;
-    if (!prompt.assets.length && prompt.text) {
-      return this.skillFrame(() => {
-        beforeWrite?.();
-        this.nativeSubmission(prompt.text, written);
-        this.write(
-          {
-            type: 'user',
-            message: { role: 'user', content: [{ type: 'text', text: prompt.text }] },
-            origin: HUMAN_ORIGIN,
-            ...this.awaitReceipt(received, modelAccepted, prompt.text, clientUuid),
-          },
-          writeAttempted,
-        );
-      }, generation);
-    }
-    return claudePromptContent(prompt, this.readFile).then((content) => {
-      return this.skillFrame(() => {
-        if (this.closed) {
-          throw new Error('the agent is no longer running');
-        }
-        if (generation !== this.promptGeneration) {
-          throw new Error('the prompt was stopped before it reached the agent');
-        }
+    const send = (content: ClaudePromptBlock[]) =>
+      this.skillFrame(() => {
+        if (this.closed) throw new Error('the agent is no longer running');
+        if (generation !== this.promptGeneration) throw new Error(PROMPT_STOPPED);
         beforeWrite?.();
         this.nativeSubmission(prompt.text, written);
         this.write(
@@ -867,12 +853,28 @@ export class ClaudeWire {
             type: 'user',
             message: { role: 'user', content },
             origin: HUMAN_ORIGIN,
-            ...this.awaitReceipt(received, modelAccepted, prompt.text, clientUuid),
+            ...this.awaitReceipt(received, modelAccepted, prompt.text, clientUuid, canceled),
           },
           writeAttempted,
         );
       }, generation);
+    const earlier = this.readingFiles;
+    const files = prompt.assets.length > 0 || !prompt.text;
+    if (!files && !earlier) return send([{ type: 'text', text: prompt.text }]);
+    const reading = files
+      ? claudePromptContent(prompt, this.readFile)
+      : Promise.resolve([{ type: 'text', text: prompt.text }]);
+    const sent = Promise.allSettled([reading, earlier]).then(async ([content]) => {
+      if (content.status === 'rejected') throw content.reason;
+      await send(content.value);
     });
+    const settled = sent
+      .catch(() => undefined)
+      .then(() => {
+        if (this.readingFiles === settled) this.readingFiles = null;
+      });
+    this.readingFiles = settled;
+    return sent;
   }
 
   // Registers the receipt of an ordinary prompt and returns the client UUID its frame carries.
@@ -881,6 +883,7 @@ export class ClaudeWire {
     modelAccepted?: () => void,
     text = '',
     clientUuid?: string,
+    canceled?: () => void,
   ): { uuid?: string } {
     if (!received && !modelAccepted) return clientUuid ? { uuid: clientUuid } : {};
     const uuid = clientUuid ?? randomUUID();
@@ -889,6 +892,7 @@ export class ClaudeWire {
       generation: this.nativeGeneration,
       received,
       modelAccepted,
+      canceled,
       command: /^\/(\S+)/.exec(text.trim())?.[1],
     });
     return { uuid };
@@ -1217,11 +1221,16 @@ export class ClaudeWire {
 
   // Stops the active turn. `cancelQueued` also cancels queued prompts and prevents pending attachments from reaching the child.
   async interrupt(cancelQueued = false): Promise<void> {
-    if (cancelQueued) {
-      this.promptGeneration += 1;
-      this.receipts.clear();
+    if (!cancelQueued) {
+      await this.request({ subtype: 'interrupt' });
+      return;
     }
-    await this.request(cancelQueued ? { subtype: 'interrupt', cancel_queued: true } : { subtype: 'interrupt' });
+    this.promptGeneration += 1;
+    const waiting = new Map(this.receipts);
+    this.receipts.clear();
+    const reply = await this.request({ subtype: 'interrupt', cancel_queued: true });
+    // Claude lists the prompts it removed unread. A CLI without the list leaves every prompt with the stopped turn.
+    for (const uuid of arr(reply.cancelled)) if (typeof uuid === 'string') waiting.get(uuid)?.canceled?.();
   }
 
   async setModel(model: string): Promise<void> {

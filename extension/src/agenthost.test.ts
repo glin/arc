@@ -2646,7 +2646,7 @@ function sentTexts(child: FakeChild): string[] {
     .filter((text) => text !== '');
 }
 
-test('a prompt sent while a Claude effort pick waits runs at the picked level', async () => {
+test('a prompt sent while a Claude effort pick waits joins the running turn, and the pick goes out before the next turn', async () => {
   const { host, children, events } = fakeHost();
   const starting = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
   const child = children[0];
@@ -2656,23 +2656,37 @@ test('a prompt sent while a Claude effort pick waits runs at the picked level', 
 
   const firstTurn = await session.prompt('hello');
   await session.setEffort('low');
-  const second = session.prompt('again');
+  const joined = await session.prompt('again');
+  assert.deepEqual(sentTexts(child).slice(-2), ['hello', 'again'], 'the prompt waited for the running turn to end');
   child.say(COMPLETED_RESULT);
   assert.equal(lastEnded(), firstTurn);
-  const secondTurn = await second;
-
-  // Written ahead of the command, the prompt queues in the child and runs at the old level.
-  assert.deepEqual(
-    sentTexts(child).slice(-2),
-    ['/effort low', 'again'],
-    'the prompt reached the child before the level the reader picked for it',
-  );
   child.say(COMPLETED_RESULT);
-  assert.notEqual(lastEnded(), secondTurn, "the command result closed the prompt's turn");
-  assert.equal(session.state().busy, true);
+  assert.equal(lastEnded(), joined);
+  const next = await session.prompt('next');
+  assert.deepEqual(sentTexts(child).slice(-3), ['again', '/effort low', 'next']);
   child.say(COMPLETED_RESULT);
-  assert.equal(lastEnded(), secondTurn);
+  assert.notEqual(lastEnded(), next, "the command result closed the prompt's turn");
+  child.say(COMPLETED_RESULT);
+  assert.equal(lastEnded(), next);
   assert.equal(session.state().busy, false);
+});
+
+test('Stop names the prompts Claude dropped unread and keeps the turn it stopped apart from them', async () => {
+  const { session, child } = await claudeSessionOpen();
+  const read = () => {};
+  const first = await session.prompt('first', undefined, undefined, read);
+  const second = await session.prompt('second', undefined, undefined, read);
+  const uuid = child
+    .sent()
+    .filter((message) => message.type === 'user')
+    .at(-1)?.uuid;
+  assert.equal(typeof uuid, 'string');
+  const canceled: number[] = [];
+  const stopping = session.interrupt((turnId) => canceled.push(turnId));
+  child.answerControl('interrupt', { still_queued: [], cancelled: [uuid, 'internal'] });
+  assert.deepEqual(await stopping, [first, second]);
+  assert.deepEqual(canceled, [second]);
+  assert.equal(session.state().lastError, null);
 });
 
 test('a Claude effort pick sent after a turn failed keeps the failure on the session', async () => {
@@ -3068,13 +3082,13 @@ test('a refused Claude clear still drains a held effort pick and lets its prompt
 
   await session.prompt('hello');
   await session.setEffort('low');
-  const second = session.prompt('again');
 
   failNextWrite(child, 'the pipe closed while the session was clearing');
   const clearing = session.clear();
   // The turn the pick was waiting on ends while the clear is still in flight.
   // Only the clear's own bookkeeping stands between the held pick and the child.
   child.say(COMPLETED_RESULT);
+  const second = session.prompt('again');
   assert.deepEqual(
     effortSends(child),
     [],
@@ -14738,8 +14752,8 @@ test.each(['effort', 'compact', 'clear', 'typed effort', 'typed compact'] as con
     let following: Promise<number>;
     if (command === 'effort') {
       await h.session.setEffort('low');
-      following = h.send('Do the next task, then compact yourself.');
       result('first-result');
+      following = h.send('Do the next task, then compact yourself.');
     } else {
       result('first-result');
       if (command.startsWith('typed '))
@@ -16743,7 +16757,6 @@ async function heldCodexSubmissions() {
     comments: {},
     hosts: [host],
     assetIdsInHandoff: new Set(),
-    assetHandoffs: new Map(),
     remoteControlNeedsTurn: (session: string) => fixture.host.remoteControlNeedsTurn(session),
     remoteControlAim: (session: string) => fixture.host.remoteControlAim(session),
     stateFor: () => ({ sessionId: 'a', agent: 'codex', comments: [], queued: [], settings: {} }),

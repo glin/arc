@@ -27,6 +27,9 @@ export function normalizeAgentPrompt(input: AgentPromptInput): AgentPrompt {
   return typeof input === 'string' ? { text: input, assets: [] } : { text: input.text, assets: [...input.assets] };
 }
 
+// Stop came before the prompt was written to the agent, so the agent never saw it.
+export const PROMPT_STOPPED = 'the prompt was stopped before it reached the agent';
+
 // What the panel needs to know about an entry the reader can invoke from the prompt.
 // Commands and skills are distinct because Codex assigns them different prefixes.
 export interface PromptEntry {

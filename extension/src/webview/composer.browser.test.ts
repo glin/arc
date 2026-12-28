@@ -1856,10 +1856,11 @@ test('Escape stops only the selected running Claude or Codex session', { timeout
       await page.keyboard.press('Escape');
       await page.evaluate(SETTLED);
       assert.equal(
-        await page.evaluate(`window.__posted.some((message) => message.type === 'stopTurn')`),
-        false,
-        `${agent} Escape stopped the turn while the Composer held draft text`,
+        await page.evaluate(`window.__posted.filter((message) => message.type === 'stopTurn').length`),
+        1,
+        `${agent} Escape did not stop the turn while the prompt box held text`,
       );
+      assert.equal(await page.locator('#prompt').inputValue(), 'Keep editing this draft.');
 
       const idle = composerView(
         {

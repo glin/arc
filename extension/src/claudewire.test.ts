@@ -2193,6 +2193,36 @@ test('an unreadable line is reported and the next one is still read', () => {
   assert.equal(h.events[2].kind, 'text');
 });
 
+test('a prompt sent while an earlier attachment is read reaches Claude after it', async () => {
+  let finishRead!: (bytes: Uint8Array) => void;
+  const h = harness(undefined, undefined, () => new Promise<Uint8Array>((resolve) => (finishRead = resolve)));
+  const first = h.wire.prompt({
+    text: 'inspect this',
+    assets: [
+      {
+        id: 'id',
+        name: 'notes.txt',
+        mime: 'text/plain',
+        size: 5,
+        digest: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+        path: 'C:\\staged\\notes.txt',
+      },
+    ],
+  });
+  const second = h.wire.prompt('then this');
+  const third = h.wire.prompt('and this');
+  finishRead(Buffer.from('hello'));
+  await Promise.all([first, second, third]);
+  const texts = () =>
+    h
+      .parsed()
+      .filter((message) => message.type === 'user')
+      .map((message) => (message.message as { content: { text?: string }[] }).content[0].text);
+  assert.deepEqual(texts(), ['inspect this', 'then this', 'and this']);
+  void h.wire.prompt('last');
+  assert.equal(texts().at(-1), 'last', 'a prompt with nothing before it waited');
+});
+
 test('closing the wire settles everyone waiting instead of leaving them hung', async () => {
   const h = harness();
   const pending = h.wire.usage();

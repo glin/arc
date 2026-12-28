@@ -8,7 +8,7 @@ Arc stages a copy of each attachment for its session under extension global stor
 
 Arc does not sweep the shared staging root for files without references. Copies with lost descriptors can remain until the extension storage is cleared.
 
-If the agent refuses a prompt, Arc keeps the attachment descriptors in its draft. If the agent accepts the prompt, Arc removes those descriptors and keeps the staged files until the turn ends. Codex can finish before acceptance returns, so cleanup also checks completion when acceptance finishes. When Arc replaces a provisional session with its durable session, it transfers the attachment state.
+If the agent refuses a prompt, Arc returns the attachment descriptors to its draft. Removing such a file from the prompt box also removes it from the failed card. If the agent accepts the prompt, Arc removes those descriptors and keeps the staged files until the turn ends. Codex can finish before acceptance returns, so cleanup also checks completion when acceptance finishes. When Arc replaces a provisional session with its durable session, it transfers the attachment state.
 
 Drop deletes staged data only after drafts, queues, and handoffs release every reference.
 
@@ -48,4 +48,4 @@ If an attachment is incompatible with the new agent, Arc keeps the file and bloc
 
 Live cards build attachment chips from submission assets. Recorded cards show no attachment chips, because the transcript readers keep no vendor attachment records. Chips disappear when a recorded card replaces its live card.
 
-Only one attachment-bearing prompt per session can await acceptance. Overlapping sends restore text only if no newer edit replaced it. If Arc adopts a provisional session during a read, the result follows the adopted session. Arc checks the selected agent again before it adds the attachment descriptors. Stop cancels Claude attachment preparation before the user message reaches the wire.
+The files of a sent prompt leave the prompt box at once and stay saved with the session until the agent accepts them. A session can have several such prompts waiting, each with its own files. A failed or stopped prompt returns its files to the prompt box. If Arc adopts a provisional session during a read, the result follows the adopted session. Arc checks the selected agent again before it adds the attachment descriptors. Stop cancels Claude attachment preparation before the user message reaches the wire.
