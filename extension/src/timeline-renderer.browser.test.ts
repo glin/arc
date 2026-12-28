@@ -6177,6 +6177,63 @@ function savedDraftComment(card: Payload['cards'][number], id: string, part: str
   };
 }
 
+test('folding Commits keeps a draft and a saved comment on the second copy of a subject', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('A browser is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setContent(themed(pageHtml()));
+    const payload = renderPayload() as Payload;
+    const card = payload.cards[LONG_TURN_INDEX];
+    const [sample] = card.commits as Array<Record<string, unknown>>;
+    card.commits = Array.from({ length: 21 }, (_, index) => ({
+      ...sample,
+      key: 'commit:' + index,
+      sha: String(index).padStart(7, '0'),
+      subject: index < 19 ? 'Change ' + index : 'Keep the selection',
+      branch: index < 20 ? 'main' : 'review',
+      at: index,
+    }));
+    payload.cards = [card];
+    Object.assign(payload, { timelineLayout: { cardLayout: 'one-column', promptPosition: 'above' } });
+    await post(page, payload);
+    await page.locator('.turn .head').click();
+    const toggle = page.locator('.recordcommits .more');
+    const late = '.recordcommits [data-record="commit:20"]';
+    const earlier = page.locator('.recordcommits [data-record="commit:19"]');
+    const area = page.locator('.quoteslot .notearea');
+    const mark = page.locator(late + ' .linemark');
+    await toggle.press('Enter');
+    await page.locator(late).scrollIntoViewIfNeeded();
+    await selectCommentText(page, late + ' .name');
+    await area.fill('Keep these words');
+    await toggle.press('Space');
+    await area.waitFor({ state: 'hidden' });
+    await page.locator(late).waitFor({ state: 'detached' });
+    assert.equal(await earlier.locator('.csel').count(), 0);
+    await toggle.press('Enter');
+    await area.waitFor();
+    assert.equal(await area.inputValue(), 'Keep these words');
+    assert.equal(await page.locator(late + ' .csel').textContent(), 'Keep the selection');
+    assert.equal(await toggle.evaluate((node) => node === document.activeElement), true);
+    await area.press('Enter');
+    await mark.waitFor();
+    await toggle.press('Space');
+    await page.locator('.offlinemark').waitFor();
+    assert.equal(await earlier.locator('.linemark').count(), 0);
+    await toggle.press('Enter');
+    await mark.waitFor();
+    assert.equal(await earlier.locator('.linemark').count(), 0);
+    await page.locator(late + ' button.sha').press('Enter');
+    assert.equal(await page.evaluate(`window.__posted.findLast(m => m.type === 'openCommit')?.sha`), '0000020');
+  } finally {
+    await browser.close();
+  }
+});
+
 function agentDisclosureCard(card: Payload['cards'][number]) {
   const agent = {
     description: 'Inspect the child record',

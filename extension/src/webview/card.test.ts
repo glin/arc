@@ -33,6 +33,7 @@ import {
   agentLineQuote,
   cappedRows,
   CommitGroups,
+  commitLineQuote,
   CommitRow,
   commitRowTitle,
   DetailRowList,
@@ -668,17 +669,134 @@ test("the Files section button's aria-controls is stable for one card, unique ac
   });
 });
 
-test('the card body Files section passes the shared cap to its row list', () => {
-  const files = Array.from({ length: RECORD_ROWS_CAP + 3 }, (_, index) => ({
-    path: `src/f${index}.ts`,
-    name: `f${index}.ts`,
-  })) as unknown as FileRowView[];
-  const card = { key: 'card-cap', files } as CardView;
+test('every record section on the interactive card passes the same limit to its list', () => {
+  const card = recordCard('');
+  card.files = [fileRowFixture(0)];
+  card.dispatched = card.agents;
   const sections = recordSections(card, { post: () => {} } as never) as Array<{
     props: { title: string; children: { props: { cap?: number } } };
   }>;
-  const filesSection = sections.find((section) => section.props.title === 'Files')!;
-  assert.equal(filesSection.props.children.props.cap, RECORD_ROWS_CAP);
+  assert.deepEqual(
+    sections.map(({ props }) => props.title),
+    ['Subagents', 'Dispatched', 'Commits', 'Files'],
+  );
+  for (const { props } of sections) assert.equal(props.children.props.cap, RECORD_ROWS_CAP, props.title);
+});
+
+test('Commits reveals one batch across repositories and branches without counting headings as rows', async () => {
+  await withFakeDocument(async (doc) => {
+    const sample = recordCard('4:06 PM').commits![0];
+    const commits = Array.from({ length: 40 }, (_, index) => ({
+      ...sample,
+      key: 'commit:' + index,
+      sha: String(index).padStart(7, '0'),
+      at: index,
+      branch: index < 18 ? 'main' : 'topic',
+    }));
+    const other = { key: 'other', name: 'other', own: false };
+    const landing: CommitRowView = {
+      ...sample,
+      kind: 'landing',
+      key: 'landing:1',
+      at: 41,
+      madeBy: undefined,
+      madeBySession: null,
+      landingTarget: 'main',
+      mergedBranch: 'topic',
+    };
+    const standalone = { ...landing, key: 'landing:2', at: 0, repository: other };
+    const card = headCard({
+      commits: [standalone, ...commits.slice().reverse(), landing],
+      files: Array.from({ length: 22 }, (_, i) => fileRowFixture(i)),
+    });
+    const post = () => {};
+    const host = doc.createElement('div');
+    const draw = (card: CardView, readOnly = false) =>
+      act(() => render(h(Fragment, {}, recordSections(card, { post, readOnly } as never)), host as unknown as Element));
+    await draw(card);
+    const toggle = host.find(`commits-more:${card.key}`)!;
+    const rows = host.findById(toggle.getAttribute('aria-controls')!)!;
+    const keys = () => rows.querySelectorAll('.commitrow').map((row) => row.getAttribute('data-record'));
+    assert.deepEqual(
+      keys(),
+      commits.slice(0, 20).map((row) => row.key),
+    );
+    assert.equal(rows.querySelectorAll('.commitgrouphead').length, 2);
+    assert.match(fakeText(rows), /topic.*merged/);
+    assert.match(fakeText(host.find(`record:commits:${card.key}`)!), /40\s· 2 merged/);
+    assert.equal(toggle.getAttribute('aria-label'), 'Show 20 more rows, 21 rows hidden');
+    toggle.focus();
+    await act(() => toggle.press());
+    assert.deepEqual(
+      keys(),
+      commits.map((row) => row.key),
+    );
+    assert.equal(rows.querySelectorAll('.commitgrouphead').length, 2);
+    assert.equal(fakeText(toggle), 'Show 1 more row');
+    await act(() => toggle.press());
+    assert.deepEqual(
+      keys(),
+      [...commits, standalone].map((row) => row.key),
+    );
+    assert.equal(rows.querySelectorAll('.commitgrouphead').length, 3);
+    assert.equal(fakeText(toggle), 'Show fewer rows');
+    assert.equal(doc.activeElement, toggle);
+    await act(() => toggle.press());
+    assert.equal(keys().length, 20);
+    assert.equal(host.find(`commits-more:${card.key}`), toggle);
+    assert.equal(fakeText(host.find(`files-more:${card.key}`)!), 'Show 2 more files');
+    const landings = Array.from({ length: 21 }, (_, index) => ({ ...standalone, key: 'landing:' + index }));
+    await draw({ ...card, commits: landings });
+    assert.equal(fakeText(toggle), 'Show 1 more merge');
+    await act(() => toggle.press());
+    assert.equal(fakeText(toggle), 'Show fewer merges');
+    await draw(card, true);
+    assert.equal(host.find(`commits-more:${card.key}`), null);
+    assert.equal(host.querySelectorAll('.commitrow').length, 41);
+    renderDetailRows(host as unknown as HTMLElement, detailRowsFor(card, 'commits'), post);
+    assert.equal(host.querySelectorAll('.commitrow').length, 41);
+    assert.equal(host.querySelectorAll('.more').length, 0);
+  });
+});
+
+test('a long single branch keeps its heading, reveal button and maker links as commits arrive', async () => {
+  await withFakeDocument(async (doc) => {
+    const sample = recordCard('4:06 PM').commits![0];
+    const commits = Array.from({ length: 2_000 }, (_, index) => ({
+      ...sample,
+      key: 'commit:' + index,
+      sha: String(index).padStart(7, '0'),
+      at: index,
+    }));
+    const host = doc.createElement('div');
+    const card = headCard({ commits });
+    const draw = (count: number) =>
+      act(() =>
+        render(
+          h(Fragment, {}, recordSections({ ...card, commits: commits.slice(0, count) }, { post: () => {} } as never)),
+          host as unknown as Element,
+        ),
+      );
+    await draw(2_000);
+    const toggle = host.find(`commits-more:${card.key}`)!;
+    assert.equal(toggle.getAttribute('aria-label'), 'Show 20 more commits, 1980 commits hidden');
+    assert.equal(host.querySelectorAll('.commitrow').length, 20);
+    assert.equal(host.querySelectorAll('.commitgrouphead').length, 0);
+    assert.match(fakeText(host), /on main/);
+    await act(() => toggle.press());
+    assert.equal(host.querySelectorAll('.commitrow').length, 40);
+    assert.ok(commitRowOf(host, commits[39].sha).querySelector('.commitmakerlink'));
+    await draw(41);
+    assert.equal(fakeText(toggle), 'Show 1 more commit');
+    await act(() => toggle.press());
+    assert.equal(fakeText(toggle), 'Show fewer commits');
+    await draw(42);
+    assert.equal(host.querySelectorAll('.commitrow').length, 42);
+    await draw(20);
+    assert.equal(host.find(`commits-more:${card.key}`), null);
+    await draw(21);
+    assert.equal(host.querySelectorAll('.commitrow').length, 20);
+  });
 });
 
 test('the Files chip popover draws every file with no cap, proven through the same renderDetailRows the popover calls', async () => {
@@ -1671,6 +1789,32 @@ test('a subagent row preserves compound text separators', () => {
   );
 });
 
+function quoteText(node: FakeNode): string {
+  if (node instanceof FakeText) return node.data.replace(/\s+/g, ' ');
+  if (!(node instanceof FakeElement) || node.tagName === 'button' || node.hasAttribute('data-comment-metadata')) {
+    return '';
+  }
+  return node.children.map(quoteText).join('');
+}
+
+test('folded commit quotes match rendered hashes, counts, times and maker links', async () => {
+  await withFakeDocument((doc) => {
+    const host = doc.createElement('div');
+    const [linked, plain, unlinkedHash] = recordCard('4:06 PM').commits!;
+    const cases: CommitRowView[] = [
+      linked,
+      plain,
+      unlinkedHash,
+      { ...linked, madeBySession: null, subject: 'A   short title', added: 0, removed: 0 },
+      { ...plain, kind: 'landing', landingTarget: 'main', added: null, removed: null },
+    ];
+    for (const commit of cases) {
+      render(h(CommitRow, { cardKey: 'k', commit, post: () => {} }), host as unknown as Element);
+      assert.equal(commitLineQuote(commit), quoteText(host).trim());
+    }
+  });
+});
+
 test('the folded agent line quote has the same text as the rendered row', async () => {
   const now = 1_800_000_000_000;
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -1678,13 +1822,6 @@ test('the folded agent line quote has the same text as the rendered row', async 
     await withFakeDocument((doc) => {
       const sample = recordCard('').agents![0];
       const host = doc.createElement('div');
-      const quoteText = (node: FakeNode): string => {
-        if (node instanceof FakeText) return node.data.replace(/\s+/g, ' ');
-        if (!(node instanceof FakeElement) || node.tagName === 'button' || node.hasAttribute('data-comment-metadata')) {
-          return '';
-        }
-        return node.children.map(quoteText).join('');
-      };
       const cases: Partial<AgentRowView>[] = [
         {},
         { sessionId: 'linked', state: 'running', stateWord: 'running ', since: now - 95_000 },
@@ -2083,6 +2220,8 @@ function drawHeads(
       connectCard: noop,
       writeContext: noop,
       renderAnnotations: onAnnotate,
+      beforeRecordRowsFold: noop,
+      recordRowsChanged: onAnnotate,
       refreshSelection: noop,
       headTitle: (card: CardView) => card.statusWord,
     },
@@ -2722,6 +2861,34 @@ test('nothing inside a subagent row or a commit maker link carries a native titl
       'Write e4f5a6b\nCommitted 2:26 PM',
       'a row without a maker link lost its title',
     );
+  });
+});
+
+test('revealing a branch uses the current dates for its commits and merge without redrawing the card', async () => {
+  await withFakeDocument(async (doc) => {
+    const { renderer, draw } = drawHeads(doc, { value: false }, 'one-column');
+    const card = recordCard('2:26 PM');
+    const [sample] = card.commits!;
+    const commits = Array.from({ length: 21 }, (_, index) => ({
+      ...sample,
+      key: 'commit:' + index,
+      sha: String(index).padStart(7, '0'),
+      branch: index < 20 ? 'main' : 'topic',
+    }));
+    card.commits = [
+      ...commits,
+      { ...sample, key: 'landing:1', kind: 'landing', mergedBranch: 'topic', landingTarget: 'main' },
+    ];
+    const host = await draw(card);
+    const later = structuredClone(card);
+    for (const row of later.commits!) row.absolute = 'Nov 27 2:26 PM';
+    assert.equal(cardPrint(later), cardPrint(card));
+    renderer.refreshClock(host as unknown as CardHost, later);
+    await act(() => host.find(`commits-more:${card.key}`)!.press());
+    const revealed = commitRowOf(host, '0000020');
+    assert.match(fakeText(revealed.querySelector('.commitwhen')!), /Nov 27/);
+    assert.match(revealed.querySelector('.commitmakerlink')!.getAttribute('data-hint-detail')!, /Nov 27/);
+    assert.match(host.querySelector('[data-arrival]')!.getAttribute('title')!, /Nov 27/);
   });
 });
 

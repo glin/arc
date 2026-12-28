@@ -3,7 +3,7 @@ import { COMMENT_ACTIONS } from './comments.ts';
 // Names a turn whose requests ran at more than one speed.
 export const MIXED_SPEEDS = 'Mixed speeds';
 
-export const RECORD_ROW_NOUNS = { files: 'file', agents: 'subagent', dispatched: 'agent' } as const;
+export const RECORD_ROW_NOUNS = { files: 'file', agents: 'subagent', dispatched: 'agent', commits: 'commit' } as const;
 
 // Shared panel control labels, accessible names and empty-state text.
 // Names that depend on card contents are assembled from the corresponding card data.

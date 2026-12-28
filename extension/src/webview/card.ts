@@ -40,6 +40,7 @@ import {
   COMMIT_TITLED,
   commitRowTitle,
   DetailRowList,
+  type DetailRows,
   detailRowsFor,
   RECORD_ROWS_CAP,
   singleCommitGroup,
@@ -547,9 +548,21 @@ function PromptLead({ card, expanded, options }: { card: CardView; expanded: boo
 
 // The record sections the Card layout setting draws in the body: the same rows the chip popovers
 // draw, under a heading with the count.
-export function recordSections(card: CardView, options: CardRenderOptions): ComponentChildren[] {
+export function recordSections(
+  card: CardView,
+  options: CardRenderOptions,
+  clock?: () => CardView,
+): ComponentChildren[] {
   const sections: ComponentChildren[] = [];
-  const agentCap = options.readOnly ? undefined : RECORD_ROWS_CAP;
+  const list = (rows: DetailRows) =>
+    h(DetailRowList, {
+      rows,
+      clock,
+      post: options.post,
+      figureDetails: options.figureDetails,
+      comments: options.comments,
+      cap: options.readOnly && rows.kind !== 'files' ? undefined : RECORD_ROWS_CAP,
+    });
   if (card.agents?.length) {
     sections.push(
       h(
@@ -562,18 +575,12 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
           section: 'agents',
           key: 'agents',
         },
-        h(DetailRowList, {
-          rows: {
-            kind: 'agents',
-            key: card.key,
-            agents: card.agents,
-            files: card.files ?? [],
-            commits: writtenCommitRows(card),
-          },
-          post: options.post,
-          figureDetails: options.figureDetails,
-          cap: agentCap,
-          comments: options.comments,
+        list({
+          kind: 'agents',
+          key: card.key,
+          agents: card.agents,
+          files: card.files ?? [],
+          commits: writtenCommitRows(card),
         }),
       ),
     );
@@ -590,13 +597,7 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
           section: 'dispatched',
           key: 'dispatched',
         },
-        h(DetailRowList, {
-          rows: { kind: 'dispatched', key: card.key, agents: card.dispatched, files: [], commits: [] },
-          post: options.post,
-          figureDetails: options.figureDetails,
-          cap: agentCap,
-          comments: options.comments,
-        }),
+        list({ kind: 'dispatched', key: card.key, agents: card.dispatched, files: [], commits: [] }),
       ),
     );
   }
@@ -627,7 +628,7 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
           section: 'commits',
           key: 'commits',
         },
-        h(DetailRowList, { rows: { kind: 'commits', key: card.key, commits }, post: options.post }),
+        list({ kind: 'commits', key: card.key, commits }),
       ),
     );
   }
@@ -643,11 +644,7 @@ export function recordSections(card: CardView, options: CardRenderOptions): Comp
           section: 'files',
           key: 'files',
         },
-        h(DetailRowList, {
-          rows: { kind: 'files', key: card.key, files: card.files },
-          post: options.post,
-          cap: RECORD_ROWS_CAP,
-        }),
+        list({ kind: 'files', key: card.key, files: card.files }),
       ),
     );
   }
@@ -1954,7 +1951,7 @@ function CardsBody({
   }
   const layout = options.layout();
   const asked = !!(card.prompt || card.delegation || card.laterPrompts?.length);
-  const record = layout.cardLayout === 'compact' ? [] : recordSections(card, options);
+  const record = layout.cardLayout === 'compact' ? [] : recordSections(card, options, clock);
   const part = (name: CardBodyPart): ComponentChildren[] => {
     if (name === 'prompt') {
       if (!asked) {

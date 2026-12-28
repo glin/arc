@@ -2,7 +2,7 @@
 // Row controls post the message that opens their file, commit or session.
 
 import { opensBeside } from '../domain/keys.ts';
-import { Fragment, h, render, type ComponentChild } from 'preact';
+import { Fragment, h, render, type ComponentChild, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   ARRIVAL_WORD,
@@ -217,7 +217,7 @@ export function cappedRows<T>(
   return { shown: rows.slice(0, cap), capped: true, hiddenCount };
 }
 
-type BatchKind = keyof typeof RECORD_ROW_NOUNS;
+type BatchKind = DetailRows['kind'];
 
 export function rowsMoreLabel(hiddenCount: number, expanded: boolean, noun: string): string {
   return expanded ? `Show fewer ${noun}s` : `Show ${hiddenCount} more ${noun}${hiddenCount === 1 ? '' : 's'}`;
@@ -236,9 +236,10 @@ export function rowsMoreButton(
   onToggle: () => void,
   controlsId: string,
   kind: BatchKind,
+  noun: string = RECORD_ROW_NOUNS[kind],
 ): ComponentChild {
-  const label = rowsMoreLabel(hiddenCount, labelExpanded, RECORD_ROW_NOUNS[kind]);
-  const name = rowsMoreAccessibleName(label, hiddenTotal, RECORD_ROW_NOUNS[kind]);
+  const label = rowsMoreLabel(hiddenCount, labelExpanded, noun);
+  const name = rowsMoreAccessibleName(label, hiddenTotal, noun);
   return h(
     'button',
     {
@@ -248,7 +249,7 @@ export function rowsMoreButton(
       ...(name !== label ? { 'aria-label': name } : {}),
       'aria-controls': controlsId,
       'data-control': `${kind}-more:${cardKey}`,
-      ...(kind !== 'files' ? { 'data-unquoted': '', 'data-agent-more': '' } : {}),
+      ...(kind !== 'files' ? { 'data-unquoted': '', 'data-record-more': '' } : {}),
       onClick(event: MouseEvent) {
         stop(event);
         onToggle();
@@ -259,28 +260,34 @@ export function rowsMoreButton(
 }
 
 // The marker after the mounted rows lets comments count the undrawn suffix in DOM order.
-export const agentRowLists = new WeakMap<Element, { agents: readonly AgentRowView[]; shown: number }>();
+type CommentRows =
+  | { agents: readonly AgentRowView[]; commits?: never }
+  | { commits(): readonly CommitRowView[]; agents?: never };
+export const recordRowLists = new WeakMap<Element, CommentRows & { shown: number }>();
 
 function BatchRows<Row>({
   kind,
   cardKey,
-  rows,
+  getRows,
   cap,
   draw,
-  agents,
+  commentRows,
+  noun,
   comments,
 }: {
   kind: BatchKind;
   cardKey: string;
-  rows: readonly Row[];
+  getRows(): readonly Row[];
   cap?: number;
-  draw(row: Row, index: number): ComponentChild;
-  agents?: readonly AgentRowView[];
+  draw(shown: readonly Row[]): ComponentChildren;
+  commentRows?: CommentRows;
+  noun?: string;
   comments?: CommentRenderer;
 }) {
   const [revealedBatches, setRevealedBatches] = useState(1);
   // Keep fully revealed lists open when live updates add rows. Shrinking to the cap clears this state.
   const [stickyExpanded, setStickyExpanded] = useState(false);
+  const rows = getRows();
   const total = rows.length;
   const revealedCount = cap ? cap * revealedBatches : total;
   const atOrUnderCap = !cap || total <= cap;
@@ -305,20 +312,20 @@ function BatchRows<Row>({
   const nextBatch = cap ? Math.min(cap, total - revealedCount) : 0;
   const rowsId = cardPartId(cardKey, `${kind}-rows`);
   useLayoutEffect(() => {
-    if (!host.current || !agents) return;
-    agentRowLists.set(host.current, { agents, shown: shown.length });
+    if (!host.current || !commentRows) return;
+    recordRowLists.set(host.current, { ...commentRows, shown: shown.length });
     if (pressed.current) {
       pressed.current = false;
-      comments?.agentRowsChanged(host.current);
+      comments?.recordRowsChanged(host.current);
     }
   });
-  const drawn = shown.map(draw);
+  const drawn = draw(shown);
   return h(Fragment, {}, [
     cap === undefined
       ? drawn
       : h('div', { id: rowsId, ref: host }, [
           drawn,
-          agents ? h('span', { key: 'folded', hidden: true, 'data-folded-agent-rows': '' }) : null,
+          commentRows ? h('span', { key: 'folded', hidden: true, 'data-folded-rows': '' }) : null,
         ]),
     capped
       ? rowsMoreButton(
@@ -328,9 +335,9 @@ function BatchRows<Row>({
           revealedBatches > 1,
           fullyRevealed ? 0 : hiddenCount,
           () => {
-            if (agents && comments) pressed.current = true;
+            if (commentRows && comments) pressed.current = true;
             if (fullyRevealed) {
-              if (host.current && agents && cap) comments?.beforeAgentRowsFold(host.current, cap);
+              if (host.current && commentRows && cap) comments?.beforeRecordRowsFold(host.current, cap);
               setRevealedBatches(1);
               setStickyExpanded(false);
             } else {
@@ -339,6 +346,7 @@ function BatchRows<Row>({
           },
           rowsId,
           kind,
+          noun,
         )
       : null,
   ]);
@@ -349,10 +357,12 @@ function FilesRows({ rows, post, cap }: { rows: Extract<DetailRows, { kind: 'fil
     h(BatchRows<FileRowView>, {
       kind: 'files',
       cardKey: rows.key,
-      rows: rows.files,
+      getRows: () => rows.files,
       cap,
-      draw: (file) =>
-        h(FileRow, { cardKey: rows.key, file, post, sourceSessionId: rows.sourceSessionId, key: file.path }),
+      draw: (shown) =>
+        shown.map((file) =>
+          h(FileRow, { cardKey: rows.key, file, post, sourceSessionId: rows.sourceSessionId, key: file.path }),
+        ),
     }),
     rows.turnDiff === false ? null : h(TurnDiffAction, { cardKey: rows.key, post, key: 'diff' }),
   ]);
@@ -681,6 +691,25 @@ export function commitRowSpoken(commit: CommitRowView): string {
     : `, committed ${commit.absolute}`;
 }
 
+// Match the text markdownOf reads from a commit row. Linked hashes and maker buttons drop out.
+export function commitLineQuote(commit: CommitRowView): string {
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+  const sha = commit.dir ? '' : commit.sha;
+  const counts =
+    commit.added === 0 && commit.removed === 0
+      ? '+0 −0'
+      : diffHalves(commit.added ?? undefined, commit.removed ?? undefined)
+          .map((half) => half.text)
+          .join(' ');
+  const facts =
+    commit.kind === 'landing'
+      ? ' merged in'
+      : commit.madeBy
+        ? ' made by ' + (commit.madeBySession ? '' : flat(commit.madeBy))
+        : '';
+  return (sha + ' ' + flat(commit.subject) + ' ' + counts + flat(commitRowSpoken(commit)) + facts).trim();
+}
+
 // Draw the hash, subject and counts on one line. Group headings carry the branch and worktree.
 // The tooltip contains the full subject and time. Hidden text supplies the accessible time.
 // A maker link opens its own panel hint, so the row then puts the tooltip on its read-only text
@@ -826,34 +855,71 @@ export function CommitGroups({
   );
 }
 
-function CommitRowList({ rows, post }: { rows: Extract<DetailRows, { kind: 'commits' }>; post: RowPost }) {
-  const grouping = commitGrouping(rows.commits);
-  if (!grouping.single && grouping.groups.length) {
-    return h(CommitGroups, { cardKey: rows.key, groups: grouping.groups, post });
+// Cut the list after grouping so a heading never stands alone or loses its merge facts.
+function visibleCommitGroups(groups: CommitGroupView<CommitRowView>[], count: number) {
+  const visible: CommitGroupView<CommitRowView>[] = [];
+  for (const group of groups) {
+    if (count === 0) break;
+    if (group.rows.length > count) {
+      visible.push({ ...group, rows: group.rows.slice(0, count) });
+      break;
+    }
+    visible.push(group);
+    count -= group.rows.length;
   }
-  return h(
-    Fragment,
-    {},
-    (grouping.groups[0]?.rows ?? []).map((commit) =>
-      h(CommitRow, {
-        cardKey: rows.key,
-        commit,
-        post,
-        key: commit.key,
-      }),
-    ),
-  );
+  return visible;
+}
+
+function CommitRowList({
+  rows,
+  post,
+  cap,
+  comments,
+  clock,
+}: {
+  rows: Extract<DetailRows, { kind: 'commits' }>;
+  post: RowPost;
+  cap?: number;
+  comments?: CommentRenderer;
+  clock?: () => CardView;
+}) {
+  // Clock updates reach mounted rows directly. New batches and folded quotes need the same dates.
+  const current = () => commitGrouping(clock?.().commits ?? rows.commits);
+  const ordered = () => {
+    const { single, groups } = current();
+    return single ? groups[0].rows : groups.flatMap((group) => group.rows);
+  };
+  if (!rows.commits.length) return null;
+  // A landing shown on its own row does not count toward the commit figure.
+  const hasLandingRow = current().groups.some((group) => group.rows.some((row) => row.kind === 'landing'));
+  return h(BatchRows<CommitRowView>, {
+    kind: 'commits',
+    cardKey: rows.key,
+    getRows: ordered,
+    cap,
+    comments,
+    commentRows: { commits: ordered },
+    noun: hasLandingRow ? (rows.commits.some((row) => row.kind === 'commit') ? 'row' : 'merge') : undefined,
+    draw: (shown) => {
+      const { single, groups } = current();
+      return single
+        ? shown.map((commit) => h(CommitRow, { cardKey: rows.key, commit, post, key: commit.key }))
+        : h(CommitGroups, { cardKey: rows.key, groups: visibleCommitGroups(groups, shown.length), post });
+    },
+  });
 }
 
 // Draw record rows for a chip popover or a card-body section.
 export function DetailRowList({
   rows,
+  clock,
   post,
   figureDetails,
   cap,
   comments,
 }: {
   rows: DetailRows;
+  clock?: () => CardView;
   post: RowPost;
   figureDetails?: StatDetailRenderer;
   cap?: number;
@@ -877,14 +943,14 @@ export function DetailRowList({
     return h(BatchRows<AgentRowView>, {
       kind: rows.kind,
       cardKey: rows.key,
-      rows: rows.agents,
-      agents: rows.agents,
+      getRows: () => rows.agents,
+      commentRows: { agents: rows.agents },
       cap,
-      draw,
+      draw: (shown) => shown.map(draw),
       comments,
     });
   }
-  return h(CommitRowList, { rows, post });
+  return h(CommitRowList, { rows, post, cap, comments, clock });
 }
 
 // Mount record rows in the popover's container. Null rows unmount the tree.

@@ -1,7 +1,7 @@
 import { keyText } from '../domain/keys.ts';
 import { actionable, editableTarget, panelFoot, panelTop, uncoveredBounds, visibleEndOf } from './dom.ts';
 import { reclipMessages } from './card.ts';
-import { agentLineQuote, agentRowLists, type AgentRowView } from './card-rows.ts';
+import { agentLineQuote, commitLineQuote, recordRowLists, type AgentRowView } from './card-rows.ts';
 import { gripIcon } from './icons.ts';
 import type { ReadStateOwner } from './read-state.ts';
 import { turnMenuContext, type TurnMenuNode } from '../view/card-menu.ts';
@@ -69,6 +69,7 @@ interface OpenEditor extends CommentAnchor {
   heading: boolean;
   uncountedStart?: number;
   agentSelection?: AgentSelection;
+  commitSelection?: { through: string; start?: { selector: string; from: number } };
 }
 
 type QuoteAnchor = Pick<TurnComment, 'part' | 'quote' | 'matchQuote' | 'offset'>;
@@ -99,9 +100,9 @@ type AgentSelection = {
 };
 
 type CommentDraft = { turnKey: string; words: string } & (
-  | ({ kind: 'new'; waitForAgentRows?: boolean } & Pick<
+  | ({ kind: 'new'; waitForRows?: boolean } & Pick<
       OpenEditor,
-      'selectedText' | 'selectedParts' | 'heading' | 'uncountedStart' | 'agentSelection'
+      'selectedText' | 'selectedParts' | 'heading' | 'uncountedStart' | 'agentSelection' | 'commitSelection'
     > &
       QuoteAnchor)
   | { kind: 'edit'; id: string; restore: 'when-visible' | 'on-return' | 'manual' }
@@ -208,8 +209,8 @@ export interface CommentRenderer {
   writeContext(node: HTMLElement, card: CommentCard, where: TurnMenuNode): void;
   renderAnnotations(body: HTMLElement, card: CommentCard): void;
   beforeCardDraw(node: HTMLElement): void;
-  beforeAgentRowsFold(list: HTMLElement, cap: number): void;
-  agentRowsChanged(list: HTMLElement): void;
+  beforeRecordRowsFold(list: HTMLElement, cap: number): void;
+  recordRowsChanged(list: HTMLElement): void;
   // The cut of a bounded message hid a mark or showed one again. `focused` held the focus before that.
   marksClipped(focused: Element | null): void;
   refreshSelection(): void;
@@ -482,17 +483,23 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return block && card.contains(block) ? block : null;
   };
 
-  // Saving and drawing offsets count the same blocks, including the undrawn ends of agent lists.
-  const FOLDED_AGENTS = '[data-folded-agent-rows]';
+  // Saving and drawing offsets count the same blocks, including the undrawn ends of record lists.
+  const FOLDED_ROWS = '[data-folded-rows]';
   const countedBlocks = function* (card: Element): Generator<CountedBlock> {
     const now = Date.now();
-    for (const node of card.querySelectorAll(`${QUOTE_BLOCKS}, ${FOLDED_AGENTS}`)) {
+    for (const node of card.querySelectorAll(`${QUOTE_BLOCKS}, ${FOLDED_ROWS}`)) {
       if (node.closest('.notesec') || outsideCommentMarks(node)) continue;
-      if (node.matches(FOLDED_AGENTS)) {
-        const list = node.parentElement && agentRowLists.get(node.parentElement);
-        if (list) {
+      if (node.matches(FOLDED_ROWS)) {
+        const list = node.parentElement && recordRowLists.get(node.parentElement);
+        if (!list) continue;
+        if (list.agents) {
           for (let index = list.shown; index < list.agents.length; index++) {
             yield { node, foldedQuote: agentLineQuote(list.agents[index], now) };
+          }
+        } else {
+          const commits = list.commits();
+          for (let index = list.shown; index < commits.length; index++) {
+            yield { node, foldedQuote: commitLineQuote(commits[index]) };
           }
         }
       } else {
@@ -1680,6 +1687,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         heading,
         uncountedStart,
         agentSelection,
+        commitSelection,
       } = editor;
       const draft: CommentDraft = {
         kind: 'new',
@@ -1694,7 +1702,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         heading,
         uncountedStart,
         agentSelection,
-        waitForAgentRows: folded,
+        commitSelection,
+        waitForRows: folded,
       };
       drafts.set(showing, [draft, ...(drafts.get(showing) ?? [])]);
     }
@@ -1780,8 +1789,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
   const shownAgentRow = (host: Element, position: AgentRowPosition): Element | undefined => {
     const list = findAgentList(host, position.listId);
     if (!list) return undefined;
-    const record = agentRowLists.get(list);
-    if (!record) return undefined;
+    const record = recordRowLists.get(list);
+    if (!record?.agents) return undefined;
     const index = agentRowIndex(record.agents, position);
     return index !== undefined && index < record.shown ? list.children[index] : undefined;
   };
@@ -1853,11 +1862,11 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     let start: AgentSelection['start'];
     let end: AgentSelection['end'];
     const { startContainer, startOffset, endContainer, endOffset } = range;
-    for (const marker of host.querySelectorAll(FOLDED_AGENTS)) {
+    for (const marker of host.querySelectorAll(FOLDED_ROWS)) {
       const list = marker.parentElement!;
       if (!range.intersectsNode(list)) continue;
-      const record = agentRowLists.get(list);
-      if (!record) continue;
+      const record = recordRowLists.get(list);
+      if (!record?.agents) continue;
       let last = -1;
       for (let index = 0; index < record.shown; index++) {
         const row = list.children[index];
@@ -1888,6 +1897,26 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     return through.length ? { through, start, end } : undefined;
   };
 
+  // A branch heading can fold with its first row. Keep the identities of both ends of the selection.
+  const commitSelectionOf = (host: Element, range: Range, text: string): OpenEditor['commitSelection'] => {
+    const section = host.querySelector('.recordcommits');
+    if (!section || !range.intersectsNode(section)) return;
+    let selection: OpenEditor['commitSelection'];
+    for (const row of section.querySelectorAll<HTMLElement>('.commitrow, .commitgrouphead')) {
+      if (!range.intersectsNode(row)) continue;
+      const selector = row.dataset.record
+        ? `.commitrow[data-record="${CSS.escape(row.dataset.record)}"]`
+        : `.commitgroup[data-group="${CSS.escape(row.parentElement!.dataset.group!)}"] > .commitgrouphead`;
+      selection ??= { through: selector };
+      selection.through = selector;
+      if (row.contains(range.startContainer)) {
+        const from = quotedOffset(row, range.startContainer, range.startOffset) + text.length - text.trimStart().length;
+        selection.start = { selector, from };
+      }
+    }
+    return selection;
+  };
+
   const openEditor = (anchor: CommentAnchor, words = '', back = document.activeElement, focus = true) => {
     if (options.readOnly || editor) {
       return;
@@ -1913,6 +1942,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
       selectedText: selectedText.trim(),
       selectedParts: anchor.range ? selectionParts(anchor.range) : [],
       agentSelection: painted && anchor.range ? agentSelectionOf(painted, anchor.range, selectedText) : undefined,
+      commitSelection: painted && anchor.range ? commitSelectionOf(painted, anchor.range, selectedText) : undefined,
     };
     if (painted && anchor.range) {
       editor.painted = painted;
@@ -2538,7 +2568,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const card = cards.get(host);
     const body = host.querySelector<HTMLElement>('.body');
     if (!pending || !card || !body) return;
-    const focus = !editableTarget(document.activeElement) && !document.activeElement?.matches('[data-agent-more]');
+    const focus = !editableTarget(document.activeElement) && !document.activeElement?.matches('[data-record-more]');
     let waiting = false;
     let placement: ReturnType<typeof quoteBlocks> | undefined;
     for (const draft of pending) {
@@ -2551,17 +2581,26 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (
           selected?.some((position) => {
             const list = findAgentList(scope, position.listId);
-            const record = list && agentRowLists.get(list);
-            if (!record) return false;
+            const record = list && recordRowLists.get(list);
+            if (!record?.agents) return false;
             const index = agentRowIndex(record.agents, position) ?? position.index;
             return record.shown <= index && index < record.agents.length;
           })
         ) {
           continue;
         }
+        const commit = draft.commitSelection;
+        const last = commit && scope.querySelector(commit.through);
+        if (commit && !last) continue;
         const start = draft.agentSelection?.start;
         let range: Range | undefined;
-        if (draft.waitForAgentRows && draft.agentSelection?.start) {
+        if (commit?.start) {
+          const row = scope.querySelector(commit.start.selector);
+          const point = row && quotedPoint(row, commit.start.from);
+          if (point) range = rangeFrom(scope, point.node, point.from, draft.selectedText);
+          if (!range && draft.waitForRows) continue;
+        }
+        if (draft.waitForRows && draft.agentSelection?.start) {
           range = rangeInAgentSelection(scope, draft.agentSelection, draft.selectedText);
           if (!range) continue;
         }
@@ -2582,12 +2621,8 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
           range ??= nearest;
         }
         if (!range && draft.quote) continue;
-        if (
-          draft.waitForAgentRows &&
-          draft.agentSelection &&
-          !start &&
-          !coversAgentRows(scope, range, draft.agentSelection)
-        )
+        if (last && !range?.intersectsNode(last)) continue;
+        if (draft.waitForRows && draft.agentSelection && !start && !coversAgentRows(scope, range, draft.agentSelection))
           continue;
         const hiding = range ? showsHidden(host, range) : [];
         if (hiding.length) {
@@ -2980,25 +3015,27 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
         if (host) queueMicrotask(() => restoreDraft(host));
       }
     },
-    beforeAgentRowsFold(list, cap) {
+    beforeRecordRowsFold(list, cap) {
       const selected = editor?.agentSelection?.through.find((source) => source.listId === list.id);
-      if (selected && selected.index >= cap) {
+      const rows = Array.from(list.querySelectorAll('.agentrow, .commitrow'));
+      const through = editor?.commitSelection?.through;
+      const end = through && list.querySelector(through);
+      const folded = (node: Element) => rows.indexOf(node) >= cap;
+      const last = end && (end.matches('.commitgrouphead') ? end.nextElementSibling : end);
+      if ((selected && selected.index >= cap) || (last && folded(last))) {
         // The click folds the rows before the mouseup timer can dismiss an empty box.
         if (emptyPress?.editor !== editor || !editorIsEmpty()) parkEditor(true);
         shutEditor();
         foldedEditors.add(list);
       }
-      const row = markOpen?.mark.closest('.agentrow');
-      if (row?.parentElement === list) {
-        const index = Array.from(list.children).indexOf(row);
-        if (index >= cap) {
-          parkEdits('fold');
-          shutMarkFloat(false, false);
-          foldedEditors.add(list);
-        }
+      const row = markOpen?.mark.closest('.agentrow, .commitrow');
+      if (row && folded(row)) {
+        parkEdits('fold');
+        shutMarkFloat(false, false);
+        foldedEditors.add(list);
       }
     },
-    agentRowsChanged(list) {
+    recordRowsChanged(list) {
       const host = cardHostOf(list);
       const body = list.closest<HTMLElement>('.body');
       const card = host && cards.get(host);

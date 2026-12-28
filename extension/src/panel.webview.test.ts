@@ -30101,7 +30101,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
     'contentRange',
     'quoteOf',
     'lineQuote',
-    'FOLDED_AGENTS',
+    'FOLDED_ROWS',
     'countedBlocks',
     'partOfNode',
     'TIMING_LENGTH',

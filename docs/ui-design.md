@@ -44,9 +44,13 @@ A reader skims a breakdown before reading it. Each figure must be findable at a 
 - A short bar shows relative size. The share beside it gives the figure.
 - Show the figures a reader acts on. Put the meaning of a term, the method of an estimate, and a caveat in the hover of the words they explain and in the accessible text. Do not collect them under a fold. A popover that has the About these figures fold keeps it.
 - Keep every visible figure in a row of one kind. A cost row shows dollars and its share, and its hover gives the token count.
-- Show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`. A file list popover shows every row and scrolls instead.
+- In a cost or context breakdown, show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`.
 
 Follow the [project UI rules](../extension/AGENTS.md#ui-work) for text ownership, relative sizing, and shared treatments. Read production markup before reusing a CSS class.
+
+## Turn card record lists
+
+Use the [Files pattern](turn-cards.md#card-and-disclosure-contracts) for every record list on an interactive turn card. Keep the full figures in the section heading and show up to 20 rows in the list's own order. Each press of `Show N more` appends up to 20 rows. Give the number the next press adds and name the items. Use `rows` when the list mixes kinds of record. After the last batch, `Show fewer` returns that section to its first 20 rows. Keep sections independent. Show the complete list in the scrollable chip popover.
 
 ## Choose the pattern by its job
 
