@@ -22,6 +22,10 @@ The trace ID of a reader request starts with a fixed prefix from [`codexcompacti
 
 The canceled card stays until the next turn or five idle minutes. A refused or unanswered interrupt shows an unknown outcome on the card. Arc sends the interrupt once.
 
+## Canceling an automatic compaction
+
+The running card of a compaction that the agent starts by itself also offers `Cancel`. That compaction is part of a turn, and neither agent can end it alone, so `Cancel` stops the turn as Stop does. The hint says so. The conversation keeps its full context. Claude compacts again before it answers the next prompt while the context stays over its limit. The button leaves the card after the press. A press that arrives after the compaction ended stops nothing.
+
 ## Compaction of an idle session
 
 **Compact when idle** in the Context popover is a saved choice for one session, off by default. While it is on, Arc compacts the session once, shortly before its prompt cache expires, if the reader is still away. [`idlecompact.ts`](../extension/src/idlecompact.ts) owns the timer and both agents use the same decisions. While it is on, the next-turn line above the prompt box ends with `compacts when idle`, also while the session is under the minimum context. `arc compact idle` reads and changes the same choice. The choice is a field of the session settings, beside the model and the effort. It survives a reload, a restart, a compaction, and a rename. A fork and the session that `/clear` opens inherit it with the other settings.
@@ -79,7 +83,7 @@ Admit one pending request per exact turn within active capacity. A request witho
 
 Arc delivers the request after the requesting turn ends, even if the turn failed. Delivery can start before the final response reaches the panel. Admission needs only the live child. Delivery waits until the session is idle and ready, with no open ask, no pending reader work, and no unresolved earlier compaction. Every queue entry counts as pending, except a failed agent message. A failed agent message holds neither the compaction nor its continuation, unless Arc wrote agent input to the session in this window and could not confirm its delivery. Then it holds both until reader input clears the [unknown-delivery block](window-channel.md#session-writes-and-read-acknowledgment). Edit or Drop on the last entry that holds the compaction starts a delivery check. The failure of an agent message also starts one. Claude background acknowledgments bind task IDs without settling commands. Only matching terminal notices settle them. Parse user-form notices with the shared strict task-tag parser. System notices use structured fields. Retain root tool owners across later turns. Synchronous endings follow the current shared response owner. Retain direct Bash starts because results can establish background execution.
 
-Agent-requested delivery shows a live compaction card without a cancel action. That card does not hold the request's continuation or queued agent messages. A live automatic compaction appears below the live prompt cards without controls. Its card holds no prompt, continuation, or queued message. It ends when the provider ends the compaction, when the session records the compaction, or when the session stops running.
+Agent-requested delivery shows a live compaction card without a cancel action. That card does not hold the request's continuation or queued agent messages. A live automatic compaction appears below the live prompt cards with [Cancel](#canceling-an-automatic-compaction) as its only control. Its card holds no prompt, continuation, or queued message. It ends when the provider ends the compaction, when the session records the compaction, or when the session stops running.
 
 ### Reader actions and delivery
 

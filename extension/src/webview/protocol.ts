@@ -698,6 +698,7 @@ function composerLive(value: unknown): value is ComposerLive {
     isString(live.restoreName) &&
     isString(live.restoreControl) &&
     (live.cancelCompaction === undefined || (live.kind === 'compact' && live.cancelCompaction === true)) &&
+    (live.cancelStopsTurn === undefined || (live.cancelCompaction === true && isString(live.cancelStopsTurn))) &&
     isString(live.reason) &&
     Array.isArray(live.files) &&
     live.files.every(composerFile)

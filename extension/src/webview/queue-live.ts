@@ -215,7 +215,12 @@ export function LiveCard(props: {
                 class: 'cliveact',
                 type: 'button',
                 'data-control': `cancelCompaction:${live.at}`,
-                'aria-label': 'Cancel this compaction',
+                'aria-label': live.cancelStopsTurn
+                  ? 'Cancel this compaction and stop the turn'
+                  : 'Cancel this compaction',
+                'data-hint': live.cancelStopsTurn ? 'Cancel the compaction and stop this turn' : undefined,
+                'data-hint-detail': live.cancelStopsTurn,
+                'data-hint-description': live.cancelStopsTurn,
                 onClick() {
                   props.sendToHost({ type: 'cancelCompaction', session: props.session, at: live.at });
                 },

@@ -36222,6 +36222,36 @@ test('a compaction card keeps the model and effort from its start', async () => 
   }
 });
 
+// Catches a Cancel that a second press sends twice, or that stops the turn after the compaction ended.
+test('Cancel on an automatic compaction stops its turn once, and never after the compaction ended', async () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const fixture = liveProviderFixture(livePress({ agent }));
+    const provider = fixture.provider as any;
+    const stopped: string[][] = [];
+    provider.clearSettlements = new Map();
+    provider.onStopTurn = (...stop: string[]) => stopped.push(stop);
+    provider.running.add(`${agent}:sess`);
+    const card = async () =>
+      (fixture.usage(await fixture.publishUsage()) as Record<string, any>[]).find((one) => one.kind === 'compact');
+    const cancel = (at: number) =>
+      provider.onMessage({ type: 'cancelCompaction', session: 'sess', at }, provider.hosts[0]);
+    provider.noteAutomaticCompaction(agent, 'sess', 'start', null);
+    const shown = (await card())!;
+    assert.equal(shown.cancelCompaction, true);
+    assert.match(shown.cancelStopsTurn, new RegExp(`${agent === 'claude' ? 'Claude' : 'Codex'} can compact again`));
+    await cancel(shown.at - 1);
+    assert.deepEqual(stopped, [], 'a press for another compaction stopped the turn');
+    await cancel(shown.at);
+    await cancel(shown.at);
+    assert.deepEqual(stopped, [[agent, 'sess']]);
+    const canceling = (await card())!;
+    assert.deepEqual([canceling.status, canceling.cancelCompaction], ['Canceling compaction', undefined]);
+    provider.noteAutomaticCompaction(agent, 'sess', 'end', null);
+    await cancel(shown.at);
+    assert.equal(stopped.length, 1, 'a late press stopped the work after the compaction');
+  }
+});
+
 // Catches an automatic compaction card that outlives the compaction it shows.
 test('the automatic compaction card ends on every provider end, the record, and the end of the running state', async () => {
   const kinds = async (fixture: ReturnType<typeof liveProviderFixture>) =>

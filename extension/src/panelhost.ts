@@ -2994,7 +2994,10 @@ export class PanelProvider implements vscode.Disposable {
   private lastReaderCompactionAt = 0;
   // Compactions a live child runs on its own, by session, with their start time and active items. A Claude
   // compaction holds one empty item. This display state stays outside `live`, so no press rule reads it.
-  private automaticCompactions?: Map<string, { agent: AgentKind; at: number; items: Set<string>; sent?: SentSettings }>;
+  private automaticCompactions?: Map<
+    string,
+    { agent: AgentKind; at: number; items: Set<string>; sent?: SentSettings; stopping?: boolean }
+  >;
   // A clear is complete only after the agent accepts it and names its successor. Claude
   // reports those in separate events. Codex names the successor before its request resolves.
   // Keeping this outside `live` prevents a command-only operation from drawing a turn card.
@@ -13084,6 +13087,16 @@ export class PanelProvider implements vscode.Disposable {
       this.onReaderAction?.(session, false, null);
       this.updateReaderCompaction(session, active.at, 'canceling');
     }
+    return true;
+  }
+
+  // Marks the agent's own compaction as canceled. The caller then stops its turn. False for a second press and for a
+  // compaction that ended, so neither stops later work.
+  private markAutomaticCanceled(session: string, at: number): boolean {
+    const active = this.automaticCompactions?.get(session);
+    if (active?.at !== at || active.stopping) return false;
+    active.stopping = true;
+    void this.post({ type: 'usage', usage: this.usagePayload() });
     return true;
   }
 
@@ -25372,7 +25385,8 @@ export class PanelProvider implements vscode.Disposable {
           if (!msg.on || this.idleCompactOffered(msg.session)) this.onCompactWhenIdle?.(msg.session, msg.on);
         },
         cancelCompaction: (msg) => {
-          this.cancelCompaction(msg.session, msg.at);
+          if (this.cancelCompaction(msg.session, msg.at) || !this.markAutomaticCanceled(msg.session, msg.at)) return;
+          return this.onMessage({ type: 'stopTurn', session: msg.session }, host);
         },
         dismissLive: (msg) => {
           this.dismissLive(msg.session, msg.kind);

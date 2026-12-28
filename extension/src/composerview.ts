@@ -1152,8 +1152,8 @@ export interface ComposerState {
   live: readonly LivePress[];
   // A compaction the agent runs on its own inside a running turn, with its start time. It is not a press, so it
   // changes no input, queue, or reply rule. Null or absent when none runs or a compaction press already shows.
-  // `sent` holds the settings from its start.
-  automaticCompaction?: { at: number; sent?: SentSettings } | null;
+  // `sent` holds the settings from its start. `stopping` marks a cancel that the agent did not finish yet.
+  automaticCompaction?: { at: number; sent?: SentSettings; stopping?: boolean } | null;
   // Open requests for this session. The wire normalizes them. The host removes
   // them after an accepted answer or the turn ends.
   asks?: readonly Ask[];
@@ -1278,6 +1278,9 @@ export interface ComposerLive {
   restoreName: string;
   restoreControl: string;
   cancelCompaction?: true;
+  // What a cancel of the agent's own compaction does to the session. The compaction is part of a turn, so the cancel
+  // stops that turn. Absent for a compaction that ends alone.
+  cancelStopsTurn?: string;
   // Why the handoff failed, in stable reader-facing words. The extension maps protocol
   // errors before they reach this card, so a server's JSON-RPC vocabulary is not UI text.
   reason: string;
@@ -4625,7 +4628,7 @@ function liveCard(
 }
 
 // Draw visible temporary cards newest first. Different submission kinds retain separate cards.
-// An automatic compaction draws below them in the running state, without controls.
+// An automatic compaction draws below them in the running state, with Cancel until the reader presses it.
 function liveCards(state: ComposerState, name: string, now: number, labels: ModelLabels): ComposerLive[] {
   const cards: ComposerLive[] = [];
   for (const press of state.live) {
@@ -4649,7 +4652,13 @@ function liveCards(state: ComposerState, name: string, now: number, labels: Mode
       reason: '',
       sent: automatic.sent ?? sentSettings(state, 'automatic', labels),
     };
-    cards.push(liveCard({ ...state, running: true }, press, name, now, labels));
+    const card = liveCard({ ...state, running: true }, press, name, now, labels);
+    if (automatic.stopping) card.status = 'Canceling compaction';
+    else {
+      card.cancelCompaction = true;
+      card.cancelStopsTurn = `The full context stays, so ${agentName(state.agent)} can compact again at your next message.`;
+    }
+    cards.push(card);
   }
   return cards;
 }
