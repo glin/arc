@@ -1845,6 +1845,9 @@ function launcherProfileAvailable(profile: SessionProfile, agents: readonly Laun
 // Separator between setup facts.
 const PROFILE_FACT_SEPARATOR = ' · ';
 
+// The mark of a default model in a menu or a setup summary.
+const DEFAULT_MARK = ' (default)';
+
 // Describe agent, model, effort, and permissions in the shared setup order.
 function profileFacts(
   profile: SessionProfile,
@@ -1859,7 +1862,7 @@ function profileFacts(
     profile.model
       ? model
       : defaults.base?.status === 'ready' && defaults.base.model
-        ? `${model} (default)`
+        ? `${model}${DEFAULT_MARK}`
         : `${agent} default`,
     effortLabel(catalog, profile.model, profile.effort, defaults),
     permission.label,
@@ -5120,7 +5123,9 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
   const efforts = menuOf('effort');
   const modes = menuOf('askmode');
   // Use shared profile labels so draft controls and setup summaries use the same fallbacks.
-  const [, modelLabel, effortLabel] = profileFacts(profile, state.models, state.defaults);
+  const [, modelFact, effortLabel] = profileFacts(profile, state.models, state.defaults);
+  // The menu marks the default. The control names the model alone, as it does in a session.
+  const modelLabel = modelFact.endsWith(DEFAULT_MARK) ? modelFact.slice(0, -DEFAULT_MARK.length) : modelFact;
   // Disable empty menus and all setup controls while the draft starts.
   const noEffort = efforts.items.length === 0;
   const starting = draftStarted(state.live);

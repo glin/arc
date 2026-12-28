@@ -96,7 +96,7 @@ When Arc initializes a project entry, it saves copied legacy pins and empty rece
 
 ## Model resolution
 
-Setup summaries and draft Model controls describe an omitted model as the agent's default. When a ready reading resolves a model, summaries include its label and a default marker. Loading, unavailable, or absent readings name only the agent default. Launching, editing, pinning, and saving preserve omitted model and effort overrides.
+Setup summaries and draft Model controls describe an omitted model as the agent's default. When a ready reading resolves a model, summaries include its label and a default marker, and the draft Model control shows the label alone. Loading, unavailable, or absent readings name only the agent default. Launching, editing, pinning, and saving preserve omitted model and effort overrides.
 
 Use [`view/model-picks.ts`](../extension/src/view/model-picks.ts)'s `recordedChoice` across controls, inherited setups, and price projection. It handles model windows, Bedrock prefixes, snapshots, aliases, and deployment suffixes. Keep ambiguous API identities unresolved. Several rows with one identity resolve to the visible model-menu row.
 

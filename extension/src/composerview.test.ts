@@ -8821,7 +8821,7 @@ test('native Claude window defaults label and select the catalog model in drafts
     menu.items.filter((item) => item.checked).map((item) => item.value),
     ['opus'],
   );
-  assert.equal(composerView(state)?.picks.find((item) => item.control === 'model')?.label, 'Opus 5.5 (default)');
+  assert.equal(composerView(state)?.picks.find((item) => item.control === 'model')?.label, 'Opus 5.5');
   const launcher = sessionLauncherView(null, [profile], { claude: NATIVE_WINDOW_MODELS }, [], {
     claude: NATIVE_WINDOW_DEFAULTS,
   });
@@ -8954,7 +8954,7 @@ test.each(['claude-opus-4-20250514', 'claude-opus-5-20260115', 'claude-sonnet-5-
       menu.items.map((item) => [item.value, item.label, item.checked]),
       [['snapshot', 'Dated model (default)', true]],
     );
-    assert.equal(composerView(state)?.picks.find((item) => item.control === 'model')?.label, 'Dated model (default)');
+    assert.equal(composerView(state)?.picks.find((item) => item.control === 'model')?.label, 'Dated model');
     const launcher = sessionLauncherView(null, [profile], { claude: catalog }, [], { claude: defaults });
     assert.deepEqual(
       launcher.agents.find((item) => item.value === 'claude')?.models.map((item) => item.label),
@@ -9012,8 +9012,10 @@ test('omitted model summaries name the agent default without changing saved setu
         assert.ok(view.words.primaryDetail.includes(label));
         assert.ok(neutral.words.primaryDetail.includes(label));
         const draft = composerView(state)!;
-        assert.equal(draft.picks[1].label, label);
-        assert.ok(draft.picks[1].name.startsWith(`Model: ${label}, `), draft.picks[1].name);
+        // The prompt box leaves the default mark to the menu.
+        const plain = status === 'ready' ? 'Model' : label;
+        assert.equal(draft.picks[1].label, plain);
+        assert.ok(draft.picks[1].name.startsWith(`Model: ${plain}, `), draft.picks[1].name);
         assert.ok(draft.draftTag?.detail.includes(`${name} · ${label} ·`));
         assert.deepEqual(
           draft.picks.map((pick) => pick.disabled),
