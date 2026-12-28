@@ -96,7 +96,7 @@ import { pendingResponseSessionAdmitted, resolveResponseSession } from './domain
 import { createPanelVisibility } from './panelvisibility';
 import { decideOrphanTab, MAX_ORPHAN_TAB_REPAIRS } from './orphantab';
 import { StoppedTurnStore } from './stoppedturns';
-import { liveTimelineChildren, outcomesFor, timelineRailState } from './timelinestate';
+import { ClaudeChildWorkCache, liveTimelineChildren, outcomesFor, timelineRailState } from './timelinestate';
 import { runningSessionsSince } from './composerview';
 import { newestPerSession, newestTurnStarts } from './turnread';
 import { claudeRelationshipKey, selectedDependencies } from './selectedsource';
@@ -123,6 +123,7 @@ import {
   humanPromptScanSteps,
   promptScanLists,
   readClaudeChildSessionReferences,
+  readSessionWork,
   changedClaudeChildReferences,
   isSlashPrompt,
   commitSourceStamp,
@@ -11782,12 +11783,19 @@ test('a refresh shares one live child derivation across cards and session list s
     };
     const work: string[] = [];
     provider.performanceCounters.recordWork = (name: string) => work.push(name);
+    const childSteps: number[] = [];
+    provider.performanceCounters.clockMs = () => 37;
+    provider.performanceCounters.hostStepSince = (name: string, startedAt: number) => {
+      if (name === 'liveOpenChildren') childSteps.push(startedAt);
+    };
     for (const selectedOnly of [false, true]) {
       work.length = 0;
       derived.length = 0;
       states.length = 0;
+      childSteps.length = 0;
       await provider.refresh(true, true, true, selectedOnly);
       assert.equal(work.filter((name) => name === 'liveOpenChildren').length, 1);
+      assert.deepEqual(childSteps, selectedOnly ? [] : [37]);
       assert.equal(provider.collectedAt, derived[0], 'the cards read a clock of their own');
       assert.deepEqual([...new Set(states.map((state) => state.at))], [derived[0]], 'status read a clock of its own');
       assert.deepEqual([...states.at(-1)!.openChildren], [['parent', 1]]);
@@ -27268,6 +27276,88 @@ test('a start whose saved links are refused lists the walked rows at the first p
   }
 });
 
+test('a start with refused saved links reads no transcript of a subagent that ended long ago', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const reads: string[] = [];
+    const readWork = (file: string) => {
+      reads.push(file);
+      return readSessionWork(file);
+    };
+    class WorkCache extends ClaudeChildWorkCache {
+      override read(file: string, version: string, reader = readWork) {
+        return super.read(file, version, reader);
+      }
+    }
+    let answer: (request: ProgressiveRequest) => unknown = partialLinksReply;
+    const { provider, claude, link, savedChild, work, requests, now } = cachedLinksHarness(
+      (fixture) => {
+        fixture.census = [];
+        fixture.reply = (request: ProgressiveRequest) => answer(request);
+      },
+      {
+        methods: ['liveOpenChildren', 'claudeChildVersion', 'childSourcesFor', 'childParents'],
+        scope: {
+          liveTimelineChildren,
+          runningSessionsSince,
+          ClaudeChildWorkCache: WorkCache,
+          readSessionWork: readWork,
+          writeTimeOfVersion,
+        },
+      },
+    );
+    const folder = tempDir('closed-child-transcripts-');
+    const children = Array.from({ length: 13 }, (_, index) => {
+      const sessionId = `agent-closed-${index}`;
+      const file = path.join(folder, `${sessionId}.jsonl`);
+      const at = now - (index === 0 ? 10_000 : TURN_QUIET_MS + 10_000);
+      const written = new Date(at);
+      const record = JSON.stringify({ type: 'assistant', timestamp: written.toISOString() }) + '\n';
+      fs.writeFileSync(file, record);
+      fs.utimesSync(file, written, written);
+      return { ...savedChild, file, sessionId, size: Buffer.byteLength(record), mtimeMs: at, activity: at };
+    });
+    const references = children.map(({ file, sessionId }) => ({ ...link, file, sessionId }));
+    const outcome = {
+      startedAt: now - TURN_QUIET_MS - 20_000,
+      endedAt: now - 5_000,
+      finished: true,
+      error: false,
+      interrupted: false,
+      closedChildren: children.map(({ sessionId, mtimeMs }) => ({ id: sessionId, closedAt: mtimeMs - 5_000 })),
+    };
+    provider.outcomesFor = () => new Map([[claude.sessionId, outcome]]);
+    provider.exitedSinceKeys = new Map();
+    provider.useFileVersion(spendFileVersion);
+    vi.setSystemTime(now);
+
+    await provider.refresh(true);
+    assert.equal(work.get('cachedLinks:refused:child'), 1);
+    assert.equal(requests.length, 1);
+    const listedFiles = () => new Set(provider.authoritativeCatalog.map((session: SessionFile) => session.file));
+    assert.ok(listedFiles().has(claude.file), 'the partial reply published no walked row');
+    assert.ok(children.every(({ file }) => !listedFiles().has(file)));
+    assert.equal(reads.length, 0, 'a subagent transcript was read before the complete reply');
+
+    answer = settledLinksReply(references, children);
+    await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => assert.ok(provider.completeCatalogScope, 'the complete reply was not accepted'));
+    assert.ok(children.every(({ file }) => listedFiles().has(file)));
+    assert.deepEqual(new Set(provider.claudeChildStatWrites.keys()), new Set(children.map(({ file }) => file)));
+    assert.ok(reads.includes(children[0].file), 'the young child transcript was not read');
+    assert.equal(reads.length, 1, 'the refresh read old child transcripts');
+    assert.equal(work.get('childWorkRead'), 1);
+    assert.equal(work.get('childWorkSkipped'), 12);
+    assert.equal(Number.isInteger(work.get('childWorkReadMs')), true);
+    provider.liveOpenChildren(now);
+    assert.equal(reads.length, 1, 'the refresh reread an unchanged transcript');
+    assert.equal(work.get('childWorkRead'), 1);
+    assert.equal(work.get('childWorkSkipped'), 24);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a start from saved links keeps its published rows and saved edges through a partial reply', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
@@ -32087,7 +32177,7 @@ function switchHarness(count: number, scope: Record<string, unknown> = {}, extra
   provider.ownCwdForSession = () => null;
   // The work time of every child transcript, which a step moves to make a closed child live again.
   provider.childWorkAt = 0;
-  provider.claudeChildWork = { read: () => provider.childWorkAt };
+  provider.claudeChildWork = { read: () => provider.childWorkAt, forgetOther() {} };
   // A metadata read replaces each entry that has no folded label, as a read of a grown transcript does.
   provider.prepareMetadata = async (sessions: any[]) => {
     for (const session of sessions) {

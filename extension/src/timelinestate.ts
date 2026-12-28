@@ -14,6 +14,7 @@ import {
   outcomeWithWiderChildren,
   sessionStatusOf,
 } from './turnrail';
+import { TURN_QUIET_MS } from './domain/turn-status';
 import type { SessionRailFacts } from './projectspend';
 import type { ClaudeChildSessionFile, ClaudeChildSessionReference } from './transcript';
 
@@ -29,6 +30,11 @@ export class ClaudeChildWorkCache {
     const at = reader(file) ?? undefined;
     this.entries.set(file, { version, at });
     return at;
+  }
+
+  forgetOther(file: string, version: string): void {
+    const held = this.entries.get(file);
+    if (held && held.version !== version) this.entries.delete(file);
   }
 
   retain(files: ReadonlySet<string>): void {
@@ -64,6 +70,8 @@ export function outcomesFor(
 
 // Resolve child writes only when an outcome needs them. Dispatched sessions use separate status evidence.
 // A child with no write time in the discovery index takes its write time from `unlistedAt`.
+// `checkFile` records the current write time.
+// `skipFile` receives the file of each closed child whose indexed write is past the quiet limit.
 export function liveTimelineChildren(
   outcomes: ReadonlyMap<string, TurnOutcome | null>,
   children: readonly ClaudeChildSessionFile[],
@@ -74,6 +82,8 @@ export function liveTimelineChildren(
   workAt: (file: string) => number | undefined = () => undefined,
   unlistedAt: (session: string, child: string) => number | undefined = () => undefined,
   noteExpiry?: (at: number) => void,
+  checkFile: (file: string) => void = () => {},
+  skipFile: (file: string) => void = () => {},
 ): Map<string, string[]> {
   let index: Map<string, number> | null = null;
   const writtenAt = (session: string, child: string): number | undefined => {
@@ -85,6 +95,7 @@ export function liveTimelineChildren(
     return index.get(childWriteKey(session, child)) ?? unlistedAt(session, child);
   };
   let files: Map<string, string> | null = null;
+  let checkedIndex: Map<string, number> | null = null;
   const childWorkAt = (session: string, child: string): number | undefined => {
     files ??= new Map([
       ...children.map((child) => [childWriteKey(child.parentSessionId, child.sessionId), child.file] as const),
@@ -92,8 +103,34 @@ export function liveTimelineChildren(
         .filter((reference) => reference.kind !== 'dispatch')
         .map((reference) => [childWriteKey(reference.parentSessionId, reference.sessionId), reference.file] as const),
     ]);
-    const file = files.get(childWriteKey(session, child));
-    return file === undefined ? undefined : workAt(file);
+    const key = childWriteKey(session, child);
+    const file = files.get(key);
+    if (file === undefined) return undefined;
+    if (!checkedIndex) {
+      const childFiles = files;
+      liveOpenChildren(
+        outcomes,
+        () => undefined,
+        hostExitedAt,
+        now,
+        (session, child) => {
+          const file = childFiles.get(childWriteKey(session, child));
+          if (file !== undefined) checkFile(file);
+          return undefined;
+        },
+      );
+      checkedIndex = index = claudeChildWriteIndex(
+        children,
+        references.flatMap((reference) => (reference.kind === 'dispatch' ? [] : [reference])),
+        statWrites,
+      );
+    }
+    const at = checkedIndex.get(key);
+    if (at !== undefined && now - at > TURN_QUIET_MS) {
+      skipFile(file);
+      return undefined;
+    }
+    return workAt(file);
   };
   return liveOpenChildren(outcomes, writtenAt, hostExitedAt, now, childWorkAt, noteExpiry);
 }

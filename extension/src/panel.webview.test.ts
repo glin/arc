@@ -23,7 +23,7 @@ import { CODEX_META_VERSION } from './codexopenings';
 import { discoveryCompatibility, INITIAL_RAIL_READ_BYTES, metadataReadBudget } from './progressiveworker';
 import { sessionPageSources } from './sessionreads';
 import { sessionCoverageMember, reconcileSessionCollisions } from './sessioncoverage';
-import { runningKey } from './composerview';
+import { runningKey, runningSessionsSince } from './composerview';
 import { ModelListReads, type ModelListSteps } from './climodels';
 import { HostReadPersistence, preserveHostRead, ReadPublicationError } from './domain/read.ts';
 import { launchPolicy } from './launchpolicy';
@@ -2172,6 +2172,7 @@ import {
   sessionSourceKey,
 } from './sessionreads.ts';
 import { ClaudeChildWorkCache, liveTimelineChildren } from './timelinestate';
+import { writeTimeOfVersion } from './turnrail';
 import { openReadWindow, closeReadWindow } from './readmeter';
 import { emptyUsage } from './agentspend';
 
@@ -2425,25 +2426,36 @@ test('a Claude self-compaction request compacts once after its turn when the sel
   wire.close('finished');
 });
 
-test('the host reads closed child work once per file version and never reads open child work', () => {
-  const start = panelHostSource.indexOf('private liveOpenChildren(');
-  const source = memberFrom(panelHostSource, start).replace('private liveOpenChildren(', 'function liveOpenChildren(');
+function childWorkMethods(readWork: (file: string) => number, fileVersion: (file: string) => string) {
+  const source = ['liveOpenChildren', 'claudeChildVersion']
+    .map((name) => {
+      const start = panelHostSource.indexOf(`private ${name}(`);
+      return memberFrom(panelHostSource, start).replace(`private ${name}(`, `function ${name}(`);
+    })
+    .join('\n');
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const now = Date.parse('2026-10-03T03:15:00Z');
-  const close = now - 120_000;
-  const reader = vi.fn<() => number>(() => close - 28);
   class WorkCache extends ClaudeChildWorkCache {
-    override read(file: string, version: string): number | undefined {
+    override read(file: string, version: string, reader = readWork) {
       return super.read(file, version, reader);
     }
   }
-  const read = new Function(
+  return new Function(
     'liveTimelineChildren',
     'ClaudeChildWorkCache',
     'runningSessionsSince',
-    `${compiled}\nreturn liveOpenChildren;`,
-  )(liveTimelineChildren, WorkCache, () => new Map());
+    'readSessionWork',
+    'spendFileVersion',
+    'writeTimeOfVersion',
+    `${compiled}\nreturn { liveOpenChildren, claudeChildVersion };`,
+  )(liveTimelineChildren, WorkCache, runningSessionsSince, readWork, fileVersion, writeTimeOfVersion);
+}
+
+test('the host reads closed child work once per file version and never reads open child work', async () => {
+  const now = Date.parse('2026-10-03T03:15:00Z');
+  const close = now - 120_000;
+  const reader = vi.fn<() => number>(() => close - 28);
   let version = 'v1';
+  const methods = childWorkMethods(reader, () => version);
   const outcome = {
     finished: true,
     error: false,
@@ -2453,28 +2465,207 @@ test('the host reads closed child work once per file version and never reads ope
     closedChildren: undefined as TurnOutcome['closedChildren'],
   };
   const host = {
+    ...methods,
     sessionOutcomes: new Map([['parent', outcome]]),
+    sessionRows: [],
+    exitedSinceKeys: new Map(),
     claudeChildren: [{ parentSessionId: 'parent', sessionId: 'child', file: '/child', mtimeMs: close + 2000 }],
     claudeChildReferences: [],
     claudeChildStatWrites: new Map(),
-    claudeChildVersion: () => version,
     childSourcesFor: (PanelProvider.prototype as any).childSourcesFor,
     childParents: (PanelProvider.prototype as any).childParents,
   };
-  assert.deepEqual(read.call(host, now), new Map([['parent', ['child']]]));
+  const read = () => host.liveOpenChildren(now);
+  assert.deepEqual(read(), new Map([['parent', ['child']]]));
   assert.equal(reader.mock.calls.length, 0);
   outcome.closedChildren = [{ id: 'child', closedAt: close }];
-  assert.deepEqual(read.call(host, now), new Map());
-  assert.deepEqual(read.call(host, now), new Map());
+  assert.deepEqual(read(), new Map());
+  assert.deepEqual(read(), new Map());
   assert.equal(reader.mock.calls.length, 1);
+  await Promise.resolve();
   version = 'v2';
-  assert.deepEqual(read.call(host, now), new Map());
+  assert.deepEqual(read(), new Map());
   assert.equal(reader.mock.calls.length, 2);
+  await Promise.resolve();
   version = 'v3';
   reader.mockReturnValue(close + 2000);
-  assert.deepEqual(read.call(host, now), new Map([['parent', ['child']]]));
-  assert.deepEqual(read.call(host, now), new Map([['parent', ['child']]]));
+  assert.deepEqual(read(), new Map([['parent', ['child']]]));
+  assert.deepEqual(read(), new Map([['parent', ['child']]]));
   assert.equal(reader.mock.calls.length, 3);
+});
+
+const childClock = 100_000_000;
+const childBoundary = childClock - TURN_QUIET_MS;
+const childRecent = childClock - 10_000;
+const childOld = childClock - 70 * 60_000;
+const childClose = childOld - 10_000;
+
+interface ChildWorkSource {
+  parent: string;
+  written?: number;
+  discovered?: number;
+  held?: number;
+  open?: boolean;
+  processEndedAt?: number;
+  hostExitedAt?: number;
+}
+
+const oldChild = { parent: 'parent', written: childOld };
+const openChild = { parent: 'open', written: childRecent, open: true };
+const resumedChild = { parent: 'resumed', written: childRecent, discovered: childOld };
+const olderChild = { ...oldChild, held: childClock - 10 * 60_000 };
+const childWorkCases: {
+  name: string;
+  sources: readonly ChildWorkSource[];
+  observations: {
+    now?: number;
+    written?: number;
+    work?: number;
+    live: string[];
+    reads: string[];
+    checks: string[];
+  }[];
+}[] = [
+  {
+    name: 'reads through the quiet limit',
+    sources: [{ parent: 'parent', written: childBoundary }],
+    observations: [
+      { live: ['parent'], reads: ['parent'], checks: ['parent'] },
+      { now: childClock + 1, live: [], reads: [], checks: ['parent'] },
+    ],
+  },
+  {
+    name: 'reads after the next write',
+    sources: [oldChild],
+    observations: [
+      { live: [], reads: [], checks: ['parent'] },
+      { written: childRecent, work: childRecent, live: ['parent'], reads: ['parent'], checks: ['parent'] },
+    ],
+  },
+  {
+    name: 'reads when clock moves back',
+    sources: [{ parent: 'parent', written: childBoundary - 1 }],
+    observations: [
+      { live: [], reads: [], checks: ['parent'] },
+      { now: childClock - 1, live: ['parent'], reads: ['parent'], checks: ['parent'] },
+    ],
+  },
+  {
+    name: 'keeps work for the same version',
+    sources: [{ parent: 'parent', written: childBoundary }],
+    observations: [
+      { now: childClock - 1, live: ['parent'], reads: ['parent'], checks: ['parent'] },
+      { now: childClock + 1, live: [], reads: [], checks: ['parent'] },
+      { now: childClock - 1, work: childClose, live: ['parent'], reads: [], checks: ['parent'] },
+    ],
+  },
+  {
+    name: 'drops work for another version',
+    sources: [{ parent: 'parent', written: childBoundary, discovered: childOld }],
+    observations: [
+      { work: childClose, live: [], reads: ['parent'], checks: ['parent'] },
+      { written: childOld, live: [], reads: [], checks: ['parent'] },
+      { written: childBoundary, work: childRecent, live: ['parent'], reads: ['parent'], checks: ['parent'] },
+    ],
+  },
+  {
+    name: 'keeps newer discovery time',
+    sources: [{ ...oldChild, discovered: childRecent }],
+    observations: [{ live: ['parent'], reads: ['parent'], checks: ['parent'] }],
+  },
+  {
+    name: 'resumed child after an open child',
+    sources: [openChild, resumedChild],
+    observations: [{ live: ['open', 'resumed'], reads: ['resumed'], checks: ['resumed'] }],
+  },
+  {
+    name: 'resumed child before an open child',
+    sources: [resumedChild, openChild],
+    observations: [{ live: ['resumed', 'open'], reads: ['resumed'], checks: ['resumed'] }],
+  },
+  {
+    name: 'older child after an open child',
+    sources: [openChild, olderChild],
+    observations: [{ live: ['open'], reads: [], checks: ['parent'] }],
+  },
+  {
+    name: 'older child before an open child',
+    sources: [olderChild, openChild],
+    observations: [{ live: ['open'], reads: [], checks: ['parent'] }],
+  },
+  {
+    name: 'skips ended and exited parents',
+    sources: [
+      { ...oldChild, parent: 'ended', processEndedAt: childRecent },
+      oldChild,
+      { ...oldChild, parent: 'exited', hostExitedAt: childRecent },
+      openChild,
+    ],
+    observations: [{ live: ['open'], reads: [], checks: ['parent'] }],
+  },
+  {
+    name: 'skips child with no known file',
+    sources: [{ parent: 'unknown' }, openChild],
+    observations: [{ live: ['open'], reads: [], checks: [] }],
+  },
+];
+
+test.each(childWorkCases)('closed child work $name', async ({ sources, observations }) => {
+  const childId = (parent: string) => `${parent}-child`;
+  const fileOf = (parent: string) => `/${childId(parent)}`;
+  const times = new Map<string, { written: number; work: number }>();
+  const sessionOutcomes = new Map<string, TurnOutcome>();
+  const exitedSinceKeys = new Map<string, number>();
+  const claudeChildStatWrites = new Map<string, number>();
+  const children = sources.flatMap(
+    ({ parent, written, discovered = written, held, open, processEndedAt, hostExitedAt }) => {
+      sessionOutcomes.set(parent, {
+        startedAt: childClose - 1000,
+        endedAt: childClose,
+        finished: true,
+        error: false,
+        interrupted: false,
+        openChildren: open ? [childId(parent)] : undefined,
+        closedChildren: open ? undefined : [{ id: childId(parent), closedAt: childClose }],
+        processEndedAt,
+      });
+      if (hostExitedAt !== undefined) exitedSinceKeys.set(runningKey('claude', parent), hostExitedAt);
+      if (written === undefined || discovered === undefined) return [];
+      const file = fileOf(parent);
+      if (held !== undefined) claudeChildStatWrites.set(file, held);
+      times.set(file, { written, work: childClose + 2000 });
+      return [{ file, sessionId: childId(parent), parentSessionId: parent, mtimeMs: discovered }];
+    },
+  );
+  const reader = vi.fn<(file: string) => number>((file) => times.get(file)!.work);
+  const fileVersion = vi.fn<(file: string) => string>((file) => `100:${times.get(file)!.written}`);
+  const host = {
+    ...childWorkMethods(reader, fileVersion),
+    sessionOutcomes,
+    sessionRows: sources.map(({ parent }) => ({ id: parent, agentKey: 'claude' })),
+    exitedSinceKeys,
+    claudeChildren: children,
+    claudeChildReferences: children.map((child) => ({ ...child, kind: 'subagent' })),
+    claudeChildStatWrites,
+    childSourcesFor: (PanelProvider.prototype as any).childSourcesFor,
+    childParents: (PanelProvider.prototype as any).childParents,
+  };
+  for (const { now = childClock, written, work, live, reads, checks } of observations) {
+    if (written !== undefined) times.get(fileOf('parent'))!.written = written;
+    if (work !== undefined) times.get(fileOf('parent'))!.work = work;
+    assert.deepEqual(host.liveOpenChildren(now), new Map(live.map((parent) => [parent, [childId(parent)]])));
+    assert.deepEqual(
+      reader.mock.calls.map(([file]) => file),
+      reads.map(fileOf),
+    );
+    assert.deepEqual(
+      fileVersion.mock.calls.map(([file]) => file),
+      checks.map(fileOf),
+    );
+    reader.mockClear();
+    fileVersion.mockClear();
+    await Promise.resolve();
+  }
 });
 import { comparableFolder, ConfigWatches, defaultsKey, defaultsKeyParts } from './configwatch.ts';
 import { EventEmitter, once } from 'node:events';
@@ -52525,7 +52716,7 @@ test('guarded admission preserves target status without reading unrelated closed
         ],
         claudeChildReferences: [{ parentSessionId: 'worker', sessionId: 'child', file: '/reference', mtimeMs: now }],
         claudeChildStatWrites: new Map([['/reference', now]]),
-        claudeChildWork: { read },
+        claudeChildWork: { read, forgetOther() {} },
         claudeChildVersion: version,
         exitedSinceKeys: new Map(),
         workTimes,

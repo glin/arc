@@ -204,6 +204,7 @@ import {
   type ListingTimer,
   readInitialCustomTitle,
   readSession,
+  readSessionWork,
   scanSessionCwd,
   readQualifiedSessionCwd,
   TurnOutcome,
@@ -15721,9 +15722,12 @@ export class PanelProvider implements vscode.Disposable {
       ];
       if (selectionScope) this.selectionStatusRows = refreshRows;
       let childExpiry = Infinity;
+      let childStepAt: number | undefined;
+      if (!selectedOnly) childStepAt = this.performanceCounters?.clockMs?.();
       const liveChildren = this.liveOpenChildren(now, outcomes, refreshRows, (at) => {
         childExpiry = Math.min(childExpiry, at);
       });
+      if (!selectedOnly && childStepAt !== undefined) this.hostStepSince('liveOpenChildren', childStepAt);
       // The child files that this synchronous run checked, with the versions that the live child check read.
       const childVersions = this.claudeChildVersionsThisRun;
       // The earliest time at which a live child, a held dispatch fact, a running turn or a counted background command changes
@@ -17616,8 +17620,9 @@ export class PanelProvider implements vscode.Disposable {
     return liveBackgroundCommands(outcomes, runningSessionsSince(rows, this.exitedSinceKeys), now, noteCap);
   }
 
-  // Closed children read work timestamps once per changed file version. Open children use held write times. An open
-  // child with no held write time is checked at its expected transcript path.
+  // The host reads a closed child's work once per file version while its indexed write time is recent or unknown.
+  // Open children use held write times.
+  // An open child with no held write time is checked at its expected transcript path.
   private liveOpenChildren(
     now: number,
     outcomes = this.selectionOutcomes ?? this.sessionOutcomes,
@@ -17639,14 +17644,24 @@ export class PanelProvider implements vscode.Disposable {
       return parents.get(session);
     };
     const sources = this.childSourcesFor(outcomes === this.sessionOutcomes ? null : outcomes);
-    return liveTimelineChildren(
+    let readCount = 0;
+    let readMs = 0;
+    let skipped = 0;
+    const live = liveTimelineChildren(
       outcomes,
       sources.children,
       sources.references,
       this.claudeChildStatWrites,
       runningSessionsSince(rows, this.exitedSinceKeys),
       now,
-      (file) => (this.claudeChildWork ??= new ClaudeChildWorkCache()).read(file, this.claudeChildVersion(file)),
+      (file) =>
+        (this.claudeChildWork ??= new ClaudeChildWorkCache()).read(file, this.claudeChildVersion(file), (file) => {
+          const started = performance.now();
+          const at = readSessionWork(file);
+          readCount++;
+          readMs += performance.now() - started;
+          return at;
+        }),
       (session, child) => {
         const parent = parentOf(session);
         return parent
@@ -17654,7 +17669,18 @@ export class PanelProvider implements vscode.Disposable {
           : undefined;
       },
       noteExpiry,
+      (file) => this.claudeChildVersion(file),
+      (file) => {
+        this.claudeChildWork?.forgetOther(file, this.claudeChildVersion(file));
+        skipped++;
+      },
     );
+    if (readCount) {
+      this.performanceCounters?.recordWork('childWorkRead', readCount);
+      this.performanceCounters?.recordWork('childWorkReadMs', Math.round(readMs));
+    }
+    if (skipped) this.performanceCounters?.recordWork('childWorkSkipped', skipped);
+    return live;
   }
 
   // The child files and references of the sessions in `outcomes`, or every child with null.

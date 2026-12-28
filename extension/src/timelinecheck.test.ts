@@ -138,6 +138,86 @@ test('child work ignores bookkeeping and caches both known and absent work by fi
   assert.equal(reader.mock.calls.length, 4);
 });
 
+test('checks only the known child file', () => {
+  const reference = { parentSessionId: 'parent', sessionId: 'child', file: '/missing', toolUseIds: [] };
+  const outcomes = new Map([
+    [
+      'parent',
+      {
+        finished: true,
+        error: false,
+        interrupted: false,
+        endedAt: CLOSE,
+        closedChildren: [{ id: 'child', closedAt: CLOSE }],
+      },
+    ],
+  ]);
+  const workAt = vi.fn<(file: string) => number | undefined>(() => undefined);
+  const unlistedAt = vi.fn<(file: string) => number | undefined>(() => undefined);
+  const checkFile = vi.fn<(file: string) => number>();
+  const live = liveTimelineChildren(
+    outcomes,
+    [],
+    [reference],
+    new Map(),
+    new Map(),
+    NOW,
+    workAt,
+    unlistedAt,
+    undefined,
+    checkFile,
+  );
+  assert.deepEqual(live, new Map());
+  assert.deepEqual(checkFile.mock.calls, [[reference.file]]);
+  assert.deepEqual(workAt.mock.calls, [[reference.file]]);
+  assert.equal(unlistedAt.mock.calls.length, 0);
+});
+
+test('checks each old child once', () => {
+  const written = NOW - 70 * 60_000;
+  const closedAt = written - CHILD_CLOSE_MARGIN_MS - 1;
+  const childIdsByParent = [
+    ['first', ['one', 'two']],
+    ['second', ['three']],
+  ] as const;
+  const references = childIdsByParent.flatMap(([parentSessionId, ids]) =>
+    ids.map((sessionId) => ({ parentSessionId, sessionId, file: `/${sessionId}`, toolUseIds: [] })),
+  );
+  const outcomes = new Map(
+    childIdsByParent.map(([parent, ids]) => [
+      parent,
+      {
+        finished: true,
+        error: false,
+        interrupted: false,
+        endedAt: closedAt,
+        closedChildren: ids.map((id) => ({ id, closedAt })),
+      },
+    ]),
+  );
+  const statWrites = new Map(references.map(({ file }) => [file, written]));
+  const workAt = vi.fn<(file: string) => number>(() => written);
+  const checkFile = vi.fn<(file: string) => number>();
+  const live = liveTimelineChildren(
+    outcomes,
+    [],
+    references,
+    statWrites,
+    new Map(),
+    NOW,
+    workAt,
+    undefined,
+    undefined,
+    checkFile,
+  );
+  assert.deepEqual(live, new Map());
+  assert.deepEqual(
+    checkFile.mock.calls,
+    references.map(({ file }) => [file]),
+  );
+  assert.equal(workAt.mock.calls.length, 0);
+});
+
 test.each(['user', 'assistant'])('large %s work reopens the child row, running figure, and session list', (type) => {
   const resume = CLOSE + 2000;
   const records = timelineCheckRecords('/repo', { close: CLOSE, resume });
