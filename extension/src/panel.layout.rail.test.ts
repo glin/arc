@@ -548,7 +548,7 @@ test('new-session controls share the panel picker typography', { timeout: 60_000
     await page.click('.cpick');
     await page.evaluate(SETTLED);
     const picker = (await page.evaluate(`(() => {
-      const node = document.querySelector('#composer-model-menu .launchrow');
+      const node = document.querySelector('#composer-model-menu .pickrow');
       if (!node) return null;
       const style = getComputedStyle(node);
       return { family: style.fontFamily, size: style.fontSize };

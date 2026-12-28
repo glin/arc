@@ -5620,7 +5620,7 @@ button.sbread:hover {
   overflow-y: auto;
 }
 /* The chosen model takes the ground of the chosen Permissions row, and keeps it while the focus is on a pill. */
-.modellist .pickrow[aria-checked='true'] {
+.modellist .pickrow[aria-checked='true']:not(:hover) {
   background: var(--vscode-list-focusBackground, var(--vscode-list-hoverBackground));
 }
 .modellist .pickrow[aria-checked='true'] .picktick {
