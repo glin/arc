@@ -43,7 +43,8 @@ import {
 import { findCommand } from '../src/commands.ts';
 import { readPromptFile } from '../src/manage.ts';
 import { payloadSha256 } from '../../extension/src/sessionwrites.ts';
-import { projectSlug } from '../../extension/src/transcript.ts';
+import { revisionOf } from '../../extension/src/filerevision.ts';
+import { projectSlug, type SessionFile } from '../../extension/src/transcript.ts';
 import { build } from 'esbuild';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -290,17 +291,19 @@ function admit(
     completion = 'wait',
     alias = null,
     input = true,
+    requester = null,
   }: {
     prompt?: string;
     policy?: DispatchLaunch['policy'];
     completion?: DispatchLaunch['completion'];
     alias?: string | null;
     input?: boolean;
+    requester?: DispatchLaunch['requester'];
   } = {},
 ) {
   const launch = receipts.reserve({
     origin: 'a'.repeat(24),
-    requester: null,
+    requester,
     policy,
     completion,
     promptSha256: payloadSha256(prompt),
@@ -2372,6 +2375,55 @@ test.each(
     nativeRegistry().mockReset();
   },
 );
+
+test.each([
+  { form: 'without its last newline', saved: 'Review this folder.\n\nThen stop.', linked: true },
+  { form: 'with other text inside', saved: 'Review this folder.\nThen stop.', linked: false },
+])('a background Claude worker whose prompt is saved $form has a parent link: $linked', async ({ saved, linked }) => {
+  const { home, prompt, args } = fixture();
+  fs.writeFileSync(prompt, 'Review this folder.\n\nThen stop.\n');
+  const root = path.join(home, 'native');
+  const parsed = parseRun(withProvider(args, 'claude'), { CLAUDE_BIN: process.execPath, ARC_PROJECTS_ROOT: root });
+  const file = path.join(root, projectSlug(home), `${session}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const parent = 'bbbbbbbb-1111-2222-3333-444444444444';
+  const receipts = new DispatchReceipts(home);
+  const { launchId } = admit(receipts, parsed.options, {
+    prompt: parsed.prompt,
+    completion: 'manual',
+    requester: { provider: 'claude', id: parent },
+  });
+  const child = providerChild();
+  vi.spyOn(child, 'unref').mockImplementation(() => {});
+  vi.mocked(childProcess.spawn).mockImplementationOnce((_command, _args, settings) => {
+    fs.writeFileSync(file, jsonLines([{ ...claudeUser(saved), sessionId: session, cwd: home }]));
+    fs.writeSync((settings.stdio as number[])[1], `backgrounded · deadbeef · ${parsed.options.name}\n`);
+    queueMicrotask(() => child.emit('close', 0, null));
+    return child;
+  });
+  nativeRegistry().mockImplementation(() =>
+    registryReply(JSON.stringify([{ id: 'deadbeef', sessionId: session, state: 'stopped' }])),
+  );
+  try {
+    const bounds = { frameBytes: 65536, readBytes: 65536, workBytes: 65536 };
+    await superviseStandalone(receipts, launchId, false, bounds, frozenRuntime());
+    assert.equal(receipts.standaloneSession(launchId), session);
+    assert.equal(!!receipts.startup(launchId), linked);
+    assert.equal(receipts.startupRefused(launchId), !linked);
+    const catalog: SessionFile[] = [
+      { agent: 'claude', sessionId: parent, file: path.join(home, 'parent.jsonl'), size: 0, mtimeMs: 0 },
+      { agent: 'claude', sessionId: session, file, ...revisionOf(fs.statSync(file, { bigint: true })) },
+    ];
+    const scan = receipts.relationship(launchId, catalog);
+    const allowance = { bytes: 65536, entries: 64, checks: 64 };
+    let step = scan.next(allowance);
+    while (!step.done) step = scan.next(allowance);
+    assert.equal(step.value?.parentSessionId ?? null, linked ? parent : null);
+    if (linked) assert.equal(step.value?.sessionId, session);
+  } finally {
+    nativeRegistry().mockReset();
+  }
+});
 
 test.each(['arrives', 'qualification fails', 'deadline', 'cancelled'] as const)(
   'foreground native ending publishes before a missing source settles: %s',

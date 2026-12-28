@@ -6655,11 +6655,12 @@ export function isSlashPrompt(prompt: string): boolean {
   return prompt.trimStart().startsWith('/');
 }
 
-// Whether a saved prompt is this launch prompt. A slash launch also matches the row its command was rewritten to.
+// Whether a saved prompt is this launch prompt. Claude saves a prompt without the whitespace at its edges, so only the
+// text between the edges must be equal. A slash launch also matches the row its command was rewritten to.
 // This rebuild keeps harness command names, which cleanPrompt removes, so a saved `/context` row still matches.
 export function launchPromptMatches(saved: string, prompt: string): boolean {
   if (saved === prompt) return true;
-  if (!isSlashPrompt(prompt)) return false;
+  if (!isSlashPrompt(prompt)) return saved.trim() === prompt.trim();
   const rebuilt = saved
     .replace(WRAPPED, ' ')
     .replace(COMMAND_INVOCATION, (_all, name: string, args: string) => `${name} ${args}`);

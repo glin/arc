@@ -20559,9 +20559,12 @@ test.each([
   assert.equal(launchPromptMatches(saved, `${prompt.trim()} other`), false);
 });
 
-test('a prompt without a leading slash keeps the exact comparison', () => {
+test('a prompt without a leading slash differs from its saved form only in whitespace at its edges', () => {
   assert.equal(launchPromptMatches('Review this.', 'Review this.'), true);
-  assert.equal(launchPromptMatches('Review this.', 'Review this.\n'), false);
+  assert.equal(launchPromptMatches('Review this.\n\nThen stop.', '\n Review this.\n\nThen stop.\r\n'), true);
+  assert.equal(launchPromptMatches('Review this.\nThen stop.', 'Review this.\n\nThen stop.\n'), false);
+  assert.equal(launchPromptMatches('Review this.', 'Review  this.\n'), false);
+  assert.equal(launchPromptMatches('', 'Review this.\n'), false);
   assert.equal(launchPromptMatches('<command-name>/x</command-name>', 'x'), false);
 });
 
