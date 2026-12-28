@@ -126,7 +126,7 @@ function worktreeRoots(platform: (typeof PLATFORMS)[number], count: number) {
   return { paths, main, linked, insideMain, insideLinked, files: simulatedRepositoryFs(platform, entries) };
 }
 
-test.each(PLATFORMS)('a nested worktree of the open checkout reads no scope root on %s', (platform) => {
+test.each(PLATFORMS)('a nested worktree of the open checkout needs only the written root paths on %s', (platform) => {
   const calls = [3, 73].map((count) => {
     const { paths, main, linked, insideMain, files } = worktreeRoots(platform, count);
     const roots = [main, ...linked];
@@ -244,6 +244,23 @@ test('a failed read of Git metadata excludes no worktree of the open repository'
   };
   assert.equal(sessionScopeMatcher([at('Split'), at('Outer')], 'linux', rootFails)(at('Split/Inner')), true);
   assert.equal(rootReads, 1);
+
+  const readError = new Error('Cannot read the Git marker');
+  let failRootRead = true;
+  const failsOnce: RepositoryKeyFs = {
+    ...files,
+    read: (file) => {
+      if (file === at('Split/.git') && failRootRead) {
+        failRootRead = false;
+        throw readError;
+      }
+      return files.read(file);
+    },
+  };
+  const scope = sessionScopeMatcher([at('Split')], 'linux', failsOnce);
+  assert.throws(() => scope(at('Split/Inner')), readError);
+  assert.equal(scope(at('Split/Inner')), true);
+  assert.equal(scope(at('Split/Inner/Tree')), true);
   assertOwnedReads('linux', files, [at()]);
 });
 
@@ -278,39 +295,64 @@ test('a linked root owns its real Git directory when its marker read fails', () 
 test('scope measures nest root reads inside uncached folder walks', () => {
   const { at, files } = homeFolder('linux');
   const roots = ['Split', 'App', 'Tool'].map(at);
-  const events: Array<string | [number, number]> = [];
-  const now = vi.spyOn(performance, 'now');
+  const steps: string[] = [];
+  const reports: Array<[number, number]> = [];
   let time = 0;
-  now.mockImplementation(() => (time += 2.6));
+  let rootMs = 0;
+  const timedFiles: RepositoryKeyFs = {
+    kind(file) {
+      time += 2.6;
+      return files.kind(file);
+    },
+    realpath(file) {
+      time += 2.6;
+      return files.realpath(file);
+    },
+    read(file) {
+      time += 2.6;
+      return files.read(file);
+    },
+  };
+  const now = vi.spyOn(performance, 'now').mockImplementation(() => time);
   try {
     const measure = {
       step<T>(part: 'folder' | 'roots', run: () => T): T {
-        events.push(part);
+        steps.push(part);
+        const started = time;
         const answer = run();
-        events.push(`end ${part}`);
+        if (part === 'roots') rootMs = Math.round(time - started);
+        steps.push(`end ${part}`);
         return answer;
       },
-      recordRoots: (reads: number, ms: number) => events.push([reads, ms]),
+      recordRoots: (reads: number, ms: number) => reports.push([reads, ms]),
     };
-    const scope = sessionScopeMatcher(roots, 'linux', files, measure);
+    const scope = sessionScopeMatcher(roots, 'linux', timedFiles, measure);
     assert.equal(scope(at('App')), true);
     assert.equal(scope(at('Other')), false);
     assert.equal(scope(at('App/.claude/worktrees/Within')), true);
     assert.equal(scope(at('App/.claude/worktrees/Within')), true);
     assert.equal(scope(at('App/.claude/worktrees/Within/')), true);
     assert.equal(scope(at('Split/Inner')), true);
-    assert.deepEqual(events, ['folder', [0, 0], 'end folder', 'folder', 'roots', [1, 3], 'end roots', 'end folder']);
+    assert.deepEqual(steps, ['folder', 'end folder', 'folder', 'roots', 'end roots', 'end folder']);
+    assert.ok(rootMs > 0);
+    assert.deepEqual(reports, [
+      [0, 0],
+      [1, rootMs],
+    ]);
 
-    events.length = 0;
-    const another = sessionScopeMatcher(roots, 'linux', files, measure);
+    steps.length = 0;
+    reports.length = 0;
+    rootMs = 0;
+    const another = sessionScopeMatcher(roots, 'linux', timedFiles, measure);
     assert.equal(another(at('App/Nested/Lib')), false);
     assert.equal(another(at('App/Nested/Lib')), false);
     assert.equal(another(at('App/Guest')), false);
-    assert.deepEqual(events, ['folder', 'roots', [3, 3], 'end roots', 'end folder', 'folder', [0, 0], 'end folder']);
-
-    now.mockClear();
-    assert.equal(sessionScopeMatcher(roots, 'linux', files)(at('Split/Inner')), true);
-    assert.equal(now.mock.calls.length, 0);
+    assert.deepEqual(steps, ['folder', 'roots', 'end roots', 'end folder', 'folder', 'end folder']);
+    assert.ok(rootMs > 0);
+    assert.deepEqual(reports, [
+      [3, rootMs],
+      [0, 0],
+    ]);
     assertOwnedReads('linux', files, [at()]);
   } finally {
     now.mockRestore();

@@ -23233,7 +23233,7 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
     await backstop();
     const backstopSteps = names();
     for (const name of ['codexWalk:readDirectory', 'catalog:walkCommit'])
-      assert.ok(backstopSteps.has(name), `the backstop walk recorded no ${name} step`);
+      assert.ok(backstopSteps.has(name), `the backstop walk did not record a ${name} step`);
     assert.ok(!backstopSteps.has('catalog:inlineWalk'), 'the backstop walked the sources in one synchronous call');
     assert.equal(
       steps.mock.calls.filter(([name]) => name === 'repositoryScope:snapshot').length,
@@ -23249,6 +23249,8 @@ test('a poll refresh and a backstop walk time their synchronous parts as named h
     );
 
     const nested = path.join(project, 'nested');
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     fs.mkdirSync(path.join(nested, '.git'), { recursive: true });
     fs.writeFileSync(path.join(nested, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const rootReads = count('sessionScopeRootReads');

@@ -87,7 +87,8 @@ export function sessionScopeMatcher(
     if (!directories.has(common) && nextRoot < roots.length) {
       const read = () => {
         while (nextRoot < roots.length && !directories.has(common)) {
-          for (const directory of rootGitDirectories(roots[nextRoot++], platform, files)) directories.add(directory);
+          for (const directory of rootGitDirectories(roots[nextRoot], platform, files)) directories.add(directory);
+          nextRoot++;
         }
       };
       if (measure) {
