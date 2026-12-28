@@ -27,7 +27,7 @@ async function untilObserved<T>(read: () => Promise<T>, done: (answer: T) => boo
 export async function runCompact(args: string[]): Promise<string> {
   const command = args[0];
   if (command !== 'request' && command !== 'status' && command !== 'cancel')
-    throw new Error('Use compact request, compact status, compact cancel or compact idle.');
+    throw new Error('Use compact request, compact status, compact cancel, or compact idle.');
   const values = new Map<string, string>();
   const flags = new Set<string>();
   const allowed = [

@@ -10876,7 +10876,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     const next = state.queued.find(queueEntryBlocksLater);
     if (state.queued.some((entry) => entry.origin !== 'agent' && !queueEntryAside(entry)))
-      return "The reader's earlier message waits in this session. The reader can send, edit or drop that message in Arc.";
+      return "The reader's earlier message waits in this session. The reader can send, edit, or drop that message in Arc.";
     if (state.asks?.length) return "The session waits for the reader's answer.";
     const recoveryOnly = !next && state.queued.length > 0 && this.pendingQueueDrains.has(session);
     if (next || facts.pendingSubmissions || state.assets?.length || facts.pendingControls > Number(recoveryOnly))
@@ -14563,7 +14563,7 @@ export class PanelProvider implements vscode.Disposable {
         detail:
           'This deletes pins, archive marks, labels, saved views, saved filters, saved account usage readings, read marks, the list width and which cards are open.' +
           ' It also deletes comments that are not in a draft or a waiting prompt.' +
-          ' Drafts, waiting prompts and pinned setups stay. You cannot undo this.',
+          ' Drafts, waiting prompts, and pinned setups stay. You cannot undo this.',
       },
       'Reset',
     );

@@ -62,10 +62,10 @@ export const TIMELINE_LAYOUT_WORDS = {
   explanations: {
     cardLayout: {
       compact:
-        "The card keeps its subagents, commits and files in the popovers under the figures in the card's top row.",
-      'one-column': 'The card lists its subagents, commits and files under Activity.',
+        "The card keeps its subagents, commits, and files in the popovers under the figures in the card's top row.",
+      'one-column': 'The card lists its subagents, commits, and files under Activity.',
       'two-columns':
-        'The card lists its subagents, commits and files beside the response on a wide card, and under Activity on a narrow one.',
+        'The card lists its subagents, commits, and files beside the response on a wide card, and under Activity on a narrow one.',
     } satisfies Record<CardLayout, string>,
     promptPosition: {
       above: 'The prompt leads the card, clamped to two lines.',

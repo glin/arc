@@ -3121,7 +3121,7 @@ test('total-size attachment refusal states the combined limit', () => {
 test('unsupported attachment refusal explains Claude support', () => {
   assert.equal(
     attachmentRefusal('unsupported', 'report.docx'),
-    'Claude cannot read report.docx. It takes images, PDFs and text files.',
+    'Claude cannot read report.docx. It takes images, PDFs, and text files.',
   );
 });
 

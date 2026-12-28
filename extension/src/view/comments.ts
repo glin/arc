@@ -17,7 +17,7 @@ export const COMMENT_ACTIONS = {
   moveBox: 'Move comment box',
   moveList: 'Move comment list',
   moveKeys:
-    'Drag, or press the arrow keys. Shift and the left or right arrow key change the width. Shift and the up or down arrow key change the height of the text field. Home resets the place, the width and the height.',
+    'Drag, or press the arrow keys. Shift and the left or right arrow key change the width. Shift and the up or down arrow key change the height of the text field. Home resets the place, the width, and the height.',
   markOne: 'comment on this line',
   markMany: 'comments on this line',
   offLineOne: 'comment not on any line',

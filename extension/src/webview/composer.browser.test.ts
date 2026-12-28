@@ -7410,7 +7410,7 @@ test(
       await page.locator('#composer-model').focus();
       await page.keyboard.press('ArrowDown');
       assert.equal(await focused(), 'model:Astra 6.3');
-      assert.equal(await page.getByRole('dialog', { name: 'Model, effort and speed' }).count(), 1);
+      assert.equal(await page.getByRole('dialog', { name: 'Model, effort, speed' }).count(), 1);
       // The rows scroll in a low window, and the pills under them stay in view.
       assert.deepEqual(
         await menu.evaluate((node) => {

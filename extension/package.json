@@ -74,12 +74,12 @@
             "Compact"
           ],
           "enumDescriptions": [
-            "The card lists its subagents, commits and files beside the response on a wide card, and under Activity on a narrow one.",
-            "The card lists its subagents, commits and files under Activity.",
-            "The card keeps its subagents, commits and files in the popovers under the figures in the card's top row."
+            "The card lists its subagents, commits, and files beside the response on a wide card, and under Activity on a narrow one.",
+            "The card lists its subagents, commits, and files under Activity.",
+            "The card keeps its subagents, commits, and files in the popovers under the figures in the card's top row."
           ],
           "default": "two-columns",
-          "description": "How an open turn card shows its subagents, commits and files. Compact keeps them in the popovers under the figures in the card's top row. One column and Auto list them in the card."
+          "description": "How an open turn card shows its subagents, commits, and files. Compact keeps them in the popovers under the figures in the card's top row. One column and Auto list them in the card."
         },
         "arc.timeline.promptPosition": {
           "type": "string",

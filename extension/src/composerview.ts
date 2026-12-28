@@ -3841,7 +3841,7 @@ export function attachmentRefusal(code: string, name: string = '', size: number 
     return `The files together are ${formatMegabytes(size)}. One prompt can carry ${formatMegabytes(MAX_PROMPT_ASSET_TOTAL_BYTES)}.`;
   }
   if (code === 'unsupported') {
-    return `Claude cannot read ${name}. It takes images, PDFs and text files.`;
+    return `Claude cannot read ${name}. It takes images, PDFs, and text files.`;
   }
   if (code === 'busy') {
     return 'Wait for the current attachments to finish.';

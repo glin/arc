@@ -5078,7 +5078,7 @@ test('turn menus cover static and compaction headings while Codex retains comple
     // The gear names no Response section, which the dialog of a saved page leaves out.
     assert.equal(
       await exported.locator('#list .sessionlayout').first().getAttribute('data-hint-detail'),
-      'How an open turn shows its subagents, commits, files and prompt',
+      'How an open turn shows its subagents, commits, files, and prompt',
     );
     // An unlisted answer in Activity shows whole up to the longer limit of a saved page, and offers no Show all.
     const answer = { kind: 'message', messageKind: 'answer', answerIndex: 0, id: 'answer:1:0', status: 'done' };
@@ -7690,12 +7690,12 @@ test('the gear opens Settings with option pills and keyboard dismissal', async (
       rows: [
         [
           'Auto',
-          'The card lists its subagents, commits and files beside the response on a wide card, and under Activity on a narrow one.',
+          'The card lists its subagents, commits, and files beside the response on a wide card, and under Activity on a narrow one.',
         ],
-        ['One column', 'The card lists its subagents, commits and files under Activity.'],
+        ['One column', 'The card lists its subagents, commits, and files under Activity.'],
         [
           'Compact',
-          "The card keeps its subagents, commits and files in the popovers under the figures in the card's top row.",
+          "The card keeps its subagents, commits, and files in the popovers under the figures in the card's top row.",
         ],
         ['Above the response', 'The prompt leads the card, clamped to two lines.'],
         ['Below the response', 'The prompt follows the response, under its opening heading.'],

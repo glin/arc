@@ -69,7 +69,7 @@ export function validContinuationPath(file: string, platform = process.platform)
 export type CompactRejection = 'not-observed' | 'reader-acted' | 'request-used' | 'capacity' | 'withdrawn';
 export const COMPACT_REJECTIONS: Record<CompactRejection, string> = {
   'not-observed':
-    'Arc has not seen this command run in the session yet. No compaction was queued. Run arc compact request as its own command, with no chain, pipe or substitution.',
+    'Arc has not seen this command run in the session yet. No compaction was queued. Run arc compact request as its own command, with no chain, pipe, or substitution.',
   'reader-acted': 'The reader acted in this session after the command. No compaction was queued.',
   'request-used': 'This request ID was already used in this Arc window. No compaction was queued.',
   capacity: 'Too many compaction requests are active in this Arc window. No compaction was queued.',
@@ -86,7 +86,7 @@ export const COMPACT_LOSSES: Record<CompactLoss, string> = {
 export type CompactCancelRefusal = 'not-observed' | 'unknown' | 'other-session' | 'delivered';
 export const COMPACT_CANCEL_REFUSALS: Record<CompactCancelRefusal, string> = {
   'not-observed':
-    'Arc has not seen this command run in a session yet. Nothing was cancelled. Run arc compact cancel as its own command, with no chain, pipe or substitution.',
+    'Arc has not seen this command run in a session yet. Nothing was cancelled. Run arc compact cancel as its own command, with no chain, pipe, or substitution.',
   unknown: 'This Arc window holds no compaction request with this ID. Nothing was cancelled.',
   'other-session': 'Another session made this compaction request. Nothing was cancelled.',
   delivered: 'Arc already sent this compaction to the agent. Nothing was cancelled.',

@@ -781,13 +781,13 @@ const definitions: readonly Command[] = [
     section: 'Compaction',
     route: 'compact',
     help: {
-      summary: 'Request, observe or cancel self-compaction, or set Compact when idle.',
+      summary: 'Request, observe, or cancel self-compaction, or set Compact when idle.',
       synopsis: 'arc compact request|status|cancel|idle [OPTIONS]',
       flags: [],
       output: [
         'Use compact request --help, compact status --help, compact cancel --help or compact idle --help for required flags and JSON fields.',
       ],
-      refusals: ['A compaction action must be request, status, cancel or idle.'],
+      refusals: ['A compaction action must be request, status, cancel, or idle.'],
       example: 'arc compact status --help',
     },
   },

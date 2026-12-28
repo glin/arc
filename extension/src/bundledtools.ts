@@ -867,7 +867,7 @@ export class BundledTools {
       const quoted = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
       if (/[\r\n"]/u.test(node) || /[\r\n"]/u.test(bin) || (process.platform === 'win32' && /%/u.test(node + bin)))
         throw new Error(
-          'Arc command setup cannot quote this runtime or installation path. Choose a path without percent signs, quotes or line breaks.',
+          'Arc command setup cannot quote this runtime or installation path. Choose a path without percent signs, quotes, or line breaks.',
         );
       const sh = `#!/bin/sh\nif [ ! -x ${quoted(node)} ]; then echo 'Arc needs its Node.js runtime. Rerun the source command installer.' >&2; exit 1; fi\nexec ${quoted(node)} ${quoted(path.join(bin, 'run.cjs'))} "$@"\n`;
       const cmd = `@echo off\r\nsetlocal DisableDelayedExpansion\r\nif not exist "${node}" (echo Arc needs its Node.js runtime. Rerun the source command installer. 1>&2 & exit /b 1)\r\n"${node}" "${path.join(bin, 'run.cjs')}" %*\r\nexit /b %errorlevel%\r\n`;

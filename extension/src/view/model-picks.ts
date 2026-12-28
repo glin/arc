@@ -293,7 +293,7 @@ export function modelMenuSections(
   speeds: readonly unknown[],
 ): string {
   const names = [models.length && 'model', efforts.length && 'effort', speeds.length && 'speed'].filter(Boolean);
-  const words = names.join(', ').replace(/, (\w+)$/, ' and $1') || 'model';
+  const words = names.join(names.length > 2 ? ', ' : ' and ') || 'model';
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 

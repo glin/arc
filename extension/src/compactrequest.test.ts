@@ -339,7 +339,7 @@ test('self compaction joins one live literal root call and acknowledges before t
   // The refusal names the command form Arc can observe, without naming a provider tool.
   assert.throws(
     () => book.admit(compactPayload, () => true),
-    /has not seen this command.*Run arc compact request as its own command, with no chain, pipe or substitution\.$/,
+    /has not seen this command.*Run arc compact request as its own command, with no chain, pipe, or substitution\.$/,
   );
   book.observe(compactBinding, compactEvent('toolStart', { sessionId: 'foreign' }));
   assert.equal(book.ready(compactPayload), false);
@@ -2037,7 +2037,7 @@ test('the requesting session cancels its own deferred request only while its can
   admittedCompaction(fixture);
   const other: CompactChild = { ...makeChild('other'), state: () => ({ ...state, sessionId: 'other' }) };
   const unseen =
-    'Arc has not seen this command run in a session yet. Nothing was cancelled. Run arc compact cancel as its own command, with no chain, pipe or substitution.';
+    'Arc has not seen this command run in a session yet. Nothing was cancelled. Run arc compact cancel as its own command, with no chain, pipe, or substitution.';
   assert.deepEqual(runCancel(host), ['refused', 'not-observed', unseen]);
   host.native(other, compactEvent('toolStart', { sessionId: 'other', toolId: 'cancel', command: cancelLiteral() }), 9);
   fixture.current = other;

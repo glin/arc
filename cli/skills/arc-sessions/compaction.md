@@ -74,7 +74,7 @@ Cancel your own admitted request before Arc sends it:
 arc compact cancel --self --request-id WINDOW_ID:UUID --window WINDOW_ID --json
 ```
 
-Run it in the same bare form as the request, with literal values and no chain, pipe or substitution. Arc refuses a cancel for another session's request, for a request it already sent, and for an unknown ID. A request that already stopped returns its record unchanged. A lost reply returns `unavailable`. Read `arc compact status` for the request ID then, because the cancel can still have applied.
+Run it in the same bare form as the request, with literal values and no chain, pipe, or substitution. Arc refuses a cancel for another session's request, for a request it already sent, and for an unknown ID. A request that already stopped returns its record unchanged. A lost reply returns `unavailable`. Read `arc compact status` for the request ID then, because the cancel can still have applied.
 
 The `state` field names one outcome:
 
