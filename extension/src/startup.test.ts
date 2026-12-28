@@ -28385,7 +28385,12 @@ test('a workspace folder change drops the admitted saved sources and the sources
 // A warm start with saved sources for `changed` Claude sessions, and with `offered` priced sessions that no saved
 // source names. The first complete reply adds a source to each changed session. Each calculation takes 20 ms. `draw`
 // draws the card of a turn that dispatched the first of the changed sessions.
-async function firstReplyHarness(changed: number, offered = 0) {
+async function firstReplyHarness(
+  changed: number,
+  offered = 0,
+  scope: Record<string, unknown> = {},
+  methods: string[] = [],
+) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => void vi.useRealTimers());
   const clock = countedTurns();
@@ -28417,8 +28422,10 @@ async function firstReplyHarness(changed: number, offered = 0) {
       turnCacheExpiryWarning: cardConsumers.turnCacheExpiryWarning,
       cacheExpiryWarningPrint: cardConsumers.cacheExpiryWarningPrint,
       turnKey,
+      ...scope,
     },
     [
+      ...methods,
       'renderTurnCard',
       'postDispatchedCostsIfMoved',
       'postRedrawnCards',
@@ -28544,24 +28551,87 @@ test('a compressed batch between the first complete reply and its sources calcul
   assert.ok(largest <= 8, `one turn calculated ${largest} sessions`);
 });
 
-test('a dispatched cost keeps its mark in a publication between a settled reply and its sources', async () => {
-  const f = await firstReplyHarness(12);
-  const { provider, parents } = f;
-  provider.claudeChildReferences = [f.reference];
-  assert.match(f.costOfCard(f.draw())!, /[+]$/, 'the card showed a complete cost before the reply');
-  const prepareHumanPrompts = provider.prepareHumanPrompts.bind(provider);
-  let published: string | undefined;
-  provider.prepareHumanPrompts = async (...args: unknown[]) => {
-    if (provider.claudeChildrenDiscovered && published === undefined) {
-      assert.ok(provider.savedRowSources, 'the sources of the reply were installed before the publication');
-      provider.postDispatchedCostsIfMoved('integrityCheck');
-      published = f.costOfCard(provider.cards[0]);
-    }
-    return prepareHumanPrompts(...args);
-  };
+test('a compressed batch after a cost load calculates in one turn when the first complete reply came before the workspace', async () => {
+  const records: unknown[] = [];
+  const f = await firstReplyHarness(
+    12,
+    0,
+    {
+      projectSpendWorkspace: (folders: string[]) => folders[0],
+      MULTI_ROOT_SPEND_WORKSPACE_PREFIX,
+      loadSpendLedger: () => ({ files: records, completeFiles: records }),
+      pruneSpendFilesWithResult: (files: unknown[]) => ({ files, pruned: false }),
+    },
+    ['ensureProjectSpendWorkspace', 'hydrateProjectSpend'],
+  );
+  const { provider, parents, native, work } = f;
   await f.settle({ references: [f.reference] }, () => assert.equal(f.costOfRow(parents[1]), '$7.00'));
-  assert.match(published!, /[+]$/, 'the publication removed the mark before the contributions arrived');
+  records.push(...provider.projectSpendFiles);
+  Object.assign(provider, {
+    folders: () => ['other'],
+    flushProjectSpendSave() {},
+    cancelProjectSpendSaveRetry() {},
+    cancelProjectSpendOffers() {},
+    scheduleProjectSpendIndex() {},
+    scheduleProjectSpendMidnight() {},
+  });
+  const epoch = provider.projectSpendEpoch;
+  provider.ensureProjectSpendWorkspace();
+  assert.notEqual(provider.projectSpendEpoch, epoch, 'the workspace epoch did not move');
+  provider.postRail(true, 'afterWorkspace');
+  assert.notEqual(f.costOfRow(parents[1]), '$7.00', 'the new workspace shows a cost before its ledger loads');
+  const passes = work.get('lifetimeFiguresPasses')!;
+  provider.hydrateProjectSpend('other', provider.refreshGeneration, null);
+  await vi.waitFor(() => assert.equal(f.costOfRow(parents[1]), '$7.00'));
+  assert.equal(work.get('lifetimeFiguresPasses'), passes + 1, 'the cost load opened no pass');
+  // The batch adds a session, and nine other sessions lose their child source.
+  native.splice(0, 9);
+  const added = { ...parents[0], agent: 'codex', file: 'fixture/rollout.jsonl', sessionId: 'compressed' };
+  provider.catalog = { ...provider.catalog, sessions: [...provider.catalog.sessions, added] };
+  provider.compressedSourcesOwed = true;
+  provider.settleCompressedSpend();
+  provider.postRail(true, 'compressedBatch');
+  assert.deepEqual(
+    parents.map(f.costOfRow),
+    parents.map((_, index) => (index < 9 ? '$3.00' : '$7.00')),
+    'the costs of the batch did not reach the list in its own turn',
+  );
+  assert.equal(work.get('lifetimeFiguresPasses'), passes + 1, 'the batch opened a pass');
 });
+
+test.each([
+  ['', 12, 0],
+  [' and after a compressed batch', 3, 9],
+] as const)(
+  'a dispatched cost keeps its mark in a publication between a settled reply and its sources%s',
+  async (batch, changed, offered) => {
+    const f = await firstReplyHarness(changed, offered);
+    const { provider, parents } = f;
+    // After the batch, the sources hold no contribution of a session that was on offer.
+    const { file, sessionId } = f.listed[batch ? changed : 0];
+    const reference = { ...f.reference, file, sessionId };
+    provider.claudeChildReferences = [reference];
+    assert.match(f.costOfCard(f.draw())!, /[+]$/, 'the card showed a complete cost before the reply');
+    const prepareHumanPrompts = provider.prepareHumanPrompts.bind(provider);
+    let published: string | undefined;
+    provider.prepareHumanPrompts = async (...args: unknown[]) => {
+      if (provider.claudeChildrenDiscovered && published === undefined) {
+        assert.ok(provider.savedRowSources, 'the sources of the reply were installed before the publication');
+        if (batch) {
+          provider.compressedSourcesOwed = true;
+          provider.settleCompressedSpend();
+          assert.equal(provider.savedRowSources, null, 'the batch left the saved sources in place');
+        }
+        provider.postDispatchedCostsIfMoved('integrityCheck');
+        assert.equal(provider.figuresPass, undefined, 'an open pass keeps the mark');
+        published = f.costOfCard(provider.cards[0]) ?? 'no cost';
+      }
+      return prepareHumanPrompts(...args);
+    };
+    await f.settle({ references: [reference] }, () => assert.equal(f.costOfRow(parents[1]), '$7.00'));
+    assert.match(published!, /[+]$/, 'the publication removed the mark before the contributions arrived');
+  },
+);
 
 test.each([true, false])(
   'a dropped complete reply with an early offer %s keeps saved figures out of turn cards',
@@ -42717,6 +42787,8 @@ function costLoadHarness(
     projectSpendRevision: 0,
     projectSpendQueued: new Set(),
     projectSpendHolds: (file: string) => holds.has(file),
+    // The test starts the load.
+    scheduleProjectSpendHydration() {},
     scheduleProjectSpendMidnight() {},
     scheduleProjectSpendSave() {},
     panelSession: (session: string) => session,
@@ -42958,49 +43030,77 @@ test('a full refresh during the cost calculation after a start adds no pass and 
   assert.deepEqual(f.costs(), f.fromScratch().labels);
 });
 
-test('a calculation that throws during the cost calculation after a start leaves every cost to a later list read', async () => {
-  const f = costLoadHarness(200);
-  await f.provider.refresh(true);
-  f.calculated.length = 0;
-  const faults = f.fail(100);
-  f.load();
-  await f.until(() => faults.length > 0, 'the calculation failed');
-  await f.idle();
-  assert.deepEqual(
-    faults.map((error) => (error as Error).message),
-    ['the calculation failed'],
-  );
-  assert.deepEqual(f.costs(), {}, 'the list shows part of the costs');
-  f.provider.postRail(true, 'laterRead');
-  await f.until(() => Object.keys(f.costs()).length > 0, 'the costs were posted');
-  assert.equal(Object.keys(f.costs()).length, 200);
-  assert.deepEqual(f.costs(), f.fromScratch().labels);
-  assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
-  assert.equal(f.costLoadMs(), undefined, 'the measure of the failed cost load reports the later publication');
-});
-
-test.each([true, false])('the cost load reports its length when its costs reach a list: %s', async (open) => {
-  const f = costLoadHarness(200);
-  await f.provider.refresh(true);
-  f.calculated.length = 0;
-  f.queue(100, () => {
-    if (!open) f.provider.hosts.length = 0;
-  });
-  f.load();
-  await f.until(() => f.calculated.length === 200, 'every session was calculated');
-  await f.idle();
-  assert.equal(f.provider.figuresPass, undefined);
-  assert.equal(f.costLoadMs(), open ? 4_000 : undefined);
-});
+test.each(['calculation', 'first comparison'])(
+  'a %s that throws during the cost calculation after a start leaves every cost to a later list read',
+  async (part) => {
+    const f = costLoadHarness(200);
+    const { provider } = f;
+    await provider.refresh(true);
+    f.calculated.length = 0;
+    const faults = f.fail(part === 'calculation' ? 100 : Infinity);
+    if (part === 'first comparison') {
+      const { lifetimeDisplayFiles } = provider;
+      provider.lifetimeDisplayFiles = () => {
+        provider.lifetimeDisplayFiles = lifetimeDisplayFiles;
+        throw new Error('the first comparison failed');
+      };
+    }
+    f.load();
+    await f.until(() => faults.length > 0, `the ${part} failed`);
+    await f.idle();
+    assert.deepEqual(
+      faults.map((error) => (error as Error).message),
+      [`the ${part} failed`],
+    );
+    assert.deepEqual(f.costs(), {}, 'the list shows part of the costs');
+    provider.postRail(true, 'laterRead');
+    await f.until(() => Object.keys(f.costs()).length > 0, 'the costs were posted');
+    assert.equal(Object.keys(f.costs()).length, 200);
+    assert.deepEqual(f.costs(), f.fromScratch().labels);
+    assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
+    assert.equal(f.costLoadMs(), undefined, 'the measure of the failed cost load reports the later publication');
+  },
+);
 
 test.each([
-  ['another workspace', 'other'],
-  ['the same workspace', 'project'],
+  ['ready', 200, 4_000],
+  ['closed', 200, undefined],
+  ['not ready', 200, undefined],
+  ['ready', 3, 60],
+  ['closed', 3, undefined],
+  ['not ready', 3, undefined],
 ] as const)(
-  'a folder change to %s during the cost calculation after a start calculates and publishes no cost before the workspace is settled',
-  async (_state, workspace) => {
+  'the cost load reports its length only for a ready panel: %s with %i sessions',
+  async (state, count, length) => {
+    const f = costLoadHarness(count);
+    const { provider } = f;
+    await provider.refresh(true);
+    f.calculated.length = 0;
+    const change = () => {
+      if (state !== 'ready') provider.readyHosts.clear();
+      if (state === 'closed') provider.hosts.length = 0;
+    };
+    // The costs of a few sessions reach the list in the turn of the load.
+    if (count > 8) f.queue(100, change);
+    else change();
+    f.load();
+    await f.idle();
+    assert.equal(f.calculated.length, state === 'closed' && count === 3 ? 0 : count);
+    assert.equal(provider.figuresPass, undefined);
+    assert.equal(f.costLoadMs(), length);
+  },
+);
+
+test.each([
+  ['another workspace', 'during', 'other', 200],
+  ['the same workspace', 'during', 'project', 200],
+  // A due pass over a few sessions settles at the next list post.
+  ['the same workspace', 'before', 'project', 3],
+] as const)(
+  'a folder change to %s %s the cost calculation after a start calculates and publishes no cost before the workspace is settled',
+  async (_state, moment, workspace, count) => {
     const f = costLoadHarness(
-      200,
+      count,
       {
         repositoryRoots: () => [],
         projectSpendWorkspace: (folders: string[]) => folders[0],
@@ -43023,16 +43123,25 @@ test.each([
       unknownProjectSpendSnapshot: () => null,
       invalidateProjectSpendSnapshot() {},
     });
-    f.queue(100, () => provider.workspaceFoldersChanged());
-    f.load();
-    await f.until(() => f.calculated.length >= 100, 'the calculation reached the folder change');
+    if (moment === 'before') {
+      // The load finds no panel, so its pass is due and does not open.
+      const hosts = provider.hosts.splice(0);
+      f.load();
+      await f.until(() => provider.figuresPassDue, 'the load made a pass due');
+      provider.workspaceFoldersChanged();
+      provider.hosts.push(...hosts);
+    } else {
+      f.queue(100, () => provider.workspaceFoldersChanged());
+      f.load();
+      await f.until(() => f.calculated.length >= 100, 'the calculation reached the folder change');
+    }
     await f.idle();
     const reached = f.calculated.length;
-    assert.ok(reached <= 108, `${reached} sessions were calculated`);
+    assert.ok(reached <= (moment === 'before' ? 0 : 108), `${reached} sessions were calculated`);
     provider.postRail(true, 'beforeWorkspace');
     await f.idle();
     assert.equal(f.calculated.length, reached, 'a list post before the workspace was settled calculated sessions');
-    assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the ended pass published');
+    assert.equal(f.work.has('railPost:lifetimeFigures'), false, 'the suspended pass published');
     assert.ok(f.posts.every((post) => Object.keys(post.costs).length === 0));
 
     provider.ensureProjectSpendWorkspace();
@@ -43040,7 +43149,7 @@ test.each([
     if (workspace === 'project') {
       await f.until(() => Object.keys(f.costs()).length > 0, 'the costs of the kept workspace were posted');
       assert.deepEqual(f.costs(), f.fromScratch().labels);
-      assert.equal(Object.keys(f.costs()).length, 200);
+      assert.equal(Object.keys(f.costs()).length, count);
       assert.ok(f.largestTurn() <= 8, `one turn calculated ${f.largestTurn()} sessions`);
     } else {
       await f.idle();
