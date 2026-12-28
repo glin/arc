@@ -665,7 +665,7 @@ const definitions: readonly Command[] = [
         'A message with a missing or ambiguous native requester identity refuses. With --observation, stale observations, unavailable ownership, or a busy session refuses input.',
         'For a message, a closed session must come from this workspace, have its folder in scope, and have no other writer or earlier reader input waiting. Named answers and observed follow-ups require a live session.',
         'Empty prompts, oversized files or encoded requests refuse. A prompt file with a slash command for a Claude session refuses unless the session publishes it as a skill or custom command.',
-        "/rc takes no other text and no delivery flag. It refuses Codex sessions, subagents, archived sessions, fixed read-only permissions, and a closed session outside this window or with another writer. Agents toggle Remote Control only at the reader's request.",
+        "Send /rc alone, without other text or a delivery flag. It refuses Codex sessions, subagents, archived sessions, fixed read-only permissions, and a closed session outside this window or with another writer. Agents toggle Remote Control only at the reader's request.",
         windowRefusal,
       ],
       example:
@@ -698,7 +698,7 @@ const definitions: readonly Command[] = [
         'stopReason is end, budget, expired, owner, stopped, unknown, refused, lost, unpaid, unconfirmed, or disposed. Reader input to the session ends the loop with owner.',
       ],
       refusals: [
-        'One session ID and exactly one of --until, --stop, or --status are required. --status takes no request ID.',
+        'One session ID and exactly one of --until, --stop, or --status are required. Do not add a request ID to --status.',
         'A session without a single live agent in the window, a dispatched or archived session, a blocked session, a five-minute cache, a model or effort pick after the last request, a session without a price, or an idle limit shorter than the time the cache stays warm refuses a start.',
         windowRefusal,
       ],
@@ -819,7 +819,7 @@ const definitions: readonly Command[] = [
         'After unknown, retry only the same request ID in the same window.',
       ],
       refusals: [
-        'One session ID and exactly one of --on, --off, or --status are required. --status takes no request ID.',
+        'One session ID and exactly one of --on, --off, or --status are required. Do not add a request ID to --status.',
         'A session outside the window list, a dispatched session, and an agent run refuse.',
         windowRefusal,
       ],

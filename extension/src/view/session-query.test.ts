@@ -115,7 +115,7 @@ test('an unknown is value is corrected with every value the grammar takes', () =
 });
 
 test('an active: value that names no window receives a correction in the spelling the reader typed', () => {
-  const use = 'names no window. Use active:6h, active:2d or active:today.';
+  const use = 'is not a time window. Use active:6h, active:2d or active:today.';
   assert.equal(activeNote('active:6x'), `active:6x ${use}`);
   assert.equal(activeNote('label:ui active:"6h"'), `active:"6h" ${use}`);
   assert.equal(activeNote('-active:0h'), `-active:0h ${use}`);

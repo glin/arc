@@ -54,7 +54,7 @@ export function cacheExpiryNote(query: string): string | null {
   return invalid ? `cache-expiry:${invalid.needle} ${CACHE_EXPIRY_UNKNOWN}` : null;
 }
 
-export const ACTIVE_UNKNOWN = `names no window. Use ${ACTIVE_PREFIX}:6h, ${ACTIVE_PREFIX}:2d or ${ACTIVE_PREFIX}:today.`;
+export const ACTIVE_UNKNOWN = `is not a time window. Use ${ACTIVE_PREFIX}:6h, ${ACTIVE_PREFIX}:2d or ${ACTIVE_PREFIX}:today.`;
 
 // The first `active:` word that names no window, spelled as the reader typed it, quotes included.
 export function activeNote(query: string): string | null {
