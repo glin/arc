@@ -1,4 +1,12 @@
-import { claudeIdlePlan, claudePlan, ModelBook, pickedEffort, pickedModel, type AgentPlan } from './agenthost';
+import {
+  claudeBackgroundHint,
+  claudeIdlePlan,
+  claudePlan,
+  ModelBook,
+  pickedEffort,
+  pickedModel,
+  type AgentPlan,
+} from './agenthost';
 import { cliFile, ModelListReads } from './climodels';
 import { transformSync } from 'esbuild';
 import { runInNewContext } from 'node:vm';
@@ -139,6 +147,7 @@ import {
   replyAfterCommentary,
   activeWriterFailure,
   failedPromptDelivery,
+  START_CAUSE_LIMIT,
   failedCompactionDelivery,
   failedClearDelivery,
   acceptedSessionSettings,
@@ -4816,10 +4825,19 @@ test('a prompt refusal is worded for the action the reader can take', () => {
   );
   assert.equal(failedPromptDelivery('claude', new Error('')).reason, 'Arc could not send this prompt.');
   assert.equal(failedPromptDelivery('claude', wrapped('')).reason, 'Arc could not send this prompt.');
-  assert.equal(
-    failedPromptDelivery('claude', wrapped('x'.repeat(501))).reason,
-    `Arc could not send this prompt. X${'x'.repeat(499)}…`,
-  );
+  const hint = claudeBackgroundHint('12345678-9abc');
+  const long = wrapped(`${'x'.repeat(600)}. ${hint}`);
+  const cut = failedPromptDelivery('claude', long).reason;
+  assert.ok(cut.startsWith('Arc could not send this prompt. Xxx'), cut);
+  assert.ok(cut.includes('…') && cut.endsWith(hint), 'a long cause loses its recovery commands');
+  assert.equal(cut.length, 'Arc could not send this prompt. '.length + 500);
+  const started = failedPromptDelivery('claude', long, START_CAUSE_LIMIT).reason;
+  assert.ok(started.endsWith(`${'x'.repeat(100)}. ${hint}`) && !started.includes('…'), '`arc start` gets a cut reason');
+  // Each of these characters takes six bytes in JSON, and the reply still has room for its envelope.
+  const escaped = wrapped(`${'\u0001'.repeat(20_000)}. ${hint}`);
+  const reply = failedPromptDelivery('claude', escaped, START_CAUSE_LIMIT);
+  assert.ok(reply.reason.includes('…') && reply.reason.endsWith(hint));
+  assert.ok(Buffer.byteLength(JSON.stringify(reply)) < 62 * 1024, 'the refusal does not fit a channel reply');
   for (const { reason } of [occupied, other])
     assert.doesNotMatch(reason, /restore/i, 'a card that offers Edit names an action it does not have');
 });

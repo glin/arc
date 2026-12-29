@@ -108,10 +108,8 @@ export const CARD_ACTIONS = {
   // activity, since the heading draws no age. It also leads the age in a session list row's hover box.
   lastActive: 'Last active',
   startedIn: 'Started in',
-  // The session heading's menu offers pin, archive, labels, rename and details actions.
   turnActions: 'Turn actions',
   sessionActions: 'Session actions',
-  sessionActionsDetail: 'Pin, archive, labels, rename, and details',
   // Empty search results distinguish workspace, whole-session and partial-session searches.
   // Search reads its own window, independently of the timeline tail and loaded history pages.
   searchEmptyByScope: {

@@ -1,4 +1,4 @@
-import { formatTokens } from './tokens.ts';
+import { formatTokens, wholePercent } from './tokens.ts';
 
 export interface CacheHitDetail {
   percent: number;
@@ -78,4 +78,45 @@ export interface AgentFigureFacts {
   fileIdentities?: string[];
   shas?: string[];
   warnings?: readonly AgentFigureWarning[];
+}
+
+// The head of a Context popover and the bar under it. The prompt box meter and the context chips draw it.
+export interface ContextHeadView {
+  value: string;
+  // The figure's hover, and the words a screen reader adds to the figure.
+  title: string;
+  spoken: string;
+  // The hover of the word Context, which a screen reader also reads. The meter has none.
+  when?: string;
+  // Absent without a known window.
+  bar?: { used: number; capacity: number; limit: number | null; about: string };
+}
+
+// The figure of a context level in a known window. The caveat follows the exact count.
+export function contextFigure(
+  used: number,
+  capacity: number,
+  caveat = '',
+): Pick<ContextHeadView, 'value' | 'title' | 'spoken'> {
+  const tokens = `${used.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} tokens${caveat && `. ${caveat}`}`;
+  const percent = wholePercent(used / capacity);
+  return {
+    value: `${percent}% of ${formatTokens(capacity)} (${formatTokens(used)})`,
+    title: `${percent}% of the context window used, ${tokens}`,
+    spoken: `, ${tokens}`,
+  };
+}
+
+// A context chip's level. The panel words the head from it, so the payload carries no copy of the figure's sentences.
+export interface ContextReading {
+  used: number;
+  // Absent without a known window.
+  window?: number;
+  when: string;
+}
+
+export function contextReadingHead({ used, window, when }: ContextReading): ContextHeadView {
+  if (window) return { ...contextFigure(used, window), when, bar: { used, capacity: window, limit: null, about: '' } };
+  const exact = `${used.toLocaleString('en-US')} tokens`;
+  return { value: formatTokens(used), title: exact, spoken: `, ${exact}`, when };
 }

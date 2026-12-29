@@ -736,7 +736,6 @@ function SessionHeading({
             'aria-haspopup': 'menu',
             'aria-label': `${cardWords().sessionActions}: ${title}`,
             'data-hint': cardWords().sessionActions,
-            'data-hint-detail': cardWords().sessionActionsDetail,
             onClick: pressNativeMenu,
           },
           nativeMenuIcon(),

@@ -4156,6 +4156,7 @@ import {
   busyInSession,
   promptWasStopped,
   failedPromptDelivery,
+  START_CAUSE_LIMIT,
   handoffRefusalMessage,
   pressIsMidTurn,
   pressesAfter,
@@ -51502,6 +51503,7 @@ function draftDeliveryCallback(panel: any, rejected: boolean): void {
     promptWasStopped: () => false,
     failedPromptDelivery: (_agent: unknown, error: Error) => ({ delivered: false, reason: error.message }),
     vscode: { window: { showErrorMessage() {} } },
+    START_CAUSE_LIMIT,
   };
   const source = ['const acceptedDrafts =', 'panel.onSendDraftPrompt =']
     .map((needle) => statementFrom(extensionSource, extensionSource.indexOf(needle)))

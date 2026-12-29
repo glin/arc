@@ -6,6 +6,7 @@ import { railMessage, type RailPayload } from '../test/rail.ts';
 import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing.ts';
 import {
   sessionCompactionContextDetail,
+  sessionStats,
   sessionTurnStats,
   toCard,
   withLiveActivity,
@@ -2430,6 +2431,60 @@ test('latest compaction stays with context and uses turns only as its fallback',
       );
       await page.keyboard.press('Escape');
     }
+
+    // A hover opens the Context popover, and the pointer can move onto the head's hovers.
+    const hovering = await browser.newPage();
+    hovering.setDefaultTimeout(5_000);
+    await hovering.clock.install();
+    await hovering.setContent(pageHtml());
+    const payload = statPopoverPayload() as unknown as Payload;
+    payload.stats.s1 = sessionStats(
+      [turn({ contextTokens: 118_000, contextWindow: 200_000 })],
+      [],
+    ) as unknown as Payload['stats']['s1'];
+    await post(hovering, payload);
+    const chip = hovering.locator('section.sessionsection .sessionstats [data-metric="context"]');
+    const pop = hovering.locator('#chippop');
+    await chip.hover();
+    await hovering.clock.runFor(2_000);
+    const figure = pop.locator('.popmainhead > .chippopvalue');
+    const to = (await figure.boundingBox())!;
+    await hovering.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+    await hovering.clock.runFor(2_000);
+    assert.equal(await figure.evaluate((node) => node.matches(':hover')), true, 'the popover ignores the pointer');
+    assert.equal(await pop.isVisible(), true, 'the popover closed under the pointer');
+    const pinned = () => pop.evaluate((node) => node.classList.contains('pinned'));
+    await chip.click();
+    assert.equal(await pinned(), true);
+    await chip.click();
+    assert.equal(await pinned(), false);
+
+    // In a short panel the popover covers its own chip, so the press must still reach the chip.
+    await hovering.keyboard.press('Escape');
+    await hovering.mouse.move(0, 0);
+    await hovering.setViewportSize({ width: 500, height: 360 });
+    const agents = Array.from({ length: 3 }, (_, at) => ({ name: `Subagent ${at + 1}`, tokens: 3_000 }));
+    const delegated = statPopoverPayload() as unknown as Payload;
+    delegated.stats.s1 = sessionStats(
+      [
+        turn({
+          contextTokens: 118_000,
+          contextWindow: 200_000,
+          subagentContext: { tokens: 12_400, partial: true, removed: true, agents },
+        }),
+      ],
+      [],
+    ) as unknown as Payload['stats']['s1'];
+    await post(hovering, delegated);
+    await chip.hover();
+    await hovering.clock.runFor(2_000);
+    const over = (await pop.boundingBox())!;
+    const under = (await chip.boundingBox())!;
+    const x = under.x + under.width / 2;
+    const y = under.y + under.height / 2;
+    assert.ok(x > over.x && x < over.x + over.width && y > over.y && y < over.y + over.height, 'no cover');
+    await hovering.mouse.click(x, y);
+    assert.equal(await pinned(), true);
   } finally {
     await browser.close();
   }

@@ -2484,10 +2484,24 @@ export function unknownPromptOutcome(name: string): string {
 
 // The most characters of an error's message that a prompt card draws. The editor notification keeps the whole text.
 const PROMPT_CAUSE_LIMIT = 500;
+// The most for `arc start`, whose caller gets only this reason. Its reply must fit the window channel's line limit with
+// every character escaped to six bytes.
+export const START_CAUSE_LIMIT = 10_000;
+// A longer message keeps this much of its end, where the background session recovery commands stand.
+const PROMPT_CAUSE_END = 250;
+
+// Cuts the middle out of a long cause, without splitting a surrogate pair.
+function cutCause(cause: string, limit: number): string {
+  if (cause.length <= limit) return cause;
+  const start = cause.slice(0, limit - PROMPT_CAUSE_END - 1).replace(/[\uD800-\uDBFF]$/, '');
+  const end = cause.slice(-PROMPT_CAUSE_END).replace(/^[\uDC00-\uDFFF]/, '');
+  return `${start}…${end}`;
+}
 
 // Translate prompt-delivery errors into recovery instructions. A card with Restore and a card with Edit both show them,
 // so they name neither.
-export function failedPromptDelivery(agent: string, error: unknown): PromptDelivery {
+// `limit` is the most characters of the error's message that the reason keeps.
+export function failedPromptDelivery(agent: string, error: unknown, limit = PROMPT_CAUSE_LIMIT): PromptDelivery {
   const name = agentName(agent);
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (promptWasStopped(error)) return { delivered: false, reason: '', stopped: true };
@@ -2509,10 +2523,7 @@ export function failedPromptDelivery(agent: string, error: unknown): PromptDeliv
   const wrapped =
     error instanceof Error && error.cause instanceof Error && message === `${PROMPT_REFUSED}: ${error.cause.message}`;
   const said = (wrapped ? (error.cause as Error).message : message).replace(/\s+/g, ' ').trim();
-  const cause =
-    said.length > PROMPT_CAUSE_LIMIT
-      ? `${said.slice(0, PROMPT_CAUSE_LIMIT).replace(/[\uD800-\uDBFF]$/, '')}…`
-      : sentence(said);
+  const cause = cutCause(sentence(said), limit);
   return {
     delivered: false,
     reason: cause ? `Arc could not send this prompt. ${opened(cause)}` : 'Arc could not send this prompt.',

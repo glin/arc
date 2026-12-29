@@ -108,6 +108,7 @@ import {
   storedAskValue,
   busyInSession,
   failedPromptDelivery,
+  START_CAUSE_LIMIT,
   promptWasStopped,
   type PromptDelivery,
   failedCompactionDelivery,
@@ -2473,7 +2474,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           ...accepted,
         };
       if (start?.launchId) dispatch.unavailable(start.launchId);
-      const failed = failedPromptDelivery(draft.profile.agent, error);
+      // `arc start` sets `start`, and its caller reads the reason alone.
+      const failed = failedPromptDelivery(draft.profile.agent, error, start ? START_CAUSE_LIMIT : undefined);
       if (!failed.stopped)
         void vscode.window.showErrorMessage(`Arc: ${failed.uncertain ? failed.reason : (error as Error).message}`);
       return failed;

@@ -1,9 +1,15 @@
 import { summaryMark } from './icons.ts';
 import { formatCacheSpan, formatRelative } from '../view/time.ts';
-import { cacheHitText, diffHalves, type CacheHitDetail } from '../view/stat-detail.ts';
+import {
+  cacheHitText,
+  contextReadingHead,
+  diffHalves,
+  type CacheHitDetail,
+  type ContextReading,
+} from '../view/stat-detail.ts';
 import { ARRIVAL_WORD, NO_BREAK_SPACE } from '../view/card-presentation.ts';
 import type { DetailRows } from './card-rows.ts';
-import { drawContextDetail, showIdleChoice, type ContextDetailView } from './context-detail.ts';
+import { drawContextDetail, drawContextHead, showIdleChoice, type ContextDetailView } from './context-detail.ts';
 import { FLOAT_EDGE, FLOAT_GAP } from './dom.ts';
 import { appendNameText, inlineText } from './inline-text.ts';
 
@@ -132,6 +138,8 @@ export interface StatDetailList {
   // Actions select the dialog role and disclosure attributes for the anchor.
   actions?: boolean;
   heading?: DetailHead;
+  // The Context head and bar, drawn ahead of the entries.
+  contextHead?: ContextReading;
   // Lines drawn before the entries, each in its own line. A line with an action draws as a press.
   lead?: DetailLine[];
   entries: DetailHead[];
@@ -932,13 +940,15 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
         appendNotes(listValue.notes);
         return;
       }
+      if (listValue.contextHead) drawContextHead(document, pop, contextReadingHead(listValue.contextHead));
       // Omit empty lists so their margins leave no blank gap.
       const hasEntries = listValue.entries.length > 0;
       if (hasEntries) {
         const list = el('ul', 'chippoplist');
         for (const entry of listValue.entries) {
           const item = el('li', 'chippopitem');
-          if (entry.separateBefore) {
+          // The rule under the head or its bar already parts the first entry.
+          if (entry.separateBefore && !(listValue.contextHead && entry === listValue.entries[0])) {
             item.classList.add('is-separated');
           }
           if (entry.group) {
@@ -1051,6 +1061,15 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     pop.style.setProperty('--total-height', `${total}px`);
     pop.style.setProperty('--action-height', `${action}px`);
   };
+  // A popover clamped over its own anchor ignores the pointer until a press pins it. `panel.css` reads the class.
+  const markCover = (node: HTMLElement) => {
+    const over = pop.getBoundingClientRect();
+    const under = node.getBoundingClientRect();
+    pop.classList.toggle(
+      'covers-anchor',
+      over.left < under.right && under.left < over.right && over.top < under.bottom && under.top < over.bottom,
+    );
+  };
   const place = (node: HTMLElement) => {
     const bottom = view.innerHeight - FLOAT_EDGE;
     if (costFigure(node)) {
@@ -1062,6 +1081,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     }
     measurePinned();
     options.placeFloat(pop, node, bottom);
+    markCover(node);
   };
   const show = (node: HTMLElement, requested?: ResolvedDetailValue) => {
     cancelHoverOpen();
@@ -1376,7 +1396,10 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   const onResize = () => {
     if (!anchor || pop.hidden) return;
     if (costFigure(anchor)) place(anchor);
-    else measurePinned();
+    else {
+      measurePinned();
+      markCover(anchor);
+    }
   };
   if (options.events.window) options.events.window('resize', onResize);
   else view.addEventListener('resize', onResize);

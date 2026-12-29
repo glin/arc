@@ -42,7 +42,6 @@ export const USAGE_POPOVERS = [
   'rate',
   'tokens',
   'cache-expiry',
-  'dropped-context',
   'tools',
   'skills',
   'other',

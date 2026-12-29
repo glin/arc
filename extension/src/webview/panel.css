@@ -4393,7 +4393,8 @@ summary:hover code:not(a code) {
    the browser's narrow native title bubble. A detail that draws the turn's record takes the
    pointer, so the reader crosses the gap from the chip onto a row. Every other detail ignores
    the pointer until a press pins it, so the control under it stays pressable where the drawing
-   lands over its own anchor. A press pins either one and lets the reader select its text.
+   lands over its own anchor. A detail with a Context head takes the pointer too, for the hovers on
+   its head, unless the drawing covers its own anchor. A press pins any of them and lets the reader select its text.
 
    The cap holds every figure popover. `stat-detail.ts` lets the cost popover of the session
    heading and of a turn card grow past it to the panel's edge, so its "Included above" group
@@ -4409,6 +4410,7 @@ summary:hover code:not(a code) {
   user-select: text;
 }
 .chippop.chippop-rows,
+.chippop:has(> .popmainhead):not(.covers-anchor),
 .chippop.pinned {
   pointer-events: auto;
 }
@@ -6333,6 +6335,13 @@ body {
     margin-top: 0.2em;
     text-align: left;
   }
+  /* The Context head stays on one line, as the prompt box meter draws it. */
+  .chippop.chippop-economics .chippophead.popmainhead {
+    display: flex;
+  }
+  .chippop.chippop-economics .popmainhead > .chippopvalue {
+    margin-top: 0;
+  }
   .projectspendgrid th,
   .projectspendgrid td {
     padding-left: 3px;
@@ -7134,7 +7143,12 @@ button.railfilterlabel:focus-visible {
   pointer-events: auto;
 }
 /* The main bar of a popover about one whole. It carries the heading's rule, and the parts follow as short bars. */
-.chippophead.popmainhead {
+.chippophead.popmainhead:not(.popbarless) {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+/* A head without a bar that ends the popover has nothing to rule off. */
+.chippophead.popmainhead.popbarless:last-child {
   padding-bottom: 0;
   border-bottom: 0;
 }
@@ -7184,6 +7198,13 @@ button.railfilterlabel:focus-visible {
 }
 .popmainlabel {
   flex: none;
+}
+/* A list that ends the popover has no margin under it, and the notes keep their distance from the bar. */
+.chippop .popmainhead ~ .chippoplist:last-child {
+  margin-bottom: 0;
+}
+.chippop .popmain + .chippopnotes {
+  margin-top: 8px;
 }
 .context-reserve {
   margin: 0.75em 0 0.65em;

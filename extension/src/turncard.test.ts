@@ -1,5 +1,6 @@
 // Turn-card tests keep local builders here. Shared builders live in turnfixtures.ts, and cross-module tests live in turnview.test.ts.
 
+import { contextReadingHead } from './view/stat-detail';
 import { test, vi } from 'vitest';
 import { formatDuration } from './view/time.ts';
 import { claudeWakeupSequence } from './turnfixtures.ts';
@@ -4398,6 +4399,21 @@ test('the context chip leads with the share of the window, once that window is k
     'Context at the end of the turn: 204,000 tokens',
     'Window size from the model fallback for Opus 5.',
   ]);
+  const head = contextReadingHead(chip.detailList!.contextHead!);
+  assert.equal(head.value, '20% of 1M (204k)');
+  assert.equal(head.title, '20% of the context window used, 204,000 of 1,000,000 tokens');
+  assert.equal(head.when, 'Context at the end of the turn');
+  const hover = (held: Partial<Turn>, isLatest: boolean) => {
+    const card = toCard(turn({ contextTokens: 204_000, finished: false, endedAt: NOW, ...held }), isLatest, NOW);
+    return [card.status, ctxChip(card)!.detailList!.contextHead!.when];
+  };
+  assert.deepEqual(hover({ contextRequest: CONTEXT_REQUEST }, true), [
+    'running',
+    'Context at the latest request of this turn',
+  ]);
+  // A newer turn follows this one, so its card says stopped.
+  assert.deepEqual(hover({ contextRequest: CONTEXT_REQUEST }, false), ['stopped', 'Context at the end of the turn']);
+  assert.deepEqual(hover({}, true), ['running', 'Context after the latest compaction']);
 });
 
 test('the share is rounded down, so 100% is not claimed while the window has room left', () => {
@@ -4484,6 +4500,16 @@ test('a context size past the window falls back rather than claiming an impossib
   assert.equal(chip.label, '1.2M ctx');
   assert.equal(chip.kind, 'plain');
   assert.equal(chip.detail, 'Context at the end of the turn: 1,200,000 tokens');
+  // The popover says where the window size comes from, as it does below the window. The flat text does not.
+  assert.deepEqual(chip.detailList!.footer, ['Window size from the model fallback for Opus 5.']);
+  const recorded = ctxChip(toCard(turn({ contextTokens: 210_000, contextWindow: 200_000 }), false, NOW))!;
+  assert.deepEqual(recorded.detailList!.notes, ['Recorded context window size.']);
+  assert.equal(recorded.detail, 'Context at the end of the turn: 210,000 tokens');
+  const session = sessionStats([turn({ contextTokens: 210_000, contextWindow: 200_000 })], []).find(
+    (stat) => stat.metric === 'context',
+  )!;
+  assert.ok(session.detailList!.notes!.includes('Recorded context window size.'));
+  assert.doesNotMatch(session.detail, /Recorded context window|Context window used/);
 });
 
 test('a chip with no share behind it wears no band, whichever way the share went unknown', () => {
@@ -7629,7 +7655,7 @@ test('turn and compaction chips keep semantic identities while optional roles ch
   );
   assert.deepEqual(
     toCompactionCard(compaction(), NOW).chips.map((chip) => chip.metric),
-    ['cost', 'dropped-context'],
+    ['cost'],
   );
 });
 
@@ -9928,7 +9954,7 @@ test('a compaction says why it ran, what it cost and how long it took', () => {
 
   assert.deepEqual(
     card.chips.map((c) => c.label),
-    ['$0.68', '615k dropped'],
+    ['$0.68'],
   );
   assert.equal(card.chips[0].detail.split('\n')[1], '  631k of context sent · 14k summary written');
   assert.match(card.chips[0].detail, /Claude Code records no usage for a compaction, so this cost is an estimate\./);
@@ -9936,7 +9962,7 @@ test('a compaction says why it ran, what it cost and how long it took', () => {
   // A compaction draws the same row whether it is open or shut.
   assert.deepEqual(
     foldedChips(card.chips).map((c) => c.label),
-    ['$0.68', '615k dropped'],
+    ['$0.68'],
   );
 });
 
@@ -15568,7 +15594,7 @@ test('the context chip shows the subagent results in context at the end of each 
       const { entry } = subagentResultsEntry(chips);
       assert.equal(!!list?.notes?.includes('Estimated from text size.'), !!entry);
       if (list) {
-        const recorded = context.contextWindow === 200_000;
+        const recorded = !!context.contextWindow;
         const notes = [
           ...(recorded ? ['Recorded context window size.'] : []),
           ...(entry ? ['Estimated from text size.'] : []),

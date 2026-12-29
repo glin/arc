@@ -2,7 +2,7 @@ import { summaryMark } from './icons.ts';
 import { inlineText } from './inline-text.ts';
 import { contextShare, type ContextDetail, type ContextMessage } from '../domain/context-detail.ts';
 import { formatTokens } from '../view/tokens.ts';
-import { wholePercent } from '../view/tokens.ts';
+import { contextFigure, type ContextHeadView } from '../view/stat-detail.ts';
 
 export interface ContextDetailView {
   used: number;
@@ -34,36 +34,56 @@ const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
     'Context that Arc cannot assign to a category, such as uncounted tool results and hidden inputs.',
 };
 
-export function drawContextDetail(document: Document, host: HTMLElement, value: ContextDetailView): void {
+// The `Context` head and the main bar, with a mark and a label at the limit when one is known.
+export function drawContextHead(document: Document, host: HTMLElement, value: ContextHeadView): void {
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
     const node = document.createElement(tag);
     node.className = cls;
     if (text !== undefined) node.textContent = text;
     return node;
   };
-  // The bar of the whole, with a mark and a label at the limit when one is known.
-  const mainBar = () => {
-    const block = el('div', 'popmain');
-    const track = el('div', 'popmaintrack');
-    const bar = el('div', 'sbbar popmainbar');
-    bar.setAttribute('aria-hidden', 'true');
-    const fill = el('i', '');
-    fill.style.width = `${Math.min(100, (used / capacity) * 100)}%`;
-    if (used > 0) bar.append(fill);
-    track.append(bar);
-    block.append(track);
-    if (limit === null) return block;
-    block.style.setProperty('--popmainlimit', `${(limit / capacity) * 100}%`);
-    const mark = el('span', 'popmainmark');
-    mark.setAttribute('aria-hidden', 'true');
-    track.append(mark);
-    const caption = el('div', 'popmaincaption');
-    const label = el('span', 'popmainlabel', `Auto-compacts at ${about}${formatTokens(limit)}`);
-    label.title = `${limit.toLocaleString('en-US')} tokens`;
-    label.append(el('span', 'sr-only', ` (${limit.toLocaleString('en-US')} tokens)`));
-    caption.append(el('span', 'popmainpad'), label);
-    block.append(caption);
-    return block;
+  const head = el('div', `chippophead popmainhead${value.bar ? '' : ' popbarless'}`);
+  const label = el('span', 'chippoplabel', 'Context');
+  if (value.when) {
+    label.title = value.when;
+    label.append(el('span', 'sr-only', `. ${value.when}`));
+  }
+  const figure = el('span', 'chippopvalue', value.value);
+  figure.title = value.title;
+  figure.append(el('span', 'sr-only', value.spoken));
+  head.append(...inlineText([label, figure]));
+  host.append(head);
+  if (!value.bar) return;
+  const { used, capacity, limit, about } = value.bar;
+  const block = el('div', 'popmain');
+  const track = el('div', 'popmaintrack');
+  const bar = el('div', 'sbbar popmainbar');
+  bar.setAttribute('aria-hidden', 'true');
+  const fill = el('i', '');
+  fill.style.width = `${Math.min(100, (used / capacity) * 100)}%`;
+  if (used > 0) bar.append(fill);
+  track.append(bar);
+  block.append(track);
+  host.append(block);
+  if (limit === null) return;
+  block.style.setProperty('--popmainlimit', `${(limit / capacity) * 100}%`);
+  const mark = el('span', 'popmainmark');
+  mark.setAttribute('aria-hidden', 'true');
+  track.append(mark);
+  const caption = el('div', 'popmaincaption');
+  const text = el('span', 'popmainlabel', `Auto-compacts at ${about}${formatTokens(limit)}`);
+  text.title = `${limit.toLocaleString('en-US')} tokens`;
+  text.append(el('span', 'sr-only', ` (${limit.toLocaleString('en-US')} tokens)`));
+  caption.append(el('span', 'popmainpad'), text);
+  block.append(caption);
+}
+
+export function drawContextDetail(document: Document, host: HTMLElement, value: ContextDetailView): void {
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
+    const node = document.createElement(tag);
+    node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
   };
   const native = value.detail && ['available', 'mismatch'].includes(value.detail.status) ? value.detail : null;
   // Last known figures keep the breakdown of the saved reply, and take the used context and the window from the record,
@@ -80,17 +100,10 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     : native?.basis === 'retained-estimate'
       ? 'Codex estimates this total after a compaction.'
       : '';
-  const tokens = `${used.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} tokens`;
-  const head = el('div', 'chippophead popmainhead');
-  const figure = el(
-    'span',
-    'chippopvalue',
-    `${wholePercent(used / capacity)}% of ${formatTokens(capacity)} (${formatTokens(used)})`,
-  );
-  figure.title = `${wholePercent(used / capacity)}% of the context window used, ${tokens}${caveat && `. ${caveat}`}`;
-  figure.append(el('span', 'sr-only', `, ${tokens}${caveat && `. ${caveat}`}`));
-  head.append(...inlineText([el('span', 'chippoplabel', 'Context'), figure]));
-  host.append(head, mainBar());
+  drawContextHead(document, host, {
+    ...contextFigure(used, capacity, caveat),
+    bar: { used, capacity, limit, about },
+  });
   const notes = el('ul', 'context-notes');
   if (native?.status === 'available' && breakdownUsed > 0) {
     const breakdown = el('div', 'context-breakdown');

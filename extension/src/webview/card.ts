@@ -116,7 +116,6 @@ export interface CardWords {
   collapseShownDetail: string;
   turnActions: string;
   sessionActions: string;
-  sessionActionsDetail: string;
   railPinHint: string;
   railPinDetail: string;
   unarchiveSessionHint: string;

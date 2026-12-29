@@ -136,6 +136,7 @@ import {
   type AgentFigureFacts,
   type AgentFigureWarning,
   type CacheHitDetail,
+  type ContextReading,
 } from './view/stat-detail.ts';
 import { childrenOutliveTurn, type RailStatus } from './view/rail.ts';
 
@@ -193,6 +194,8 @@ export interface StatDetailList {
   // Set when the popover contains an action.
   actions?: true;
   heading?: StatDetailEntry & { fact?: string };
+  // The head and bar that open a context chip's popover.
+  contextHead?: ContextReading;
   entries: StatDetailEntry[];
   // Lines that change how a figure reads: unpriced or incomplete usage, lower bounds, and count caveats.
   footer?: string[];
@@ -3749,7 +3752,7 @@ function flatCostView(cost: CostDetailView): string[] {
   });
 }
 
-function flatDetailList(list: StatDetailList): string[] {
+function flatDetailList(list: StatDetailList, headLines: string[] = []): string[] {
   // A list that holds only the cost form takes its text from that form.
   const body =
     !list.entries.length && list.cost
@@ -3758,6 +3761,7 @@ function flatDetailList(list: StatDetailList): string[] {
   return [
     ...(list.heading ? flatDetailEntry(list.heading) : []),
     ...(list.heading && body.length ? [''] : []),
+    ...headLines,
     ...body,
     ...(list.footer ?? []),
     ...(list.notes ?? []),
@@ -4267,14 +4271,6 @@ function compactionChips(c: Compaction, labels?: ModelLabels): StatChip[] {
       detailList,
     });
   }
-  if (c.droppedTokens) {
-    chips.push({
-      kind: 'plain',
-      metric: 'dropped-context',
-      label: `${formatTokens(c.droppedTokens)} dropped`,
-      detail: 'Tokens this session has dropped so far, across every compaction in it.',
-    });
-  }
   return chips;
 }
 
@@ -4528,11 +4524,28 @@ function contextShare(turn: ContextTurn): number | null {
   return turn.contextTokens / window;
 }
 
+const RECORDED_WINDOW_NOTE = 'Recorded context window size.';
+const FALLBACK_WINDOW_NOTE = 'Window size from the model fallback for ';
+
+// A context popover's plain text, sent as the chip's `detail`. `contextHead` carries no second copy of the head's lines.
+// Above the window it gives the count alone, without the share or where the window size comes from.
+function flatContextList(list: StatDetailList, when: string): string {
+  const { used, window } = list.contextHead!;
+  const over = !!window && used > window;
+  const shown = (lines: string[] | undefined) =>
+    over ? lines?.filter((line) => line !== RECORDED_WINDOW_NOTE && !line.startsWith(FALLBACK_WINDOW_NOTE)) : lines;
+  return flatDetailList({ ...list, footer: shown(list.footer), notes: shown(list.notes) }, [
+    ...(window && !over ? [`Context window used: ${wholePercent(used / window)}% of ${formatTokens(window)}`] : []),
+    `${when}: ${used.toLocaleString()} tokens`,
+  ]).join('\n');
+}
+
 function contextChip(
   turn: ContextTurn,
   when = 'Context at the end of the turn',
   subagents = turn.subagentContext,
   labels?: ModelLabels,
+  hover = when,
 ): StatChip | null {
   if (!turn.contextTokens) {
     return null;
@@ -4544,20 +4557,13 @@ function contextChip(
   const band = percent === null ? null : bandForPercent(percent);
   const word = band ? (percent === 100 ? 'context full' : band.word) : undefined;
   const detailList: StatDetailList = {
-    entries: [
-      ...(percent !== null && window
-        ? [{ label: 'Context window used', value: `${percent}% of ${formatTokens(window)}` }]
-        : []),
-      {
-        label: when,
-        value: `${turn.contextTokens.toLocaleString()} tokens`,
-      },
-      ...(subagentEntry ? [subagentEntry] : []),
-    ],
-    ...(window && share !== null
+    // A count above the window keeps its share and bar in the popover, and the chip prints no percentage.
+    contextHead: { used: turn.contextTokens, ...(window ? { window } : {}), when: hover },
+    entries: subagentEntry ? [subagentEntry] : [],
+    ...(window
       ? turn.contextWindow
-        ? { notes: ['Recorded context window size.'] }
-        : { footer: [`Window size from the model fallback for ${compactModel(turn.model, labels)}.`] }
+        ? { notes: [RECORDED_WINDOW_NOTE] }
+        : { footer: [`${FALLBACK_WINDOW_NOTE}${compactModel(turn.model, labels)}.`] }
       : {}),
   };
   if (subagentEntry) {
@@ -4570,7 +4576,7 @@ function contextChip(
       percent !== null && window
         ? `${percent}% of ${formatTokens(window)} ctx (${formatTokens(turn.contextTokens)})`
         : `${formatTokens(turn.contextTokens)} ctx`,
-    detail: flatDetailList(detailList).join('\n'),
+    detail: flatContextList(detailList, when),
     detailList,
     ...(band ? { level: band.level, word } : {}),
   };
@@ -4761,7 +4767,18 @@ function chipsOf(
           : {}),
     });
   }
-  const ctxChip = contextChip(turn, undefined, undefined, labels);
+  const ctxChip = contextChip(
+    turn,
+    undefined,
+    undefined,
+    labels,
+    // Each request rewrites a running turn's level. A Codex compaction replaces it with an estimate that has no request.
+    status !== 'running'
+      ? undefined
+      : turn.contextRequest
+        ? 'Context at the latest request of this turn'
+        : 'Context after the latest compaction',
+  );
   if (ctxChip) {
     chips.push(ctxChip);
   }
@@ -8098,11 +8115,13 @@ export function sessionTurnStats(stats: SessionTurnStats | null | undefined): Se
 
 // The session list hover omits subagent results while the popover keeps them.
 function sessionContextHover(detailList: StatDetailList): string {
-  return flatDetailList({
+  const shown = {
     ...detailList,
     entries: detailList.entries.filter((entry) => entry.label !== SUBAGENT_RESULTS_LABEL),
     notes: detailList.notes?.filter((note) => note !== SUBAGENT_RESULTS_ESTIMATE_NOTE),
-  }).join('\n');
+  };
+  // The session heading's hover says when the level was measured in the same words as its flat text.
+  return shown.contextHead ? flatContextList(shown, shown.contextHead.when) : flatDetailList(shown).join('\n');
 }
 
 function sessionFigureStats(
@@ -8151,13 +8170,12 @@ function sessionFigureStats(
   if (ctx && current) {
     const share = contextShare(contextTurn);
     const detailList = ctx.detailList!;
-    const contextEntry = detailList.entries.find((entry) => entry.label === contextLabel)!;
     const facts = contextDetailFacts(measured, !current.afterCompaction, quotedAt);
     if (facts.entries.length) {
       facts.entries[0].separateBefore = true;
     }
-    // The facts follow the recorded context, and the subagent results entry stays last.
-    detailList.entries.splice(detailList.entries.indexOf(contextEntry) + 1, 0, ...facts.entries);
+    // The facts follow the head, and the subagent results entry stays last.
+    detailList.entries.unshift(...facts.entries);
     detailList.notes = [
       'Context measures the current level, not cumulative token usage.',
       ...(facts.notes ?? []),
