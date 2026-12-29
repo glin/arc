@@ -5,12 +5,14 @@ import { combineCacheExpirySummaries, combineCacheExpiryAmounts } from './cachee
 import path from 'node:path';
 import { DISPATCH_ID, DispatchReceipts, type DispatchStatedSessions } from './dispatchreceipts';
 import { admittedDispatchReferences } from './turnrail';
+import { CostClaims } from './costclaims';
 import { TOOL_KINDS, codexToolKind, toolKind, toolResultShare, type ToolResult } from './domain/tool-kinds';
 import { scanLinesIncremental } from './agentspend';
 import { createClaudeRepeatedFilter } from './clauderepeated';
 import {
   codexRequestUsage,
   codexSessionsRoot,
+  CODEX_OPENING_BYTES,
   enumerateRolloutFilesAsync,
   enumerateRolloutFiles,
   createCodexUsageLineReducer,
@@ -18,6 +20,7 @@ import {
   isHiddenThread,
   readCodexSessionMeta,
   readCodexOpening,
+  readCodexSessionMetaAsync,
   recordedDatePredatesOpening,
   rolloutFiles,
   scanCodexDispatchReferences,
@@ -2712,7 +2715,15 @@ export async function sessionSourcesAsync(
   sourceOnly = false,
   signal?: AbortSignal,
 ): Promise<SessionSource[]> {
-  return drainCostStepsAsync(sessionSourceSteps(file, roots, sourceOnly, signal), signal);
+  let claims: CostClaims | undefined;
+  try {
+    return await drainCostStepsAsync(
+      sessionSourceSteps(file, roots, sourceOnly, signal, () => (claims ??= new CostClaims())),
+      signal,
+    );
+  } finally {
+    claims?.save();
+  }
 }
 
 // Match enumerateSessionFiles in transcript.ts for eligibility, revisions and newest-first ordering.
@@ -2763,12 +2774,16 @@ function relatedSessions(
 
 // The launches whose identity records one discovery step reads together.
 const STATED_LAUNCH_BATCH = 64;
+// The Codex rollouts whose first records one discovery step reads together. Each read holds one buffer.
+const CODEX_OPENING_BATCH = 8;
 
 function* sessionSourceSteps(
   file: string,
   roots: SessionRoots,
   sourceOnly: boolean,
   signal?: AbortSignal,
+  // The saved claims that the cooperative reads use. A synchronous read never asks for them.
+  savedClaims?: () => CostClaims,
 ): CostSteps<SessionSource[]> {
   const absolute = path.resolve(file);
   const catalogRefusals = new Map<'claude' | 'codex', { error: unknown }>();
@@ -2806,9 +2821,29 @@ function* sessionSourceSteps(
         refuseCatalog('codex', error);
       }
     }
-    for (const file of listing?.files ?? []) {
+    const files = listing?.files ?? [];
+    const openings: ReturnType<typeof readCodexOpening>[] = [];
+    const buffers: Buffer[] = [];
+    for (let index = 0; index < files.length; index++) {
+      if (index % CODEX_OPENING_BATCH === 0) {
+        const batch = files.slice(index, index + CODEX_OPENING_BATCH);
+        openings.push(
+          ...(yield* costRead(
+            () => batch.map((file) => readCodexOpening(file)),
+            () =>
+              Promise.all(
+                batch.map((file, slot) =>
+                  readCodexSessionMetaAsync(file, (buffers[slot] ??= Buffer.allocUnsafe(CODEX_OPENING_BYTES))).catch(
+                    () => undefined,
+                  ),
+                ),
+              ),
+          )),
+        );
+      }
       yield;
-      const meta = readCodexOpening(file);
+      const file = files[index];
+      const meta = openings[index];
       if (meta === undefined) {
         try {
           fs.statSync(file);
@@ -2818,7 +2853,14 @@ function* sessionSourceSteps(
         }
       }
       if (!meta?.sessionId) continue;
-      const stat = fs.statSync(file);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(file);
+      } catch (error) {
+        // Codex can compress or remove a rollout after the read of its first record.
+        refuseCatalog('codex', error);
+        continue;
+      }
       codexFiles.push({
         size: stat.size,
         mtimeMs: stat.mtimeMs,
@@ -3045,12 +3087,14 @@ function* sessionSourceSteps(
     } catch {
       /* Without a listing, every launch gets a full read, which reports the refusal. */
     }
+    const rows = savedClaims?.();
+    if (ids.length) rows?.retainLaunches(new Set(ids));
     for (let index = 0; index < ids.length; index += STATED_LAUNCH_BATCH) {
       const batch = ids.slice(index, index + STATED_LAUNCH_BATCH);
       const stated = yield* costRead(
         // The synchronous reader verifies every launch, because its reads cannot overlap.
         () => [],
-        () => Promise.all(batch.map((id) => receiptStore.statedSessions(id, signal))),
+        () => Promise.all(batch.map((id) => receiptStore.statedSessions(id, signal, rows?.launches))),
       );
       stated.forEach((launch, position) => {
         if (launch) launches.set(batch[position], launch);
@@ -3058,9 +3102,16 @@ function* sessionSourceSteps(
     }
     return (statedLaunches = launches);
   }
+  // The link of each launch that a verification of this discovery gave, with its two sessions.
+  const linkedLaunches = new Map<
+    string,
+    { reference: import('./transcript').ClaudeDispatchSessionReference; sessions: string[] }
+  >();
+  const sessionKey = (session: { agent: string; sessionId: string }) => `${session.agent}\0${session.sessionId}`;
   // Verifies the launches that name a `related` session, and the launches whose records do not answer. A launch that names
   // only other sessions holds no claim on this bill. Its first verification still runs once, because the saved result keeps
-  // its link after its working folder is removed.
+  // its link after its working folder is removed. A launch that gave a link keeps it in the later reads of one discovery,
+  // while the catalog still holds one row for each of its sessions.
   function* receiptReferencesFor(
     scoped: import('./transcript').SessionFile[],
     related: ReadonlySet<string>,
@@ -3069,13 +3120,20 @@ function* sessionSourceSteps(
     let unopened = false;
     const stated = yield* readStatedLaunches();
     const known = new Set(scoped.map((entry) => entry.sessionId));
+    const rows = new Map<string, number>();
+    for (const entry of scoped) rows.set(sessionKey(entry), (rows.get(sessionKey(entry)) ?? 0) + 1);
     const unrelated = (id: string) => {
       const launch = stated.get(id);
       return !!launch && ![launch.requester, launch.child].some((session) => session !== null && related.has(session));
     };
     const skip = (id: string) => {
       const launch = stated.get(id);
-      if (!launch || !unrelated(id)) return false;
+      if (!launch || !unrelated(id)) {
+        const linked = linkedLaunches.get(id);
+        if (!linked?.sessions.every((session) => rows.get(session) === 1)) return false;
+        references.push(linked.reference);
+        return true;
+      }
       const { requester, child } = launch;
       if (!launch.unsaved || !known.has(requester!) || !known.has(child!)) return true;
       launch.unsaved = false;
@@ -3088,7 +3146,13 @@ function* sessionSourceSteps(
         const next = steps.next({ entries: 1, checks: 1, bytes: 64 * 1024 });
         if (next.done) break;
         if (next.value.reference) {
-          references.push(next.value.reference);
+          const { reference, launchId, identities } = next.value;
+          references.push(reference);
+          if (launchId && identities?.child)
+            linkedLaunches.set(launchId, {
+              reference,
+              sessions: [identities.requester, identities.child].map(sessionKey),
+            });
           receiptStore.checkpointRelationships();
         }
         if (next.value.refusal && !('launchId' in next.value.refusal && unrelated(next.value.refusal.launchId))) {
@@ -3285,38 +3349,71 @@ function* sessionSourceSteps(
         throw catalogRefusals.values().next().value!.error;
       break;
     }
-    const competing: import('./transcript').ClaudeChildSessionReference[] = [];
-    for (const parent of scoped) {
-      yield;
-      competing.push(
-        ...(yield* referencesOf(
+    // The claims of each transcript that got a full parse.
+    const parsed = new Map<import('./transcript').SessionFile, import('./transcript').ClaudeChildSessionReference[]>();
+    function* parseClaims(
+      parents: readonly import('./transcript').SessionFile[],
+    ): CostSteps<import('./transcript').ClaudeChildSessionReference[]> {
+      const claims: import('./transcript').ClaudeChildSessionReference[] = [];
+      for (const parent of parents) {
+        yield;
+        const references = yield* referencesOf(
           {
             kind: parent.agent === 'codex' ? 'codex' : parent.childTranscript ? 'claude-subagent' : 'claude',
             file: parent.file,
             sessionId: parent.sessionId,
           },
           true,
-        )),
-      );
+        );
+        parsed.set(parent, references);
+        for (const reference of references) claims.push(reference);
+      }
+      return claims.length ? resolveClaudeDispatchReferences(claims, scoped) : [];
     }
     const native = nativeCodexParents();
-    const claims = resolveClaudeDispatchReferences(competing, scoped);
+    // Only a related session adds a related session, so the walk down parses no other transcript.
+    const relatedClaims: import('./transcript').ClaudeChildSessionReference[] = [];
     const edges = [
       ...[...(yield* readStatedLaunches()).values()].map((launch) => [launch.requester, launch.child] as const),
-      ...[...nativeClaude, ...claims].map((edge) => [edge.parentSessionId, edge.sessionId] as const),
+      ...nativeClaude.map((edge) => [edge.parentSessionId, edge.sessionId] as const),
       ...native.map((edge) => [edge.parentThreadId, edge.threadId] as const),
     ];
-    // A launch that a read verifies can add a session, whose own launches then need verification.
-    for (let verified: ReadonlySet<string> = selected; ;) {
-      const related = relatedSessions(verified, [
+    let related: ReadonlySet<string> = selected;
+    for (let verified = related.size; ;) {
+      const unparsed = scoped.filter((entry) => related.has(entry.sessionId) && !parsed.has(entry));
+      for (const claim of yield* parseClaims(unparsed)) relatedClaims.push(claim);
+      const known = related.size;
+      related = relatedSessions(related, [
         ...edges,
-        ...receiptReferences.map((edge) => [edge.parentSessionId, edge.sessionId] as const),
+        ...[...relatedClaims, ...receiptReferences].map((edge) => [edge.parentSessionId, edge.sessionId] as const),
       ]);
-      if (related.size === verified.size) break;
+      if (related.size > known) continue;
+      if (related.size === verified) break;
+      // A launch that a read verifies can add a session, whose own launches then need verification.
       receiptReferences = (yield* receiptReferencesFor(scoped, related)).references;
       requireCompetition();
-      verified = related;
+      verified = related.size;
     }
+    // Every other transcript can only hold a second claim on a session that a related session dispatched.
+    const others = scoped.filter((entry) => !parsed.has(entry));
+    const claimed = [...relatedClaims, ...receiptReferences].flatMap((reference) =>
+      reference.kind === 'dispatch' && related.has(reference.parentSessionId) ? [reference.sessionId] : [],
+    );
+    const claimants = yield* costRead(
+      // The synchronous reader parses every transcript, because its reads cannot overlap.
+      () => new Set(others.map((entry) => entry.file)),
+      async () => {
+        const claims = savedClaims!();
+        claims.retainTranscripts(new Set(scoped.map((entry) => entry.file)));
+        return claims.possibleClaimants(
+          others.map((entry) => entry.file),
+          claimed,
+          signal,
+        );
+      },
+    );
+    yield* parseClaims(others.filter((entry) => claimants.has(entry.file)));
+    const competing = scoped.flatMap((entry) => parsed.get(entry) ?? []);
     receiptParents = new Map();
     const evidence = resolveClaudeDispatchReferences([...receiptReferences, ...competing], scoped);
     for (const reference of admittedDispatchReferences(evidence, nativeClaude, native)) {

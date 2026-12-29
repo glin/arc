@@ -424,6 +424,14 @@ export interface DispatchStatedSessions {
   child: string | null;
   unsaved: boolean;
 }
+// The sessions that a launch named at one `revision` of its receipt and accepted record, for a later read. `cwd` is the
+// working folder of a standalone launch, and null marks a hosted one.
+export interface StatedLaunchRow {
+  revision: string;
+  requester: string;
+  child: string;
+  cwd: string | null;
+}
 // The version of the key index file. It changes whenever a rule of `repositoryKeyRoot`, the entry format or the set of
 // launches that never link changes, so a reader drops a file whose entries follow other rules. The file name holds it, so
 // windows of two Arc builds each keep their own file in one store.
@@ -1175,33 +1183,47 @@ export class DispatchReceipts {
   }
   // Reads the sessions that a launch names without verifying its records. A verified link always names these sessions,
   // because a record that fails verification gives no link. The producer writes each record once. Null stands for a launch
-  // whose records do not answer yet, so only `relationship` can classify it.
-  async statedSessions(id: string, signal?: AbortSignal): Promise<DispatchStatedSessions | null> {
-    const stat = (file: string) => fs.promises.lstat(file).catch(() => null);
+  // whose records do not answer yet, so only `relationship` can classify it. A launch whose two records keep the revision of
+  // its row in `rows` answers without a read of them. A read that finds both sessions sets the row.
+  async statedSessions(
+    id: string,
+    signal?: AbortSignal,
+    rows?: Map<string, StatedLaunchRow>,
+  ): Promise<DispatchStatedSessions | null> {
+    const stat = (file: string) => fs.promises.lstat(file, { bigint: true }).catch(() => null);
     const directory = path.join(this.root, id);
-    let changed = 0;
-    const record = async (name: string): Promise<unknown> => {
-      const file = path.join(directory, name);
-      const found = await fs.promises.lstat(file);
-      if (!found.isFile() || found.size > JSON_BYTES) throw new Error('The dispatch record is unavailable.');
-      changed = Math.max(changed, found.ctimeMs);
+    const files = ['receipt.json', 'accepted.json'].map((name) => path.join(directory, name));
+    const read = async (file: string, found: fs.BigIntStats | null): Promise<unknown> => {
+      if (!found?.isFile() || found.size > JSON_BYTES) throw new Error('The dispatch record is unavailable.');
       return JSON.parse(await fs.promises.readFile(file, { encoding: 'utf8', signal }));
     };
     try {
-      const launch = (await record('receipt.json')) as DispatchLaunch;
-      const { standalone } = launch;
-      if (!launch.requester || (launch.transport === 'standalone') !== !!standalone)
-        return { requester: null, child: null, unsaved: false };
-      const requester = launch.requester.id;
-      const child = ((await record('accepted.json')) as { sessionId?: unknown }).sessionId;
-      if (typeof requester !== 'string' || typeof child !== 'string') return null;
+      const [receipt, accepted] = await Promise.all(files.map(stat));
+      const revision =
+        receipt?.ino && receipt.ctimeNs && accepted?.ino && accepted.ctimeNs
+          ? [receipt, accepted].map((found) => `${found.ino}:${found.size}:${found.ctimeNs}`).join('/')
+          : null;
+      let row = rows?.get(id);
+      if (!row || row.revision !== revision) {
+        const launch = (await read(files[0], receipt)) as DispatchLaunch;
+        const { standalone } = launch;
+        if (!launch.requester || (launch.transport === 'standalone') !== !!standalone)
+          return { requester: null, child: null, unsaved: false };
+        const requester = launch.requester.id;
+        const child = ((await read(files[1], accepted)) as { sessionId?: unknown }).sessionId;
+        if (typeof requester !== 'string' || typeof child !== 'string') return null;
+        row = { revision: revision ?? '', requester, child, cwd: standalone ? standalone.cwd : null };
+        if (revision) rows?.set(id, row);
+      }
+      const { requester, child, cwd } = row;
       // A hosted link needs no saved verification.
-      if (!standalone) return { requester, child, unsaved: false };
+      if (cwd === null) return { requester, child, unsaved: false };
+      // The verification, the startup record and the working folder change without a change of the two records.
       const saved = await stat(this.relationshipCacheFile(id));
       const unsaved =
-        !(saved && saved.mtimeMs >= changed) &&
+        !(saved && saved.mtimeNs >= receipt!.ctimeNs && saved.mtimeNs >= accepted!.ctimeNs) &&
         !!(await stat(path.join(directory, 'startup.json'))) &&
-        !!(await stat(standalone.cwd));
+        !!(await stat(cwd));
       return { requester, child, unsaved };
     } catch {
       return null;

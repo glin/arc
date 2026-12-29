@@ -972,6 +972,12 @@ test.each(['directory', 'root', 'opening'] as const)(
           if (stage === 'opening' && String(file) === target) deny();
           return originalOpen(file, ...args);
         });
+        // The cooperative catalog opens each rollout through this call.
+        const originalOpening = fs.promises.open;
+        const opening = vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
+          if (stage === 'opening' && String(file) === target) deny();
+          return originalOpening(file, ...args);
+        });
         const stat = vi.spyOn(nativeFs, 'statSync').mockImplementation((file, ...args) => {
           if (String(file) === target && denied) {
             checked++;
@@ -1004,6 +1010,7 @@ test.each(['directory', 'root', 'opening'] as const)(
             assert.ok(checked > 0, 'The reader did not classify its actual uncertain pathname');
         } finally {
           stat.mockRestore();
+          opening.mockRestore();
           open.mockRestore();
           enumerate.mockRestore();
           syncBuiltinESMExports();
@@ -1075,6 +1082,56 @@ test.each(['project', 'stat'] as const)(
       }
   },
 );
+
+test('a Codex rollout that disappears after its first record is read leaves the receipt competition', async () => {
+  for (const cooperative of [false, true])
+    for (const code of ['ENOENT', 'ENOTDIR', 'EACCES']) {
+      const fx = competingCostFixture('codex');
+      const report = () =>
+        cooperative
+          ? sessionCostReportAsync(fx.parent.file, fx.options)
+          : sessionCostReport(fx.parent.file, fx.options);
+      assert.deepEqual((await report()).children, []);
+      const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+      const { openSync, statSync } = nativeFs;
+      const openAsync = fs.promises.open;
+      let opened = false,
+        removed = false;
+      const spies = [
+        vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+          opened ||= String(file) === fx.competitor;
+          return openSync(file, ...args);
+        }),
+        vi.spyOn(fs.promises, 'open').mockImplementation((file, ...args) => {
+          opened ||= String(file) === fx.competitor;
+          return openAsync(file, ...args);
+        }),
+        vi.spyOn(nativeFs, 'statSync').mockImplementation((file, ...args) => {
+          if (opened && String(file) === fx.competitor) {
+            if (!removed) fs.unlinkSync(fx.competitor);
+            removed = true;
+            throw Object.assign(new Error('The rollout is unavailable.'), { code });
+          }
+          return Reflect.apply(statSync, nativeFs, [file, ...args]);
+        }),
+      ];
+      syncBuiltinESMExports();
+      try {
+        if (code === 'EACCES') {
+          if (cooperative) await assert.rejects(report() as Promise<unknown>, { code });
+          else assert.throws(report, { code });
+        } else
+          assert.deepEqual(
+            (await report()).children.map((child) => child.sessionId),
+            [fx.child.sessionId],
+          );
+        assert.equal(removed, true);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    }
+});
 
 test.each(['claude', 'codex'] as const)(
   'receipt competition classifies %s body failures inside each read closure',
@@ -1150,70 +1207,69 @@ test.each(['claude', 'codex'] as const)(
   },
 );
 
-// A late-receipt launch names a requester in scope from the start, so its startup file is read once before the failure.
-// A deferred-receipt launch names a requester that only the native subagent walk adds to scope, so its first read is the failing one.
-test.each(['receipt', 'catalog', 'late-receipt', 'deferred-receipt'] as const)(
+// A dispatched worker that a launch of another session also names. A nested requester is a native subagent of a session in
+// another project, so only the native walk adds it to scope.
+function hiddenCompetitionFixture(cooperative: boolean, nested: boolean) {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'codex');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const marker = claudeDispatchTranscript(
+    'python dispatch.py --arc-dispatch',
+    `ARC_DISPATCH_SESSION={"agent":"codex","session_id":"${fx.child.sessionId}"}`,
+  )
+    .map((row) => JSON.stringify(row) + '\n')
+    .join('');
+  fs.appendFileSync(fx.parent.file, marker);
+  const foreignDirectory = path.join(fx.projects, 'foreign-project');
+  let requester = fx.grandchild;
+  if (nested) {
+    const foreign = fx.write('claude', 'eeeeeeee-1111-2222-3333-444444444444');
+    const subtree = path.join(path.dirname(foreign.file), foreign.sessionId, 'subagents');
+    fs.mkdirSync(subtree, { recursive: true });
+    const requesterFile = path.join(subtree, `agent-${requester.sessionId}.jsonl`);
+    fs.renameSync(requester.file, requesterFile);
+    fs.mkdirSync(foreignDirectory, { recursive: true });
+    fs.renameSync(foreign.file, path.join(foreignDirectory, path.basename(foreign.file)));
+    fs.renameSync(path.dirname(subtree), path.join(foreignDirectory, foreign.sessionId));
+    requester = {
+      ...requester,
+      file: path.join(foreignDirectory, foreign.sessionId, 'subagents', path.basename(requesterFile)),
+    };
+  }
+  const launch = fx.launch(requester, fx.child);
+  const options = { roots: { projects: fx.projects, codexSessions: fx.codexSessions } };
+  const report = (sourceOnly = false) =>
+    cooperative
+      ? sessionCostReportAsync(fx.parent.file, { ...options, sourceOnly })
+      : sessionCostReport(fx.parent.file, { ...options, sourceOnly });
+  const startup = path.join(fx.receipts.root, launch.launchId, 'startup.json');
+  return { ...fx, marker, foreignDirectory, startup, report };
+}
+
+// A receipt launch names a requester in scope from the start. A deferred-receipt launch names a requester that only the
+// native subagent walk adds to scope. The first verification of both launches is the failing one.
+test.each(['receipt', 'catalog', 'deferred-receipt'] as const)(
   'dispatch-bearing cost refuses hidden %s competition without a qualified touch',
   async (boundary) => {
     for (const cooperative of [false, true]) {
-      const root = directory(),
-        fx = receiptDispatchFixture(root, 'claude', 'codex');
-      vi.stubEnv('ARC_HOME', fx.home);
-      const marker = claudeDispatchTranscript(
-        'python dispatch.py --arc-dispatch',
-        `ARC_DISPATCH_SESSION={"agent":"codex","session_id":"${fx.child.sessionId}"}`,
-      )
-        .map((row) => JSON.stringify(row) + '\n')
-        .join('');
-      fs.appendFileSync(fx.parent.file, marker);
-      const foreignDirectory = path.join(fx.projects, 'foreign-project');
-      let requester = fx.grandchild;
-      if (boundary === 'catalog' || boundary === 'deferred-receipt') {
-        const foreign = fx.write('claude', 'eeeeeeee-1111-2222-3333-444444444444');
-        const subtree = path.join(path.dirname(foreign.file), foreign.sessionId, 'subagents');
-        fs.mkdirSync(subtree, { recursive: true });
-        const requesterFile = path.join(subtree, `agent-${requester.sessionId}.jsonl`);
-        fs.renameSync(requester.file, requesterFile);
-        fs.mkdirSync(foreignDirectory, { recursive: true });
-        fs.renameSync(foreign.file, path.join(foreignDirectory, path.basename(foreign.file)));
-        fs.renameSync(path.dirname(subtree), path.join(foreignDirectory, foreign.sessionId));
-        requester = {
-          ...requester,
-          file: path.join(foreignDirectory, foreign.sessionId, 'subagents', path.basename(requesterFile)),
-        };
-      }
-      const launch = fx.launch(requester, fx.child);
-      const options = { roots: { projects: fx.projects, codexSessions: fx.codexSessions } };
-      const report = (sourceOnly = false) =>
-        cooperative
-          ? sessionCostReportAsync(fx.parent.file, { ...options, sourceOnly })
-          : sessionCostReport(fx.parent.file, { ...options, sourceOnly });
+      const fx = hiddenCompetitionFixture(cooperative, boundary !== 'receipt');
+      const { report } = fx;
       assert.deepEqual((await report()).children, []);
       const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
       const originalDirectory = nativeFs.readdirSync,
         originalOpen = nativeFs.openSync;
-      let denied = 0,
-        startupSeen = false;
-      const target = path.join(fx.receipts.root, launch.launchId, 'startup.json');
+      let denied = 0;
       const failure = Object.assign(new Error('Competing source is unavailable.'), { code: 'EACCES' });
       const enumerate = vi.spyOn(nativeFs, 'readdirSync').mockImplementation((file, ...args) => {
-        if (boundary === 'catalog' && String(file) === foreignDirectory) {
+        if (boundary === 'catalog' && String(file) === fx.foreignDirectory) {
           denied++;
           throw failure;
         }
         return Reflect.apply(originalDirectory, nativeFs, [file, ...args]);
       });
       const open = vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
-        if (String(file) === target) {
-          if (
-            boundary === 'receipt' ||
-            boundary === 'deferred-receipt' ||
-            (boundary === 'late-receipt' && startupSeen)
-          ) {
-            denied++;
-            throw failure;
-          }
-          startupSeen = true;
+        if (boundary !== 'catalog' && String(file) === fx.startup) {
+          denied++;
+          throw failure;
         }
         return originalOpen(file, ...args);
       });
@@ -1227,7 +1283,7 @@ test.each(['receipt', 'catalog', 'late-receipt', 'deferred-receipt'] as const)(
         }
         assert.ok(denied > 0);
         // A native-only selection has no admitted dispatch child for this uncertainty to invalidate.
-        fs.writeFileSync(fx.parent.file, fs.readFileSync(fx.parent.file, 'utf8').replace(marker, ''));
+        fs.writeFileSync(fx.parent.file, fs.readFileSync(fx.parent.file, 'utf8').replace(fx.marker, ''));
         assert.deepEqual((await report()).children, []);
       } finally {
         open.mockRestore();
@@ -1237,6 +1293,34 @@ test.each(['receipt', 'catalog', 'late-receipt', 'deferred-receipt'] as const)(
     }
   },
 );
+
+test('dispatch-bearing cost verifies a competing launch once and keeps its link', async () => {
+  for (const cooperative of [false, true]) {
+    const { report, startup } = hiddenCompetitionFixture(cooperative, false);
+    const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+    const originalOpen = nativeFs.openSync;
+    let opened = 0;
+    // The first verification reads the startup file. A second one meets a refused read.
+    const open = vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+      if (String(file) === startup && ++opened > 1)
+        throw Object.assign(new Error('Competing source is unavailable.'), { code: 'EACCES' });
+      return originalOpen(file, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual((await report(true)).children, []);
+      assert.equal(opened, 0);
+      for (let retry = 0; retry < 2; retry++) {
+        opened = 0;
+        assert.deepEqual((await report()).children, []);
+        assert.equal(opened, 1);
+      }
+    } finally {
+      open.mockRestore();
+      syncBuiltinESMExports();
+    }
+  }
+});
 
 test.each(['missing', 'non-directory', 'opening', 'later-opening'] as const)(
   'receipt competition preserves %s storage policy with a catalog refusal',
@@ -1576,7 +1660,10 @@ test('a known unrelated receipt preserves a dispatch-bearing tree with an unrela
   }
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 function write(file: string, records: object[]): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1684,6 +1771,324 @@ test('a cooperative report sees a competing launch that is accepted after the id
     syncBuiltinESMExports();
   }
 });
+
+// A clock that is 10 s past the change times of the files that a test writes, so a cooperative report saves their rows.
+function settledClock(): void {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10_000 });
+}
+
+function savedClaims(home: string): {
+  transcripts: Record<string, { revision: string; tokens: string[] | null }>;
+  launches: Record<string, unknown>;
+} {
+  return JSON.parse(fs.readFileSync(path.join(home, 'cache', 'cost-claims.json'), 'utf8'));
+}
+
+// Every file that `run` opens, by either interface.
+async function openedFiles(run: () => Promise<unknown>): Promise<string[]> {
+  const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+  const files: string[] = [];
+  const { openSync } = nativeFs;
+  const { open, readFile } = fs.promises;
+  const spies = [
+    vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+      files.push(String(file));
+      return openSync(file, ...args);
+    }),
+    vi.spyOn(fs.promises, 'open').mockImplementation((file, ...args) => {
+      files.push(String(file));
+      return open(file, ...args);
+    }),
+    vi.spyOn(fs.promises, 'readFile').mockImplementation(((file: string, ...args: unknown[]) => {
+      files.push(file);
+      return Reflect.apply(readFile, fs.promises, [file, ...args]);
+    }) as typeof fs.promises.readFile),
+  ];
+  syncBuiltinESMExports();
+  try {
+    await run();
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+  }
+  return files;
+}
+
+test('a repeated report of a dispatched tree opens no unchanged unrelated transcript or launch record', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  fx.launch();
+  const [requester, target] = ['d', 'e'].map((letter) =>
+    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
+  );
+  const launches = [fx.launch(requester, target), fx.hosted(requester, target)];
+  const transcripts = [fx.grandchild, requester, target].map((session) => session.file);
+  settledClock();
+  let sources: string[] = [];
+  const report = async () => {
+    const found = await sessionSourcesAsync(fx.parent.file, roots);
+    sources = found.map((source) => source.sessionId);
+  };
+  const first = await openedFiles(report);
+  assert.deepEqual(sources, fx.ids.slice(0, 2));
+  const unrelated = [
+    ...transcripts,
+    ...launches.map(({ launchId }) => path.join(fx.receipts.root, launchId) + path.sep),
+  ];
+  const reached = (opened: string[]) => unrelated.filter((file) => opened.some((name) => name.startsWith(file)));
+  assert.deepEqual(reached(first), unrelated);
+  const second = await openedFiles(report);
+  assert.deepEqual(sources, fx.ids.slice(0, 2));
+  assert.ok(second.includes(fx.parent.file));
+  assert.deepEqual(reached(second), []);
+  // A transcript that left the store leaves the index.
+  fs.unlinkSync(target.file);
+  await report();
+  assert.deepEqual(Object.keys(savedClaims(fx.home).transcripts).sort(), [fx.grandchild.file, requester.file].sort());
+});
+
+const RECEIPT_COMMAND = 'python dispatch.py --arc-dispatch';
+const receiptLine = (fields: string) => `ARC_DISPATCH_SESSION={"agent":"claude",${fields}}`;
+const CLAIM_CHUNK = 1024 * 1024;
+const dispatchResult = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'dispatch-1', content: '' }] };
+// `cut` puts the end of the first 1 MiB read that many bytes after the start of `ID` or of the key.
+test.each<[string, string, (id: string) => string, { cut?: [from: string, bytes: number]; hidden?: true }?]>([
+  ['receipt line', RECEIPT_COMMAND, (id) => receiptLine(`"session_id":"${id}"`)],
+  ['short receipt line', RECEIPT_COMMAND, (id) => receiptLine(`"session_id":"${id.slice(0, 8)}"`)],
+  ['receipt line with whitespace', RECEIPT_COMMAND, (id) => receiptLine(`"session_id" \t:\t  "${id}"`)],
+  [
+    'receipt line with an escaped key',
+    RECEIPT_COMMAND,
+    (id) => receiptLine(`"\\u0073ession_id":"${id}"`),
+    { hidden: true },
+  ],
+  [
+    'receipt line with an escaped ID',
+    RECEIPT_COMMAND,
+    (id) => receiptLine(`"session_id":"\\u0062${id.slice(1)}"`),
+    { hidden: true },
+  ],
+  [
+    'receipt line cut in its key',
+    RECEIPT_COMMAND,
+    (id) => receiptLine(`"session_id":"${id}"`),
+    { cut: ['session_id', 5] },
+  ],
+  ['receipt line cut in its ID', RECEIPT_COMMAND, (id) => receiptLine(`"session_id":"${id}"`), { cut: ['ID', 12] }],
+  [
+    'receipt line cut before its ID',
+    RECEIPT_COMMAND,
+    (id) => receiptLine(`"session_id":${' '.repeat(600)}"${id}"`),
+    { cut: ['ID', -300] },
+  ],
+  ['receipt line with a long gap', RECEIPT_COMMAND, (id) => receiptLine(`"session_id":${' '.repeat(3900)}"${id}"`)],
+  [
+    'thread.started event',
+    'codex exec --json review',
+    (id) => JSON.stringify({ type: 'thread.started', thread_id: id }),
+  ],
+  ['background line', 'claude --bg "review"', (id) => `backgrounded · ${id.slice(0, 8)} · Review`],
+  [
+    'background line with whitespace',
+    'claude --bg "review"',
+    (id) => `Backgrounded${' '.repeat(25)}\t\u2003·\u00a0\t${id.slice(0, 8)} · Review`,
+  ],
+  [
+    'print result',
+    'claude -p "review" --output-format json',
+    (id) => JSON.stringify({ type: 'result', session_id: id }),
+  ],
+  [
+    'print result with one digit',
+    'claude -p "review" --output-format json',
+    (id) => JSON.stringify({ type: 'result', session_id: id[0].toUpperCase() }),
+  ],
+])(
+  'a second claim in a %s removes a dispatched session after its transcript got a row',
+  async (_, command, output, options) => {
+    const codex = command.startsWith('codex');
+    const fx = receiptDispatchFixture(directory(), 'claude', codex ? 'codex' : 'claude');
+    vi.stubEnv('ARC_HOME', fx.home);
+    const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+    fx.launch();
+    const { file } = fx.grandchild;
+    const id = fx.child.sessionId;
+    const claim = (session: string) =>
+      claudeDispatchTranscript(command, output(session))
+        // The output stands once in the transcript, in the field that the reader takes.
+        .map((row) => ('toolUseResult' in row ? { ...row, message: dispatchResult } : row))
+        .map((row) => JSON.stringify(row) + '\n')
+        .join('');
+    const opening = fs.readFileSync(file, 'utf8');
+    let padding = '';
+    if (options?.cut) {
+      const [from, bytes] = options.cut;
+      const at = claim(id).indexOf(from === 'ID' ? id : from) + bytes;
+      const row = (length: number) => JSON.stringify({ type: 'ignored', padding: 'x'.repeat(length) }) + '\n';
+      padding = row(CLAIM_CHUNK - opening.length - at - row(0).length);
+      assert.equal(opening.length + padding.length + at, CLAIM_CHUNK);
+    }
+    settledClock();
+    // The first text names a session that does not exist. The rewrite keeps the size and the modification time.
+    fs.writeFileSync(file, opening + padding + claim(id.replaceAll('b', 'f')));
+    const written = new Date('2026-01-01T00:00:00Z');
+    fs.utimesSync(file, written, written);
+    const before = fs.statSync(file);
+    assert.deepEqual(await sameSources(fx.parent.file, roots), fx.ids.slice(0, 2));
+    assert.equal(savedClaims(fx.home).transcripts[file].tokens === null, options?.hidden === true);
+    fs.writeFileSync(file, opening + padding + claim(id));
+    fs.utimesSync(file, written, written);
+    assert.deepEqual([fs.statSync(file).size, fs.statSync(file).mtimeMs], [before.size, before.mtimeMs]);
+    for (let report = 0; report < 2; report++)
+      assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId]);
+  },
+);
+
+test('a report saves no row of a transcript whose change time is under two seconds old', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  fx.launch();
+  const changed = Math.floor(fs.statSync(fx.grandchild.file).ctimeMs);
+  for (const [age, rows] of [
+    [1_999, []],
+    [2_000, [fx.grandchild.file]],
+  ] as const) {
+    vi.useFakeTimers({ toFake: ['Date'], now: changed + age });
+    await sessionSourcesAsync(fx.parent.file, roots);
+    assert.deepEqual(Object.keys(savedClaims(fx.home).transcripts), rows);
+  }
+});
+
+test('an unreadable foreign transcript refuses a report that has no row for it', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  fx.launch();
+  settledClock();
+  const nativeFs = createRequire(__filename)('node:fs') as typeof fs;
+  const { openSync } = nativeFs;
+  const openAsync = fs.promises.open;
+  const denied = () => Object.assign(new Error('The transcript is unavailable.'), { code: 'EACCES' });
+  const spies = [
+    vi.spyOn(nativeFs, 'openSync').mockImplementation((file, ...args) => {
+      if (String(file) === fx.grandchild.file) throw denied();
+      return openSync(file, ...args);
+    }),
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
+      if (String(file) === fx.grandchild.file) throw denied();
+      return openAsync(file, ...args);
+    }),
+  ];
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(sessionSourcesAsync(fx.parent.file, roots), {
+      message: `Cannot read transcript: ${fx.grandchild.file}`,
+    });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await sameSources(fx.parent.file, roots), fx.ids.slice(0, 2));
+});
+
+test('a cancelled claim search closes its files', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  fx.launch();
+  for (let index = 0; index < 20; index++)
+    fx.write('claude', `${index.toString(16).padStart(8, '0')}-aaaa-bbbb-cccc-dddddddddddd`);
+  const controller = new AbortController();
+  const handles: fs.promises.FileHandle[] = [];
+  const originalOpen = fs.promises.open;
+  const open = vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
+    const handle = await originalOpen(file, ...args);
+    handles.push(handle);
+    controller.abort();
+    return handle;
+  });
+  try {
+    await assert.rejects(sessionSourcesAsync(fx.parent.file, roots, false, controller.signal), { name: 'AbortError' });
+    // Each of the eight readers opens at most one file after the cancellation.
+    assert.ok(handles.length > 0 && handles.length <= 8, String(handles.length));
+    assert.deepEqual(
+      handles.filter((handle) => handle.fd !== -1),
+      [],
+    );
+  } finally {
+    open.mockRestore();
+  }
+});
+
+test('a launch whose startup record arrives after its identity row still gets its first verification saved', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  const [requester, target] = ['d', 'e'].map((letter) =>
+    fx.write('claude', `${letter.repeat(8)}-1111-2222-3333-444444444444`),
+  );
+  const folder = directory();
+  const { launchId } = fx.launch(requester, target, true, false, 0, folder);
+  fx.receipts.standaloneSession(launchId, target.sessionId);
+  await sessionSourcesAsync(fx.parent.file, roots);
+  const row = savedClaims(fx.home).launches[launchId];
+  assert.ok(row);
+  fx.accept(launchId, target, folder);
+  const identities = vi.spyOn(fs.promises, 'readFile');
+  await sessionSourcesAsync(fx.parent.file, roots);
+  assert.deepEqual(identities.mock.calls, [], 'The report read the identity records again');
+  identities.mockRestore();
+  assert.deepEqual(savedClaims(fx.home).launches[launchId], row);
+  fs.rmdirSync(folder);
+  assert.deepEqual(await sameSources(requester.file, roots), [requester.sessionId, target.sessionId]);
+});
+
+test('a kept launch link ends when the native walk finds a second transcript of its requester', async () => {
+  const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
+  vi.stubEnv('ARC_HOME', fx.home);
+  const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
+  fx.launch();
+  assert.deepEqual(await sameSources(fx.parent.file, roots), fx.ids.slice(0, 2));
+  const subagents = path.join(path.dirname(fx.grandchild.file), fx.grandchild.sessionId, 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  fs.copyFileSync(fx.parent.file, path.join(subagents, `agent-${fx.parent.sessionId}.jsonl`));
+  assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId]);
+});
+
+test.each(['truncated', 'other version', 'malformed rows', 'unwritable'] as const)(
+  'a cost report with a %s claim file keeps its figures',
+  async (state) => {
+    const fx = competingCostFixture('claude', 'claude');
+    const { roots } = fx.options;
+    settledClock();
+    const cache = path.join(fx.home, 'cache');
+    const file = path.join(cache, 'cost-claims.json');
+    if (state === 'unwritable') fs.writeFileSync(cache, 'unavailable');
+    else {
+      assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId]);
+      const text = fs.readFileSync(file, 'utf8');
+      // Each row keeps its revision and names no session, so a reader that takes it misses the claim.
+      const rows = Object.fromEntries(
+        Object.entries(savedClaims(fx.home).transcripts).map(([key, row]) => [key, { ...row, tokens: [] as unknown }]),
+      );
+      if (state === 'truncated') fs.writeFileSync(file, text.slice(0, -40));
+      if (state === 'other version') fs.writeFileSync(file, JSON.stringify({ version: 0, transcripts: rows }));
+      if (state === 'malformed rows') {
+        for (const row of Object.values(rows)) row.tokens = [1];
+        fs.writeFileSync(file, JSON.stringify({ version: 1, transcripts: rows, launches: { a: null } }));
+      }
+    }
+    assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId]);
+    if (state === 'unwritable') assert.equal(fs.readFileSync(cache, 'utf8'), 'unavailable');
+    else assert.ok(savedClaims(fx.home).transcripts[fx.competitor].tokens?.includes(fx.child.sessionId));
+    // Without the claim, the worker stays on the bill.
+    const text = fs.readFileSync(fx.competitor, 'utf8');
+    fs.writeFileSync(fx.competitor, text.replaceAll('ARC_DISPATCH_SESSION=', 'NO_DISPATCH_SESSION='));
+    assert.deepEqual(await sameSources(fx.parent.file, roots), fx.ids.slice(0, 2));
+  },
+);
 
 test('a session cost counts the workers that a window hosts for its session and its native subagent', async () => {
   const fx = receiptDispatchFixture(directory(), 'claude', 'codex');
