@@ -519,8 +519,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     return row;
   };
   // Arrow keys reach label actions, record-row buttons, the Context action, and the worktree link.
-  const POP_PRESSES =
-    '.chippopnamelink, .chippoprows button, .context-bound button, .context-idle button, .sessionworktreelink';
+  const POP_PRESSES = '.chippopnamelink, .chippoprows button, .context-actions button, .sessionworktreelink';
   // The Tab walk holds presses, row figure stops, rows without links, the cost tabs, the View more
   // expander, the Context disclosures and the notes disclosure. The arrow keys walk presses alone.
   const POP_TAB_STOPS = `${POP_PRESSES}, .chippoprows [tabindex="0"], .poptabs [tabindex="0"], .costmore summary, .context-messages summary, .chippopnotes summary`;
@@ -1009,8 +1008,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     const focused = [
       '.sessionworktreelink',
       '.poptabs [tabindex="0"]',
-      '.context-bound button',
-      '.context-idle button',
+      '.context-now',
+      '.context-idle',
       '.context-messages summary',
       '.chippopnotes summary',
       '.costmore summary',
@@ -1022,8 +1021,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       drawInto(value, withActions);
       if (scrolled && pop.classList.contains('chippop-files')) pop.scrollTop = scrolled;
       if (focused) {
-        const target =
-          pop.querySelector<HTMLElement>(focused) ?? pop.querySelector<HTMLElement>('.context-bound button') ?? pop;
+        const target = pop.querySelector<HTMLElement>(focused) ?? pop.querySelector<HTMLElement>('.context-now') ?? pop;
         if (target === pop) pop.tabIndex = -1;
         target.focus({ preventScroll: true });
       }

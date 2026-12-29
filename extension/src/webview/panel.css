@@ -7203,40 +7203,57 @@ button.railfilterlabel:focus-visible {
 .context-breakdown + .context-bound {
   margin-top: 0.75em;
 }
-/* The word Compact starts at the left text edge, past the button's own padding and border. */
-.context-bound .cpick {
-  flex: none;
-  font-size: inherit;
-  margin-right: auto;
-  margin-left: calc(-0.38em - 1px);
-}
+/* Remaining is a row with its name at the left and its figure under the figure of the head. */
 .context-remaining {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
   white-space: nowrap;
 }
 .context-remaining-label {
   color: var(--vscode-foreground);
 }
-/* One View menu option as wide as the popover. Its box stays put when the chosen words turn semibold. */
-.context-idle.railfiltermatch {
+/* Compact now and Compact when idle are two option pills, each as wide as its words. */
+.context-actions.railfiltermatch {
   margin-top: 0.6em;
   padding: 0;
 }
-.context-idle .railfilterlabel {
-  flex: 1;
-  text-align: center;
+.context-actions .railfilterlabel {
+  flex: none;
 }
-.context-idle-words {
+/* An action reads in the foreground ink. The muted ink belongs to a choice that is off. */
+.context-actions .context-now {
+  color: var(--vscode-foreground);
+}
+/* The tick stands in the left padding. The right padding is smaller by the room that the semibold words hold. */
+.context-actions .context-idle {
   position: relative;
+  padding-right: 1.25em;
+  padding-left: 1.7em;
 }
 .context-idle .picktick {
   position: absolute;
-  right: 100%;
-  margin-right: 0.4em;
+  left: 0.6em;
   color: inherit;
   font-size: inherit;
 }
-.context-idle [aria-pressed='false'] .picktick {
+.context-idle[aria-pressed='false'] .picktick {
   display: none;
+}
+/* The words hold the width of their semibold form, so the box keeps its width when the choice turns on. */
+.context-idle-words {
+  display: inline-block;
+  vertical-align: top;
+}
+.context-idle-words::after {
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
+  content: attr(data-words);
 }
 .context-notes {
   margin: 0.7em 0;

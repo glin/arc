@@ -32406,7 +32406,8 @@ test('active Context feedback explains its measurement boundary and preserves re
     const remaining = fakeFind(rendered, '.context-remaining')!;
     assert.equal(fakeFind(remaining, '.chippopvalue')!.textContent, '49k');
     const compact = fakeFind(rendered, 'button')!;
-    assert.equal(compact.getAttribute('aria-label'), 'Compact this session');
+    assert.equal(compact.textContent, 'Compact now');
+    assert.equal(compact.getAttribute('aria-label'), null);
     compact.listeners.click[0]({ stopPropagation() {} });
     assert.equal(compacted, true);
   }
@@ -32442,10 +32443,9 @@ test('the Compact when idle button needs its terms, and its hint changes at the 
         : {}),
     };
     drawContextDetail(document, host, view);
-    const row = fakeFind(host as unknown as FakeElement, '.context-idle');
     // The button is the only part that shows the choice.
     assert.equal(fakeFind(host as unknown as FakeElement, '.context-idle-own'), null);
-    return row && fakeFind(row, 'button');
+    return fakeFind(host as unknown as FakeElement, '.context-idle');
   };
   assert.deepEqual(
     [draw(200_000, true, true)!.getAttribute('aria-pressed'), draw(200_000, true)!.getAttribute('aria-pressed')],

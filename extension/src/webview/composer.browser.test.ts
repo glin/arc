@@ -92,7 +92,7 @@ test('Tab reaches the Compact when idle button, and a saved choice leaves it foc
     await post(page, payload);
     await page.locator('.cctx').focus();
     const pop = page.locator('#composer-context-detail');
-    await pop.locator('.context-bound button').focus();
+    await pop.locator('.context-now').focus();
     await page.keyboard.press('Tab');
     const control = await pop.getByRole('button', { name: 'Compact when idle' }).elementHandle();
     const focused = () => control!.evaluate((node) => node === document.activeElement);
@@ -133,7 +133,7 @@ test('a late saved state never moves the Compact when idle choice back', async (
     await answer(false);
     await page.locator('.cctx').focus();
     const pop = page.locator('#composer-context-detail');
-    const control = pop.locator('.context-idle button');
+    const control = pop.locator('.context-idle');
     const shown = () => control.getAttribute('aria-pressed');
     await control.focus();
     for (let press = 0; press < 3; press++) await page.keyboard.press('Space');
@@ -259,10 +259,7 @@ test(
         await disclosure.locator('.context-category-label', { hasText: /^Unattributed/ }).getAttribute('title'),
       );
       await page.keyboard.press('Tab');
-      assert.equal(
-        await pop.locator('.context-bound button').evaluate((node) => node === document.activeElement),
-        true,
-      );
+      assert.equal(await pop.locator('.context-now').evaluate((node) => node === document.activeElement), true);
       await page.keyboard.press('Shift+Tab');
       await refresh({ ...detail, capturedAt: 2 });
       assert.equal(await summary.evaluate((node) => node === document.activeElement), true);
@@ -275,10 +272,7 @@ test(
       const { messageBreakdown: _messages, ...categories } = detail;
       await refresh({ ...categories, capturedAt: 3 });
       assert.equal(await disclosure.count(), 0);
-      assert.equal(
-        await pop.locator('.context-bound button').evaluate((node) => node === document.activeElement),
-        true,
-      );
+      assert.equal(await pop.locator('.context-now').evaluate((node) => node === document.activeElement), true);
       await refresh({ ...detail, capturedAt: 4 });
       assert.equal(await disclosure.evaluate((node) => (node as HTMLDetailsElement).open), true);
       await summary.focus();
@@ -663,9 +657,7 @@ test(
         assert.ok(spoken.includes('Context that Arc cannot assign to a category'), 'the name lost its explanation');
         await page.keyboard.press('Tab');
         assert.equal(
-          await detail
-            .getByRole('button', { name: 'Compact this session' })
-            .evaluate((node) => node === document.activeElement),
+          await detail.getByRole('button', { name: 'Compact now' }).evaluate((node) => node === document.activeElement),
           true,
         );
         assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "compact").length'), 0);
@@ -695,7 +687,7 @@ test(
       await page.locator('#prompt').focus();
       await page.locator('.cctx').focus();
       const activeDetail = page.locator('#composer-context-detail');
-      const compact = activeDetail.getByRole('button', { name: 'Compact this session' });
+      const compact = activeDetail.getByRole('button', { name: 'Compact now' });
       await compact.focus();
       const answer = async () => {
         const request = await page.evaluate<any>('window.__posted.filter(m => m.type === "contextDetail").at(-1)');
@@ -965,8 +957,8 @@ test(
         },
       });
       const breakdown = detail.locator('.context-breakdown');
-      const compactButton = detail.locator('.context-bound button');
-      await detail.locator('.context-bound button').click({ trial: true, timeout: 5_000 });
+      const compactButton = detail.locator('.context-now');
+      await detail.locator('.context-now').click({ trial: true, timeout: 5_000 });
       await compactButton.focus();
       const refreshed = statePayload;
       const composer = (refreshed.usage as { composer: { context: { used: number; generation: number } } }).composer;
@@ -1076,7 +1068,7 @@ test(
           reserve: null,
         },
       });
-      await detail.locator('.context-bound button').focus();
+      await detail.locator('.context-now').focus();
       composer.context.generation += 1;
       await post(page, refreshed);
       await page.evaluate(() => {

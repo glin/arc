@@ -24,8 +24,8 @@ export interface ContextDetailView {
 // Shows the current choice on the button of a drawn popover. A change of the choice alone redraws nothing, so the focus
 // and the hint stay on the button.
 export function showIdleChoice(host: ParentNode, idle: { on: boolean } | undefined): void {
-  const row = idle && host.querySelector('.context-idle');
-  if (row) row.querySelector('button')!.setAttribute('aria-pressed', String(idle.on));
+  const toggle = idle && host.querySelector('.context-idle');
+  if (toggle) toggle.setAttribute('aria-pressed', String(idle.on));
 }
 
 const UNATTRIBUTED_TITLES: Readonly<Record<string, string>> = {
@@ -226,30 +226,31 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
     amount.append(el('span', 'sr-only', ` (${remaining.toLocaleString('en-US')} tokens)`));
   }
   remainder.append(...inlineText([el('span', 'context-remaining-label', 'Remaining'), amount]));
+  bound.append(remainder);
+  host.append(bound);
+  const { idle } = value;
+  if (!value.compact && !idle) return;
+  // Both buttons share the box of an option pill. Compact now runs an action, so it never takes the chosen look.
+  const actions = el('div', 'railfiltermatch context-actions');
   if (value.compact) {
-    const button = el('button', 'cpick', 'Compact');
+    const button = el('button', 'railfilterlabel context-now', 'Compact now');
     button.type = 'button';
-    button.setAttribute('aria-label', 'Compact this session');
     button.dataset.hint = 'Compact this session to free context';
     button.addEventListener('click', (event) => {
       event.stopPropagation();
       value.run();
     });
-    bound.append(button);
+    actions.append(button);
   }
-  bound.append(remainder);
-  host.append(bound);
-  const { idle } = value;
   if (idle) {
-    const row = el('div', 'railfiltermatch context-idle');
-    const toggle = el('button', 'railfilterlabel');
+    const toggle = el('button', 'railfilterlabel context-idle');
     toggle.type = 'button';
-    // The tick stands before the words while the choice is on, and the words keep their place.
-    const words = el('span', 'context-idle-words');
+    // The tick has a place of its own before the words, so the words and the box stay put when the choice changes.
     const tick = el('span', 'picktick', '\u2713');
     tick.setAttribute('aria-hidden', 'true');
-    words.append(tick, 'Compact when idle');
-    toggle.append(words);
+    const words = el('span', 'context-idle-words', 'Compact when idle');
+    words.dataset.words = 'Compact when idle';
+    toggle.append(tick, words);
     const hint = 'Compacts just before the prompt cache expires';
     const detail =
       used < idle.minimum
@@ -262,8 +263,8 @@ export function drawContextDetail(document: Document, host: HTMLElement, value: 
       event.stopPropagation();
       showIdleChoice(host, { on: idle.toggle(toggle.getAttribute('aria-pressed') !== 'true') });
     });
-    row.append(toggle);
-    host.append(row);
-    showIdleChoice(host, idle);
+    actions.append(toggle);
   }
+  host.append(actions);
+  showIdleChoice(host, idle);
 }

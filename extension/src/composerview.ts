@@ -1089,7 +1089,7 @@ export interface ComposerContext {
   // The figure's tooltip and accessible name describe the percentage. The redundant
   // bar is hidden from screen readers.
   name: string;
-  // The command available to the Compact button in Context detail.
+  // The command available to the Compact now button in Context detail.
   compact: string;
   // The Compact when idle button, absent where Arc offers none.
   idle?: IdleCompactChoice;

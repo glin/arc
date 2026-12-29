@@ -46,7 +46,7 @@ Prompt assembly places typed text before comments. Codex retains surrounding whi
 
 ## Compaction and reset
 
-Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Compact and typed `/compact` wait behind a queued Codex `/new`. Typed `/clear` waits behind the first waiting reader entry unless that entry failed or waits behind a failed reset. Codex also rejects `turn/start` during other native compactions.
+Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact now leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Compact now and typed `/compact` wait behind a queued Codex `/new`. Typed `/clear` waits behind the first waiting reader entry unless that entry failed or waits behind a failed reset. Codex also rejects `turn/start` during other native compactions.
 
 A bare `/compact` awaiting delivery without comment claims or files offers Cancel. A Claude compaction with instructions offers Drop. A queued `/compact` with comments or files uses ordinary prompt delivery and offers Drop. A compaction with uncertain delivery stays in the queue for recovery and offers Drop. After a confirmed cancellation, Arc saves the queue without that entry before sending the next prompt.
 
