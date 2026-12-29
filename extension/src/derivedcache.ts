@@ -1095,7 +1095,7 @@ export const MAX_CODEX_DISPATCH_CURSOR_BYTES = 64 * 1024 * 1024;
 export { MAX_CLAUDE_CHILD_REFERENCES_PER_FILE };
 // Bump when Claude or Codex dispatched spend reading changes what it derives. A mismatch drops the saved
 // facts and keeps their rows.
-export const DISPATCH_FACTS_VERSION = 10;
+export const DISPATCH_FACTS_VERSION = 11;
 export const MAX_SAVED_DISPATCH_FACTS_BYTES = 16 * 1024 * 1024;
 
 // A dispatched session's settled spend facts at one file revision and spend tree.
@@ -1183,7 +1183,7 @@ export type MetadataGenerations = Readonly<Record<AgentKind, number>>;
 // The initial metadata budget, `INITIAL_RAIL_READ_BYTES`, spreads large workspace rebuilds across refreshes.
 // Targeted invalidation avoids a full rebuild when affected entries are identifiable at load.
 // Codex opening rows use `CODEX_META_VERSION` from codexopenings.ts and survive these generation changes.
-export const METADATA_GENERATIONS: MetadataGenerations = { claude: 80, codex: 75 };
+export const METADATA_GENERATIONS: MetadataGenerations = { claude: 81, codex: 75 };
 
 // The agent generations that each shared `metadataVersion` of `derived-session-cache-v1.json` matches.
 // Each pair names the agent generation of the stored facts.
@@ -1529,6 +1529,7 @@ function usageParts(value: unknown): boolean {
         nullableFinite(part.contextWindow) &&
         (part.contextBand === null || part.contextBand === 'short' || part.contextBand === 'long') &&
         isUsageInferenceClass(part.inferenceClass) &&
+        (part.bedrockProfile === undefined || nonEmptyText(part.bedrockProfile)) &&
         (part.serviceTier === null || nonEmptyText(part.serviceTier)) &&
         (part.unclassifiedCacheWrite === undefined || nonNegative(part.unclassifiedCacheWrite)) &&
         (part.incomplete === undefined || typeof part.incomplete === 'boolean') &&

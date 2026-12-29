@@ -18633,16 +18633,16 @@ test.each([
   ['claude-fable-5-2', 0.3112642],
   ['claude-opus-5-6', BEDROCK_LIST_PRICE],
   ['claude-sonnet-5-6', BEDROCK_LIST_PRICE / 2],
-])('%s Bedrock turns use the attached profile or the regional fallback', (model, listPrice) => {
+])('%s Bedrock turns use the attached profile, or list price without one', (model, listPrice) => {
   const source = BEDROCK_SESSION.replaceAll('claude-opus-5-5', model);
   for (const [profile, multiplier, inferenceClass] of [
     [`global.anthropic.${model}`, 1, null],
     [`us.anthropic.${model}[1m]`, 1.1, 'bedrock-regional'],
-    [`anthropic.${model}`, 1.1, 'bedrock-regional'],
+    [`anthropic.${model}`, 1, null],
     [`in.anthropic.${model}`, 1.1, 'bedrock-regional'],
     [`us-gov.anthropic.${model}`, 1.2, 'bedrock-govcloud'],
     [`us-gov.anthropic.${model}[1m]`, 1.2, 'bedrock-govcloud'],
-    [null, 1.1, 'bedrock-regional'],
+    [null, 1, null],
   ] as const) {
     const text = profile
       ? source.replace(`us.anthropic.${model}[1m]`, profile)
@@ -18665,10 +18665,12 @@ test.each([
 test.each([
   ['us.anthropic.claude-opus-5-5[1m]', 1.1, 'bedrock-regional'],
   ['global.anthropic.claude-opus-5-5[1m]', 1, null],
-  ['apac.anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
+  ['apac.anthropic.claude-opus-5-5', 1, null],
+  ['jp.anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
+  ['au.anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
   ['eu.anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
-  ['anthropic.claude-opus-5-5', 1.1, 'bedrock-regional'],
-  [null, 1.1, 'bedrock-regional'],
+  ['anthropic.claude-opus-5-5', 1, null],
+  [null, 1, null],
 ] as const)(
   'a Bedrock session on profile %s prices each response once at %s times list',
   (profile, multiplier, fee) => {
@@ -18687,15 +18689,174 @@ test.each([
   },
 );
 
-test('a GovCloud profile of a model that AWS does not list there keeps the regional charge', () => {
+test('a GovCloud profile of a model that AWS does not list there pays list', () => {
   const text = (profile: string) =>
     BEDROCK_SESSION.replace('us.anthropic.claude-opus-5-5[1m]', `${profile}.anthropic.claude-opus-4-7`).replaceAll(
       'claude-opus-5-5',
       'claude-opus-4-7',
     );
   const list = bedrockSessionCost(text('global')).cost;
-  assert.ok(Math.abs(bedrockSessionCost(text('us-gov')).cost - list * 1.1) < 1e-9);
+  assert.ok(Math.abs(bedrockSessionCost(text('us-gov')).cost - list) < 1e-9);
 });
+
+const PROFILE_ARN = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/';
+const OPUS_56 = 'claude-opus-5-6';
+
+// One Opus 5.6 response of Claude Code 2.1.358 on Bedrock, with the profile that its request names and the profile of
+// the attachment before it. Its list price is $0.1571.
+function profiledRecords(requested: string | null, attached: string | null, id = 'fixture001') {
+  const usage = {
+    input_tokens: 2,
+    output_tokens: 4,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 19626,
+    cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 19626 },
+  };
+  return [
+    ...(attached === null
+      ? []
+      : [{ type: 'attachment', attachment: { type: 'model', identity: { modelId: attached } } }]),
+    {
+      ...assistantText('OK', 2),
+      ...(requested === null ? {} : { requestedModel: requested }),
+    },
+  ].map((record) =>
+    'message' in record
+      ? { ...record, message: { ...record.message, id: `msg_bdrk_${id}`, model: OPUS_56, usage } }
+      : record,
+  );
+}
+
+test.each([
+  ['a US request', `us.anthropic.${OPUS_56}`, `us.anthropic.${OPUS_56}`, '0.1728', 'us'],
+  ['a Global request', `global.anthropic.${OPUS_56}`, `global.anthropic.${OPUS_56}`, '0.1571', 'global'],
+  ['no profile', null, null, '0.1571', 'unknown'],
+  ['a Global request without an attachment', `global.anthropic.${OPUS_56}`, null, '0.1571', 'global'],
+  ['a US request after a Global attachment', `us.anthropic.${OPUS_56}`, `global.anthropic.${OPUS_56}`, '0.1728', 'us'],
+  ['an EU request', `eu.anthropic.${OPUS_56}[1m]`, null, '0.1728', 'eu'],
+  ['a GovCloud request', `us-gov.anthropic.${OPUS_56}`, null, '0.1885', 'us-gov'],
+  ['a US ARN', `${PROFILE_ARN}us.anthropic.${OPUS_56}-v1:0`, null, '0.1728', 'us'],
+  ['a Global ARN', `${PROFILE_ARN}global.anthropic.${OPUS_56}`, null, '0.1571', 'global'],
+  ['a Global ARN in the attachment', null, `${PROFILE_ARN}global.anthropic.${OPUS_56}`, '0.1571', 'global'],
+  ['a bare Bedrock id', `anthropic.${OPUS_56}`, `us.anthropic.${OPUS_56}`, '0.1571', 'unknown'],
+  ['an unknown prefix', `mars.anthropic.${OPUS_56}`, null, '0.1571', 'unknown'],
+  ['an unknown two-letter prefix', `zz.anthropic.${OPUS_56}`, null, '0.1571', 'unknown'],
+  [
+    'an application profile',
+    'arn:aws:bedrock:us-east-1:1:application-inference-profile/ab12',
+    `us.anthropic.${OPUS_56}`,
+    '0.1571',
+    'unknown',
+  ],
+  ['an alias', 'opus[1m]', `us.anthropic.${OPUS_56}-20261201-v1:0`, '0.1728', 'us'],
+  ['a plain id', OPUS_56, `us.anthropic.${OPUS_56}[1m]`, '0.1728', 'us'],
+  ['a plain id alone', OPUS_56, OPUS_56, '0.1571', 'unknown'],
+  [
+    'a request that another model answered',
+    'us.anthropic.claude-fable-5-2',
+    `us.anthropic.${OPUS_56}`,
+    '0.1571',
+    'unknown',
+  ],
+  ['an attachment for another model', 'opus', 'us.anthropic.claude-fable-5-2', '0.1571', 'unknown'],
+])('Bedrock pricing charges a premium only on evidence: %s', (_name, requested, attached, dollars, profile) => {
+  const records = profiledRecords(requested, attached);
+  const [turn] = readSession(writeTranscript([userPrompt('Reply with OK.', 0), ...records]), 'sess').turns;
+  assert.equal(turnCost(turn).dollars?.toFixed(4), dollars);
+  assert.deepEqual(
+    turn.usageParts?.map((part) => part.bedrockProfile),
+    [profile],
+  );
+  assert.equal(turn.contextRequest?.bedrock, true);
+  // The spend reducer uses the same class and leaves the region out of what the ledger saves.
+  const reducer = createClaudeUsageLineReducer();
+  const [event] = records.flatMap((record) => reducer.pushLine(JSON.stringify(record)));
+  assert.equal(event.inferenceClass, turn.usageParts?.[0].inferenceClass);
+  assert.equal('bedrockProfile' in event, false);
+});
+
+test('a direct request takes no Bedrock evidence from its profile fields', () => {
+  const records = profiledRecords(`us.anthropic.${OPUS_56}`, `us.anthropic.${OPUS_56}`).map((record) =>
+    'message' in record ? { ...record, message: { ...record.message, id: 'msg_direct' } } : record,
+  );
+  const [turn] = readSession(writeTranscript([userPrompt('Reply with OK.', 0), ...records]), 'sess').turns;
+  assert.equal(turnCost(turn).dollars?.toFixed(4), '0.1571');
+  assert.equal('bedrockProfile' in turn.usageParts![0], false);
+});
+
+test('requests of one turn on different Bedrock regions stay apart', () => {
+  const records = ['us', 'eu', 'us'].flatMap((region, index) =>
+    profiledRecords(`${region}.anthropic.${OPUS_56}`, null, `region${index}`),
+  );
+  const [turn] = readSession(writeTranscript([userPrompt('Reply with OK.', 0), ...records]), 'sess').turns;
+  assert.deepEqual(
+    turn.usageParts?.map((part) => [part.bedrockProfile, part.usage.requests]),
+    [
+      ['us', 2],
+      ['eu', 1],
+    ],
+  );
+  assert.equal(turnCost(turn).dollars?.toFixed(4), (0.157096 * 3.3).toFixed(4));
+});
+
+test.each([ADVISOR_MODEL, ADVISOR_EXECUTOR])('a Bedrock advisor consultation of %s has no known region', (advisor) => {
+  const records = (requested: object) =>
+    advisorProbeRecords().map((record) => {
+      const { message } = record as { message?: { id?: string } };
+      if (!message?.id) return JSON.stringify(record);
+      const text = JSON.stringify({
+        ...record,
+        ...requested,
+        message: { ...message, id: message.id.replace('msg_', 'msg_bdrk_') },
+      });
+      return text.replaceAll(ADVISOR_MODEL, advisor);
+    });
+  const profile = `us.anthropic.${ADVISOR_EXECUTOR}`;
+  const reducer = createClaudeUsageLineReducer();
+  assert.deepEqual(
+    records({ requestedModel: profile })
+      .flatMap((line) => reducer.pushLine(line))
+      .map((event) => [event.model, event.inferenceClass]),
+    [
+      [ADVISOR_EXECUTOR, 'bedrock-regional'],
+      [advisor, null],
+    ],
+  );
+  // The executor waits for the attachment before the window. The consultation does not.
+  const lines = records({}).map((line) => JSON.parse(line));
+  const { turns } = readSession(writeTranscript(lines), 'sess', { modelProfileBefore: () => profile });
+  assert.deepEqual(
+    turns
+      .flatMap((turn) => turn.usageParts ?? [])
+      .map((part) => [part.model, part.inferenceClass, part.bedrockProfile]),
+    [
+      [ADVISOR_EXECUTOR, 'bedrock-regional', 'us'],
+      [advisor, null, 'unknown'],
+    ],
+  );
+});
+
+test.each([{ modelId: null }, { modelId: '' }, {}, undefined])(
+  'a later model attachment with the identity %j leaves the Bedrock profile unknown',
+  (identity) => {
+    const [named, answer] = profiledRecords(null, `us.anthropic.${OPUS_56}`);
+    const records = [named, { type: 'attachment', attachment: { type: 'model', identity } }, answer];
+    const file = writeTranscript([userPrompt('Reply with OK.', 0), ...records]);
+    // The attachment also stops a tail read from asking for an earlier profile.
+    for (const read of [
+      readSession(file, 'sess'),
+      readSession(file, 'sess', { modelProfileBefore: () => `us.anthropic.${OPUS_56}` }),
+    ]) {
+      assert.equal(turnCost(read.turns[0]).dollars?.toFixed(4), '0.1571');
+      assert.equal(read.turns[0].usageParts?.[0].bedrockProfile, 'unknown');
+    }
+    const reducer = createClaudeUsageLineReducer();
+    assert.deepEqual(
+      records.flatMap((record) => reducer.pushLine(JSON.stringify(record))).map((event) => event.inferenceClass),
+      [null],
+    );
+  },
+);
 
 test('a Bedrock request read as in-region pays the regional charge once', () => {
   const { turn, cost } = bedrockSessionCost(BEDROCK_SESSION.replaceAll('"inference_geo":""', '"inference_geo":"us"'));
@@ -18786,7 +18947,9 @@ test('a Bedrock subagent prices by the model attachment in its own transcript', 
       .split('\n')
       .map((line) => ({ ...JSON.parse(line), isSidechain: true }));
     const spend = readClaudeAgentSpend(writeTranscript(records), [], true);
-    return spend.models.flatMap((model) => (model.usageParts ?? []).map((part) => part.inferenceClass));
+    const parts = spend.models.flatMap((model) => model.usageParts ?? []);
+    assert.ok(parts.every((part) => text.includes(`"${part.bedrockProfile}.anthropic.`)));
+    return parts.map((part) => part.inferenceClass);
   };
   assert.deepEqual(classes(BEDROCK_SESSION), ['bedrock-regional']);
   assert.deepEqual(classes(BEDROCK_SESSION.replace('us.anthropic.', 'us-gov.anthropic.')), ['bedrock-govcloud']);
@@ -19097,7 +19260,7 @@ test('an invalid model attachment cannot restore stale composer evidence', () =>
     reply.message.model = 'claude-opus-5-5';
     reducer.pushLine(JSON.stringify(reply));
     assert.equal(reducer.read().turns[0].modelAttachment, undefined, invalidation);
-    assert.equal(reducer.snapshot().usageState.modelProfile, invalidation === 'skipped' ? null : 'claude-opus-5-5[1m]');
+    assert.equal(reducer.snapshot().usageState.modelProfile, '', invalidation);
   }
 });
 

@@ -17447,17 +17447,14 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
       assert.equal(result.recoveryPending, false);
       assert.ok(result.read && result.checkpoint);
       assert.equal(result.read.turns[0].modelAttachment ?? null, identity);
-      const inferenceClass = identity?.startsWith('us-gov.')
-        ? 'bedrock-govcloud'
-        : identity
-          ? null
-          : 'bedrock-regional';
+      const inferenceClass = identity?.startsWith('us-gov.') ? 'bedrock-govcloud' : null;
+      const bedrockProfile = identity?.split('.')[0] ?? 'unknown';
       assert.deepEqual(
         result.read.turns[0].usageParts,
-        initialUsageParts?.map((part) => ({ ...part, inferenceClass })),
+        initialUsageParts?.map((part) => ({ ...part, inferenceClass, bedrockProfile })),
       );
-      // The window shows the regional price until the recovery names the profile.
-      const multiplier = identity?.startsWith('us-gov.') ? 1.2 / 1.1 : identity ? 1 / 1.1 : 1;
+      // The window shows the list price until the recovery names the profile.
+      const multiplier = identity?.startsWith('us-gov.') ? 1.2 : 1;
       assert.ok(Math.abs(turnCost(result.read.turns[0]).dollars! - initialCost.dollars! * multiplier) < 1e-9);
       assert.ok(recoveryBytes > 1024 * 1024);
       const cached = await readClaudeSessionIncrementalAsync(
@@ -17687,17 +17684,20 @@ test('a session list read prices a tail by the model attachment in the head of t
       ['a GovCloud profile', [govcloud], turn, '$0.24'],
       ['a global profile', [attachment(listModel('global.'))], turn, '$0.20'],
       ['a commercial profile', [attachment(listModel('us.'))], turn, '$0.22'],
-      ['the newest of two', [attachment(listModel('us.')), govcloud, nameless], turn, '$0.24'],
-      ['a nameless attachment in the tail', [govcloud], [prompt(1), nameless, cached(2)], '$0.24'],
+      ['the newest of two', [attachment(listModel('us.')), govcloud], turn, '$0.24'],
+      ['a nameless attachment last in the head', [govcloud, nameless], turn, '$0.20'],
+      ['a nameless attachment in the tail', [govcloud], [prompt(1), nameless, cached(2)], '$0.20'],
       ['a later profile inside both windows', [govcloud], [...turn, attachment(listModel('us.'))], '$0.24', 1024],
-      ['a head without an attachment', [prompt(0)], turn, '$0.22'],
-      ['an assistant identity in the head', [other], turn, '$0.22'],
-      ['a child attachment in the head', [{ ...govcloud, isSidechain: true }], turn, '$0.22'],
+      ['a head without an attachment', [prompt(0)], turn, '$0.20'],
+      ['an assistant identity in the head', [other], turn, '$0.20'],
+      ['a child attachment in the head', [{ ...govcloud, isSidechain: true }], turn, '$0.20'],
     ] as [string, unknown[], unknown[], string, number?][]) {
+      // A request after a nameless attachment waits for no profile, so nothing asks for the head.
+      const fullHead = !tail.includes(nameless);
       write(head, tail, gap);
-      assert.deepEqual(await figure(), { cost, fullHead: true }, name);
+      assert.deepEqual(await figure(), { cost, fullHead }, name);
       write(head, [...tail, listTitle], gap);
-      assert.deepEqual(await figure(), { cost, fullHead: true }, `${name}, with a recorded title`);
+      assert.deepEqual(await figure(), { cost, fullHead }, `${name}, with a recorded title`);
     }
   } finally {
     worker.stop();
@@ -17720,6 +17720,8 @@ test('a session list read takes the whole head of a titled session only for a Be
   assert.deepEqual(headBytes([prompt(1), plain(2)]), { bytes: SESSION_HEAD_BYTES, fullHead: false });
   assert.deepEqual(headBytes([prompt(1), cached(2), listTitle]), { bytes: SESSION_HEAD_BYTES, fullHead: true });
   assert.deepEqual(headBytes([prompt(1), cached(2)]), { bytes: SESSION_HEAD_BYTES, fullHead: true });
+  const named = cached(2, { requestedModel: listModel('us-gov.') });
+  assert.deepEqual(headBytes([prompt(1), named, listTitle]), fingerprint);
 });
 
 test('a recovered GovCloud profile prices only the requests before the attachment of the window', async () => {
@@ -17733,7 +17735,40 @@ test('a recovered GovCloud profile prices only the requests before the attachmen
   fs.writeFileSync(file, lines([attachment('us-gov.anthropic.claude-opus-5-5'), other]) + filler + plain);
   assert.deepEqual(dollars((await read(plain)).read.turns), [4.8]);
   fs.writeFileSync(file, lines([other]) + filler + plain);
-  assert.deepEqual(dollars((await read(plain)).read.turns), [4.4]);
+  assert.deepEqual(dollars((await read(plain)).read.turns), [4]);
+});
+
+test('a recovered profile prices only the pending requests of the model that it names', async () => {
+  const { file, lines, attachment, prompt, reply, filler, read, dollars } = bedrockWindow('profile-models-');
+  const other = (at: number) => ({ ...reply(at), message: { ...reply(at).message, model: 'claude-opus-5-6' } });
+  // Both models cost 4 dollars at list price. The last request names its own profile.
+  const tail = lines([
+    prompt(1),
+    reply(2, 'tool_use'),
+    other(3),
+    prompt(4),
+    other(5),
+    prompt(6),
+    { ...other(7), requestedModel: 'us-gov.anthropic.claude-opus-5-6' },
+  ]);
+  fs.writeFileSync(file, lines([attachment('us.anthropic.claude-opus-5-5')]) + filler + tail);
+  const { turns } = (await read(tail)).read;
+  assert.deepEqual(dollars(turns), [8.4, 4, 4.8]);
+  assert.deepEqual(
+    turns.map((turn) => turn.usageParts?.map((part) => [part.model, part.bedrockProfile])),
+    [
+      [
+        ['claude-opus-5-5', 'us'],
+        ['claude-opus-5-6', 'unknown'],
+      ],
+      [['claude-opus-5-6', 'unknown']],
+      [['claude-opus-5-6', 'us-gov']],
+    ],
+  );
+  assert.deepEqual(
+    turns.map((turn) => turn.contextRequest?.inferenceClass),
+    [null, null, 'bedrock-govcloud'],
+  );
 });
 
 test.each([

@@ -75,7 +75,13 @@ import {
   type PrintedHeader,
 } from './childartifacts';
 import { HEX_SHA, sameCommitSha } from './domain/commit-sha';
-import { distinctModelTierIdentities, sameModelIdentity } from './domain/model-identity';
+import {
+  bedrockModelOf,
+  bedrockRegionOf,
+  costModelIdentity,
+  distinctModelTierIdentities,
+  sameModelIdentity,
+} from './domain/model-identity';
 import {
   applyHiddenParserState,
   cloneParserState,
@@ -92,6 +98,7 @@ import {
 } from './parserstate';
 import { markdownCodeBlocks, renderInlineMarkdown, visibleTextOf, withoutRichContent } from './richtext';
 import {
+  bedrockPriceClass,
   compactionEstimate,
   cacheLapsedBy,
   contextBandForRequest,
@@ -366,6 +373,8 @@ export interface TurnUsagePart {
   contextWindow: number | null;
   contextBand: UsageContextBand | null;
   inferenceClass: UsageInferenceClass;
+  // As on `UsageEvent`.
+  bedrockProfile?: string;
   serviceTier: string | null;
   unclassifiedCacheWrite?: number;
   incomplete?: boolean;
@@ -409,6 +418,7 @@ function samePricedPart(part: TurnUsagePart, event: UsageEvent | TurnUsagePart):
     part.contextWindow === event.contextWindow &&
     part.contextBand === event.contextBand &&
     part.inferenceClass === event.inferenceClass &&
+    part.bedrockProfile === event.bedrockProfile &&
     part.serviceTier === event.serviceTier &&
     part.unclassifiedCacheWrite === event.unclassifiedCacheWrite &&
     part.incomplete === event.incomplete &&
@@ -467,6 +477,7 @@ export function addTurnUsagePart(turn: Pick<Turn, 'usageParts'>, event: UsageEve
     contextWindow: event.contextWindow,
     contextBand: event.contextBand,
     inferenceClass: event.inferenceClass,
+    ...(event.bedrockProfile === undefined ? {} : { bedrockProfile: event.bedrockProfile }),
     serviceTier: event.serviceTier,
     ...(event.unclassifiedCacheWrite === undefined ? {} : { unclassifiedCacheWrite: event.unclassifiedCacheWrite }),
     ...(event.incomplete === undefined ? {} : { incomplete: event.incomplete }),
@@ -514,8 +525,8 @@ export interface ContextRequest {
 }
 
 export type UsageBillingClass = 'metered' | 'subscription' | 'unknown';
-// `bedrock-govcloud` marks a Claude request on a `us-gov.` Amazon Bedrock inference profile.
-// `bedrock-regional` marks one on any other profile except `global.`, or on an unknown profile.
+// `bedrock-govcloud` and `bedrock-regional` mark a Claude request on an Amazon Bedrock inference profile that costs more
+// than list price. `bedrockPriceClass` selects them. A Bedrock request at list price has a null class, as a direct one can.
 // `pricing.ts` holds what each costs.
 const USAGE_INFERENCE_CLASSES = ['in-region', 'geo', 'global', 'bedrock-regional', 'bedrock-govcloud'] as const;
 export type UsageInferenceClass = (typeof USAGE_INFERENCE_CLASSES)[number] | null;
@@ -535,6 +546,9 @@ export interface UsageEvent {
   contextBand: UsageContextBand | null;
   billingClass: UsageBillingClass;
   inferenceClass: UsageInferenceClass;
+  // The region that `bedrockRegionOf` reads for a Claude request on Bedrock. Only readers that ask for it get it, as
+  // `ClaudeUsageReadOptions.namesBedrockProfile` describes.
+  bedrockProfile?: string;
   serviceTier: string | null;
   effort?: string | null;
   toolListVersion?: number | null;
@@ -2347,17 +2361,17 @@ function sessionTitleOf(
   };
 }
 
-// The id that the newest `model` attachment names in the head lines that start before byte `end`.
+// The id that the newest `model` attachment names in the head lines that start before byte `end`. Null when it names none.
 function modelProfileIn(lines: string[], end: number, childTranscript: boolean): string | null {
   let profile: string | null = null;
   let start = 0;
   for (const line of lines) {
     if (start >= end) break;
     start += Buffer.byteLength(line) + 1;
-    if (!line.includes(MODEL_ATTACHMENT_MARK)) continue;
+    if (!mayHoldModelAttachment(line)) continue;
     try {
       const evidence = claudeModelEvidence(JSON.parse(line), childTranscript);
-      if (evidence?.kind === 'attachment') profile = evidence.identity ?? profile;
+      if (evidence?.kind === 'attachment') profile = evidence.identity;
     } catch {
       /* a malformed line names no profile */
     }
@@ -9057,11 +9071,11 @@ export interface ReadOptions {
   compactMetadataEnd?: number;
   recoveredModelAttachment?: string | null;
   // The model id of the newest `model` attachment before the window. Its prefix prices the Bedrock requests
-  // that precede the window's own attachment.
+  // that precede the window's own attachment and that name no profile themselves.
   recoveredModelProfile?: string | null;
-  // Supplies the profile of the Bedrock requests that no attachment in the window precedes. When it is set,
-  // the reducer keeps those requests apart until `recoverAttachment` names their profile. A read that
-  // finishes with such requests calls it once for them. A null result gives the regional estimate.
+  // Supplies the profile of the Bedrock requests that name none themselves and that no attachment in the window
+  // precedes. When it is set, the reducer keeps those requests apart until `recoverAttachment` names their profile. A
+  // read that finishes with such requests calls it once for them. A null result gives list price.
   modelProfileBefore?: () => string | null;
   tailBytes?: number;
   maxTurns?: number;
@@ -9188,7 +9202,8 @@ export interface ClaudeUsageReducerState {
   // RETAINED_REQUESTS bounds events and keys unless retainAllRequests is set.
   // Parent reads deduplicate requests without retaining their events.
   requestEvents?: Record<string, UsageEvent>;
-  // Model id from the newest model attachment. Bedrock request pricing reads its inference profile prefix.
+  // Model id from the newest model attachment. Bedrock request pricing reads its inference profile prefix when the
+  // request names no profile. Empty when that attachment names no model. Null or absent when the reader holds none.
   modelProfile?: string | null;
   // Open tool calls, newest last, each with the kind `arc cost --by-tool` gives its result.
   // `CLAUDE_TOOL_CALL_LIMIT` bounds the list.
@@ -10099,41 +10114,57 @@ function claudeInferenceClass(value: unknown): UsageInferenceClass {
 // Message-ID prefix identifying a Claude request billed through Amazon Bedrock.
 const BEDROCK_MESSAGE_PREFIX = 'msg_bdrk_';
 
-// The class of a Bedrock request while the session reader still looks for its profile before the window.
+// The class of a Bedrock request without a profile while the session reader still looks for one before the window.
 // It exists only in `ClaudeSessionParserState`, and every read replaces it. A class of its own keeps these requests
 // apart from later requests of a known profile in the same turn.
 const UNKNOWN_BEDROCK_PROFILE = 'bedrock-unknown-profile' as 'bedrock-regional';
 
-function claudeBedrockInferenceClass(profile: string | null | undefined): UsageInferenceClass {
-  if (profile?.startsWith('global.')) return null;
-  return profile?.startsWith('us-gov.') ? 'bedrock-govcloud' : 'bedrock-regional';
+type ClaudeRoute = Pick<UsageEvent, 'inferenceClass' | 'bedrockProfile'>;
+
+// The region and the price class of a Bedrock request that `model` answered. `named` is what `bedrockModelOf` read from
+// the evidence. It gives a region only when it names that model.
+function claudeBedrockRoute(named: ReturnType<typeof bedrockModelOf>, model: string | null | undefined): ClaudeRoute {
+  const matches = named && model && named.model === costModelIdentity(model);
+  const bedrockProfile = bedrockRegionOf(matches ? named.profile : undefined);
+  return { inferenceClass: bedrockPriceClass(bedrockProfile, model ?? null), bedrockProfile };
 }
 
-function claudeRequestInferenceClass(
-  messageId: string | null,
-  profile: string | null | undefined,
-  geo: unknown,
+// A Bedrock id or ARN in the request's own `requestedModel` decides alone. Otherwise the newest model attachment does.
+function claudeRequestRoute(
+  record: Record<string, unknown>,
+  model: string | null,
+  attached: string | null | undefined,
   awaitsProfile = false,
-): UsageInferenceClass {
-  if (messageId?.startsWith(BEDROCK_MESSAGE_PREFIX)) {
-    return awaitsProfile && !profile ? UNKNOWN_BEDROCK_PROFILE : claudeBedrockInferenceClass(profile);
+): ClaudeRoute {
+  const { id, usage } = record.message as ClaudeRequestMessage;
+  if (typeof id !== 'string' || !id.startsWith(BEDROCK_MESSAGE_PREFIX)) {
+    return { inferenceClass: claudeInferenceClass(usage?.inference_geo) };
   }
-  return claudeInferenceClass(geo);
+  const requested = typeof record.requestedModel === 'string' ? record.requestedModel : '';
+  const named = bedrockModelOf(requested);
+  // An application inference profile ARN names no model.
+  if (named || /^\s*arn:/i.test(requested)) return claudeBedrockRoute(named, model);
+  return awaitsProfile && typeof attached !== 'string'
+    ? { inferenceClass: UNKNOWN_BEDROCK_PROFILE, bedrockProfile: 'unknown' }
+    : claudeBedrockRoute(bedrockModelOf(attached ?? ''), model);
 }
 
-// Every `model` attachment line holds this text. A reader tests for it before it parses a line.
+// Every `model` attachment line that names a model holds this text.
 const MODEL_ATTACHMENT_MARK = '"modelId"';
 
-// Keeps the model id a `model` attachment names. True when the record is one.
+// Whether a line can be a `model` attachment. A reader tests this before it parses the line.
+function mayHoldModelAttachment(line: string): boolean {
+  return line.includes(MODEL_ATTACHMENT_MARK) || (line.includes('"attachment"') && line.includes('"model"'));
+}
+
+// Keeps the model id a `model` attachment names, or an empty one when it names none. True when the record is one.
 function noteClaudeModelProfile(state: ClaudeUsageReducerState, record: Record<string, unknown>): boolean {
   const attachment = record.attachment as { type?: unknown; identity?: { modelId?: unknown } } | undefined;
   if (record.type !== 'attachment' || attachment?.type !== 'model') {
     return false;
   }
   const id = attachment.identity?.modelId;
-  if (typeof id === 'string' && id) {
-    state.modelProfile = id;
-  }
+  state.modelProfile = typeof id === 'string' ? id : '';
   return true;
 }
 
@@ -10174,6 +10205,9 @@ export interface ClaudeUsageReadOptions {
   emitRepeats?: boolean;
   // Keeps the Bedrock requests of an unknown profile apart, as `ReadOptions.modelProfileBefore` describes.
   awaitsProfile?: boolean;
+  // Puts `bedrockProfile` on each Bedrock request. The readers of the Project cost ledger save their requests and need
+  // only the price class, so they leave this off.
+  namesBedrockProfile?: boolean;
 }
 
 interface ClaudeRequestMessage {
@@ -10229,7 +10263,6 @@ export function reduceClaudeUsageRecordEvents(
   if (!usage || message?.model === '<synthetic>') {
     return [];
   }
-  const messageId = typeof message.id === 'string' && message.id ? message.id : null;
   const timestamp = Date.parse(String(record.timestamp ?? ''));
   const requestKey = claudeRequestKey(record, message);
   noteClaudeToolCalls(state, record.message as { content?: unknown } | undefined);
@@ -10251,14 +10284,14 @@ export function reduceClaudeUsageRecordEvents(
   }
   const response = claudeResponseUsage(usage);
   const counted = response.executor;
-  const inferenceClass = claudeRequestInferenceClass(
-    messageId,
-    state.modelProfile,
-    usage.inference_geo,
-    opts.awaitsProfile,
-  );
+  const kept = (route: ClaudeRoute): ClaudeRoute =>
+    opts.namesBedrockProfile ? route : { inferenceClass: route.inferenceClass };
   const serviceTier = claudeServiceTier(usage);
   const model = typeof message.model === 'string' && message.model ? message.model : null;
+  const requestRoute = claudeRequestRoute(record, model, state.modelProfile, opts.awaitsProfile);
+  const route = kept(requestRoute);
+  // An advisor consultation names no profile, so the region of one on Bedrock is unknown.
+  const advisorRoute = requestRoute.bedrockProfile === undefined ? route : kept(claudeBedrockRoute(null, null));
   const bands = response.passes.map((pass) => contextBandForRequest(model, null, requestInputTokens(pass)));
   const contextBand = bands.every((band) => band === bands[0]) ? bands[0] : null;
   if (response.passes.length > 1 && bands.every((band) => band !== null)) {
@@ -10283,7 +10316,7 @@ export function reduceClaudeUsageRecordEvents(
     at: Number.isNaN(timestamp) ? null : timestamp,
     lifetime:
       counted.cacheWrite1h + counted.cacheWrite5m > 0 ? response.lifetime : (state.lastRequest?.lifetime ?? null),
-    inferenceClass,
+    inferenceClass: route.inferenceClass,
     serviceTier,
     model,
   };
@@ -10298,7 +10331,7 @@ export function reduceClaudeUsageRecordEvents(
     // Each executor pass selects its price from its own input length.
     contextBand,
     billingClass: 'unknown',
-    inferenceClass,
+    ...route,
     serviceTier,
     effort: typeof record.effort === 'string' && record.effort ? record.effort : null,
     toolListVersion: state.toolListVersion ?? 0,
@@ -10325,6 +10358,7 @@ export function reduceClaudeUsageRecordEvents(
   // iteration's position, so a child read's growing record replaces each one under the same key.
   const advisors = response.advisors.map((advisor): UsageEvent => ({
     ...executor,
+    ...advisorRoute,
     model: advisor.model,
     contextBand: contextBandForRequest(advisor.model, null, requestInputTokens(advisor.usage)),
     reportedCost: null,
@@ -10450,7 +10484,6 @@ function acceptsClaudeUsageLine(line: string): boolean {
   const isLocalCommand = /"subtype"\s*:\s*"local_command"/.test(line);
   const isCompactionBoundary = /"subtype"\s*:\s*"compact_boundary"/.test(line);
   const isToolDelta = /"type"\s*:\s*"deferred_tools_delta"/.test(line);
-  const isModelAttachment = line.indexOf(MODEL_ATTACHMENT_MARK) >= 0;
   // Queued prompts and task notifications also reach the turn reducer through attachment records.
   if (
     !isUser &&
@@ -10459,7 +10492,7 @@ function acceptsClaudeUsageLine(line: string): boolean {
     !isLocalCommand &&
     !isCompactionBoundary &&
     !isToolDelta &&
-    !isModelAttachment &&
+    !mayHoldModelAttachment(line) &&
     line.indexOf('"queued_command"') < 0 &&
     line.indexOf('task-notification') < 0
   ) {
@@ -11031,7 +11064,7 @@ function readClaudeOwnSpend(
     }
     if (line.indexOf('"type":"assistant"') < 0) {
       // Both states price requests, so both read the profile each `model` attachment names.
-      if (line.indexOf(MODEL_ATTACHMENT_MARK) >= 0 || (line.includes('"attachment"') && line.includes('"model"'))) {
+      if (mayHoldModelAttachment(line)) {
         let record: Record<string, unknown> | null = null;
         try {
           record = JSON.parse(line) as Record<string, unknown>;
@@ -11099,7 +11132,11 @@ function readClaudeOwnSpend(
         partial = true;
       }
     }
-    for (const event of reduceClaudeUsageRecordEvents(usageState, o, { countSidechain: true, emitRepeats: true })) {
+    for (const event of reduceClaudeUsageRecordEvents(usageState, o, {
+      countSidechain: true,
+      emitRepeats: true,
+      namesBedrockProfile: true,
+    })) {
       replaceClaudeUsageEvent(usageState, event, Number.POSITIVE_INFINITY);
     }
   });
@@ -12511,7 +12548,7 @@ function reduceClaudeSessionLine(
     return;
   }
   noteClaudeToolResultLine(state.usageState, line);
-  if (line.indexOf(MODEL_ATTACHMENT_MARK) >= 0 || (line.includes('"attachment"') && line.includes('"model"'))) {
+  if (mayHoldModelAttachment(line)) {
     try {
       const o = JSON.parse(line) as Record<string, unknown>;
       if ((!o.isSidechain || opts.childTranscript) && noteClaudeModelProfile(state.usageState, o)) {
@@ -13219,6 +13256,7 @@ function reduceClaudeSessionLine(
   const [usageEvent, ...advisorEvents] = reduceClaudeUsageRecordEvents(state.usageState, o, {
     ...(opts.childTranscript ? { countSidechain: true, emitRepeats: true } : {}),
     awaitsProfile: opts.modelProfileBefore !== undefined,
+    namesBedrockProfile: true,
   });
   if (usageEvent) {
     // Cache-expiry matching reads `responseIds`, so a child read keeps its timed responses apart.
@@ -14120,30 +14158,33 @@ function consumeClaudeResponseTimings(state: ClaudeSessionParserState, turn: Tur
   }
 }
 
-// Gives the Bedrock requests of an unknown profile the class of `profile`, in every place the state holds one.
+// Gives each waiting Bedrock request the class of `profile` for the model that answered it, in every place the state
+// holds one.
 // Parts of one turn that then have equal pricing facts merge, as they do in a read that knew the profile.
 // It asks for the profile once, and only when the state holds such a request.
 function settleClaudeProfile(state: ClaudeSessionParserState, profile?: () => string | null): void {
-  let inferenceClass: UsageInferenceClass | undefined;
-  const settle = (held: { inferenceClass?: UsageInferenceClass } | null | undefined): boolean => {
+  let found: string | null | undefined;
+  const settle = (held: Partial<ClaudeRoute> | null | undefined, model: string | null | undefined): boolean => {
     if (held?.inferenceClass !== UNKNOWN_BEDROCK_PROFILE) return false;
-    if (inferenceClass === undefined) inferenceClass = claudeBedrockInferenceClass(profile?.());
-    held.inferenceClass = inferenceClass;
+    if (found === undefined) found = profile?.() ?? null;
+    const route = claudeBedrockRoute(bedrockModelOf(found ?? ''), model);
+    held.inferenceClass = route.inferenceClass;
+    if (held.bedrockProfile !== undefined) held.bedrockProfile = route.bedrockProfile;
     return true;
   };
   for (const turn of [...state.turns, state.cur, state.pending.held, state.curCarried?.turn]) {
-    settle(turn?.contextRequest);
+    settle(turn?.contextRequest, turn?.model);
     // Every part settles before any merge, so the list is mapped in full first.
-    if (turn?.usageParts?.map(settle).includes(true)) {
+    if (turn?.usageParts?.map((part) => settle(part, part.model)).includes(true)) {
       const parts: TurnUsagePart[] = [];
       for (const part of turn.usageParts) addPricedUsagePart(parts, part);
       turn.usageParts = parts;
     }
   }
-  for (const compaction of state.compactions) settle(compaction.previousRequest);
-  settle(state.lastContextRequest);
-  settle(state.usageState.lastRequest);
-  Object.values(state.usageState.requestEvents ?? {}).forEach(settle);
+  for (const compaction of state.compactions) settle(compaction.previousRequest, compaction.model);
+  settle(state.lastContextRequest, state.lastModel);
+  settle(state.usageState.lastRequest, state.usageState.lastRequest?.model);
+  for (const event of Object.values(state.usageState.requestEvents ?? {})) settle(event, event.model);
 }
 
 function finishClaudeSession(state: ClaudeSessionParserState, opts: ReadOptions, readBytes: number): SessionRead {
@@ -14306,7 +14347,7 @@ export function createClaudeSessionReducer(
     },
     recoverAttachment: (identity, profile = identity) => {
       settleClaudeProfile(state, () => profile);
-      state.usageState.modelProfile ||= profile;
+      state.usageState.modelProfile ??= profile;
       const boundary = state.attachmentBoundary;
       const starts = new Set(boundary.turns);
       const apply = (turn: Turn | SourcedBuilding, start: number) => {

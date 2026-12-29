@@ -2,10 +2,10 @@ import { revisionOf } from './filerevision';
 import fs from 'node:fs';
 import { meterRead } from './readmeter';
 import { createHash } from 'node:crypto';
-import { bedrockModelOf, costModelIdentity, normalizeModelIdentity } from './domain/model-identity';
+import { bedrockModelOf, bedrockRegionOf, costModelIdentity, normalizeModelIdentity } from './domain/model-identity';
 import { BACKGROUND_SCAN_BYTES, BACKGROUND_SCAN_MILLISECONDS, retainedParserPayloadScan } from './parserstate';
 import { insideClaudeRepeated } from './clauderepeated';
-import { hasRequestContextPricing } from './pricing';
+import { bedrockPriceClass, hasRequestContextPricing } from './pricing';
 import { ExportLimitError } from './exportlimits';
 import type {
   ProjectUsageBucket,
@@ -309,18 +309,15 @@ export interface Allocation {
   model: string;
   tier: '5m' | '1h' | null;
   usage: CostStateCounters;
-  // The class of the Bedrock profile that the counter key names.
+  // The class of the Bedrock profile that the counter key names. Absent when that usage costs list price.
   bedrockClass?: 'bedrock-regional' | 'bedrock-govcloud';
   // The usage has no price. The gap spans counter keys of different classes, or a descendant's saved totals wait for a
   // replacement.
   mixedProfiles?: true;
 }
-// The class of this profile, in any letter case. `claudeBedrockInferenceClass` in `transcript.ts` checks the start of the
-// model attachment's profile id with case. So the two classes can differ, only for `global.` and `us-gov.`.
 function keyClass(key: string): Allocation['bedrockClass'] {
-  const profile = bedrockModelOf(key)?.profile;
-  if (profile === undefined || profile === 'global.') return undefined;
-  return profile === 'us-gov.' ? 'bedrock-govcloud' : 'bedrock-regional';
+  const named = bedrockModelOf(key);
+  return (named && bedrockPriceClass(bedrockRegionOf(named.profile), named.model)) ?? undefined;
 }
 function allocations(
   capture: ClaudeCostCapture,

@@ -61,6 +61,15 @@ export function bedrockModelOf(id: string): { profile: string; model: string } |
   };
 }
 
+// The profile prefixes of Claude 4.5 and later whose price Arc knows.
+const BEDROCK_REGION = /^(global|us-gov|us|eu|jp|au|in)\.$/;
+
+// The region of a profile that `bedrockModelOf` returned, without its dot. `unknown` for no profile and for any other
+// prefix, such as the empty one of a bare `anthropic.` id.
+export function bedrockRegionOf(profile: string | undefined): string {
+  return BEDROCK_REGION.exec(profile ?? '')?.[1] ?? 'unknown';
+}
+
 // The identity under which cost-state counters and recorded requests compare.
 export function costModelIdentity(id: string): string {
   return bedrockModelOf(id)?.model ?? normalizeModelIdentity(id);

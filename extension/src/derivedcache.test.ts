@@ -1846,6 +1846,7 @@ test.each(['bedrock-regional', 'bedrock-govcloud'] as const)(
                 contextWindow: null,
                 contextBand: null,
                 inferenceClass,
+                bedrockProfile: inferenceClass === 'bedrock-govcloud' ? 'us-gov' : 'us',
                 serviceTier: 'standard',
                 usage: { ...turn.usage, requests: 1 },
               },
@@ -1873,6 +1874,10 @@ test.each(['bedrock-regional', 'bedrock-govcloud'] as const)(
       saveClaudeCache(file, [['/session.jsonl', entry]]);
       assert.equal(loadClaudeCache(file).titles.has('/session.jsonl'), kept, String(version));
     }
+    const nameless = structuredClone(bedrock);
+    nameless.stats!.turns[0].usageParts![0].bedrockProfile = '';
+    saveClaudeCache(file, [['/session.jsonl', nameless]]);
+    assert.equal(loadClaudeCache(file).titles.size, 0, 'an empty Bedrock profile was served');
   },
 );
 

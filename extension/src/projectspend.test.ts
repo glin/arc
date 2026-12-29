@@ -11011,9 +11011,11 @@ test('a Bedrock cost-state gap takes the class of the profile that its key names
     [['us.anthropic.claude-opus-5-5[1m]'], 'bedrock-regional', false],
     [['us-gov.anthropic.claude-opus-5-5'], 'bedrock-govcloud', false],
     [['global.anthropic.claude-opus-5-5'], null, false],
-    [['anthropic.claude-opus-5-5'], 'bedrock-regional', false],
+    [['anthropic.claude-opus-5-5'], null, false],
     [['claude-opus-5-5'], null, false],
     [['us.anthropic.claude-opus-5-5-v1:0'], 'bedrock-regional', false],
+    [['arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-5-5'], null, false],
+    [['global.anthropic.claude-opus-5-5', 'anthropic.claude-opus-5-5'], null, false],
     [['arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-opus-5-5'], 'bedrock-regional', false],
     [['us.anthropic.claude-opus-5-5', 'us.anthropic.claude-opus-5-5-20260101-v1:0'], 'bedrock-regional', false],
     [['us.anthropic.claude-opus-5-5', 'eu.anthropic.claude-opus-5-5'], 'bedrock-regional', false],
@@ -11036,6 +11038,102 @@ test('a Bedrock cost-state gap takes the class of the profile that its key names
         keys.join(' '),
       );
   }
+});
+
+// The ledger needs only the price class of a request. An older build returns an empty ledger when a parser state that it
+// reads holds a key that it does not know at the top level.
+test('a saved ledger and its unfinished parser states hold no Bedrock region', () => {
+  // A child with its own cost-state record waits for its own supplement first.
+  const requested = bedrockSession()
+    .split('\n')
+    .filter((line) => !line.startsWith('{"type":"cost-state"'))
+    .map((line) =>
+      line.replace('"type":"assistant"', '"requestedModel":"us.anthropic.claude-opus-5-5","type":"assistant"'),
+    )
+    .join('\n');
+  const child = (state: Parameters<typeof createClaudeUsageLineReducer>[0]) =>
+    createClaudeUsageLineReducer(state, { childTranscript: true });
+  const file = path.join(dir(), 'child.jsonl');
+  fs.writeFileSync(file, requested);
+  // The first slice ends after the first record of a response.
+  const lines = requested.split('\n');
+  const answered = lines.findIndex((line) => line.includes('"type":"assistant"')) + 1;
+  const maxBytes = Buffer.byteLength(lines.slice(0, answered).join('\n') + '\n');
+  const budget = { maxBytes, maxMilliseconds: Number.POSITIVE_INFINITY };
+  const middle = indexSpendFile(undefined, file, 'w', child, 1, budget).record;
+  const end = indexSpendFile(undefined, file, 'w', child, 1).record;
+  assert.equal(middle.complete, false);
+  const parent = path.join(dir(), 'parent.jsonl');
+  fs.writeFileSync(parent, bedrockSession());
+  const owner = indexSpendFile(undefined, parent, 'w', createClaudeUsageLineReducer, 1).record;
+  const capture = (owner.parserState as ClaudeUsageReducerState).costState!;
+  const progressOf = (limits: object) =>
+    reconcileClaudeCostState(
+      capture,
+      [owner, end],
+      (state) =>
+        createClaudeUsageLineReducer(state as ClaudeUsageReducerState | undefined, {
+          childTranscript: true,
+          retainAllRequests: true,
+        }),
+      undefined,
+      { maxMilliseconds: Number.POSITIVE_INFINITY, ...limits },
+    );
+  const unfinished = progressOf({ maxBytes });
+  assert.equal(unfinished.complete, false);
+  assert.ok(unfinished.progress.reducer, 'the replay stopped without a reducer state');
+  const finished = progressOf({});
+  const records = [
+    middle,
+    { ...owner, costStateProgress: unfinished.progress },
+    {
+      ...owner,
+      file: normalizeSpendFile(path.join(dir(), 'done.jsonl')),
+      costStateProgress: finished.progress,
+      costStateSupplement: finished.supplement!,
+    },
+  ];
+  const storage = dir();
+  saveSpendLedger(storage, 'w', records);
+  const text = fs.readFileSync(spendLedgerFile(storage, 'w'), 'utf8');
+  assert.ok(text.includes('"inferenceClass":"bedrock-regional"'));
+  assert.equal(text.includes('bedrockProfile'), false);
+  const saved = JSON.parse(text).files as SpendFileIndex[];
+  const states = [saved[0].parserState, saved[1].costStateProgress!.reducer] as ClaudeUsageReducerState[];
+  for (const state of states) {
+    const [request] = Object.values(state.requestEvents!);
+    assert.deepEqual(Object.keys(request).sort(), [
+      'agent',
+      'billingClass',
+      'cacheLifetime',
+      'compactionsBefore',
+      'contextBand',
+      'contextTokens',
+      'contextWindow',
+      'effort',
+      'inferenceClass',
+      'model',
+      'provider',
+      'reportedCost',
+      'requestKey',
+      'serviceTier',
+      'timestamp',
+      'toolListVersion',
+      'usage',
+      'visibleTurnId',
+    ]);
+    assert.deepEqual(Object.keys(state.lastRequest!).sort(), [
+      'at',
+      'cacheRead',
+      'cacheWrite',
+      'inferenceClass',
+      'lifetime',
+      'model',
+      'serviceTier',
+      'tokens',
+    ]);
+  }
+  assert.equal(loadSpendLedger(storage, 'w').files.length, 3);
 });
 
 test('a saved Bedrock supplement keeps its class in a form that older builds accept', () => {

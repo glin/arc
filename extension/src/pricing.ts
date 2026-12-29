@@ -729,6 +729,17 @@ function regionalClaudeMultiplier(model: string | null, govcloud: boolean): numb
   return govcloud && model !== null && GOVCLOUD_CLAUDE.test(model) ? 1.2 : 1.1;
 }
 
+// The price class of Claude usage on the Bedrock profile of `region`, as `bedrockRegionOf` names it. Null means list
+// price: a model without a regional price, an unknown region, `global`, and GovCloud for a model that its price list omits.
+export function bedrockPriceClass(
+  region: string,
+  model: string | null,
+): 'bedrock-regional' | 'bedrock-govcloud' | null {
+  if (model === null || !modernClaude(model) || region === 'global' || region === 'unknown') return null;
+  if (region !== 'us-gov') return 'bedrock-regional';
+  return GOVCLOUD_CLAUDE.test(model) ? 'bedrock-govcloud' : null;
+}
+
 // Bedrock Claude IDs identify inference profiles, including bare anthropic IDs.
 const BEDROCK_CLAUDE_ID = /^(?:([^.]+)\.)?anthropic\.claude-/;
 

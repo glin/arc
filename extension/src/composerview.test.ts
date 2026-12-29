@@ -7717,6 +7717,18 @@ test('an accepted Claude model pick immediately changes the next-turn price and 
   const opus56 = composerView({ ...opus55, settings: { ...opus55.settings, selectedModel: 'opus' } })!;
   assert.equal(opus56.nextTurn?.warm, null, 'the recorded Opus 5.5 cache survived an Opus 5.6 pick');
   assert.equal(opus56.nextTurn?.cold?.price, '$4.96');
+
+  // The regional charge belongs to the profile of the recorded model. The profile of a new pick is unknown.
+  const regional = {
+    ...opus55,
+    nextTurn: { ...opus55.nextTurn!, bedrock: true, inferenceClass: 'bedrock-regional' as const, readBack: false },
+  };
+  assert.equal(composerView(regional)!.nextTurn?.cold?.price, '$5.46');
+  const picked = composerView({ ...regional, settings: { ...regional.settings, selectedModel: 'opus' } })!;
+  assert.equal(picked.nextTurn?.cold?.price, '$4.96');
+  const inRegion = { ...regional.nextTurn, bedrock: false, inferenceClass: 'in-region' as const };
+  const direct = { ...regional, nextTurn: inRegion, settings: { ...regional.settings, selectedModel: 'opus' } };
+  assert.equal(composerView(direct)!.nextTurn?.cold?.price, '$5.46', 'a direct in-region price changed');
 });
 
 // The CLI moves its `opus` alias under a model list that Arc already holds.

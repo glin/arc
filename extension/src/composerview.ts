@@ -2818,7 +2818,16 @@ export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn |
   if (!unchanged) {
     const model = child ? (child.attachment ?? child.model) : (selected!.resolvedModel ?? selected!.value);
     return {
-      basis: { ...basis, model, window: contextWindowFor(model, basis.provider), tier: null, readBack: false },
+      basis: {
+        ...basis,
+        model,
+        window: contextWindowFor(model, basis.provider),
+        tier: null,
+        // The recorded Bedrock profile names the recorded model, so the region of a new one whose id is not a Bedrock id is
+        // unknown. A new Bedrock id has no price here.
+        inferenceClass: basis.bedrock ? null : basis.inferenceClass,
+        readBack: false,
+      },
       coldOnly: 'model-change',
     };
   }

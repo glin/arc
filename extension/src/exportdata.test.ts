@@ -1215,7 +1215,7 @@ test('an export read in small slices prices Bedrock turns by the attachment befo
   const records = Array.from({ length: 100 }, (_item, index) => {
     const [prompt, answer] = claudeTurn(`msg_bdrk_${index}-${'x'.repeat(400)}`, index * 2);
     const attachment = record('attachment', index * 2, {
-      attachment: { type: 'model', identity: { modelId: 'global.anthropic.claude-sonnet-4-5' } },
+      attachment: { type: 'model', identity: { modelId: 'us.anthropic.claude-sonnet-4-5' } },
     });
     return [...(index === 50 ? [attachment] : []), prompt, answer];
   }).flat();
@@ -1227,7 +1227,7 @@ test('an export read in small slices prices Bedrock turns by the attachment befo
   const whole = readSession(f.root, 'root', { maxTurns: 100 }).turns;
   assert.deepEqual(
     [whole.length, whole[49].usageParts?.[0].inferenceClass, whole[50].usageParts?.[0].inferenceClass],
-    [100, 'bedrock-regional', null],
+    [100, null, 'bedrock-regional'],
   );
   await withExportTransaction(f.output, async (writer) => {
     const capture = await captureSessionExport({ ...f.options, limits: { sliceBytes: 64 * 1024 } }, writer);
