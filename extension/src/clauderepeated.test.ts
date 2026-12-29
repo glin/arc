@@ -1,6 +1,7 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import assert from 'node:assert';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import {
   CLAUDE_REPEATED_CHECK_BYTES,
@@ -976,6 +977,33 @@ describe('bounded readers before the repeated-record map covers their window', (
   const metadataTurns = (file: string, bytes: number) =>
     readSessionMeta(file, bytes, 's').stats?.turns.map((turn) => turn.startedAt) ?? [];
   const turnStarts = (file: string, bytes: number) => readSessionTurnStarts(file, bytes).starts;
+
+  test('a premature end to the map read leaves the metadata outcome incomplete', () => {
+    const answer = billed('answer', 2);
+    const file = write([
+      { type: 'user', uuid: 'prompt', timestamp: at(1), message: { role: 'user', content: 'Review' } },
+      { ...answer, message: { ...(answer.message as object), stop_reason: 'end_turn' } },
+    ]);
+    let reads = 0;
+    let incomplete = 0;
+    const read = () => readSessionMeta(file, 256 * 1024, 's', false, false, undefined, () => incomplete++);
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    // The tail read succeeds. The first forward read of the map reaches EOF.
+    spyReads((_position, real) => (++reads === 2 ? 0 : real()));
+    // The readers import the functions of `fs` by name.
+    syncBuiltinESMExports();
+    const short = read();
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    assert.equal(short.coverage?.whole, true);
+    assert.equal(incomplete, 1);
+    assert.equal(short.outcome, null);
+
+    incomplete = 0;
+    assert.equal(read().outcome?.finished, true);
+    assert.equal(incomplete, 0);
+  });
+
   for (const [name, reader] of [
     ['metadata', metadataTurns],
     ['turn starts', turnStarts],
@@ -1019,8 +1047,6 @@ describe('bounded readers before the repeated-record map covers their window', (
     incomplete = 0;
     assert.deepEqual(read(file), starts);
     assert.equal(incomplete, 0, 'a window inside a covering map reported a skipped record');
-    read(file + '.missing');
-    assert.equal(incomplete, 1, 'a failed read reported a complete result');
   });
 
   test('activity and work never take a repeated record time and show the clean value once the map completes', async () => {

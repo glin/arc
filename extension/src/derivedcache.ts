@@ -17,6 +17,7 @@ import { codexSessionsRoot, type CodexSessionMeta } from './codex';
 import type { SessionSpendSource } from './projectspend';
 import {
   agentRunOfScan,
+  agentRunScanCurrent,
   isCacheLifetime,
   isUsageInferenceClass,
   MAX_CLAUDE_CHILD_REFERENCES_PER_FILE,
@@ -107,19 +108,18 @@ export function needsAgentRunScan(session: { agent: string; size: number; childT
   return session.agent === 'claude' && session.size > CLAUDE_METADATA_TAIL_BYTES && session.childTranscript !== true;
 }
 
-// Returns unread agent-run bytes. A person classification of a known revision needs no further reads.
-// A person classification without one is read again. Shrinkage restarts the scan at byte zero.
+// Charges a restarted scan from byte zero. A restarted scan that found a person costs its earlier read size at most.
 export function agentRunScanUnread(
-  session: { agent: string; size: number; childTranscript?: boolean },
+  session: Pick<SessionFile, 'agent' | 'size' | 'mtimeMs' | 'dev' | 'ino' | 'childTranscript'>,
   scan: AgentRunScan | undefined,
 ): number {
   if (!needsAgentRunScan(session)) {
     return 0;
   }
-  if (scan?.person) {
-    return scan.source ? 0 : Math.min(scan.bytes, session.size);
+  if (scan && agentRunScanCurrent(scan, session)) {
+    return scan.person ? 0 : session.size - scan.bytes;
   }
-  return session.size - (scan && scan.bytes <= session.size ? scan.bytes : 0);
+  return scan?.person ? Math.min(scan.bytes, session.size) : session.size;
 }
 
 // Reports whether the agent-run answer of a session waits for its scan to reach the end of the file.
@@ -127,9 +127,12 @@ export function agentRunScanPending(
   session: { agent: string; size: number; childTranscript?: boolean },
   scan: AgentRunScan | undefined,
 ): boolean {
-  return (
-    needsAgentRunScan(session) && !scan?.person && agentRunScanUnread(session, scan) > 0 && scan?.end !== session.size
-  );
+  return needsAgentRunScan(session) && !scan?.person && scan?.bytes !== session.size && scan?.end !== session.size;
+}
+
+function withoutAgentRunScanSource(scan: AgentRunScan): AgentRunScan {
+  const { source: _source, ...rest } = scan;
+  return rest;
 }
 
 // Carries the scan cursor into a changed revision.
@@ -152,7 +155,15 @@ export function carryAgentRunScan(
   if (previous.agentRunScan) {
     const scan = previous.agentRunScan;
     const keepsRun = grew && !scan.person && agentRunOfScan(scan, scan.end ?? scan.bytes);
-    return { ...next, agentRunScan: scan, ...(keepsRun ? { agentRun: true } : {}) };
+    const revision = { size: next.size, mtimeMs: next.mtimeMs, ...next.sourceIdentity };
+    return {
+      ...next,
+      agentRunScan:
+        scan.source && (!agentRunScanCurrent(scan, revision) || replacedTranscript(previous, next))
+          ? withoutAgentRunScanSource(scan)
+          : scan,
+      ...(keepsRun ? { agentRun: true } : {}),
+    };
   }
   const crossedWindow = session?.agent === 'claude' && next.size > CLAUDE_METADATA_TAIL_BYTES;
   return grew && crossedWindow && previous.agentRun ? { ...next, agentRun: true } : next;
@@ -543,8 +554,7 @@ export function provedAtStart(entry: DerivedTitleEntry): boolean {
   );
 }
 
-// Reports whether a proved entry answers for the session that a start lists. A child transcript and a listed agent run
-// take their answer from the listing, so they are read.
+// Reports whether a proved negative agent-run answer agrees with the listing.
 export function provedForListing(entry: DerivedTitleEntry, session: SessionFile): boolean {
   return session.childTranscript !== true && session.agentRun !== true && sameEntryRevision(entry, session);
 }
@@ -606,16 +616,26 @@ export function scanKeptThroughGrowth(
   return value.kind === 'starts' && onlyGrew(before, after) ? value.agentRunScan : undefined;
 }
 
-// Advances a stale scan cursor without replacing newer starts or metadata classification.
-// Oversized, older, and already settled person scans leave the entry unchanged. A scan of a known revision always
-// replaces one without it.
+// Advances a stale scan cursor without replacing newer starts.
+// A conflicting revision removes the scan's source. A scan with a source takes precedence over one without.
 // A new person classification also clears `agentRun` so a carried run answer cannot survive it.
 // Returns null when the entry keeps its current cursor.
-export function withAgentRunScanProgress(entry: DerivedTitleEntry, scan: AgentRunScan): DerivedTitleEntry | null {
-  const held = entry.agentRunScan;
+export function withAgentRunScanProgress(
+  entry: DerivedTitleEntry,
+  scan: AgentRunScan,
+  ...observed: (FileRevision | null)[]
+): DerivedTitleEntry | null {
+  const revision = { size: entry.size, mtimeMs: entry.mtimeMs, ...entry.sourceIdentity };
+  const current = (candidate: AgentRunScan) =>
+    !candidate.source ||
+    (agentRunScanCurrent(candidate, revision) &&
+      observed.every((stat) => !stat || agentRunScanCurrent(candidate, stat)));
+  if (!current(scan)) scan = withoutAgentRunScanSource(scan);
+  const earlier = entry.agentRunScan;
+  const held = earlier && !current(earlier) ? withoutAgentRunScanSource(earlier) : earlier;
   const kept = held && !(scan.source && !held.source) && (held.person || held.bytes >= scan.bytes);
   if (scan.bytes > entry.size || kept) {
-    return null;
+    return held !== earlier ? { ...entry, agentRunScan: held } : null;
   }
   return { ...entry, agentRunScan: scan, ...(scan.person ? { agentRun: false } : {}) };
 }

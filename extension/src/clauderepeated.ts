@@ -1405,7 +1405,10 @@ export function claudeRepeatedMap(
         break;
       }
       const count = read(chunk, position, Math.min(chunk.length, Math.max(1, allowance - spent)));
-      if (count <= 0) break;
+      if (count <= 0) {
+        lost = true;
+        break;
+      }
       spent += count;
       flight.push(sampleOf(chunk, position, position, Math.min(SAMPLE_BYTES, count)));
       let at = 0;

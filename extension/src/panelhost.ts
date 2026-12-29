@@ -2359,8 +2359,8 @@ export class PanelProvider implements vscode.Disposable {
   // Keep the saved session list revisions from activation because a coverage event sets the live size to -1.
   private readonly savedMetadataRevisions = new Map<string, Pick<SessionFile, 'size' | 'mtimeMs'>>();
   private readonly metadataExpiredByCoverage = new Set<string>();
-  // The files whose loaded entry a start can reuse without a read. The first metadata visit of a file takes it out.
-  private readonly provedTitles = new Set<string>();
+  // A loaded entry waits for its first listing. A reused entry stays here so later listings can check its identity.
+  private readonly provedTitles = new Map<string, 'loaded' | 'reused'>();
   private metadataRevision = 0;
   private drawnMetadataRevision = 0;
   // Counts metadata reads that stored an entry whose drawn facts differ from the entry before the read.
@@ -5054,7 +5054,7 @@ export class PanelProvider implements vscode.Disposable {
         this.titles = cached.titles;
         // Cached negative answers without a proof require current classifier evidence after restart.
         for (const [file, entry] of this.titles) {
-          if (provedAtStart(entry)) this.provedTitles.add(file);
+          if (provedAtStart(entry)) this.provedTitles.set(file, 'loaded');
           else if (entry.agentRun === false) this.titles.set(file, withoutAgentRunAnswer(entry));
         }
         this.claudeChildReferenceEntries = cached.claudeChildReferences;
@@ -6397,7 +6397,7 @@ export class PanelProvider implements vscode.Disposable {
     this.corpus.delete(file);
     const held = this.titles.get(file);
     if (held) {
-      const unproved = withStartProof(held, { metadata: false, starts: false, verdict: false });
+      const { startProof: _proof, ...unproved } = held;
       this.titles.set(file, { ...unproved, size: -1 });
       this.metadataExpiredByCoverage.add(file);
       this.noteChangedSession(file);
@@ -22529,11 +22529,22 @@ export class PanelProvider implements vscode.Disposable {
     for (const session of sessions) {
       if (isCompressedRollout(session.file)) continue;
       let previous = this.titles.get(session.file);
-      if (previous && this.provedTitles.delete(session.file)) {
-        if (provedForListing(previous, session)) {
-          const size = session.size <= 256 * 1024 ? 'small' : 'large';
-          this.performanceCounters?.recordWork?.(`metadataReuse:${size}:${this.metadataReadPhase(workspace)}`);
-        } else {
+      const proof = this.provedTitles.get(session.file);
+      if (proof && previous) {
+        if (proof === 'loaded') {
+          if (provedForListing(previous, session)) {
+            const size = session.size <= 256 * 1024 ? 'small' : 'large';
+            this.performanceCounters?.recordWork?.(`metadataReuse:${size}:${this.metadataReadPhase(workspace)}`);
+            this.provedTitles.set(session.file, 'reused');
+          } else {
+            this.provedTitles.delete(session.file);
+            previous = withoutAgentRunAnswer(previous);
+            this.titles.set(session.file, previous);
+          }
+        } else if (!sameSessionRevision(previous, session)) {
+          this.provedTitles.delete(session.file);
+        } else if (supportedFileIdentity(session) && !sameEntryRevision(previous, session)) {
+          this.provedTitles.delete(session.file);
           previous = withoutAgentRunAnswer(previous);
           this.titles.set(session.file, previous);
         }
@@ -22685,15 +22696,16 @@ export class PanelProvider implements vscode.Disposable {
         }
         // A read the worker refused before opening the source spent nothing, so its charge returns to the pass.
         if (result.value.kind === 'stale' && result.value.unread) remaining += bytes;
-        if (!acceptsProgressiveResult(result, this.refreshGeneration, this.revisionOf(session))) {
+        const currentRevision = this.revisionOf(session);
+        if (!acceptsProgressiveResult(result, this.refreshGeneration, currentRevision)) {
           stale.push(session.file);
           const current = this.titles.get(session.file);
           const kept =
             current &&
             result.value.kind === 'stale' &&
             result.value.agentRunScan &&
-            onlyGrew(result.revision, this.revisionOf(session))
-              ? withAgentRunScanProgress(current, result.value.agentRunScan)
+            onlyGrew(result.revision, currentRevision)
+              ? withAgentRunScanProgress(current, result.value.agentRunScan, result.revision, currentRevision)
               : null;
           if (kept) {
             this.storeTitleEntry(session.file, kept);

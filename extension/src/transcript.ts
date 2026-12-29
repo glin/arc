@@ -3255,13 +3255,27 @@ export function createClaudeRunClassifier(requireLaunchEvidence = false) {
   };
 }
 
+// A scan can resume only within the bounds of its recorded source.
+export function agentRunScanCurrent(
+  scan: AgentRunScan,
+  stat: Pick<SessionFile, 'size' | 'mtimeMs' | 'dev' | 'ino'>,
+): boolean {
+  const source = scan.source;
+  return (
+    !!source &&
+    scan.bytes <= source.size &&
+    (scan.end === undefined || scan.end <= source.size) &&
+    savedOpeningCurrent(source, stat)
+  );
+}
+
 // Resumes classification from the complete-line cursor and stops at the first reader sign.
 // Malformed complete lines establish reader evidence. Shrinkage restarts the tally.
 // With `source`, the revision that this scan reads, an earlier scan resumes only when it read that revision or a
 // smaller size of the same device and inode. Any other earlier scan starts again at byte zero, also one that found a
 // reader sign.
 export function scanForAgentRun(file: string, size: number, prev?: AgentRunScan, source?: FileRevision): AgentRunScan {
-  if (source && !(prev?.source && savedOpeningCurrent(prev.source, source))) {
+  if (source && (!prev || !agentRunScanCurrent(prev, source))) {
     prev = undefined;
   }
   if (prev?.person) {

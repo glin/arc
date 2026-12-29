@@ -6541,13 +6541,14 @@ const startProofScope = {
   provedForListing,
   provedStartsRevision,
   sameEntryRevision,
+  supportedFileIdentity,
   withoutAgentRunAnswer,
   withStartProof,
 };
 
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
       savedMetadataRevisions = new Map();
-      provedTitles = new Set();
+      provedTitles = new Map();
       metadataExpiredByCoverage = new Set();
       loadedLedgerMaps = new Set();
       arcTabs() { return []; }
@@ -7798,6 +7799,7 @@ function metadataHarness(
     projectSpendWorkspace,
     MULTI_ROOT_SPEND_WORKSPACE_PREFIX,
     normalizeWorkspace,
+    shownTitleFacts,
     provedAtStart,
     ...startProofScope,
   };
@@ -13696,7 +13698,7 @@ function titlePublicationHarness(
     discovery: Promise.resolve(true),
     titles: cached?.titles ?? new Map(),
     savedMetadataRevisions: cached?.savedMetadataRevisions ?? new Map(),
-    provedTitles: cached?.provedTitles ?? new Set(),
+    provedTitles: cached?.provedTitles ?? new Map(),
     carriedNames: cached?.carriedNames ?? new Map(),
     claudeChildReferenceEntries: cached?.claudeChildReferenceEntries ?? new Map(),
     discoveryCheckpoint: cached?.discoveryCheckpoint,
@@ -14672,6 +14674,32 @@ test('a start that reuses proved entries draws the session list of a start that 
   }
 });
 
+test('a start sorts reused sessions by last activity', async () => {
+  const workspace = fs.realpathSync.native(tempDir('restart-order-'));
+  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+  const large = restartTranscript(workspace, 'large', { bytes: 300 * 1024 });
+  const small = restartTranscript(workspace, 'small', { minute: 2 });
+  const writeTime = (small.mtimeMs + 60_000) / 1000;
+  fs.utimesSync(large.file, writeTime, writeTime);
+  const sessions = [listedAgain(large), small];
+  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+  saveDerivedCache(cacheFile, new Map(sessions.map((session) => [session.file, provedEntry(session)])));
+  const arc = restartArc(workspace, cacheFile, sessions);
+  try {
+    await arc.settle();
+    assert.deepEqual(arc.requests, []);
+    const rail = arc.provider.messages.at(-1).rail;
+    assert.deepEqual(
+      rail.map((row: { id: string }) => row.id),
+      [small.sessionId, large.sessionId],
+    );
+    assert.equal(arc.provider.selections[0], small.sessionId);
+  } finally {
+    arc.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
 test('an append between the turn-start read and the wide metadata read leaves no proof of the old turn starts', async () => {
   const workspace = fs.realpathSync.native(tempDir('restart-append-'));
   const cacheFile = path.join(workspace, 'derived-session-cache.json');
@@ -14748,6 +14776,10 @@ test.each([
   { name: 'another write time', listed: { mtimeMs: 2 } },
   { name: 'another inode', listed: { ino: 3 } },
   { name: 'another device', listed: { dev: 2 } },
+  { name: 'a replacement inode on the second listing', reused: true, relisted: { ino: '3' }, replacement: true },
+  { name: 'a replacement device on the second listing', reused: true, relisted: { dev: '3' }, replacement: true },
+  { name: 'text identity on the second listing', reused: true, relisted: { dev: '1', ino: '2' } },
+  { name: 'an unknown inode on the second listing', reused: true, relisted: { ino: 0 } },
   { name: 'a child transcript', listed: { childTranscript: true } },
   { name: 'a listed agent run', listed: { agentRun: true } },
 ] as {
@@ -14758,9 +14790,11 @@ test.each([
   listed?: Record<string, unknown>;
   generation?: number;
   read?: string;
+  relisted?: Pick<SessionFile, 'dev' | 'ino'>;
+  replacement?: boolean;
 }[])(
   'a start with $name decides on the read of the file',
-  async ({ small, reused, entry, listed, generation, read }) => {
+  async ({ small, reused, entry, listed, generation, read, relisted, replacement }) => {
     const workspace = tempDir('restart-control-');
     const cacheFile = path.join(workspace, 'derived-session-cache.json');
     const size = small ? 1000 : 300_000;
@@ -14792,6 +14826,16 @@ test.each([
       startProof: { rules: 1, metadata: true, starts: true, verdict: true },
       ...entry,
     } as DerivedTitleEntry;
+    const next = { ...session, ...relisted };
+    const fresh = {
+      ...saved,
+      sourceIdentity: { dev: next.dev, ino: next.ino },
+      label: 'Replacement title',
+      fullLabel: 'Replacement title',
+      foldedLabel: 'replacement title',
+      nameAt: 2,
+      outcome: { finished: false, error: false, interrupted: false, endedAt: 2 },
+    };
     vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
     try {
       saveDerivedCache(cacheFile, new Map([[file, saved]]));
@@ -14802,22 +14846,35 @@ test.each([
       }
       let requests = 0;
       const names = new SessionNames();
-      const run = async () => {
+      const run = async (_request: ProgressiveRequest, generation: number): Promise<ProgressiveResult | null> => {
         requests++;
-        return null;
+        return replacement
+          ? {
+              generation,
+              revision: next,
+              value: { kind: 'metadata', entry: fresh, coverage: { whole: true, windowBytes: size } },
+            }
+          : null;
       };
       const provider = metadataHarness(run, names, cacheFile);
       const work: string[] = [];
       provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
+      const signal = new AbortController().signal;
       for (const pass of [1, 2]) {
-        await provider.prepareMetadata([session], 1, new AbortController().signal);
-        assert.equal(requests, reused ? 0 : pass);
+        if (pass === 2 && relisted) provider.revision = next;
+        await provider.prepareMetadata([pass === 1 ? session : next], 1, signal);
+        assert.equal(requests, reused ? (pass === 2 && replacement ? 1 : 0) : pass);
       }
       const reuse = work.filter((name) => name.startsWith('metadataReuse:'));
       assert.deepEqual(reuse, reused ? [`metadataReuse:${small ? 'small' : 'large'}:after`] : []);
       if (read) assert.deepEqual(work, [read, read]);
       // A reused entry gives its name to the session names, as each skipped entry does.
-      assert.equal(names.get('session')?.label, reused ? 'Saved title' : undefined);
+      assert.equal(names.get('session')?.label, reused ? (replacement ? fresh.label : saved.label) : undefined);
+      if (replacement) {
+        const current = provider.titles.get(file);
+        assert.equal(current.label, fresh.label);
+        assert.deepEqual(current.outcome, fresh.outcome);
+      }
       if (!reused && generation === undefined) assert.equal(provider.titles.get(file).agentRun, null);
     } finally {
       vi.unstubAllEnvs();
@@ -14916,6 +14973,55 @@ test.each([
   } finally {
     if (fixture) forgetClaudeRepeatedMaps();
   }
+});
+
+test.each([
+  { name: 'without a source', person: false, source: false },
+  { name: 'from a replaced file', person: false, source: true },
+  { name: 'with a person sign from a replaced file', person: true, source: true },
+])('restarting a scan $name charges the pass and keeps the answer settled', async ({ person, source }) => {
+  const { unread } = waitingSessionFixture();
+  const sessions = ['first', 'second'].map((sessionId) => ({
+    file: sessionId + '.jsonl',
+    sessionId,
+    agent: 'claude' as const,
+    size: 20 * 1024 * 1024,
+    mtimeMs: 10,
+    dev: 1,
+    ino: 2,
+  }));
+  const requests: string[] = [];
+  const provider = railEnrichmentHarness(async (request, generation) => {
+    assert.equal(request.kind, 'starts');
+    if (request.kind !== 'starts') return null;
+    requests.push(request.session.file);
+    return {
+      generation,
+      revision: provider.revisionOf(request.session),
+      value: { kind: 'starts', starts: { starts: [1], whole: true } },
+    };
+  });
+  for (const session of sessions) {
+    const scan = {
+      bytes: session.size,
+      prompts: 0,
+      finished: false,
+      unattended: false,
+      changedFile: false,
+      deniedTool: false,
+      command: false,
+      bridgeSession: false,
+      bg: false,
+      person,
+      ...(source ? { source: { size: session.size, mtimeMs: session.mtimeMs, dev: session.dev, ino: 3 } } : {}),
+    };
+    provider.titles.set(session.file, { ...unread(session), expandedStatsRead: true, agentRunScan: scan });
+    assert.equal(agentRunScanPending(session, scan), false, 'the saved answer waits for the new read');
+  }
+  await provider.prepareRailEnrichment(sessions, 1, new AbortController().signal);
+  assert.deepEqual(requests, [sessions[0].file]);
+  assert.deepEqual(provider.titles.get(sessions[0].file).starts, { starts: [1], whole: true });
+  assert.equal(provider.titles.get(sessions[1].file).starts, undefined);
 });
 
 test('metadata counter control expired entry', async () => {

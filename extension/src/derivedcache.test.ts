@@ -2630,7 +2630,7 @@ test('turn starts are proved only by a complete read of the revision of the entr
 });
 
 test('a person scan without a revision is charged again and accepts a scan with one', () => {
-  const session = { agent: 'claude', size: 300_000 };
+  const session = { agent: 'claude' as const, ...provedSource };
   const old = personScan({ source: undefined });
   assert.equal(agentRunScanUnread(session, old), 262_144);
   assert.equal(agentRunScanUnread({ ...session, size: 262_145 }, { ...old, bytes: 400_000 }), 262_145);

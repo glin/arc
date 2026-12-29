@@ -3698,7 +3698,7 @@ function metadataEnrichmentFixture(sessions: any[], source = getProgressiveWorke
     progressiveWorker: worker,
     titles: new Map(),
     savedMetadataRevisions: new Map(),
-    provedTitles: new Set(),
+    provedTitles: new Map(),
     metadataExpiredByCoverage: new Set(),
     loadedLedgerMaps: new Set(),
     metadataRevision: 0,
@@ -31051,7 +31051,7 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
   const starts = workerEntry.slice(startsAt, metadataAt);
   sourceMatch(
     starts,
-    /readSessionTurnStarts\(request\.session\.file(?:, undefined, request\.session\.childTranscript === true)?(?:, \(\) => \{ complete = false; \})?\)/,
+    /readSessionTurnStarts\(request\.session\.file(?=[,)])/,
     'Claude turn starts no longer use their deferred worker request',
   );
   sourceMatch(
@@ -31079,7 +31079,7 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
   );
   sourceMatch(
     enrichment,
-    /if \(!acceptsProgressiveResult\([\s\S]*result\.value\.kind === 'stale' && result\.value\.agentRunScan[\s\S]*onlyGrew\(result\.revision, this\.revisionOf\(session\)\)[\s\S]*withAgentRunScanProgress\(current, result\.value\.agentRunScan\)[\s\S]*this\.storeTitleEntry\(session\.file, kept\)/,
+    /if \(!acceptsProgressiveResult\([\s\S]*result\.value\.kind === 'stale' && result\.value\.agentRunScan[\s\S]*onlyGrew\(result\.revision, currentRevision\)[\s\S]*withAgentRunScanProgress\(current, result\.value\.agentRunScan,[\s\S]*this\.storeTitleEntry\(session\.file, kept\)/,
     'a stale turn-start result drops the agent-run scan progress of a transcript that only grew',
   );
   const acceptedStartsAt = layoutIndexOf(

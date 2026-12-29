@@ -1143,12 +1143,13 @@ import { RETAINED_REQUESTS } from './parserstate.ts';
 import { closeReadWindow, openReadWindow } from './readmeter.ts';
 import { SessionNames } from './sessionnames.ts';
 import {
+  carryDerivedTitleFacts,
   loadDerivedCache,
   MAX_CLAUDE_CHILD_REFERENCES_PER_FILE,
   saveDerivedCache,
   type DerivedTitleEntry,
 } from './derivedcache.ts';
-import type { TurnOutcome } from './transcript.ts';
+import type { AgentRunScan, TurnOutcome } from './transcript.ts';
 import {
   PER_PASS_ITERATIONS,
   ADVISOR_EXECUTOR,
@@ -15722,33 +15723,102 @@ test('the agent-run scan never answers run while the final line has no newline',
 
 test.each([
   { name: 'the same revision', resumed: true },
-  { name: 'a smaller size with another write time', held: { size: 200, mtimeMs: 5 }, bytes: 200, resumed: true },
+  { name: 'a smaller size with another write time', growth: true, resumed: true },
   { name: 'numbers for the device and inode', held: { dev: 1, ino: 2 }, resumed: true },
   { name: 'the same size with another write time', held: { mtimeMs: 5 } },
   { name: 'another inode', held: { ino: '3' } },
   { name: 'another device', held: { dev: '3' } },
   { name: 'a larger size', held: { size: 10_000_000 } },
   { name: 'no known revision', held: null },
-])('an agent-run scan of $name decides where the next scan starts', ({ held, bytes, resumed = false }) => {
+  { name: 'a cursor past its source', pastSource: 'bytes' },
+  { name: 'an end past its source', pastSource: 'end' },
+])('an agent-run scan of $name decides where the next scan starts', ({ held, growth, pastSource, resumed = false }) => {
   const file = writeTranscript(sdkRunLines('x'.repeat(1000)));
   const size = fs.statSync(file).size;
   const source = { size, mtimeMs: 10, dev: '1', ino: '2' };
-  const earlier = scanForAgentRun(file, size, undefined, source);
-  assert.deepEqual(earlier.source, source);
-  // The new first record is a sign of a person, so only a scan from byte zero finds it.
   const text = fs.readFileSync(file, 'utf8');
+  const prefix = Buffer.byteLength(text.slice(0, text.indexOf('\n') + 1));
+  const earlierSource = growth ? { ...source, size: prefix, mtimeMs: 5 } : source;
+  const earlier = scanForAgentRun(file, earlierSource.size, undefined, earlierSource);
+  assert.deepEqual(earlier.source, earlierSource);
+  // The new first record is a sign of a person, so only a scan from byte zero finds it.
   const first = JSON.stringify(userPrompt('review', 0, { entrypoint: 'cli' }));
   fs.writeFileSync(file, first + ' '.repeat(text.indexOf('\n') - first.length) + text.slice(text.indexOf('\n')));
   const { source: _source, ...unnamed } = earlier;
-  const previous = held === null ? unnamed : { ...earlier, bytes: bytes ?? size, source: { ...source, ...held } };
-  if (bytes !== undefined) previous.bytes = Buffer.byteLength(text.slice(0, text.indexOf('\n') + 1));
+  const previous: AgentRunScan = held === null ? unnamed : { ...earlier, source: { ...earlierSource, ...held } };
+  if (pastSource === 'bytes' && previous.source) {
+    previous.source.size = size - 1;
+    delete previous.end;
+  }
+  if (pastSource === 'end') previous.end = size + 1;
   const next = scanForAgentRun(file, size, previous, source);
   assert.equal(next.person, !resumed);
   assert.deepEqual(next.source, source);
+  if (!resumed) {
+    const fresh = scanForAgentRun(file, size, undefined, source);
+    assert.equal(agentRunOfScan(next, size), agentRunOfScan(fresh, size));
+  }
   // An earlier sign of a person stays only where the scan resumes.
   fs.writeFileSync(file, text);
   assert.equal(scanForAgentRun(file, size, { ...previous, person: true }, source).person, resumed);
 });
+
+test.each([
+  { change: 'another write time' },
+  { change: 'a smaller size', shrink: true },
+  { change: 'another device', identity: { dev: '3' } },
+  { change: 'another inode', identity: { ino: '3' } },
+  { change: 'another head key', head: true },
+])(
+  'a metadata write that sees $change makes the next agent-run verdict match a fresh scan',
+  ({ shrink, identity, head }) => {
+    const file = writeTranscript(sdkRunLines('x'.repeat(300 * 1024)));
+    const sdk = fs.readFileSync(file, 'utf8');
+    const source = { size: Buffer.byteLength(sdk), mtimeMs: 10, dev: '1', ino: '2' };
+    const metadata = (revision: typeof source): DerivedTitleEntry => {
+      const meta = readSessionMeta(file);
+      return {
+        size: revision.size,
+        mtimeMs: revision.mtimeMs,
+        sourceIdentity: { dev: revision.dev, ino: revision.ino },
+        label: meta.title ?? '',
+        fullLabel: meta.fullTitle ?? '',
+        activityMs: meta.activityMs,
+        agentRun: meta.agentRun,
+        outcome: meta.outcome,
+        stats: null,
+        ...(head ? { headKey: meta.headKey } : {}),
+      };
+    };
+    fs.writeFileSync(file, sdk.replace('"sdk-cli"', '"cli"    '));
+    const earlier = { ...metadata(source), agentRunScan: scanForAgentRun(file, source.size, undefined, source) };
+    assert.equal(earlier.agentRunScan.person, true);
+
+    const rewritten = shrink ? sdk.slice(0, sdk.lastIndexOf('\n', sdk.length - 2) + 1) : head ? sdk + '\n' : sdk;
+    fs.writeFileSync(file, rewritten);
+    const revision = {
+      ...source,
+      ...identity,
+      size: Buffer.byteLength(rewritten),
+      mtimeMs: shrink || identity || head ? source.mtimeMs : 20,
+    };
+    const entry = metadata(revision);
+    if (head) {
+      assert.ok(earlier.headKey && entry.headKey);
+      assert.notEqual(entry.headKey, earlier.headKey);
+    }
+    const carried = carryDerivedTitleFacts(earlier, entry, { agent: 'claude', size: revision.size });
+    assert.equal(carried.agentRun, entry.agentRun);
+
+    fs.writeFileSync(file, sdk + '\n\n');
+    const grown = { ...revision, size: Buffer.byteLength(sdk + '\n\n'), mtimeMs: 30 };
+    const fresh = agentRunOfScan(scanForAgentRun(file, grown.size, undefined, grown), grown.size);
+    assert.equal(fresh, true);
+    assert.equal(agentRunOfScan(scanForAgentRun(file, grown.size, carried.agentRunScan, grown), grown.size), fresh);
+    const { source: _source, ...cursor } = earlier.agentRunScan;
+    assert.deepEqual(carried.agentRunScan, cursor);
+  },
+);
 
 test('an agent-run scan names a malformed line that ended it', () => {
   const file = writeTranscript(sdkRunLines(''));

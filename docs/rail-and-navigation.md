@@ -112,7 +112,7 @@ Filtering happens before sections claim sessions. Preserve matching section orde
 
 Sections initially draw 200 rows. Pinned draws all. Draw through the current session, rounded up to the next multiple of 200 and capped at the available rows. Show more adds 200, or the remaining count on its last press. [Session list focus](panel-accessibility.md#session-list-focus) owns its accessible name and focus after expansion. Headings count drawn and undrawn cards. New queries start at 200, while returning queries retain expansion. Changing a view query resets its expansion. `RAIL_ROW_STEP` owns the bound.
 
-`sortRailCards` in `view/rail.ts` owns ordering within sections. Unpriced sessions sort last in both cost orders. Sort after membership. Views inherit or override the default. Heading tooltips and accessible names identify explicit overrides, including those equal to the default.
+`sortRailCards` in `view/rail.ts` owns ordering within sections. When the list first opens, Latest update orders inactive sessions by last activity, or by file write time when activity is unknown. Unpriced sessions sort last in both cost orders. Sort after membership. Views inherit or override the default. Heading tooltips and accessible names identify explicit overrides, including those equal to the default.
 
 Empty views without an effective filter retain folded headings for editing and deletion. Fold keys use view IDs so renaming preserves them. `normalizeRailFolds` accepts time-bucket names and `railgroup:` keys.
 
