@@ -22,6 +22,7 @@ import {
   isUsageInferenceClass,
   MAX_CLAUDE_CHILD_REFERENCES_PER_FILE,
   normalizeFsPath,
+  savedOpeningCurrent,
   sameSessionRevision,
   fileIdentityValue,
   supportedFileIdentity,
@@ -116,6 +117,9 @@ export function agentRunScanUnread(
   if (!needsAgentRunScan(session)) {
     return 0;
   }
+  if (!supportedFileIdentity(session)) {
+    return scan?.person ? 0 : session.size - (scan && scan.bytes <= session.size ? scan.bytes : 0);
+  }
   if (scan && agentRunScanCurrent(scan, session)) {
     return scan.person ? 0 : session.size - scan.bytes;
   }
@@ -159,7 +163,14 @@ export function carryAgentRunScan(
     return {
       ...next,
       agentRunScan:
-        scan.source && (!agentRunScanCurrent(scan, revision) || replacedTranscript(previous, next))
+        scan.source &&
+        (!agentRunScanCurrent(scan, revision) ||
+          (previous.size >= 0 &&
+            !savedOpeningCurrent(
+              { size: previous.size, mtimeMs: previous.mtimeMs, ...previous.sourceIdentity },
+              revision,
+            )) ||
+          replacedTranscript(previous, next))
           ? withoutAgentRunScanSource(scan)
           : scan,
       ...(keepsRun ? { agentRun: true } : {}),

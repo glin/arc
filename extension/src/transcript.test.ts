@@ -15765,13 +15765,14 @@ test.each([
 
 test.each([
   { change: 'another write time' },
+  { change: 'a rewrite after an append', append: true },
   { change: 'a smaller size', shrink: true },
   { change: 'another device', identity: { dev: '3' } },
   { change: 'another inode', identity: { ino: '3' } },
   { change: 'another head key', head: true },
 ])(
   'a metadata write that sees $change makes the next agent-run verdict match a fresh scan',
-  ({ shrink, identity, head }) => {
+  ({ append, shrink, identity, head }) => {
     const file = writeTranscript(sdkRunLines('x'.repeat(300 * 1024)));
     const sdk = fs.readFileSync(file, 'utf8');
     const source = { size: Buffer.byteLength(sdk), mtimeMs: 10, dev: '1', ino: '2' };
@@ -15794,7 +15795,19 @@ test.each([
     const earlier = { ...metadata(source), agentRunScan: scanForAgentRun(file, source.size, undefined, source) };
     assert.equal(earlier.agentRunScan.person, true);
 
-    const rewritten = shrink ? sdk.slice(0, sdk.lastIndexOf('\n', sdk.length - 2) + 1) : head ? sdk + '\n' : sdk;
+    let previous: DerivedTitleEntry = earlier;
+    if (append) {
+      fs.appendFileSync(file, '\n');
+      const appended = { ...source, size: source.size + 1, mtimeMs: 15 };
+      previous = carryDerivedTitleFacts(earlier, metadata(appended), { agent: 'claude', size: appended.size });
+      assert.deepEqual(previous.agentRunScan, earlier.agentRunScan);
+    }
+
+    const rewritten = shrink
+      ? sdk.slice(0, sdk.lastIndexOf('\n', sdk.length - 2) + 1)
+      : head || append
+        ? sdk + '\n'
+        : sdk;
     fs.writeFileSync(file, rewritten);
     const revision = {
       ...source,
@@ -15807,7 +15820,7 @@ test.each([
       assert.ok(earlier.headKey && entry.headKey);
       assert.notEqual(entry.headKey, earlier.headKey);
     }
-    const carried = carryDerivedTitleFacts(earlier, entry, { agent: 'claude', size: revision.size });
+    const carried = carryDerivedTitleFacts(previous, entry, { agent: 'claude', size: revision.size });
     assert.equal(carried.agentRun, entry.agentRun);
 
     fs.writeFileSync(file, sdk + '\n\n');

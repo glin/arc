@@ -22541,9 +22541,11 @@ export class PanelProvider implements vscode.Disposable {
             previous = withoutAgentRunAnswer(previous);
             this.titles.set(session.file, previous);
           }
-        } else if (!sameSessionRevision(previous, session)) {
-          this.provedTitles.delete(session.file);
-        } else if (supportedFileIdentity(session) && !sameEntryRevision(previous, session)) {
+        } else if (
+          sameSessionRevision(previous, session) &&
+          supportedFileIdentity(session) &&
+          !sameEntryRevision(previous, session)
+        ) {
           this.provedTitles.delete(session.file);
           previous = withoutAgentRunAnswer(previous);
           this.titles.set(session.file, previous);
@@ -22697,8 +22699,9 @@ export class PanelProvider implements vscode.Disposable {
         // A read the worker refused before opening the source spent nothing, so its charge returns to the pass.
         if (result.value.kind === 'stale' && result.value.unread) remaining += bytes;
         const currentRevision = this.revisionOf(session);
-        if (!acceptsProgressiveResult(result, this.refreshGeneration, currentRevision)) {
-          stale.push(session.file);
+        const accepted = acceptsProgressiveResult(result, this.refreshGeneration, currentRevision);
+        if (!accepted || result.value.kind !== 'starts') {
+          if (!accepted) stale.push(session.file);
           const current = this.titles.get(session.file);
           const kept =
             current &&
@@ -22710,11 +22713,9 @@ export class PanelProvider implements vscode.Disposable {
           if (kept) {
             this.storeTitleEntry(session.file, kept);
             this.derivedCacheCheckpointState.markChanged();
+            if (accepted) stored = true;
           }
           if (generation !== this.refreshGeneration) break;
-          continue;
-        }
-        if (result.value.kind !== 'starts') {
           continue;
         }
         next = withRailEnrichment(

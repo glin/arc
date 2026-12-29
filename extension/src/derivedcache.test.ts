@@ -2629,12 +2629,17 @@ test('turn starts are proved only by a complete read of the revision of the entr
     });
 });
 
-test('a person scan without a revision is charged again and accepts a scan with one', () => {
+test('a scan charge follows the file identity and the cursor', () => {
   const session = { agent: 'claude' as const, ...provedSource };
   const old = personScan({ source: undefined });
-  assert.equal(agentRunScanUnread(session, old), 262_144);
-  assert.equal(agentRunScanUnread({ ...session, size: 262_145 }, { ...old, bytes: 400_000 }), 262_145);
-  assert.equal(agentRunScanUnread(session, personScan()), 0);
+  for (const [listed, scan, bytes] of [
+    [session, old, 262_144],
+    [{ ...session, size: 262_145 }, { ...old, bytes: 400_000 }, 262_145],
+    [session, personScan(), 0],
+    [{ ...session, ino: 0 }, { ...old, person: false }, 37_856],
+  ] as const) {
+    assert.equal(agentRunScanUnread(listed, scan), bytes);
+  }
   assert.equal(agentRunScanPending(session, old), false, 'a session of a person waits for its answer again');
   const entry = { ...provedTitle, agentRunScan: old };
   assert.deepEqual(withAgentRunScanProgress(entry, personScan())?.agentRunScan, personScan());

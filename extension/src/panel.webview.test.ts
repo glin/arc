@@ -31079,7 +31079,7 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
   );
   sourceMatch(
     enrichment,
-    /if \(!acceptsProgressiveResult\([\s\S]*result\.value\.kind === 'stale' && result\.value\.agentRunScan[\s\S]*onlyGrew\(result\.revision, currentRevision\)[\s\S]*withAgentRunScanProgress\(current, result\.value\.agentRunScan,[\s\S]*this\.storeTitleEntry\(session\.file, kept\)/,
+    /if \(!accepted \|\| result\.value\.kind !== 'starts'\)[\s\S]*result\.value\.kind === 'stale' && result\.value\.agentRunScan[\s\S]*onlyGrew\(result\.revision, currentRevision\)[\s\S]*withAgentRunScanProgress\(current, result\.value\.agentRunScan,[\s\S]*this\.storeTitleEntry\(session\.file, kept\)/,
     'a stale turn-start result drops the agent-run scan progress of a transcript that only grew',
   );
   const acceptedStartsAt = layoutIndexOf(

@@ -14777,6 +14777,7 @@ test.each([
   { name: 'another inode', listed: { ino: 3 } },
   { name: 'another device', listed: { dev: 2 } },
   { name: 'a replacement inode on the second listing', reused: true, relisted: { ino: '3' }, replacement: true },
+  { name: 'a replacement after another size', reused: true, resized: true, relisted: { ino: '3' }, replacement: true },
   { name: 'a replacement device on the second listing', reused: true, relisted: { dev: '3' }, replacement: true },
   { name: 'text identity on the second listing', reused: true, relisted: { dev: '1', ino: '2' } },
   { name: 'an unknown inode on the second listing', reused: true, relisted: { ino: 0 } },
@@ -14792,9 +14793,10 @@ test.each([
   read?: string;
   relisted?: Pick<SessionFile, 'dev' | 'ino'>;
   replacement?: boolean;
+  resized?: boolean;
 }[])(
   'a start with $name decides on the read of the file',
-  async ({ small, reused, entry, listed, generation, read, relisted, replacement }) => {
+  async ({ small, reused, entry, listed, generation, read, relisted, replacement, resized }) => {
     const workspace = tempDir('restart-control-');
     const cacheFile = path.join(workspace, 'derived-session-cache.json');
     const size = small ? 1000 : 300_000;
@@ -14846,9 +14848,9 @@ test.each([
       }
       let requests = 0;
       const names = new SessionNames();
-      const run = async (_request: ProgressiveRequest, generation: number): Promise<ProgressiveResult | null> => {
+      const run = async (request: ProgressiveRequest, generation: number): Promise<ProgressiveResult | null> => {
         requests++;
-        return replacement
+        return replacement && request.kind === 'metadata' && request.session.size === next.size
           ? {
               generation,
               revision: next,
@@ -14860,10 +14862,13 @@ test.each([
       const work: string[] = [];
       provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
       const signal = new AbortController().signal;
-      for (const pass of [1, 2]) {
-        if (pass === 2 && relisted) provider.revision = next;
-        await provider.prepareMetadata([pass === 1 ? session : next], 1, signal);
-        assert.equal(requests, reused ? (pass === 2 && replacement ? 1 : 0) : pass);
+      const listings = resized ? [session, { ...session, size: size + 1 }, next] : [session, next];
+      let expectedRequests = 0;
+      for (const [index, listing] of listings.entries()) {
+        if (index > 0 && relisted) provider.revision = listing;
+        await provider.prepareMetadata([listing], 1, signal);
+        if (!reused || (index > 0 && replacement)) expectedRequests++;
+        assert.equal(requests, expectedRequests);
       }
       const reuse = work.filter((name) => name.startsWith('metadataReuse:'));
       assert.deepEqual(reuse, reused ? [`metadataReuse:${small ? 'small' : 'large'}:after`] : []);
@@ -15022,6 +15027,76 @@ test.each([
   assert.deepEqual(requests, [sessions[0].file]);
   assert.deepEqual(provider.titles.get(sessions[0].file).starts, { starts: [1], whole: true });
   assert.equal(provider.titles.get(sessions[1].file).starts, undefined);
+});
+
+test('a stale scan that matches the host lets the next pass read the waiting session', async () => {
+  const { waiting, unread } = waitingSessionFixture();
+  const growing = {
+    file: 'Growing.jsonl',
+    sessionId: 'growing',
+    agent: 'claude' as const,
+    size: 50 * 1024 * 1024,
+    mtimeMs: 100,
+    dev: 1,
+    ino: 2,
+  };
+  const scan = {
+    bytes: growing.size - 4096,
+    prompts: 0,
+    finished: false,
+    unattended: false,
+    changedFile: false,
+    deniedTool: false,
+    command: false,
+    bridgeSession: false,
+    bg: false,
+    person: false,
+  };
+  const growingEntry = { ...unread(growing), expandedStatsRead: true, sourceIdentity: { dev: 1, ino: 2 } };
+  const requests: string[] = [];
+  const provider = railEnrichmentHarness(async (request, generation) => {
+    if (request.kind !== 'starts') return assert.fail('expected a turn-start read');
+    const { file, size, mtimeMs } = request.session;
+    requests.push(file);
+    const revision = provider.revisionOf(request.session);
+    return {
+      generation,
+      revision,
+      value:
+        file === growing.file
+          ? { kind: 'stale', agentRunScan: { ...scan, bytes: size, source: { size, mtimeMs, dev: 1, ino: 2 } } }
+          : { kind: 'starts', starts: { starts: [1], whole: true } },
+    };
+  });
+  provider.revisionOf = (session: SessionFile) => {
+    const grew = session.file === growing.file;
+    return {
+      size: session.size + (grew ? 4096 : 0),
+      mtimeMs: session.mtimeMs + (grew ? 1 : 0),
+      dev: 1,
+      ino: grew ? 2 : 3,
+    };
+  };
+  provider.titles.set(growing.file, { ...growingEntry, agentRunScan: scan });
+  provider.titles.set(waiting.file, { ...unread(waiting), expandedStatsRead: true });
+
+  const first = await provider.prepareRailEnrichment([growing, waiting], 1, new AbortController().signal);
+  assert.deepEqual(requests, [growing.file]);
+  assert.deepEqual(first.stale, []);
+
+  const grown = { ...growing, ...provider.revisionOf(growing) };
+  provider.titles.set(
+    grown.file,
+    carryDerivedTitleFacts(
+      provider.titles.get(grown.file),
+      { ...growingEntry, size: grown.size, mtimeMs: grown.mtimeMs },
+      grown,
+    ),
+  );
+  await provider.prepareRailEnrichment([grown, waiting], 1, new AbortController().signal);
+  assert.deepEqual(requests, [growing.file, growing.file, waiting.file]);
+  assert.deepEqual(provider.titles.get(waiting.file).starts, { starts: [1], whole: true });
+  assert.equal(first.changed, true);
 });
 
 test('metadata counter control expired entry', async () => {
