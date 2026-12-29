@@ -14674,7 +14674,7 @@ test('a start that reuses proved entries draws the session list of a start that 
   }
 });
 
-test('a start sorts reused sessions by last activity', async () => {
+test('a start sorts reused sessions by last activity after a start that sorted them by write time', async () => {
   const workspace = fs.realpathSync.native(tempDir('restart-order-'));
   const cacheFile = path.join(workspace, 'derived-session-cache.json');
   const large = restartTranscript(workspace, 'large', { bytes: 300 * 1024 });
@@ -14683,19 +14683,40 @@ test('a start sorts reused sessions by last activity', async () => {
   fs.utimesSync(large.file, writeTime, writeTime);
   const sessions = [listedAgain(large), small];
   vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
-  saveDerivedCache(cacheFile, new Map(sessions.map((session) => [session.file, provedEntry(session)])));
-  const arc = restartArc(workspace, cacheFile, sessions);
+  const start = async (readFiles: boolean, order: string[]) => {
+    const arc = restartArc(workspace, cacheFile, sessions);
+    try {
+      await arc.settle(() => sessions.every(({ file }) => provedAtStart(arc.provider.titles.get(file))));
+      if (readFiles) {
+        assert.ok(arc.requests.includes('metadata large'));
+        assert.ok(arc.requests.includes('metadata small'));
+      } else {
+        assert.deepEqual(arc.requests, []);
+      }
+      const rail = arc.provider.messages.at(-1).rail;
+      assert.deepEqual(
+        rail.map((row: { id: string }) => row.id),
+        order,
+      );
+      assert.equal(arc.provider.selections[0], order[0]);
+      assert.equal(arc.provider.writeDerivedCache(), true);
+      return arc.rows();
+    } finally {
+      arc.stop();
+    }
+  };
   try {
-    await arc.settle();
-    assert.deepEqual(arc.requests, []);
-    const rail = arc.provider.messages.at(-1).rail;
-    assert.deepEqual(
-      rail.map((row: { id: string }) => row.id),
-      [small.sessionId, large.sessionId],
-    );
-    assert.equal(arc.provider.selections[0], small.sessionId);
+    const unproved = new Map<string, DerivedTitleEntry>();
+    for (const session of sessions) {
+      const { startProof: _proof, ...entry } = provedEntry(session);
+      unproved.set(session.file, entry);
+    }
+    saveDerivedCache(cacheFile, unproved);
+    // The first read of the large file skips each record, so the list knows only its write time and keeps that place.
+    const first = await start(true, ['large', 'small']);
+    assert.deepEqual(await start(false, ['small', 'large']), first);
+    assert.deepEqual(await start(false, ['small', 'large']), first);
   } finally {
-    arc.stop();
     vi.unstubAllEnvs();
   }
 });
