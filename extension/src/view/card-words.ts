@@ -115,11 +115,11 @@ export const CARD_ACTIONS = {
   // Empty search results distinguish workspace, whole-session and partial-session searches.
   // Search reads its own window, independently of the timeline tail and loaded history pages.
   searchEmptyByScope: {
-    workspace: 'No turn says that. Search reads every session in this workspace.',
+    workspace: 'No matching turns found.',
     session: 'No turn in this session says that. Only the session on screen was searched.',
     sessionPart: 'No turn says that in the part of this session that search reads.',
   },
-  searchWorking: 'Reading every session in this workspace...',
+  searchWorking: 'Searching sessions…',
   // A scoped search names the selected session while it runs.
   searchWorkingScoped: 'Reading this session...',
   // Appended to the result count, so a short list is read as the answer of the scope that

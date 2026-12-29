@@ -311,7 +311,7 @@ test('startup progress ignores stale epochs and never replaces usable selected c
     const progress = { type: 'startupProgress', generation: 2, epoch: 'accepted', sequence: 3, completed: 1, known: 3 };
     await page.evaluate((value) => window.postMessage(value, '*'), progress);
     await page.waitForFunction(() =>
-      document.querySelector('[data-startup-status]')?.textContent?.includes('known sources'),
+      document.querySelector('[data-startup-status]')?.textContent?.includes('files checked'),
     );
     const accepted = await page.locator('[data-startup-status]').textContent();
     for (const rejected of [
@@ -515,7 +515,7 @@ test.for([
     assert.equal(provider.discoveryCheckpoint, undefined, 'final worker acknowledgment retained its checkpoint');
     // The render publishes the catalog that the complete reply built.
     provider.completeCatalogScope = provider.discoveryComplete?.scope;
-    // The complete reply reports every known source checked, so the line names the dispatched session check.
+    // The complete reply reports every file checked, so the line names the dispatched session check.
     await page.waitForFunction(
       () =>
         document.querySelector('[data-session-loading-status]')?.textContent ===
@@ -523,7 +523,7 @@ test.for([
     );
     assert.ok(
       messages.some((message) => message.type === 'startupProgress' && message.completed === 1 && message.known === 1),
-      'startup progress did not report every known source checked',
+      'startup progress did not report every file checked',
     );
     if (failed) provider.failSessionLoading(7, signal);
     else provider.postSessionLoading(7, signal);
@@ -561,7 +561,7 @@ test('a work failure before the first render clears the startup placeholder', as
     const progress = { type: 'startupProgress', generation: 2, epoch: '2', sequence: 1, completed: 1, known: 3 };
     await page.evaluate((value) => window.postMessage(value, '*'), progress);
     await page.waitForFunction(() =>
-      document.querySelector('[data-startup-status]')?.textContent?.includes('known sources'),
+      document.querySelector('[data-startup-status]')?.textContent?.includes('files checked'),
     );
     await page.evaluate((value) => window.postMessage(value, '*'), { ...progress, sequence: 2, failed: true });
     await page.waitForFunction(
@@ -588,7 +588,7 @@ test('the loading line follows the source count on each pending status', async (
       post({ type: 'startupProgress', generation, epoch: String(generation), sequence, completed, known, ...extra });
     const render = (startup: object) => post({ ...renderPayload(), startup });
     const counter = (completed: number, known: number) =>
-      `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} known sources checked.`;
+      `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} files checked.`;
     const finishing = 'Finishing the session list… checking for dispatched sessions.';
     const status = page.locator('nav [data-session-loading-status]');
     const shown = (text: string) =>

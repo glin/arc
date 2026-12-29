@@ -406,23 +406,25 @@ function AskCardView(props: {
           actionLabel,
         )
       : null,
-    ...card.actions.map((action) =>
-      h(
+    ...card.actions.map((action) => {
+      // Dismiss is Decline on a saved question, with the same look and control.
+      const kind = action.label === 'Dismiss' ? 'decline' : action.label.toLowerCase();
+      return h(
         'button',
         {
-          class: `caskaction ${action.label.toLowerCase()}`,
+          class: `caskaction ${kind}`,
           type: 'button',
           key: action.label,
           disabled: submitting,
           'aria-label': action.name,
-          'data-control': `ask:${card.id}:${action.label.toLowerCase()}`,
+          'data-control': `ask:${card.id}:${kind}`,
           onClick() {
-            submit(action.answer, `ask:${card.id}:${action.label.toLowerCase()}`);
+            submit(action.answer, `ask:${card.id}:${kind}`);
           },
         },
         action.label,
-      ),
-    ),
+      );
+    }),
     question
       ? h('span', { class: 'caskwait' }, hasTabs(card) ? (card.steps[at] ?? '') : ready ? '' : card.incompleteName)
       : null,

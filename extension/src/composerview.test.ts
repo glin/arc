@@ -1077,6 +1077,14 @@ test('a question without choices can still be declined', () => {
     ['Other'],
   );
   assert.equal(card.actions[0].name, 'Decline the agent question');
+  // A live question keeps Decline with a recovery note, because the press answers the agent.
+  const recovery = { blocked: true, detail: 'Saved.' };
+  assert.equal(askCard({ ...FREE_TEXT_QUESTION, recovery }, 'Codex').actions[0].label, 'Decline');
+  const stopped = askCard({ ...FREE_TEXT_QUESTION, recovery: { ...recovery, stopped: true } }, 'Codex');
+  assert.deepEqual(
+    stopped.actions.map((action) => [action.label, action.name]),
+    [['Dismiss', 'Dismiss the saved question']],
+  );
   assert.deepEqual(fallback.choices, []);
   assert.deepEqual(fallback.decline, {
     label: 'Decline',
@@ -4798,8 +4806,20 @@ test('a prompt refusal is worded for the action the reader can take', () => {
     'a known saved-history refusal is reduced to a generic retry',
   );
 
-  const other = failedPromptDelivery('claude', new Error('socket closed'));
-  assert.match(other.reason, /Claude.*refused this prompt/, 'an unknown refusal has no concise fallback');
+  const wrapped = (said: string) =>
+    new Error(`the agent would not take the prompt: ${said}`, { cause: new Error(said) });
+  const other = failedPromptDelivery('claude', wrapped('socket closed'));
+  assert.equal(other.reason, 'Arc could not send this prompt. Socket closed.');
+  assert.equal(
+    failedPromptDelivery('claude', new Error('it exited.')).reason,
+    'Arc could not send this prompt. It exited.',
+  );
+  assert.equal(failedPromptDelivery('claude', new Error('')).reason, 'Arc could not send this prompt.');
+  assert.equal(failedPromptDelivery('claude', wrapped('')).reason, 'Arc could not send this prompt.');
+  assert.equal(
+    failedPromptDelivery('claude', wrapped('x'.repeat(501))).reason,
+    `Arc could not send this prompt. X${'x'.repeat(499)}…`,
+  );
   for (const { reason } of [occupied, other])
     assert.doesNotMatch(reason, /restore/i, 'a card that offers Edit names an action it does not have');
 });

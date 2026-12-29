@@ -77,6 +77,7 @@ import {
   type RemoteControlAim,
   type RemoteControlResult,
   type RemoteControlState,
+  PROMPT_REFUSED,
   PROMPT_STOPPED,
   PromptUnconfirmed,
 } from './agentwire';
@@ -1973,9 +1974,7 @@ export class AgentSession {
         this.busy = this.countedBusy();
       }
       const refusal = `${
-        error instanceof PromptUnconfirmed
-          ? 'the agent did not confirm the prompt'
-          : 'the agent would not take the prompt'
+        error instanceof PromptUnconfirmed ? 'the agent did not confirm the prompt' : PROMPT_REFUSED
       }: ${(error as Error).message}`;
       guard?.settle({ outcome: 'unknown', nativeTurnId: null, reason: (error as Error).message });
       // A prompt that Stop kept back is no failure of the session.
@@ -5251,19 +5250,19 @@ export class AgentHost {
       const detail = !owned
         ? 'Another window owns this saved question. Read it here or return to that window.'
         : sourceUnavailable
-          ? 'The saved session cannot be identified yet. You can read this question or Decline it.'
+          ? 'The saved session cannot be identified yet. You can read this question or dismiss it.'
           : entry.disposition === 'unknown'
-            ? 'The agent did not confirm this answer. Decline dismisses the saved question without sending it again.'
+            ? 'The agent did not confirm this answer.'
             : waiting
-              ? 'Answer the current agent request first, or Decline this saved question.'
+              ? 'Answer the current agent request first, or dismiss this saved question.'
               : secret
                 ? 'Ask the agent for a fresh question in the Prompt box. Enter the secret only in that new question.'
-                : 'Answer continues the stopped session. Decline dismisses this saved question without starting the agent.';
+                : 'Answer continues the stopped session.';
       out.push({
         key: entry.ask.id,
         session: entry.session,
         recovered: entry,
-        ask: { ...entry.ask, recovery: { blocked, detail } },
+        ask: { ...entry.ask, recovery: { blocked, detail, stopped: true } },
       });
     }
     return out;

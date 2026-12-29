@@ -1220,7 +1220,7 @@ test('unknown delivery survives fresh hosts and local Decline releases capacity 
   const after = fakeHost(undefined, undefined, { recovery: restored });
   const card = askCard(after.host.waiting()[0].ask, 'Claude');
   assert.equal(card.answerBlocked, true);
-  assert.equal(card.actions[0].label, 'Decline');
+  assert.equal(card.actions[0].label, 'Dismiss');
   assert.throws(() => restored.begin(entry.identity, 'Answer'), /already been sent/);
   restored.settle(entry.identity, 'declined');
   assert.equal(after.host.waiting().length, 0);

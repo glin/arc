@@ -60,13 +60,21 @@ export function RailMeta({
       ]),
       slot.time ? null : bolt,
       h('span', { class: 'railunsent' }, card.unsentWord || ''),
-      h(
-        'span',
-        { class: 'railwhen', 'data-at': String(card.at), hidden: !slot.time },
-        railAgeFormat(density)(card.at, now),
-      ),
+      h(RailWhen, { at: card.at, density, now, hidden: !slot.time }),
       slot.time ? bolt : null,
     ]),
+  );
+}
+
+// A comfortable row holds both ages, and the stylesheet draws the short one in a narrow list.
+// The two change at the same instants, so a redraw for the long age keeps both current.
+function RailWhen({ at, density, now, hidden }: { at: number; density: RailDensity; now: number; hidden: boolean }) {
+  const age = railAgeFormat(density)(at, now);
+  const short = railAgeFormat('compact')(at, now);
+  return h(
+    'span',
+    { class: 'railwhen', 'data-at': String(at), 'data-short': density === 'compact' ? undefined : short, hidden },
+    density === 'compact' ? age : h('span', {}, age),
   );
 }
 

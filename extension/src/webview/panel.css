@@ -2437,19 +2437,11 @@ button.sessionparent:focus-visible .sessionparenttitle {
    chip row and on the rail, so its text no longer crowds the pill. Its own text still sets
    the size: `font-size: 1em` holds the figure at the row's own type scale rather than the
    shared pill's `var(--t-body)`, which reads smaller than the row here. Dropping this line
-   looks like a no-op but shrinks the figure's text against the row around it. It still keeps
-   whatever width its own numbers need: the rail's figures share the pill face and yield their
-   width to the rail's one line, which would cut a five-digit count here, so
-   `display: inline-block` and `flex: none` hold the pill at its own size in the row's wrapping
-   flex line, and `overflow: visible`, `text-overflow: clip` and `white-space: nowrap` keep the
-   count whole rather than clipped or wrapped. */
+   looks like a no-op but shrinks the figure's text against the row around it. `display: inline-block`
+   keeps the text spaces between a figure's parts, which the rail's `inline-flex` drops. */
 .agentrow .agentfacts .railstatchip {
   font-size: 1em;
   display: inline-block;
-  flex: none;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: nowrap;
 }
 .agentrow .agentstate {
   white-space: nowrap;
@@ -3343,12 +3335,14 @@ button.railtermremove:hover {
 }
 .caskaction {
   min-width: 70px;
-  padding: 4px 12px;
+  /* The half pixel keeps the press area that a larger type size gave the button. */
+  padding: 4.5px 12px;
   font: inherit;
+  font-size: var(--t-body);
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
-  border: 1px solid transparent;
-  border-radius: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
   cursor: pointer;
 }
 .caskaction:hover:not([disabled]) {
@@ -3358,7 +3352,6 @@ button.railtermremove:hover {
 .caskaction.decline {
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
   background: var(--vscode-button-secondaryBackground, transparent);
-  border-color: var(--edge);
 }
 .caskaction[disabled] {
   cursor: default;
@@ -4112,6 +4105,7 @@ details[open] > summary > .foldmark > .shut {
   margin: 4px 0 0 calc(1em + 6px);
   color: var(--idle);
   font-size: var(--t-small);
+  overflow-wrap: anywhere;
 }
 .clive .cfiles {
   margin: 6px 0 0 calc(1em + 6px);
@@ -4547,7 +4541,6 @@ summary:hover code:not(a code) {
 }
 /* The row's own lines come back whole here, so each one wraps and cuts nothing. */
 .hintcard .railmeta,
-.hintcard .railstats,
 .hintcard .raillabels {
   flex-wrap: wrap;
 }
@@ -4555,10 +4548,6 @@ summary:hover code:not(a code) {
   row-gap: 0;
 }
 .hintcard .railmeta > * {
-  overflow: visible;
-}
-.hintcard .railstatchip {
-  flex-shrink: 0;
   overflow: visible;
 }
 .hintcard .raillabel {
@@ -5873,9 +5862,12 @@ button.sbread:hover {
   );
   border-color: var(--vscode-contrastActiveBorder, var(--edge));
 }
+/* A filled request button keeps its resting edge under the pointer where the theme names no hover edge. */
+.caskaction:not(.deny, .decline):hover:not([disabled]) {
+  border-color: var(--vscode-contrastActiveBorder, var(--edge));
+}
 /* High contrast draws a filled button's hover ground like its rest ground, so the border carries the hover. */
 .csend:hover:not([disabled]),
-.caskaction:not(.deny, .decline):hover:not([disabled]),
 .quoteact:hover,
 .totop:hover {
   border-color: var(--vscode-contrastActiveBorder, var(--vscode-contrastBorder, transparent));
@@ -6824,11 +6816,9 @@ body {
    lines with the time under it over two more.
 
    Which one gives way is set by the shrink weights rather than left to the browser, which
-   would take the same share off each and cut the time first, since the time is the widest
-   of the three. The agent's name goes first and almost alone, because it is the one a
-   reader can still place from a letter or two. The time gives way only once the name is
-   spent, which at the narrowest the sash allows is a pixel or so. The status word never
-   does. It can be a phrase rather than a single word, `needs input` beside `running` and
+   would take the same share off each. The agent's name goes first and almost alone, because
+   it is the one a reader can still place from a letter or two. The time gives way only once
+   the name is spent, and a narrow list draws its short form. The status word never does. It can be a phrase rather than a single word, `needs input` beside `running` and
    `failed`, and none of the three survives a cut. */
 .railmeta {
   display: flex;
@@ -6850,6 +6840,16 @@ body {
 }
 .railwhen {
   flex-shrink: 1;
+}
+/* A list too narrow for `10 mins ago` draws the short age of a compact row, so the agent's
+   name keeps its room. The hover box is outside the list and draws the long form. */
+@container (max-width: 15.3em) {
+  .railwhen[data-short] > span {
+    display: none;
+  }
+  .railwhen[data-short]::after {
+    content: attr(data-short);
+  }
 }
 .railstatus,
 .railunsent {
@@ -6902,14 +6902,14 @@ body {
 .railunsent {
   color: var(--mod);
 }
-/* Cost and current context keep their own line under the card metadata. The figures are
+/* Cost and current context keep their own lines under the card metadata. The figures are
    plain spans inside the session button, so the card remains the rail's only action
    and the arrow-key walk keeps one stop per session. */
 .railstats {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4em;
+  gap: 3px 0.4em;
   min-width: 0;
   margin-top: 5px;
   color: var(--idle);
@@ -6918,18 +6918,12 @@ body {
 .railstats[hidden] {
   display: none;
 }
+/* A figure stays whole. One that does not fit the line moves to the next. */
 .railstatchip {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* Keep the figure that answered a cost filter whole at the rail's minimum width. The
-   turn and context figures can still yield the remaining line space. */
-.railstatchip[data-metric='cost'] {
-  flex-shrink: 0;
 }
 .railstats .ctx-filling {
   color: var(--notice);

@@ -792,7 +792,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     const known = stamp.known ?? 0;
     if (known > 0 && completed >= known) return 'Finishing the session list… checking for dispatched sessions.';
     return known
-      ? `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} known sources checked.`
+      ? `Reading sessions… ${completed.toLocaleString()} of ${known.toLocaleString()} files checked.`
       : 'Reading sessions…';
   }
   function firstProjectIn({ firstProject: epoch }: { firstProject?: number }) {

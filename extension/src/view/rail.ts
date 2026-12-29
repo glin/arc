@@ -1447,8 +1447,8 @@ export function normalizeRailDensity(raw: unknown): RailDensity {
   return (RAIL_DENSITIES as readonly unknown[]).includes(raw) ? (raw as RailDensity) : 'comfortable';
 }
 
-// The age a row draws in each density. A compact row prints the short form, and the clock tick
-// compares ages with the same formatter the rows were drawn with. The accessible name keeps
+// The age a row draws in each density. A compact row prints the short form. A comfortable row prints
+// the long form, and the stylesheet draws the short one in a narrow list. The accessible name keeps
 // the long form in both densities.
 const RAIL_AGE_FORMATS: Record<RailDensity, (at: number, now: number) => string> = {
   comfortable: formatRelative,

@@ -37,6 +37,7 @@ import {
   PromptEntry,
   type RemoteControlAim,
   type RemoteControlResult,
+  PROMPT_REFUSED,
   PROMPT_STOPPED,
   PromptUnconfirmed,
 } from './agentwire';
@@ -2481,6 +2482,9 @@ export function unknownPromptOutcome(name: string): string {
   return `Arc does not know whether ${name} received this prompt. Check the session before you send it again.`;
 }
 
+// The most characters of an error's message that a prompt card draws. The editor notification keeps the whole text.
+const PROMPT_CAUSE_LIMIT = 500;
+
 // Translate prompt-delivery errors into recovery instructions. A card with Restore and a card with Edit both show them,
 // so they name neither.
 export function failedPromptDelivery(agent: string, error: unknown): PromptDelivery {
@@ -2501,9 +2505,17 @@ export function failedPromptDelivery(agent: string, error: unknown): PromptDeliv
       reason: `${name} could not reopen this session because its saved history is not compatible with this version.`,
     };
   }
+  // The card already says the prompt was not sent, so it leaves out the words that say it again.
+  const wrapped =
+    error instanceof Error && error.cause instanceof Error && message === `${PROMPT_REFUSED}: ${error.cause.message}`;
+  const said = (wrapped ? (error.cause as Error).message : message).replace(/\s+/g, ' ').trim();
+  const cause =
+    said.length > PROMPT_CAUSE_LIMIT
+      ? `${said.slice(0, PROMPT_CAUSE_LIMIT).replace(/[\uD800-\uDBFF]$/, '')}…`
+      : sentence(said);
   return {
     delivered: false,
-    reason: `${name} refused this prompt. Resolve the error shown by the editor, then send this prompt again.`,
+    reason: cause ? `Arc could not send this prompt. ${opened(cause)}` : 'Arc could not send this prompt.',
   };
 }
 
@@ -6041,8 +6053,13 @@ export function askCard(ask: Ask, agent: string): AskCard {
         writtenPlaceholder: ASK_WRITTEN_PLACEHOLDER,
       };
     }),
-    // Decline lets the reader refuse a question request without filling its answers.
-    actions: [{ label: 'Decline', name: 'Decline the agent question', answer: REFUSED_ASK }],
+    // Decline lets the reader refuse a question request without filling its answers. On a saved question that no
+    // live session asks, the same press only removes the question.
+    actions: [
+      ask.recovery?.stopped
+        ? { label: 'Dismiss', name: 'Dismiss the saved question', answer: REFUSED_ASK }
+        : { label: 'Decline', name: 'Decline the agent question', answer: REFUSED_ASK },
+    ],
     answerLabel: 'Answer',
     answerName: count === 1 ? 'Answer the agent question' : `Answer all ${count} agent questions`,
     incompleteName: count === 1 ? 'Choose an answer first' : 'Answer every question first',

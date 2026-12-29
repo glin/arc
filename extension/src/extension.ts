@@ -2250,6 +2250,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
       return { delivered: result.status === 'accepted', reason: result.reason, guarded: result };
     }
+    let unopened = 'no agent session could be opened';
     try {
       const turnId = await withExistingSessionActivity(
         agent as AgentName,
@@ -2277,9 +2278,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           );
         },
         report,
+        (reason) => {
+          unopened = reason;
+        },
       );
       if (turnId === null) {
-        return failedPromptDelivery(agent, new Error('no agent session could be opened'));
+        return failedPromptDelivery(agent, new Error(unopened));
       }
       panel.refreshFrom('prompt-sent');
       return { delivered: true, reason: '', turnId };
@@ -2295,9 +2299,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         );
         if (picked === action) {
           try {
-            const forkedSession = await forkCodexSession(sessionId, cwd);
+            let unforked = 'no continuation session could be opened';
+            const forkedSession = await forkCodexSession(sessionId, cwd, (reason) => {
+              unforked = reason;
+            });
             if (!forkedSession) {
-              return failedPromptDelivery(agent, new Error('no continuation session could be opened'));
+              return failedPromptDelivery(agent, new Error(unforked));
             }
             validateResolvedPromptAssets(prompt.assets);
             const continued = forkedSession.state().sessionId;
@@ -2901,8 +2908,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     cwd: string | null,
     work: (session: AgentSession) => Promise<T>,
     report?: (message: string) => void,
+    // Receives the reason no session opened, beside the report or notification of it.
+    unopened?: (reason: string) => void,
   ): Promise<T | null> => {
     if (!cwd) {
+      unopened?.('Open a folder first. The agent runs in it.');
       if (report) report('Open a folder first. The agent runs in it.');
       else void vscode.window.showWarningMessage('Arc: open a folder first. The agent runs in it.');
       return null;
@@ -2916,6 +2926,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     const launch = launchFor(which);
     if (launch.problem) {
+      unopened?.(launch.problem);
       if (report) report(launch.problem);
       else void vscode.window.showErrorMessage(`Arc: ${launch.problem}`);
       return null;
@@ -2950,12 +2961,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       work,
     );
   };
-  const forkCodexSession = async (sessionId: string, cwd: string | null) => {
+  const forkCodexSession = async (sessionId: string, cwd: string | null, unopened?: (reason: string) => void) => {
     if (!cwd) {
       return null;
     }
     const launch = launchFor('codex');
     if (launch.problem) {
+      unopened?.(launch.problem);
       void vscode.window.showErrorMessage(`Arc: ${launch.problem}`);
       return null;
     }

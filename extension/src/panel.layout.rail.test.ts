@@ -2095,7 +2095,7 @@ test(
 );
 
 test(
-  'rail cost, turns and context stay on their own line across the supported rail widths',
+  'rail cost, turns and context stay whole, on one line wherever they fit, across the supported rail widths',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -2165,7 +2165,27 @@ test(
         const actionBoxes = [...card.parentElement.querySelectorAll('.railact')].map(rect);
         const metaBox = rect(meta);
         const statBox = rect(stats);
+        const figures = [...stats.children];
+        const gap = parseFloat(getComputedStyle(stats).columnGap);
+        // The lines the figures need at this width, filled in order with each figure whole.
+        let fitLines = 1;
+        let used = 0;
+        for (const figure of figures) {
+          const width = rect(figure).width;
+          if (used && used + gap + width > statBox.width + 0.5) { fitLines += 1; used = width; }
+          else used += (used ? gap : 0) + width;
+        }
+        const cut = figures.filter((figure) => {
+          const box = rect(figure);
+          const range = document.createRange();
+          range.selectNodeContents(figure);
+          const text = range.getBoundingClientRect();
+          return text.left < box.left - 0.5 || text.right > box.right + 0.5 ||
+            box.left < statBox.left - 0.5 || box.right > statBox.right + 0.5 ||
+            box.top < statBox.top - 0.5 || box.bottom > statBox.bottom + 0.5;
+        }).map((figure) => figure.textContent);
         return {
+          fitLines, cut,
           rail: rect(rail), list: rect(list), card: rect(card), meta: metaBox, stats: statBox,
           metaLines: [...new Set(lineTops(meta))].length,
           statLines: [...new Set(lineTops(stats))].length,
@@ -2192,6 +2212,8 @@ test(
           stats: { height: number };
           metaLines: number;
           statLines: number;
+          fitLines: number;
+          cut: string[];
           metrics: [string, string, string][];
           overlap: boolean;
           statOverflow: number;
@@ -2257,7 +2279,15 @@ test(
           `the rail figure gap is tighter than the turn figure gap at ${width}px`,
         );
         assert.equal(measured.metaLines, 1, `the metadata wrapped at ${width}px`);
-        assert.equal(measured.statLines, 1, `the stat line wrapped at ${width}px`);
+        assert.deepEqual(measured.cut, [], `a figure is cut or leaves its row at ${width}px`);
+        if (width === 480) {
+          assert.equal(measured.fitLines, 1, `the three figures no longer fit one line at ${width}px`);
+        }
+        assert.equal(
+          measured.statLines,
+          measured.fitLines,
+          `the figures take ${measured.statLines} lines at ${width}px and need ${measured.fitLines}`,
+        );
         assert.ok(
           measured.meta.height > 0 && measured.stats.height > 0,
           `one of the dedicated lines has no height at ${width}px`,

@@ -477,9 +477,14 @@ export const META_LINES = `(() => {
     const meta = card.querySelector('.railmeta');
     const spans = [...meta.children].filter((s) => !s.hidden && getComputedStyle(s).display !== 'none');
     const right = rect(card).right - parseFloat(getComputedStyle(card).paddingRight);
+    // A narrow list hides the long age and draws the short one through ::after, which no range reaches.
+    // Such a span is read by its generated text, and its lines by its height against the lowest span.
+    const swapped = (s) => s.dataset.short && getComputedStyle(s.firstElementChild).display === 'none';
+    const drawn = (s) => getComputedStyle(s, '::after').content;
+    const one = Math.min(...spans.map((s) => rect(s).height).filter((h) => h > 0));
     return {
-      words: spans.map((s) => s.textContent),
-      rects: spans.map(lines),
+      words: spans.map((s) => (!swapped(s) ? s.textContent : drawn(s) === 'none' ? '' : drawn(s).slice(1, -1))),
+      rects: spans.map((s) => (swapped(s) ? Math.round(rect(s).height / one) : lines(s))),
       overflow: Math.max(...spans.map((s) => rect(s).right)) - right,
       // Any span cut, not the first one. Only one span on this line shrinks, and which
       // position it sits in is a layout decision the measurement must not depend on.

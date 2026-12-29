@@ -33,6 +33,9 @@ export const PROMPT_STOPPED = 'the prompt was stopped before it reached the agen
 // Arc wrote the prompt and the agent never answered, so the agent can have started it.
 export class PromptUnconfirmed extends Error {}
 
+// The words `AgentSession.prompt` puts before a driver's failure, which it keeps as the cause.
+export const PROMPT_REFUSED = 'the agent would not take the prompt';
+
 // What the panel needs to know about an entry the reader can invoke from the prompt.
 // Commands and skills are distinct because Codex assigns them different prefixes.
 export interface PromptEntry {
@@ -85,7 +88,8 @@ export interface QuestionAsk {
   questions: Question[];
   input: Record<string, unknown>;
   toolUseId: string;
-  recovery?: { blocked: boolean; detail: string };
+  // `stopped` marks a saved question that no live session asks.
+  recovery?: { blocked: boolean; detail: string; stopped?: boolean };
 }
 
 export type Ask = PermissionAsk | QuestionAsk;

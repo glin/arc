@@ -24,4 +24,4 @@ Native radio and checkbox colors depend on VS Code's body theme class. Check the
 
 ## Saved questions
 
-Saved questions retain complete text and choices across host replacement. Unknown delivery, unavailable ownership or source, and unmatched current requests disable Answer. Secrets also require a fresh native request. Decline dismisses ended saved questions locally without starting a provider.
+Saved questions retain complete text and choices across host replacement. Unknown delivery, unavailable ownership or source, and unmatched current requests disable Answer. Secrets also require a fresh native request. A saved question that no live session asks shows Dismiss. In the window that owns the question, Dismiss removes it locally without starting a provider. Another window keeps the question and reports that it does not own it.

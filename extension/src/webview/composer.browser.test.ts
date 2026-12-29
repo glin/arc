@@ -493,7 +493,7 @@ async function post(page: Page, message: unknown): Promise<void> {
 }
 
 test.each(process.env.ARC_QUESTION_SHOTS ? (['dark', 'light'] as const) : (['dark'] as const))(
-  'saved question delivery blocks Answer and retains keyboard Decline in %s',
+  'saved question delivery blocks Answer and retains keyboard Dismiss in %s',
   async (theme) => {
     const browser = await browserOrNone();
     if (!browser) return;
@@ -515,8 +515,8 @@ test.each(process.env.ARC_QUESTION_SHOTS ? (['dark', 'light'] as const) : (['dar
               input: {},
               recovery: {
                 blocked: true,
-                detail:
-                  'The answer delivery is unknown. Decline dismisses this saved question without sending it again.',
+                stopped: true,
+                detail: 'The answer delivery is unknown.',
               },
               questions: [
                 {
@@ -537,13 +537,13 @@ test.each(process.env.ARC_QUESTION_SHOTS ? (['dark', 'light'] as const) : (['dar
         await page.waitForFunction(() => (document.querySelector('.caskanswer') as HTMLButtonElement)?.disabled);
         assert.equal(await answer.isDisabled(), true);
         assert.equal(await page.evaluate('window.__posted.filter(m => m.type === "answerAsk").length'), 0);
-        const decline = page.locator('[data-control="ask:saved-question:decline"]');
-        assert.equal(await decline.isEnabled(), true);
+        const dismiss = page.getByRole('button', { name: 'Dismiss the saved question' });
+        assert.equal(await dismiss.isEnabled(), true);
         if (process.env.ARC_QUESTION_SHOTS) {
           fs.mkdirSync(process.env.ARC_QUESTION_SHOTS, { recursive: true });
           await page.screenshot({ path: path.join(process.env.ARC_QUESTION_SHOTS, `recovered-${theme}-${width}.png`) });
         }
-        await decline.focus();
+        await dismiss.focus();
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => (window as any).__posted.some((message: any) => message.type === 'answerAsk'));
         const posted = await page.evaluate<any>('window.__posted.filter(m => m.type === "answerAsk")');

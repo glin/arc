@@ -478,7 +478,8 @@ test(
       );
       await row('s3').evaluate((node) => (node as HTMLElement).blur());
 
-      // The narrowest list cuts the figures and the only label of the row that was complete, and the box draws them whole.
+      // The narrowest list cuts the only label of the row that was complete. Its figures wrap and stay whole on the
+      // row, so the box draws the label alone.
       await postToPage(page, message());
       await page.locator('#railsash').focus();
       await page.keyboard.press('Home');
@@ -490,7 +491,7 @@ test(
           );
         return { figures: texts('.railstatchip'), labels: texts('.raillabel') };
       });
-      assert.deepEqual(whole, { figures: figures.map((chip) => chip.label), labels: [LABEL] });
+      assert.deepEqual(whole, { figures: [], labels: [LABEL] });
 
       // On a short panel the box takes the whole height, and its name gives up lines before its facts do.
       // The row is out of view, so the focus scrolls to it and that scroll leaves the box open. The next one closes it.

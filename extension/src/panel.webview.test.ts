@@ -34916,7 +34916,7 @@ test('only a failed card offers a way out of it, and the press names its session
   );
   sourceMatch(
     handoff,
-    /forkCodexSession\(sessionId, cwd\)/,
+    /forkCodexSession\(sessionId, cwd\b/,
     'the recovery path tries to resume the locked session again',
   );
   sourceMatch(handoff, /session: continued/, 'the panel is not told which continuation received the prompt');
