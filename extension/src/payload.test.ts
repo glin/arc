@@ -59,7 +59,7 @@ const CEILINGS = {
   selectionTotal: 10_120,
   railMessageTotal: 2_990_591,
   railRow: 1_615,
-  duplicateWaste: 243_665,
+  duplicateWaste: 249_840,
 };
 
 // Each ceiling stays within five percent of its measured fixture.

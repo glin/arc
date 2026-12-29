@@ -45,7 +45,7 @@ export const AUTO_COMPACT_WORDS = {
   names: { whenIdle: 'Compact when idle', idleMinimum: 'From context size' } satisfies Record<AutoCompactKey, string>,
   off: 'Off',
   on: 'On',
-  offHint: 'Arc compacts no idle session. The agent still compacts at its own limit.',
+  offHint: 'Idle compaction is off by default. The agent still compacts at its own limit.',
   onHint:
     'Arc compacts a session shortly before its prompt cache expires, if you are away. The agent still compacts at its own limit.',
   sizeHint: 'Arc leaves a smaller idle session as it is.',

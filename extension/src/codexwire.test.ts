@@ -5559,7 +5559,7 @@ test.each(['start', 'resume', 'fork'] as const)(
       );
     }
     await h.wire.setModel('model-b');
-    const refused = assert.rejects(h.wire.prompt('Do not send'), /does not offer service tier/);
+    const refused = assert.rejects(h.wire.prompt('Do not send'), /Fast is not available/);
     await vi.waitFor(() => assert.equal(h.parsed().at(-1).method, 'model/list'));
     reply(h, { data: [{ id: 'model-b', serviceTiers: [] }] });
     await refused;
@@ -5601,7 +5601,7 @@ test('explicit service tier binds held catalog input and later turns to the subm
       }),
     );
 
-    const refused = assert.rejects(h.wire.prompt('Use the later selection'), /does not offer service tier/);
+    const refused = assert.rejects(h.wire.prompt('Use the later selection'), /Fast is not available/);
     assert.equal(h.parsed().at(-1).method, 'model/list', 'the later selection still needs its own capability check');
     reply(h, { data: [{ id: 'model-c', serviceTiers: [] }] });
     await refused;
@@ -5705,7 +5705,11 @@ test.each([
 ] as const)('service tier %s requires live advertised support %j', async (serviceTier, metadata, supported) => {
   const h = harness();
   const opening = h.wire.startThread({ cwd: 'C:/ws', model: 'model-a', serviceTier });
-  const refused = supported ? null : assert.rejects(opening, /does not offer/);
+  // Without a speed list, support is unknown.
+  const listed = 'serviceTiers' in metadata || 'additionalSpeedTiers' in metadata;
+  const fast = listed ? /Fast is not available/ : /has not reported whether Fast is available/;
+  const refusal = serviceTier === 'priority' ? fast : /does not offer/;
+  const refused = supported ? null : assert.rejects(opening, refusal);
   reply(h, { data: [{ id: 'model-a', ...metadata }] });
   if (supported) {
     await vi.waitFor(() => assert.equal(h.parsed().at(-1).method, 'thread/start'));
@@ -5779,12 +5783,29 @@ test('a retired adapter cannot adopt a staged speed and refuses to send', async 
 
 test('staging refuses an unsupported model and reports a catalog read failure honestly', async () => {
   const h = await fastThread();
-  const unsupported = assert.rejects(h.wire.stageServiceTier('priority'), /does not offer service tier priority/);
+  const unsupported = assert.rejects(h.wire.stageServiceTier('priority'), /Fast is not available/);
   await vi.waitFor(() => assert.equal(h.parsed().at(-1).method, 'model/list'));
   reply(h, { data: [{ id: 'model-a', serviceTiers: [] }] });
   await unsupported;
-  const failed = assert.rejects(h.wire.stageServiceTier('priority'), /did not report its models/);
+  const dated = await fastThread(undefined, { thread: { id: THREAD }, model: 'gpt-6.1-sol-2026-10-01' });
+  const whole = assert.rejects(dated.wire.stageServiceTier('priority'), /available for gpt-6\.1-sol-2026-10-01\./);
+  await vi.waitFor(() => assert.equal(dated.parsed().at(-1).method, 'model/list'));
+  reply(dated, { data: [{ id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', serviceTiers: [{ id: 'priority' }] }] });
+  await whole;
+  dated.wire.close('test complete');
+  const unlisted = assert.rejects(
+    h.wire.stageServiceTier('priority'),
+    /Codex has not reported whether Fast is available for /,
+  );
   await vi.waitFor(() => assert.equal(h.parsed().filter((m) => m.method === 'model/list').length, 2));
+  const listing = h
+    .parsed()
+    .filter((m) => m.method === 'model/list')
+    .at(-1);
+  h.wire.receive(JSON.stringify({ id: listing.id, result: { data: [{ id: 'model-a' }] } }));
+  await unlisted;
+  const failed = assert.rejects(h.wire.stageServiceTier('priority'), /did not report its models/);
+  await vi.waitFor(() => assert.equal(h.parsed().filter((m) => m.method === 'model/list').length, 3));
   const last = h
     .parsed()
     .filter((m) => m.method === 'model/list')

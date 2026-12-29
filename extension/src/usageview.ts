@@ -497,6 +497,15 @@ function isModelBucketWindow(agent: string, limit: RateLimit): boolean {
   return (!limit.scope && limit.window === 'seven_day_overage_included') || (agent === 'codex' && Boolean(limit.scope));
 }
 
+// The reasons that make up the whole status, so the state's own words do not repeat them.
+// An empty answer keeps the longer status when its group still draws saved figures.
+export const USAGE_TIMED_OUT = 'Usage reading timed out.';
+export const USAGE_NOT_RETURNED = 'No usable usage reading was returned.';
+const WHOLE_STATUSES: Partial<Record<string, string>> = {
+  [`failed:${USAGE_TIMED_OUT}`]: 'Usage reading timed out',
+  [`empty:${USAGE_NOT_RETURNED}`]: 'No usage figures',
+};
+
 // Returns displayed windows whose reset has not passed, in reading order.
 function liveLimits(usage: AgentUsage, now: number): WindowReading[] {
   return usage.windows
@@ -557,7 +566,9 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
           empty: 'No usable usage reading',
           failed: 'Usage reading failed',
         }[state.phase];
-        groupStatuses[agent] = text ? `${text}${state.detail ? `. ${state.detail}` : ''}` : '';
+        groupStatuses[agent] =
+          WHOLE_STATUSES[`${state.phase}:${state.detail}`] ??
+          (text ? `${text}${state.detail ? `. ${state.detail}` : ''}` : '');
         return [agent, text ? `${agentLabel(agent)}: ${groupStatuses[agent]}` : ''];
       }),
   );
@@ -640,6 +651,11 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
       figures.push({ percent, unit: SPEND_LABEL.toLowerCase(), level });
       spoken.push(`${percent}% of ${SPEND_SPOKEN}`);
     }
+    const state = refresh?.agents[agent];
+    if (lines.length && statuses[agent] && state?.phase === 'empty' && state.detail === USAGE_NOT_RETURNED) {
+      groupStatuses[agent] = `No usable usage reading. ${state.detail}`;
+      statuses[agent] = `${label}: ${groupStatuses[agent]}`;
+    }
     // Keep agents with only model-scoped limits in their own group. Omit them from the collapsed line, which has no account-wide figure for them.
     if (figures.length) {
       briefs.push({ agent, label, figures, name: [label, ...spoken].join(', ') });
@@ -683,15 +699,15 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
     briefs,
     groups,
     age,
-    read: busy ? 'Reading usage' : readWord ? `${readWord} · refresh` : 'Read again',
+    read: busy ? 'Reading usage' : readWord ? `${readWord} · refresh` : 'refresh',
     name: said ? `${said}. Press to show every limit.` : 'Press to show every limit.',
     ...(refresh
       ? {
           refresh: {
             id: refresh.id,
             busy,
-            // The button's text already says `refresh` after a reading.
-            name: [summary, busy ? 'Reading usage' : readWord ? '' : 'Read again'].filter(Boolean).join('. '),
+            // The button's text says `refresh`, so its name adds only outcomes and progress.
+            name: [summary, busy ? 'Reading usage' : ''].filter(Boolean).join('. '),
             announcement: busy ? '' : summary,
           },
         }
@@ -865,7 +881,7 @@ export class UsageBook {
     if (failure || reading === 'unavailable' || emptyIsSilent) this.noteSilent(agent);
     if (failure) return { phase: 'failed', detail: failure };
     if (reading === 'unavailable') return { phase: 'unavailable', detail: '' };
-    return { phase: 'empty', detail: 'No usable usage reading was returned.' };
+    return { phase: 'empty', detail: USAGE_NOT_RETURNED };
   }
 
   snapshot(): SavedAgentUsage[] {

@@ -10,11 +10,11 @@ Arc shows the age of the oldest displayed reading. A fresh event can update its 
 
 Each popover heading shows the plan beside the agent name and the group's oldest displayed reading age on the right when it exceeds two minutes. Its native tooltip shows the full local reading time. A failed or empty read displays a warning line under that heading. A group without figures or a warning displays `No usage reading`.
 
-When the reader selects Read again, Arc checks Codex account eligibility before it finishes the refresh. Bedrock Codex accounts contribute no subscription figures, plans, groups, refresh outcomes, or announcements, including after busy-wait expiry. Discovery removes retained Codex limits from workspace state. Arc keeps Claude readings and historical usage files. Unknown accounts, signed-out accounts, and discovery failures retain retryable errors.
+When the reader selects `refresh`, Arc checks Codex account eligibility before it finishes the refresh. Bedrock Codex accounts contribute no subscription figures, plans, groups, refresh outcomes, or announcements, including after busy-wait expiry. Discovery removes retained Codex limits from workspace state. Arc keeps Claude readings and historical usage files. Unknown accounts, signed-out accounts, and discovery failures retain retryable errors.
 
 Fresh values arrive through live events, child completion, transcript discovery of finished work, idle control reads, or shared usage files. [`agenthost.ts`](../extension/src/agenthost.ts)'s `UsageReadQueue` owns refresh attempts. Newer admitted readings clear feedback without changing expired attempts' outcomes.
 
-Explicitly unavailable Claude limits retain saved figures and their original age without warning. Read again retries. An admitted reading restores automatic refresh.
+Explicitly unavailable Claude limits retain saved figures and their original age without warning. `refresh` retries. An admitted reading restores automatic refresh.
 
 [`usageview.ts`](../extension/src/usageview.ts)'s `foldUsage` combines complete readings and partial events. Complete readings preserve model-scoped live windows absent from the answer. Cap-only answers retain live windows because money caps supply no window clocks.
 
@@ -30,7 +30,7 @@ The bar shows figures for the window's login. Arc resolves each window's configu
 
 Arc binds each Claude child to its opening account when both profile reads agree. Arc asks each Codex child for its opening account and holds live events until it answers. A Codex usage read checks the login again.
 
-A confirmed account key admits figures from any configuration folder with the same key. When Arc cannot identify the window's Claude login, it admits unidentified Claude readings from the window's configuration folder. An unidentified reading stays in its window. Read again reports when it finds no figures for the current login.
+A confirmed account key admits figures from any configuration folder with the same key. When Arc cannot identify the window's Claude login, it admits unidentified Claude readings from the window's configuration folder. An unidentified reading stays in its window. `refresh` reports when it finds no figures for the current login.
 
 Arc restores saved usage after it confirms the matching account key. A parsed Claude profile with different identity or no signed-in account clears its figures. The same update shows the new plan heading when the profile identifies the plan. A failed, incomplete, or oversized profile read leaves the key and figures in place.
 
@@ -42,7 +42,7 @@ Arc shares figures from identified readings through the [latest usage files](dat
 
 An import keeps the newest reading for each limit. A newer complete reading removes omitted limits under the same rules as a local reading. An import skips excluded accounts and figures dated more than five seconds ahead. Arc skips figures read before the last Reset Panel State and ignores a reset time more than five seconds ahead, including after reload. An import updates the usage bar, its reset timer, and the workspace snapshot. It clears failed-read feedback for an agent when its figures advance. An explicit refresh in progress keeps ownership of its result. Only readings from the agent enter usage history.
 
-A visible panel in the focused window can start a Codex read when it shows a reading for that login and its newest reading is at least 30 minutes old. Arc imports shared figures first and skips excluded accounts. One window claims the read for the account. A failed attempt counts for 30 minutes and adds no warning. Read again takes priority over the background read.
+A visible panel in the focused window can start a Codex read when it shows a reading for that login and its newest reading is at least 30 minutes old. Arc imports shared figures first and skips excluded accounts. One window claims the read for the account. A failed attempt counts for 30 minutes and adds no warning. `refresh` takes priority over the background read.
 
 ## Refresh contracts
 

@@ -1011,8 +1011,14 @@ export class CodexWire {
     const entry = arr(catalog.data)
       .map(obj)
       .find((item) => item && (item.id === model || item.model === model));
-    if (!model || !(entry && offeredServiceTiers(entry))?.includes(tier))
-      throw new Error(`Codex does not offer service tier ${tier} for ${model || 'the selected model'}.`);
+    const offered = model && entry ? offeredServiceTiers(entry) : undefined;
+    if (offered?.includes(tier)) return;
+    const name = model ? codexModelLabel(str(entry?.displayName) ?? model) : 'the selected model';
+    // Only a reported speed list supports saying that Fast is not available.
+    if (tier !== 'priority') throw new Error(`Codex does not offer service tier ${tier} for ${model || name}.`);
+    throw new Error(
+      offered ? `Fast is not available for ${name}.` : `Codex has not reported whether Fast is available for ${name}.`,
+    );
   }
 
   private async prepareServiceTier(options?: Pick<CodexSpawnOptions, 'model' | 'serviceTier'>): Promise<void> {

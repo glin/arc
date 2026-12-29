@@ -15,6 +15,7 @@ import {
   type ProjectSpendCategory,
   type ProjectSpendWindow,
 } from '../view/projectspend.ts';
+import { CODEX_RATE_CARD_SOURCE } from '../view/cost.ts';
 import { formatCompactRelative } from '../view/time.ts';
 import type { Clock } from './clock.ts';
 import { summaryMarkIcon, menuCaretIcon } from './icons.ts';
@@ -202,7 +203,10 @@ function PricingDetails({
       h(
         'p',
         { class: 'projectspendrate', key: 'caveat' },
-        'These amounts price the usage at API rates. A subscription plan charges differently.',
+        // Codex Auto Review is priced from the Codex rate card, so API list prices do not cover every figure.
+        sources.some((source) => source.source === CODEX_RATE_CARD_SOURCE)
+          ? 'These amounts price the usage at API rates. A subscription plan charges differently.'
+          : "Arc's estimates use API list prices. A subscription is charged differently.",
       ),
     );
   }
@@ -212,7 +216,7 @@ function PricingDetails({
       h(
         'p',
         { class: 'projectspendrate', key: 'omitted' },
-        `Some ${named.join(' and ')} usage has no rate. The totals leave it out.`,
+        `Some ${named.join(' and ')} usage has no known price. The totals leave it out.`,
       ),
     );
   }

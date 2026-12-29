@@ -1871,7 +1871,7 @@ test('interactive agent sections use independent Files batches and keep their so
     const dispatchRows = host.findById(dispatch.getAttribute('aria-controls')!)!;
     assert.notEqual(nativeRows, dispatchRows);
     assert.equal(native.getAttribute('aria-label'), 'Show 20 more subagents, 1980 subagents hidden');
-    assert.equal(dispatch.getAttribute('aria-label'), 'Show 20 more agents, 21 agents hidden');
+    assert.equal(dispatch.getAttribute('aria-label'), 'Show 20 more sessions, 21 sessions hidden');
     assert.equal(dispatch.getAttribute('aria-expanded'), 'false');
     assert.equal(nativeRows.querySelectorAll('.agentrow').length, 20);
     assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 20);
@@ -1888,9 +1888,9 @@ test('interactive agent sections use independent Files batches and keep their so
     await act(() => dispatch.press());
     assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 40);
     assert.equal(dispatch.getAttribute('aria-expanded'), 'true');
-    assert.equal(dispatch.getAttribute('aria-label'), 'Show 1 more agent, 1 agent hidden');
+    assert.equal(dispatch.getAttribute('aria-label'), 'Show 1 more session, 1 session hidden');
     await act(() => dispatch.press());
-    assert.equal(fakeText(dispatch), 'Show fewer agents');
+    assert.equal(fakeText(dispatch), 'Show fewer sessions');
     assert.equal(doc.activeElement, dispatch);
     assert.equal(dispatchRows.querySelectorAll('.agentrow').length, 41);
     await draw({ ...card, dispatched: [...dispatched, { ...dispatched[0], description: 'New arrival' }] });
@@ -1905,7 +1905,7 @@ test('interactive agent sections use independent Files batches and keep their so
     await draw({ ...card, dispatched: dispatched.slice(0, 20) });
     assert.equal(host.find(`dispatched-more:${card.key}`), null);
     await draw(card);
-    assert.equal(fakeText(host.find(`dispatched-more:${card.key}`)!), 'Show 20 more agents');
+    assert.equal(fakeText(host.find(`dispatched-more:${card.key}`)!), 'Show 20 more sessions');
 
     renderDetailRows(host as unknown as HTMLElement, detailRowsFor(card, 'dispatched'), post);
     assert.equal(host.querySelectorAll('.agentrow').length, 41);

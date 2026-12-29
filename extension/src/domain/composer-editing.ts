@@ -329,6 +329,19 @@ export function matchCommandNames(names: readonly string[], typed: string): stri
   return [...starts, ...contains];
 }
 
+// The entries whose name, or second name, matches. Each entry appears once, at its best match.
+export function matchPromptEntries<T>(
+  entries: readonly T[],
+  typed: string,
+  names: (entry: T) => readonly (string | undefined)[],
+): T[] {
+  const byName = new Map<string, T>();
+  for (const entry of entries) {
+    for (const name of names(entry)) if (name !== undefined) byName.set(name, entry);
+  }
+  return [...new Set(matchCommandNames([...byName.keys()], typed).map((name) => byName.get(name)!))];
+}
+
 export function sendChordLabel(platform: string): string {
   return keyText('Ctrl and Enter', platform);
 }

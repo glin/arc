@@ -983,7 +983,7 @@ describe('read-only web demo', () => {
         const headingText = await heading.textContent();
         await heading.focus();
         await heading.press(MENU_KEY);
-        await page.locator('.demo-menu').getByRole('menuitem', { name: 'Add a Comment' }).press('Enter');
+        await page.locator('.demo-menu').getByRole('menuitem', { name: 'Add Comment' }).press('Enter');
         await area.waitFor({ state: 'visible' });
         expect(await heading.locator('.csel').count()).toBeGreaterThan(1);
         expect(await tintedSpaces(), 'the comment box added parts to a row').toEqual([]);

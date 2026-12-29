@@ -77,7 +77,7 @@ import { AgentKind, Turn, TurnAsk, cleanPrompt } from './transcript';
 import {
   fastRequest,
   LINE_BREAK,
-  matchCommandNames,
+  matchPromptEntries,
   remoteControlRequest,
   renameRequest,
   SEND_HINT,
@@ -425,12 +425,12 @@ const AGENT_DEFAULT_MODES: Record<string, AskMode> = {
   claude: {
     value: '',
     label: 'Claude default',
-    description: 'Claude resolves the permission level when this session starts.',
+    description: 'Claude chooses the permissions when this session starts',
   },
   codex: {
     value: '',
     label: 'Codex default',
-    description: 'Codex resolves the permission level when this session starts.',
+    description: 'Codex chooses the permissions when this session starts.',
   },
 };
 
@@ -439,7 +439,7 @@ function agentDefaultMode(agent: string): AskMode {
     own(AGENT_DEFAULT_MODES, agent) ?? {
       value: '',
       label: `${agentName(agent)} default`,
-      description: `${agentName(agent)} resolves the permission level when this session starts.`,
+      description: `${agentName(agent)} chooses the permissions when this session starts.`,
     }
   );
 }
@@ -891,7 +891,7 @@ export function claudeFastReasonRefusal(reason: string): string {
     extra_usage_disabled: 'Fast mode requires usage credits. Turn them on with /usage-credits in Claude Code.',
     model_not_allowed: 'Your organization does not allow this model in fast mode.',
     disabled_by_env: 'CLAUDE_CODE_DISABLE_FAST_MODE turns fast mode off.',
-    not_first_party: 'This provider does not offer fast mode.',
+    not_first_party: 'Fast mode is not available from this provider.',
   };
   const text = Object.hasOwn(known, reason)
     ? known[reason]
@@ -910,8 +910,8 @@ function claudeFastModelRefusal(state: SpeedState): string {
       models.filter((row) => row.value !== 'default' && claudeFastModel([row], row.value)).map((row) => row.label),
     ),
   ];
-  return `Speed not changed. ${name} does not offer fast mode. ${
-    offered.length ? `Models that offer it: ${offered.join(', ')}.` : 'No listed model offers it.'
+  return `Speed not changed. Fast mode is not available for ${name}. ${
+    offered.length ? `Listed models that have it: ${offered.join(', ')}.` : 'No listed model offers it.'
   }`;
 }
 
@@ -1061,10 +1061,16 @@ export function fastTierRefusal(models: readonly ModelChoice[], model: string, t
   if (tier === 'default') return null;
   const offered = tierOffered(fastModelChoice(models, model), tier);
   if (offered === true) return null;
-  const name = model || 'the selected model';
+  const id = model || 'the selected model';
+  // `priority` is the tier that the panel calls Fast. Another tier keeps Codex's own name.
+  if (tier !== 'priority')
+    return offered === false
+      ? `Codex does not offer service tier ${tier} for ${id}.`
+      : `Codex has not reported the speeds that ${id} offers.`;
+  const name = fastModelChoice(models, model)?.label ?? id;
   return offered === false
-    ? `Codex does not offer service tier ${tier} for ${name}.`
-    : `Codex has not reported the speeds that ${name} offers.`;
+    ? `Fast is not available for ${name}.`
+    : `Codex has not reported whether Fast is available for ${name}.`;
 }
 
 // Delivery that has left the queue, or a session transition, leaves no session to bind a speed change to.
@@ -1105,7 +1111,10 @@ export interface IdleCompactChoice {
   press?: number;
 }
 
-type ComposerPromptEntry = PromptEntry | (Omit<PromptEntry, 'kind'> & { kind?: 'command' });
+type ComposerPromptEntry = (PromptEntry | (Omit<PromptEntry, 'kind'> & { kind?: 'command' })) & {
+  // A second name that finds the same menu row.
+  alias?: string;
+};
 
 export interface ComposerState {
   submittedRecoveryId?: string;
@@ -1260,7 +1269,7 @@ export interface QueuedPrompt {
   shutName: string;
   // Identifies the disclosure across renders. Empty when the card has no disclosure.
   control: string;
-  // Drop has its own button. Expanding a prompt must not remove it from the queue.
+  // Remove has its own button. Expanding a prompt must not remove it from the queue.
   dropName: string;
   dropControl: string;
   // Edit exchanges the queued submission with the active draft in the Prompt box.
@@ -2577,9 +2586,10 @@ function failedSessionControlDelivery(
   }
   const said = sentence(error instanceof Error ? error.message : String(error ?? ''));
   const retry = action === 'compacting' ? 'Try compacting again' : 'Try clearing the session again';
+  const when = action === 'compacting' ? 'when that is fixed' : 'once that is resolved';
   return {
     delivered: false,
-    reason: said ? `${opened(said)} ${retry} once that is resolved.` : `No reason came back. ${retry}.`,
+    reason: said ? `${opened(said)} ${retry} ${when}.` : `No reason came back. ${retry}.`,
   };
 }
 
@@ -2659,7 +2669,9 @@ const NEXT_TURN_DISCLOSURE = 'Details';
 // Shared text before the price on every estimate face.
 const NEXT_TURN_LEAD = 'Next turn from ';
 
-const NEXT_TURN_NOTES = ['Conservative API list-price estimates. Actual charges can differ.'];
+const NEXT_TURN_NOTES = [
+  'Starting price for the existing context, estimated from API list prices. Your actual charge can differ.',
+];
 
 function nextTurnFaces(
   basis: NextTurnBasis,
@@ -3959,7 +3971,7 @@ export function attachmentFailureNotice(error: unknown, name: string = ''): stri
 // Text labels for waiting-card actions.
 const QUEUE_EDIT = 'Edit';
 const QUEUE_COPY = 'Copy';
-const QUEUE_DROP = 'Drop';
+const QUEUE_DROP = 'Remove';
 export const UNKNOWN_COMPACTION_OUTCOME = 'The compaction outcome is unknown.';
 
 // Queue a bounded submission and claim comments not already owned by earlier entries. Empty submissions with no comments or files add nothing.
@@ -4380,7 +4392,7 @@ export function queueSuccessorMoved(queued: readonly QueuedSubmission[], success
   );
 }
 
-// Move an attempt that did not reach the agent into recovery. A reset attempt keeps its reset, so Edit and Drop still
+// Move an attempt that did not reach the agent into recovery. A reset attempt keeps its reset, so Edit and Remove still
 // release the prompts that wait behind it.
 export function queueAttemptFailed(
   queued: readonly QueuedSubmission[],
@@ -4430,7 +4442,7 @@ export function queueAfterClearRecovery(
       return entry;
     }
     if (route.phase === 'unknown' && !restoredClear) {
-      const reason = 'The reset outcome is unknown. Edit or Drop this waiting prompt.';
+      const reason = 'The reset outcome is unknown. Edit or remove this waiting prompt.';
       return {
         ...entry,
         reason,
@@ -5013,7 +5025,7 @@ function liveCard(
       [
         tone === 'unknown' || press.compaction === 'canceled' ? null : STATUS_WORDS[tone],
         relative,
-        [name, model, effort, compactSpeed ? `${compactSpeed} recorded speed setting` : null]
+        [name, model, effort, compactSpeed && (compactSpeed === MIXED_SPEEDS ? compactSpeed : `${compactSpeed} speed`)]
           .filter(Boolean)
           .join(' ') || null,
       ],
@@ -5360,7 +5372,7 @@ export function composerView(
       ? {
           sessionId: state.origin.sessionId,
           turnKey: state.origin.turnKey,
-          label: 'From selected turn',
+          label: 'From another session',
           name: 'Show the session where this draft began',
         }
       : null,
@@ -6185,10 +6197,7 @@ export function acceptedAskAnswer(ask: Ask, candidate: unknown): AskAnswer | nul
 
 // Match prompt-entry names with the shared browser-safe rule. Return the last host entry for each matched name. An empty query offers every distinct name.
 export function matchCommands(commands: ComposerPromptEntry[], typed: string): ComposerPromptEntry[] {
-  const byName = new Map(commands.map((command) => [command.name, command]));
-  return matchCommandNames([...byName.keys()], typed)
-    .map((name) => byName.get(name))
-    .filter((command): command is ComposerPromptEntry => command !== undefined);
+  return matchPromptEntries(commands, typed, (command) => [command.name, command.alias]);
 }
 
 // The displayed text, accessible name, and completion for one prompt-entry menu row.
@@ -6201,6 +6210,8 @@ export interface PromptEntryView {
   label: string;
   // The published argument hint, or an empty string.
   hint: string;
+  // A second name without its prefix, drawn after the label.
+  alias?: string;
   // The agent's sentence about it, and empty where it gives none.
   description: string;
   // The skill definition returned by a catalog that publishes one. It is detail text only.
@@ -6249,10 +6260,6 @@ const REMOTE_CONTROL_COMMAND = {
   codex: 'Turn Codex Remote Control on or off',
 };
 
-// Commands Arc runs itself that no agent's published catalog holds. They are not panel
-// commands: `sendPrompt` routes them through `remoteControlRequest`.
-const REMOTE_CONTROL_NAMES = ['remote-control', 'rc'];
-
 // Append missing panel commands and the commands Arc runs itself to the agent catalog.
 // Compare non-skill names without case to avoid duplicate commands.
 export function availableCommands(commands: readonly ComposerPromptEntry[], agent?: string): ComposerPromptEntry[] {
@@ -6260,17 +6267,22 @@ export function availableCommands(commands: readonly ComposerPromptEntry[], agen
   const names = new Set(
     commands.filter((command) => command.kind !== 'skill').map((command) => command.name.toLowerCase()),
   );
-  const added = [
+  // Arc runs Remote Control itself, and no agent's published catalog holds it. `sendPrompt` routes both names through
+  // `remoteControlRequest`, so they are not panel commands. They share one row unless the agent publishes one of them.
+  const remote: [string, string?] = names.has('remote-control')
+    ? ['rc']
+    : ['remote-control', names.has('rc') ? undefined : 'rc'];
+  const added: (readonly [string, string, string?])[] = [
     ...(agent === 'codex' ? CODEX_COMMANDS.map((command) => [command.name, command.description] as const) : []),
     ...Object.entries(PANEL_COMMANDS).map(
       ([name, command]) =>
         [name, agent === 'codex' && name === 'mcp' ? 'View MCP servers' : command.description] as const,
     ),
     ...(agent === 'claude' || agent === 'codex'
-      ? REMOTE_CONTROL_NAMES.map((name) => [name, REMOTE_CONTROL_COMMAND[agent]] as const)
+      ? [[remote[0], REMOTE_CONTROL_COMMAND[agent], remote[1]] as const]
       : []),
   ];
-  for (const [name, description] of added) {
+  for (const [name, description, alias] of added) {
     if (!names.has(name)) {
       available.push({
         kind: 'command',
@@ -6278,6 +6290,7 @@ export function availableCommands(commands: readonly ComposerPromptEntry[], agen
         description,
         argumentHint:
           agent === 'codex' ? (CODEX_COMMANDS.find((command) => command.name === name)?.argumentHint ?? '') : '',
+        ...(alias ? { alias } : {}),
       });
     }
   }
@@ -6316,10 +6329,10 @@ function sessionCommands(state: ComposerState): ComposerPromptEntry[] {
 
 // The reason a queued Remote Control command with arguments waits for the reader.
 export const REMOTE_CONTROL_ARGUMENTS =
-  'Send /remote-control or /rc by itself, with nothing after it. Edit or drop this prompt.';
+  'Send /remote-control or /rc by itself, with nothing after it. Edit or remove this prompt.';
 
 // The reason a queued Remote Control command in a new Codex session waits for the reader.
-export const REMOTE_CONTROL_FIRST_PROMPT = 'Send a first prompt, then run /rc. Edit or drop this prompt.';
+export const REMOTE_CONTROL_FIRST_PROMPT = 'Send a first prompt, then run /rc. Edit or remove this prompt.';
 
 // A Remote Control toggle's result, including the refusals the panel decides before it reaches the agent's process.
 // `noPrompt` is a Codex session without a first prompt.
@@ -6352,6 +6365,8 @@ export function remoteControlNotice(
   result: RemoteControlOutcome,
   agent: string = 'claude',
   holder?: string,
+  // The session held a connection when the reader asked, so the request was to turn it off.
+  wasOn = false,
 ): { level: 'info' | 'warning'; text: string } {
   if (agent === 'codex') return codexRemoteControlNotice(result, holder);
   const again = 'Run /remote-control again to turn it off.';
@@ -6415,7 +6430,10 @@ export function remoteControlNotice(
     default:
       return {
         level: 'warning',
-        text: 'Arc: Remote Control needs this session to run in this window. No Claude process runs this session here.',
+        // A request to turn a connection off did not try to start one.
+        text: wasOn
+          ? 'Arc: Remote Control needs this session to run in this window. No Claude process runs this session here.'
+          : 'Arc: Claude Remote Control could not start for this session in this window.',
       };
   }
 }
@@ -6486,9 +6504,10 @@ const REMOTE_CONTROL_REASON_LIMIT = 1_000;
 export function remoteControlReply(
   result: RemoteControlOutcome,
   connected: boolean,
+  wasOn = false,
 ): Pick<RemoteControlReply, 'status' | 'state' | 'reason'> {
   // A result can end in text from Claude, which can be long and can lack a final stop.
-  const said = sentence(remoteControlNotice(result).text.replace(/^Arc: /, ''));
+  const said = sentence(remoteControlNotice(result, 'claude', undefined, wasOn).text.replace(/^Arc: /, ''));
   const text = said[0].toUpperCase() + said.slice(1);
   const reason =
     text.length > REMOTE_CONTROL_REASON_LIMIT ? `${text.slice(0, REMOTE_CONTROL_REASON_LIMIT - 1)}…` : text;
@@ -6544,7 +6563,10 @@ export function panelCommand(text: string): string | null {
 // Build menu rows in catalog order. Codex skills offer both dollar and slash prefixes.
 export function promptEntries(agent: string, commands: readonly ComposerPromptEntry[]): PromptEntryView[] {
   const controls = new Set(
-    commands.filter((command) => command.kind !== 'skill').map((command) => command.name.toLowerCase()),
+    commands
+      .filter((command) => command.kind !== 'skill')
+      .flatMap((command) => [command.name, ...(command.alias ? [command.alias] : [])])
+      .map((name) => name.toLowerCase()),
   );
   return commands.flatMap((command) => {
     const prefixes: Array<'/' | '$'> =
@@ -6557,14 +6579,16 @@ export function promptEntries(agent: string, commands: readonly ComposerPromptEn
       const label = `${prefix}${command.name}`;
       const hint = command.argumentHint.trim();
       const description = command.description.trim();
-      // Join the label, argument hint, and description in the displayed order for the accessible name.
-      const said = [hint ? `${label} ${hint}` : label, description].filter(Boolean).join('. ');
+      // Join the label, second name, argument hint, and description in the displayed order for the accessible name.
+      const spelled = [label, command.alias && `${prefix}${command.alias}`, hint].filter(Boolean).join(' ');
+      const said = [spelled, description].filter(Boolean).join('. ');
       return {
         kind: command.kind ?? 'command',
         command: command.name,
         prefix,
         label,
         hint,
+        ...(command.alias ? { alias: command.alias } : {}),
         description,
         path: command.path,
         panelControl: prefix === '/' ? (panelCommand(label) ?? undefined) : undefined,

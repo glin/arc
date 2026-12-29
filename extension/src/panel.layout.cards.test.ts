@@ -1316,7 +1316,7 @@ test(
       assert.deepEqual(await rows(), [2, 2, 0, 0, 0, 0]);
       assert.equal(await replies.getAttribute('aria-pressed'), 'true');
       assert.equal(await replies.getAttribute('data-hint'), CARD_ACTIONS.logEverything);
-      assert.equal(await replies.getAttribute('data-hint-detail'), CARD_ACTIONS.logFilterDetail);
+      assert.equal(await replies.getAttribute('data-hint-detail'), null);
       assert.match((await word.getAttribute('aria-label'))!, /, showing replies only, Collapse this section$/);
       const answers = await page.locator('#list .turn .actrow.answer').all();
       assert.equal(answers.length, 2);
@@ -3952,7 +3952,7 @@ test('a floor files figure opens a record that says why its count is a floor', {
       await words('#chippop .chippopfoot'),
       [
         '1 file was written whole, so its old lines are unknown.',
-        '1 file was named by the shell without its lines, so its line counts are unknown.',
+        '1 file was reported by a shell command, so its line counts are unknown.',
       ],
       "the turn's files record does not say why its count is a floor",
     );
@@ -3963,7 +3963,7 @@ test('a floor files figure opens a record that says why its count is a floor', {
     await page.evaluate(SETTLED);
     assert.deepEqual(
       await words('#chippopnested .chippopfoot, #chippop .chippopfoot'),
-      ['1 file was named by the shell without its lines, so its line counts are unknown.'],
+      ['1 file was reported by a shell command, so its line counts are unknown.'],
       "the subagent's files record does not say why its count is a floor",
     );
   } finally {

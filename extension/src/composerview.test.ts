@@ -12,6 +12,7 @@ import { transformSync } from 'esbuild';
 import { runInNewContext } from 'node:vm';
 import { statementFrom } from '../test/source-contract.ts';
 import { recallPromptsOf } from './composerview.ts';
+import { matchPromptEntries } from './domain/composer-editing.ts';
 import {
   modelPicks,
   newestFirst,
@@ -1450,7 +1451,7 @@ test('the composer hands the panel every command in the agent own order', () => 
   const view = drawn();
   assert.deepEqual(
     view.commands.map((c) => c.command),
-    [...COMMANDS.map((c) => c.name), 'mcp', 'remote-control', 'rc'],
+    [...COMMANDS.map((c) => c.name), 'mcp', 'remote-control'],
     'the panel narrows the list itself, so it is handed the agent list and its own command, unsorted',
   );
   assert.equal(view.completionName, 'Completions available for Claude');
@@ -1458,7 +1459,7 @@ test('the composer hands the panel every command in the agent own order', () => 
   const none = drawn({ commands: [] });
   assert.deepEqual(
     none.commands.map((command) => command.command),
-    ['mcp', 'remote-control', 'rc'],
+    ['mcp', 'remote-control'],
   );
   assert.equal(none.box.placeholder, 'Ask Claude anything, or type / for its commands');
   assert.equal(view.box.placeholder, 'Ask Claude anything, or type / for its commands');
@@ -1492,18 +1493,16 @@ test('Claude and Codex sessions offer /remote-control and /rc once, in their own
   assert.deepEqual(availableCommands([polish], 'claude'), [
     polish,
     { kind: 'command', name: 'mcp', description: 'Manage MCP servers', argumentHint: '' },
-    { kind: 'command', name: 'remote-control', description: said, argumentHint: '' },
-    { kind: 'command', name: 'rc', description: said, argumentHint: '' },
+    { kind: 'command', name: 'remote-control', description: said, argumentHint: '', alias: 'rc' },
   ]);
   assert.deepEqual(
     availableCommands([polish], 'codex').map((command) => command.name),
-    ['polish', 'compact', 'clear', 'new', 'rename', 'mcp', 'remote-control', 'rc'],
+    ['polish', 'compact', 'clear', 'new', 'rename', 'mcp', 'remote-control'],
   );
-  for (const name of ['remote-control', 'rc'])
-    assert.equal(
-      availableCommands([], 'codex').find((command) => command.name === name)?.description,
-      'Turn Codex Remote Control on or off',
-    );
+  assert.equal(
+    availableCommands([], 'codex').find((command) => command.name === 'remote-control')?.description,
+    'Turn Codex Remote Control on or off',
+  );
   assert.equal(
     availableCommands([], 'codex').find((command) => command.name === 'mcp')?.description,
     'View MCP servers',
@@ -1515,25 +1514,20 @@ test('Claude and Codex sessions offer /remote-control and /rc once, in their own
     'a published entry was doubled',
   );
   const entries = composerView(composerState({ commands: [] }))!.commands;
-  assert.deepEqual(
-    matchCommands(
-      entries.map((entry) => ({
-        kind: entry.kind,
-        name: entry.command,
-        description: entry.description,
-        argumentHint: '',
-      })),
-      'r',
-    ).map((entry) => entry.name),
-    ['remote-control', 'rc'],
-  );
-  for (const entry of entries.filter((one) => ['remote-control', 'rc'].includes(one.command))) {
-    assert.equal(entry.panelControl, undefined, `/${entry.command} became a panel command`);
-    assert.equal(entry.kind, 'command');
-  }
+  for (const typed of ['r', 'rc', 'remote', 'remote-control'])
+    assert.deepEqual(
+      matchPromptEntries(entries, typed, (entry) => [entry.command, entry.alias]).map((entry) => [
+        entry.name,
+        entry.completion,
+      ]),
+      [['/remote-control /rc. Turn Claude Remote Control on or off', '/remote-control ']],
+      `/${typed}`,
+    );
+  const row = entries.find((entry) => entry.command === 'remote-control')!;
+  assert.equal(row.panelControl, undefined, '/remote-control became a panel command');
   assert.deepEqual(
     composerView(composerState({ agent: 'codex', commands: [] }))!.commands.map((entry) => entry.command),
-    ['compact', 'clear', 'new', 'rename', 'mcp', 'remote-control', 'rc'],
+    ['compact', 'clear', 'new', 'rename', 'mcp', 'remote-control'],
   );
 });
 
@@ -1659,7 +1653,7 @@ test('draft discovery failures leave builtins and local controls available with 
   const empty = drawn({ agent: 'codex', commands: [] }).commands;
   assert.deepEqual(
     empty.map((entry) => entry.label),
-    ['/compact', '/clear', '/new', '/rename', '/mcp', '/remote-control', '/rc'],
+    ['/compact', '/clear', '/new', '/rename', '/mcp', '/remote-control'],
   );
   const commands = ['fast', 'mcp', 'compact'].map((name) => ({
     kind: 'skill' as const,
@@ -2903,7 +2897,7 @@ test('comments alone are a prompt, so an empty box with marks on the cards still
   assert.notEqual(rows[1].copyText, rows[1].text);
   assert.equal(rows[1].editLabel, 'Edit');
   assert.equal(rows[1].copyLabel, 'Copy');
-  assert.equal(rows[1].dropLabel, 'Drop');
+  assert.equal(rows[1].dropLabel, 'Remove');
 });
 
 test('Codex whitespace keeps useful waiting descriptions for comments and attachments', () => {
@@ -4534,7 +4528,7 @@ test('a restored clear with unknown delivery remains recoverable in the queue', 
   );
   assert.equal(view.queue[0].status, 'Delivery uncertain');
   assert.equal(view.queue[0].editLabel, 'Edit');
-  assert.equal(view.queue[0].dropLabel, 'Drop');
+  assert.equal(view.queue[0].dropLabel, 'Remove');
 });
 
 test('a restored Codex new stays recoverable and keeps later prompts blocked', () => {
@@ -4967,7 +4961,7 @@ test('Send names immediate Codex delivery after a canceled compaction', () => {
   assert.match(drawn(options).box.actionName, /^Send this prompt/);
 });
 
-test('waiting compaction offers Cancel and uncertain delivery offers Drop', () => {
+test('waiting compaction offers Cancel and uncertain delivery offers Remove', () => {
   const reason = 'The compaction outcome is unknown.';
   const view = drawn({
     queued: [
@@ -4981,7 +4975,7 @@ test('waiting compaction offers Cancel and uncertain delivery offers Drop', () =
   });
   assert.deepEqual(
     view.queue.map((entry) => entry.dropLabel),
-    ['Cancel', 'Drop', 'Drop'],
+    ['Cancel', 'Remove', 'Remove'],
   );
   assert.equal(view.queue[2].status, 'Delivery uncertain');
   assert.equal(view.queue[2].reason, reason);
@@ -5018,7 +5012,7 @@ test('a failed compaction says why once, and never says twice that it failed', (
   assert.equal(card.status, 'Codex did not compact this session');
   assert.equal(
     card.reason,
-    'The security token included in the request has expired. Try compacting again once that is resolved.',
+    'The security token included in the request has expired. Try compacting again when that is fixed.',
   );
 
   // An empty agent error receives a retry message without an invented cause.
@@ -6590,7 +6584,7 @@ test('the composer draws a source link as metadata rather than prompt text', () 
   assert.deepEqual(view.origin, {
     sessionId: 'source',
     turnKey: 'source:4',
-    label: 'From selected turn',
+    label: 'From another session',
     name: 'Show the session where this draft began',
   });
   assert.equal(view.draft, 'Start fresh');
@@ -8255,7 +8249,9 @@ test('the next-turn popover keeps the current status and alternate cache estimat
       assert.doesNotMatch(words, /estimated cost to compact|assumes a summary/i);
     }
   }
-  assert.deepEqual(figure?.warm?.notes, ['Conservative API list-price estimates. Actual charges can differ.']);
+  assert.deepEqual(figure?.warm?.notes, [
+    'Starting price for the existing context, estimated from API list prices. Your actual charge can differ.',
+  ]);
 });
 
 test('the next-turn price includes an answer that crosses the request band', () => {
@@ -8302,7 +8298,11 @@ test('the working never says floor to the reader', () => {
   for (const words of said) {
     assert.doesNotMatch(words, /floor/i, `the reader is shown "${words}"`);
   }
-  assert.ok(said.includes('Conservative API list-price estimates. Actual charges can differ.'));
+  assert.ok(
+    said.includes(
+      'Starting price for the existing context, estimated from API list prices. Your actual charge can differ.',
+    ),
+  );
 });
 
 test('a cache that has only been written says so, so the first turn does not read as wrong', () => {
@@ -10272,8 +10272,8 @@ test('a Claude /fast checks the account, saves, then applies, and Off needs no c
 
 test('a Claude /fast refuses each model that does not qualify, and saves nothing', async () => {
   for (const [model, over, text] of [
-    ['opus', {}, /opus does not offer fast mode\. Models that offer it: claude-opus-5\.$/],
-    ['claude-opus-4-8', {}, /claude-opus-4-8 does not offer fast mode/],
+    ['opus', {}, /Fast mode is not available for opus\. Listed models that have it: claude-opus-5\.$/],
+    ['claude-opus-4-8', {}, /Fast mode is not available for claude-opus-4-8/],
     ['claude-unlisted', {}, /does not know which model runs next/],
     ['claude-opus-5', { models: [] }, /has not reported which models/],
   ] as const) {
@@ -10308,7 +10308,7 @@ test('each Claude fast mode refusal names its cause', () => {
     ['extra_usage_disabled', 'Fast mode requires usage credits. Turn them on with /usage-credits in Claude Code.'],
     ['model_not_allowed', 'Your organization does not allow this model in fast mode.'],
     ['disabled_by_env', 'CLAUDE_CODE_DISABLE_FAST_MODE turns fast mode off.'],
-    ['not_first_party', 'This provider does not offer fast mode.'],
+    ['not_first_party', 'Fast mode is not available from this provider.'],
     ['free', 'Claude reports that fast mode is unavailable: free.'],
   ])
     assert.equal(claudeFastReasonRefusal(reason), `Speed not changed. ${text}`);
@@ -10477,7 +10477,7 @@ test('/fast keeps the saved speed and retires a child that cannot adopt it', asy
   assert.equal(book().one.serviceTier, 'priority');
 });
 
-const NO_OFFER = 'Codex does not offer service tier priority for model-a.';
+const NO_OFFER = 'Fast is not available for model-a.';
 
 test.each<[string, Partial<Parameters<typeof toggleFastSelection>[0]>, string[], string?]>([
   ['malformed speed evidence', { evidence: async () => ({ status: 'malformed' }) }, []],
@@ -10576,11 +10576,13 @@ test('sessions without a child need a positive report before Fast turns on', () 
   const empty = readCodexModels({ data: [{ id: 'model-a', serviceTiers: [] }] }, 0)!.models;
   assert.match(fastTierRefusal([], 'model-a', 'priority')!, /has not reported/);
   assert.match(fastTierRefusal(row({}), 'model-a', 'priority')!, /has not reported/);
-  assert.match(fastTierRefusal(empty, 'model-a', 'priority')!, /does not offer/);
+  assert.match(fastTierRefusal(empty, 'model-a', 'priority')!, /Fast is not available/);
   assert.equal(fastTierRefusal(row({ serviceTiers: ['priority'] }), 'model-a', 'priority'), null);
   assert.equal(fastTierRefusal(legacy, 'model-a', 'priority'), null);
   assert.equal(fastTierRefusal(row({ serviceTiers: ['priority'], isDefault: true }), '', 'priority'), null);
   for (const models of [[], row({}), empty]) assert.equal(fastTierRefusal(models, 'model-a', 'default'), null);
+  const namesake = [{ ...row({ serviceTiers: ['priority'] })[0], value: 'model-b', label: 'GPT-6.1-Sol' }];
+  assert.match(fastTierRefusal(namesake, 'openai.gpt-6.1-sol', 'priority')!, /for openai\.gpt-6\.1-sol\./);
 });
 
 test('a draft Model control reads the accepted speed, and any estimate uses the same selection', () => {

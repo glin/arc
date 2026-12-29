@@ -28,7 +28,7 @@
           "type": "integer",
           "default": 0,
           "minimum": 0,
-          "description": "How many days of transcript history Project cost reads. 0 reads all history. Project cost skips a transcript that last changed before the limit. A period that starts before the limit shows its cost as a lower bound."
+          "description": "How many days of transcript history Project cost reads. 0 reads all history. Project cost skips a transcript that last changed before the limit. A period that starts before the limit shows its known cost as a minimum."
         },
         "arc.diagnostics.log": {
           "type": "boolean",
@@ -92,8 +92,8 @@
             "Below the response"
           ],
           "enumDescriptions": [
-            "The prompt leads the card, clamped to two lines.",
-            "The prompt follows the response, under its opening heading."
+            "The prompt shows above the response, cut to two lines until you expand it.",
+            "The prompt shows below the response, cut to four lines until you expand it."
           ],
           "default": "below",
           "description": "Where an open turn card shows the prompt that started the turn: above the response, or below it."
@@ -237,11 +237,11 @@
       },
       {
         "command": "arc.commentOnTurn",
-        "title": "Add a Comment"
+        "title": "Add Comment"
       },
       {
         "command": "arc.copyTurnComments",
-        "title": "Copy the Comments on This Turn"
+        "title": "Copy Comments"
       },
       {
         "command": "arc.labelSession",
@@ -287,7 +287,7 @@
       },
       {
         "command": "arc.deleteView",
-        "title": "Delete This View"
+        "title": "Delete View"
       },
       {
         "command": "arc.markSessionRead",

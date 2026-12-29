@@ -4435,7 +4435,7 @@ summary:hover code:not(a code) {
    pointer, so the reader crosses the gap from the chip onto a row. Every other detail ignores
    the pointer until a press pins it, so the control under it stays pressable where the drawing
    lands over its own anchor. A detail with a Context head takes the pointer too, for the hovers on
-   its head, unless the drawing covers its own anchor. A press pins any of them and lets the reader select its text.
+   its head, unless the drawing covers its own anchor. A popover that the pointer is already on keeps taking it. A press pins any of them and lets the reader select its text.
 
    The cap holds every figure popover. `stat-detail.ts` lets the cost popover of the session
    heading and of a turn card grow past it to the panel's edge, so its "Included above" group

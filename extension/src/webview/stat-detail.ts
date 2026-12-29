@@ -1061,13 +1061,18 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     pop.style.setProperty('--total-height', `${total}px`);
     pop.style.setProperty('--action-height', `${action}px`);
   };
-  // A popover clamped over its own anchor ignores the pointer until a press pins it. `panel.css` reads the class.
+  // Marks a popover that covers its own anchor. panel.css then keeps an unpinned Context popover of a chip from taking the pointer.
   const markCover = (node: HTMLElement) => {
     const over = pop.getBoundingClientRect();
     const under = node.getBoundingClientRect();
+    // A press inside an unpinned popover can grow it over its anchor. Under the pointer it then stays as it is.
     pop.classList.toggle(
       'covers-anchor',
-      over.left < under.right && under.left < over.right && over.top < under.bottom && under.top < over.bottom,
+      !pop.matches(':hover') &&
+        over.left < under.right &&
+        under.left < over.right &&
+        over.top < under.bottom &&
+        under.top < over.bottom,
     );
   };
   const place = (node: HTMLElement) => {

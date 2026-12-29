@@ -9271,7 +9271,7 @@ test('an opening Claude login switch leaves the child without an account key', a
   child.exit(0);
 });
 
-test('a login switch rejects the old child on every usage path and Read again reports no figures', async () => {
+test('a login switch rejects the old child on every usage path and refresh reports no figures', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-08-28T01:00:00Z'));
   const fixture = claudeUsageFixture();
@@ -10591,11 +10591,11 @@ test('an admitted late reading retires expired feedback without changing termina
   assert.equal(expired.agents.claude.superseded, undefined);
   // The timeout leaves the next action to the visible button.
   const timedOut = usageBar(book.usages(), Date.now(), expired)!;
-  assert.equal(timedOut.groups[0].status, 'Usage reading failed. Usage reading timed out.');
-  assert.match(timedOut.refresh!.name, /Claude: Usage reading failed\. Usage reading timed out\./);
+  assert.equal(timedOut.groups[0].status, 'Usage reading timed out');
+  assert.match(timedOut.refresh!.name, /Claude: Usage reading timed out/);
   assert.doesNotMatch(timedOut.refresh!.name, /again|retry/i);
   const bar = usageBar(book.usages(), Date.now(), retained)!;
-  assert.doesNotMatch(bar.name, /Claude: Usage reading failed/);
+  assert.doesNotMatch(bar.name, /Claude: Usage reading timed out/);
   assert.deepEqual(
     bar.groups.map((group) => group.agent),
     ['claude', 'codex'],
@@ -10754,7 +10754,7 @@ test('an idle /fast checks the catalog that the prompt box holds', async () => {
   assert.deepEqual(held.committed, ['priority'], 'a failed refresh refused a model the saved catalog offers');
 
   const none = idleFastToggle(carried([fastRow('model-a', [])]), 'model-a');
-  assert.match(refusal(await none.toggle('s1', 'ws', () => '')), /does not offer service tier priority/);
+  assert.match(refusal(await none.toggle('s1', 'ws', () => '')), /Fast is not available for model-a/);
   const unknown = idleFastToggle(carried([fastRow('model-a')]), 'model-a');
   assert.match(refusal(await unknown.toggle('s1', 'ws', () => '')), /has not reported/);
   assert.deepEqual([...none.committed, ...unknown.committed], []);
@@ -10762,7 +10762,11 @@ test('an idle /fast checks the catalog that the prompt box holds', async () => {
   const replaced = carried([fastRow('model-a', ['priority'])]);
   replaced.note('codex', { models: [fastRow('model-a', [])], readAt: 1 });
   const fresh = idleFastToggle(replaced, 'model-a');
-  assert.match(refusal(await fresh.toggle('s1', 'ws', () => '')), /does not offer/, 'a saved catalog beat a fresh one');
+  assert.match(
+    refusal(await fresh.toggle('s1', 'ws', () => '')),
+    /Fast is not available/,
+    'a saved catalog beat a fresh one',
+  );
 });
 
 test('a model pick queued before an idle /fast decides which model the command checks', async () => {
@@ -10773,7 +10777,7 @@ test('a model pick queued before an idle /fast decides which model the command c
       pick: 'model-b',
       recorded: 'model-a',
       checked: 'model-b',
-      refused: /does not offer service tier priority for model-b/,
+      refused: /Fast is not available for model-b/,
     },
     {
       name: 'A without Fast to B',
@@ -10788,7 +10792,7 @@ test('a model pick queued before an idle /fast decides which model the command c
       pick: '',
       recorded: 'model-c',
       checked: 'model-c',
-      refused: /does not offer service tier priority for model-c/,
+      refused: /Fast is not available for model-c/,
     },
     {
       name: 'A without Fast to the Codex default',

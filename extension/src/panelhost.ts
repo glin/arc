@@ -8818,7 +8818,7 @@ export class PanelProvider implements vscode.Disposable {
       if (owner === this.setupOwner) return true;
       if (change.kind === 'save') {
         void vscode.window.showErrorMessage(
-          'Arc: project setups refreshed before the pin was saved. Open the New session menu and edit the pin again.',
+          'Arc: could not save your changes to the pinned setup. Open the New session menu and edit it again.',
         );
       }
       return false;
@@ -10968,10 +10968,11 @@ export class PanelProvider implements vscode.Disposable {
       policyRefusal: () => (host.readOnly() ? remoteControlReply({ outcome: 'policy' }, false).reason : null),
       opening: host.opening,
       run: async (current) => {
+        const wasOn = this.remoteControl.has(session);
         const settled = await this.remoteControlFromComposer(session, { reuseOnly: true, current });
         const holder = settled.session;
         const connected = holder !== null && this.remoteControl.has(holder);
-        const reply = remoteControlReply(settled.result, connected);
+        const reply = remoteControlReply(settled.result, connected, wasOn);
         // Claude was not asked, so the reply leaves out the notification's words about Claude.
         if (settled.failure !== null) reply.reason = sentence(settled.failure);
         return {
@@ -12768,7 +12769,7 @@ export class PanelProvider implements vscode.Disposable {
       const queued = state.queued.map((entry) => (entry === recovery ? restored : entry));
       if (!queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the waiting queue has no room for this prompt. Drop a waiting prompt or shorten this one.',
+          'Arc: the waiting queue has no room for this prompt. Remove a waiting prompt or shorten this one.',
         );
         void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
         return;
@@ -12824,7 +12825,7 @@ export class PanelProvider implements vscode.Disposable {
               });
         if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
           void vscode.window.showInformationMessage(
-            'Arc: the waiting queue has no room for this compaction. Cancel a waiting compaction or drop a waiting prompt.',
+            'Arc: the waiting queue has no room for this compaction. Cancel a waiting compaction or remove a waiting prompt.',
           );
           void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
           return;
@@ -12882,7 +12883,7 @@ export class PanelProvider implements vscode.Disposable {
               });
         if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
           void vscode.window.showInformationMessage(
-            'Arc: the waiting queue has no room for this prompt. Drop a waiting prompt or shorten this one.',
+            'Arc: the waiting queue has no room for this prompt. Remove a waiting prompt or shorten this one.',
           );
           void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
           return;
@@ -12930,7 +12931,7 @@ export class PanelProvider implements vscode.Disposable {
       );
       if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the waiting queue has no room for this prompt. Drop a waiting prompt or shorten this one.',
+          'Arc: the waiting queue has no room for this prompt. Remove a waiting prompt or shorten this one.',
         );
         void this.post({ type: 'restoreDraft', session: browserSession, text, revision });
         return;
@@ -13339,7 +13340,7 @@ export class PanelProvider implements vscode.Disposable {
       });
       if (queued.length === state.queued.length || !queuedSubmissionBookFits(this.queues, state.sessionId, queued)) {
         void vscode.window.showInformationMessage(
-          'Arc: the waiting queue has no room for this compaction. Cancel a waiting compaction or drop a waiting prompt.',
+          'Arc: the waiting queue has no room for this compaction. Cancel a waiting compaction or remove a waiting prompt.',
         );
         return;
       }
@@ -14099,7 +14100,7 @@ export class PanelProvider implements vscode.Disposable {
     try {
       assets = mergePromptAssets(this.assets[sessionId] ?? [], entry.assets);
     } catch (error) {
-      const reason = `This prompt's files do not fit in the prompt box. ${(error as Error).message} Edit or drop this prompt.`;
+      const reason = `This prompt's files do not fit in the prompt box. ${(error as Error).message} Edit or remove this prompt.`;
       if (entry.reason !== reason) {
         this.queues[sessionId] = (this.queues[sessionId] ?? []).map((one) =>
           one.id === entry.id ? { ...one, reason } : one,
@@ -14152,8 +14153,9 @@ export class PanelProvider implements vscode.Disposable {
       }
       this.noteRemoteControl(session, result);
       if (session !== null && result.outcome === 'connected') this.notePrompted(session);
-      this.showRemoteControlNotice(result, agent);
+      this.showRemoteControlNotice(result, agent, wasOn);
     };
+    const wasOn = this.remoteControl?.has(sessionId) ?? false;
     let result: RemoteControlOutcome;
     let holder: string | null = sessionId;
     let asked = false;
@@ -14239,9 +14241,9 @@ export class PanelProvider implements vscode.Disposable {
     return this.rowForSession(session)?.label ?? this.headingTitle(session, new Map(), new Map());
   }
 
-  private showRemoteControlNotice(result: RemoteControlOutcome, agent: SessionFile['agent']): void {
+  private showRemoteControlNotice(result: RemoteControlOutcome, agent: SessionFile['agent'], wasOn = false): void {
     const holder = result.outcome === 'held' && result.session ? this.listedSessionLabel(result.session) : undefined;
-    const notice = remoteControlNotice(result, agent, holder);
+    const notice = remoteControlNotice(result, agent, holder, wasOn);
     if (notice.level === 'info') void vscode.window.showInformationMessage(notice.text);
     else void vscode.window.showWarningMessage(notice.text);
   }
@@ -14473,7 +14475,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     await vscode.env.clipboard.writeText(notes);
-    void vscode.window.setStatusBarMessage('Arc: copied.', 1500);
+    void vscode.window.setStatusBarMessage('Arc: Copied.', 1500);
   }
 
   // Broadcast session read-state changes to all attached hosts.
@@ -14700,7 +14702,7 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     await vscode.env.clipboard.writeText(text);
-    void vscode.window.setStatusBarMessage('Arc: copied.', 1500);
+    void vscode.window.setStatusBarMessage('Arc: Copied.', 1500);
   }
 
   // Copy the card summary when its key and summary are available.

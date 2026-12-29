@@ -69,7 +69,7 @@ async function usageView(groups: UsageGroup[]): Promise<FakeElement> {
     createTextNode: (data: string) => new FakeText(data),
   } as unknown as Document;
   const mount = new FakeElement('main');
-  const bar: UsageBar = { briefs: [], groups, age: '', read: 'Read again', name: 'Account usage' };
+  const bar: UsageBar = { briefs: [], groups, age: '', read: 'refresh', name: 'Account usage' };
   try {
     await act(() => render(h(UsageOpenView, { bar, sendToHost() {} }), mount as unknown as HTMLElement));
     return mount;
@@ -137,7 +137,7 @@ test('usage headings place plans and ages separately and expose the exact readin
 });
 
 test('usage warnings retain the shared decorative sign and replace the empty-reading line', async () => {
-  const status = 'Usage reading failed. Read again to retry.';
+  const status = 'Usage reading failed. refresh to retry.';
   const root = await usageView([group({ status }), group({ agent: 'codex', label: 'Codex' })]);
   const warning = root.byClass('sbstatus')[0];
   assert.ok(warning.textContent.endsWith(status));

@@ -119,7 +119,7 @@ test('only an unambiguous saved catalog source can start export', async () => {
   assert.notEqual(selected, source);
   const f = fixture();
   await exportSavedSession(null, 'Draft session', {}, f.ports);
-  assert.deepEqual(f.calls, ['Arc: Draft session is unavailable or ambiguous.']);
+  assert.deepEqual(f.calls, ['Arc: could not identify one saved session to export.']);
 });
 
 test('a failed local Open preserves the completed export outcome', async () => {

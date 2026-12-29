@@ -4,8 +4,8 @@ export const LABEL_NAME_LIMIT = 40;
 export const DRAFT_SESSION_PREFIX = 'draft:';
 
 export const LABEL_NOTES = {
-  comma: 'A comma in a name reads as two labels when a card is read out.',
-  limit: `A name is cut to ${LABEL_NAME_LIMIT} characters. Two names that agree that far are one label.`,
+  comma: 'A screen reader can read a name with a comma as two labels.',
+  limit: `Arc keeps the first ${LABEL_NAME_LIMIT} characters. Names that match after that count as one label.`,
 } as const;
 
 export type LabelNote = keyof typeof LABEL_NOTES;

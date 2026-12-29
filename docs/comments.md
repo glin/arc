@@ -64,9 +64,9 @@ Compaction does not use prompt assembly and cannot consume comments. Any new non
 
 ## Redirecting selected text
 
-[New sessions from existing work](panel-navigation.md#new-sessions-from-existing-work) owns draft setup, labels, and source-turn navigation. The draft adds one blank line after the selection.
+[New sessions from existing work](panel-navigation.md#new-sessions-from-existing-work) owns draft setup, labels, and the link to the source session. The draft adds one blank line after the selection.
 
-A clicked block without a selection keeps Add a Comment and shows neither redirect action. A stale, changed, or already-used selection cannot create a draft.
+A clicked block without a selection keeps Add Comment and shows neither redirect action. A stale, changed, or already-used selection cannot create a draft.
 
 ## Copying and markdown
 

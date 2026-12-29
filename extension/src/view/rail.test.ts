@@ -2027,7 +2027,7 @@ test('the hover box words the cache time left, and the accessible name its lifet
 const grouped = (groupBy: RailGroupBy, extra: Partial<RailGrouping> = {}) =>
   railSections(workspace(), sectionNow, [], 'latest', RAIL_SHOWN_BUCKETS, { groupBy, ...extra });
 
-test('Group by Label draws one group per label, newest first, then Unlabelled folded', () => {
+test('Group by Label draws one group per label, newest first, then Unlabeled folded', () => {
   const cards = workspace().map((card) =>
     card.id === 'r1' ? { ...card, at: sectionNow - 60_000 } : card.id === 'c1' ? { ...card, at: sectionAt(2) } : card,
   );
@@ -2037,11 +2037,11 @@ test('Group by Label draws one group per label, newest first, then Unlabelled fo
     // Release 0.4 holds the newest session, so it leads even though Composer is the larger group.
     ['railgroup:label:release 0.4', 'Release 0.4', ['c2', 'r1', 'r2']],
     ['railgroup:label:composer', 'Composer', ['pin', 'c1', 'c2']],
-    ['railgroup:label:', 'Unlabelled', ['n1', 'n2', 'n3']],
+    ['railgroup:label:', 'Unlabeled', ['n1', 'n2', 'n3']],
     [RAIL_FOLDS.agent, 'Run by agents', ['n4']],
     [RAIL_FOLDS.archived, 'Archived', ['arch']],
   ]);
-  assert.equal(folded['railgroup:label:'], true, 'Unlabelled starts open and buries the labelled groups');
+  assert.equal(folded['railgroup:label:'], true, 'Unlabeled starts open and buries the labelled groups');
   assert.equal(folded['railgroup:label:composer'], false);
 });
 

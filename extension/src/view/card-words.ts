@@ -3,7 +3,12 @@ import { COMMENT_ACTIONS } from './comments.ts';
 // Names a turn whose requests ran at more than one speed.
 export const MIXED_SPEEDS = 'Mixed speeds';
 
-export const RECORD_ROW_NOUNS = { files: 'file', agents: 'subagent', dispatched: 'agent', commits: 'commit' } as const;
+export const RECORD_ROW_NOUNS = {
+  files: 'file',
+  agents: 'subagent',
+  dispatched: 'session',
+  commits: 'commit',
+} as const;
 
 // Shared panel control labels, accessible names and empty-state text.
 // Names that depend on card contents are assembled from the corresponding card data.
@@ -37,7 +42,7 @@ export const CARD_ACTIONS = {
   activitySkillsOpen: 'Open this skill',
   activitySkillsMissing: 'The recorded file is no longer there.',
   // Codex skill entries identify files read, without establishing why the agent read them. Show this explanation once beneath the list.
-  activitySkillsBestEffort: 'Codex skills are a best-effort match from the SKILL.md files that Codex read.',
+  activitySkillsBestEffort: 'Arc identifies these from the SKILL.md files that Codex read.',
   activitySkillsPopover: 'Show the skills this turn loaded',
   openCommit: 'Open this commit',
   // Distinguish prompts received while the turn ran from its opening prompt.
@@ -56,11 +61,11 @@ export const CARD_ACTIONS = {
   logRunHide: 'Hide the tool calls',
   logLineShow: 'Show the whole line',
   logLineHide: 'Hide the whole line',
-  logRowsDetail: 'Up and Down move between rows. Escape shuts an open row.',
+  logRowsDetail: 'Up and Down move between rows. Escape closes an open row.',
   logRepliesOnly: 'Show the replies only',
   logMessagesOnly: 'Show the messages only',
   logEverything: 'Show everything again',
-  logFilterDetail: 'The other rows are hidden until pressed again',
+  logFilterDetail: 'Shows only these rows',
   logShowingReplies: 'showing replies only',
   logShowingMessages: 'showing messages only',
   logAllActivity: 'All activity',
@@ -130,7 +135,7 @@ export const CARD_ACTIONS = {
   searchPrompt: 'you asked',
   // A search hit in a scheduled wake's text, which the reader did not type.
   searchScheduled: 'scheduled wake',
-  searchSummary: 'it answered',
+  searchSummary: 'the agent said',
   // Archiving keeps the session data and moves its presentation to the Archived section.
   hideSession: 'Archive this session',
   unarchiveSession: 'Unarchive this session',
@@ -235,9 +240,10 @@ export const CARD_ACTIONS = {
   railMoreShow: 'Show',
   railMoreIn: 'in',
   railFilterLabelsFewer: 'Fewer labels',
-  railFilterLabelsNone: "No labels yet. Add one from a session's Labels line.",
+  railFilterLabelsNone: "No labels yet. Choose Edit Labels... from a session's menu.",
+  railFilterLabelsNoneBare: 'No labels yet.',
   railFilterSaveChanges: 'Save changes',
-  railFilterSaveAsNew: 'Save as new',
+  railFilterSaveAsNew: 'Save as new filter',
   railFilterRename: 'Rename',
   railFilterDelete: 'Delete',
   railFilterDeleteConfirm: 'Delete it',
@@ -246,7 +252,7 @@ export const CARD_ACTIONS = {
   railFilterSave: 'Save',
   railFilterCancel: 'Cancel',
   // Introduce the session labels in its accessible name. Include folded labels because folding limits only the visible list.
-  railLabelled: 'labelled',
+  railLabelled: 'labeled',
   // The session list and session heading use the same label-editor action name. Accessible names also identify the session.
   labelOpen: 'Labels',
   labelOpenDetail: 'Add or remove labels',
@@ -265,7 +271,7 @@ export const CARD_ACTIONS = {
   // reader who types a name nothing matches is making one.
   labelFind: 'Find or create a label',
   // The cross inside a find or name box. It empties the box and keeps focus there.
-  labelFindClear: 'Clear the find box',
+  labelFindClear: 'Clear label search',
   railFilterFindClear: 'Clear the find box',
   railFilterNameClear: 'Clear the name',
   viewNameClear: 'Clear the name',

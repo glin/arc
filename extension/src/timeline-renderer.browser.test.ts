@@ -2459,10 +2459,65 @@ test('latest compaction stays with context and uses turns only as its fallback',
     await chip.click();
     assert.equal(await pinned(), false);
 
-    // In a short panel the popover covers its own chip, so the press must still reach the chip.
     await hovering.keyboard.press('Escape');
     await hovering.mouse.move(0, 0);
-    await hovering.setViewportSize({ width: 500, height: 360 });
+    // About these figures, pressed under the pointer, grows an unpinned popover over its chip, and it stays open.
+    const summary = pop.locator('.chippopnotes summary');
+    const notesOpen = (open: boolean) =>
+      hovering.waitForFunction(
+        (value) => document.querySelector<HTMLDetailsElement>('#chippop:not([hidden]) .chippopnotes')?.open === value,
+        open,
+      );
+    const coversChip = async () => {
+      const box = (await pop.boundingBox())!;
+      const anchor = (await chip.boundingBox())!;
+      return box.y < anchor.y + anchor.height && anchor.y < box.y + box.height;
+    };
+    const leave = async () => {
+      await summary.click();
+      await notesOpen(false);
+      await hovering.keyboard.press('Escape');
+      await hovering.mouse.move(0, 0);
+    };
+    // A minimum height for the open notes keeps the moved popover under the pointer at any font size.
+    await hovering.addStyleTag({ content: '#chippop .chippopnotes[open] { min-height: 200px; }' });
+    // At this width the notes wrap.
+    await hovering.setViewportSize({ width: 340, height: 800 });
+    // Without the prompt box, nothing covers the chip in a panel this short.
+    const read = payload as unknown as { usage: object };
+    await post(hovering, { ...read, usage: { ...read.usage, composer: null } });
+    await chip.hover();
+    await hovering.clock.runFor(2_000);
+    const closedSummary = (await summary.boundingBox())!;
+    await hovering.keyboard.press('Escape');
+    await hovering.mouse.move(0, 0);
+    // The popover's cap is 70vh. This height lets the capped popover, moved to the top, still reach the summary.
+    await hovering.setViewportSize({ width: 340, height: Math.ceil((closedSummary.y + 8) / 0.7) });
+    await chip.hover();
+    await hovering.clock.runFor(2_000);
+    assert.equal(await coversChip(), false, 'the closed popover covers its chip');
+    const press = (await summary.boundingBox())!;
+    const pressX = press.x + press.width / 2;
+    const pressY = press.y + 3;
+    await hovering.mouse.move(pressX, pressY, { steps: 12 });
+    await hovering.mouse.down();
+    await hovering.mouse.up();
+    await notesOpen(true);
+    // The popover takes its new place on the disclosure's toggle event, which follows the open state.
+    await hovering.waitForFunction(() => {
+      const box = document.querySelector('#chippop')!.getBoundingClientRect();
+      const anchor = document
+        .querySelector('section.sessionsection .sessionstats [data-metric="context"]')!
+        .getBoundingClientRect();
+      return box.top < anchor.bottom && anchor.top < box.bottom;
+    });
+    await hovering.mouse.move(pressX + 1, pressY);
+    await hovering.clock.runFor(2_000);
+    assert.equal(await pop.isVisible(), true, 'the popover closed under the pointer');
+    assert.equal(await pinned(), false);
+    await leave();
+    // In a short panel the popover covers its own chip, so the press must still reach the chip.
+    await hovering.setViewportSize({ width: 500, height: 300 });
     const agents = Array.from({ length: 3 }, (_, at) => ({ name: `Subagent ${at + 1}`, tokens: 3_000 }));
     const delegated = statPopoverPayload() as unknown as Payload;
     delegated.stats.s1 = sessionStats(
@@ -6539,7 +6594,7 @@ test('agent disclosure keeps untinted and whole-line edits available through Edi
     await page.locator('.markfloat [data-control^="notedel:"]').click();
     await mark.waitFor({ state: 'detached' });
 
-    // Use the native Add a Comment route without a selection to save the ordinary line quote.
+    // Use the native Add Comment route without a selection to save the ordinary line quote.
     await page.locator(`${row} .model`).click({ button: 'right' });
     await post(page, { type: 'openComment', key: card.key });
     const quote = (await page.locator('.quoteslot .notesaid').textContent()) ?? '';
@@ -7752,8 +7807,8 @@ test('the gear opens Settings with option pills and keyboard dismissal', async (
           'Compact',
           "The card keeps its subagents, commits, and files in the popovers under the figures in the card's top row.",
         ],
-        ['Above the response', 'The prompt leads the card, clamped to two lines.'],
-        ['Below the response', 'The prompt follows the response, under its opening heading.'],
+        ['Above the response', 'The prompt shows above the response, cut to two lines until you expand it.'],
+        ['Below the response', 'The prompt shows below the response, cut to four lines until you expand it.'],
         ['Latest reply', 'The response shows the latest reply. Earlier replies and messages are in Activity.'],
         [
           'Replies',

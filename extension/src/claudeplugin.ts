@@ -510,7 +510,7 @@ export class ClaudePluginSetup {
           (!recovering && (!previous.observedPath || canonicalPluginPath(entries[0].path) !== previous.observedPath))
         )
           throw new Error(
-            'Claude hooks belong to another installation or scope. Preserve them and resolve their source in Claude.',
+            'Claude hooks are already installed another way, so Arc did not change them. Check the arc-hooks plugin with /plugin in Claude.',
           );
         if (
           previous.complete &&
@@ -577,7 +577,7 @@ export class ClaudePluginSetup {
       }
       if (signal.aborted) throw new PluginProcessError('Setup of Claude hooks was canceled.');
       if (this.tools) this.tools.complete(target.home, installed.entries![0].path, token);
-      return `${installed.message} Start a fresh Claude session or restart its running session to load them. File capture has not been checked. Earlier file baselines stay unavailable.`;
+      return `${installed.message} Start a new Claude session, or restart a running one, to load them. Arc has not checked that file changes are recorded. Earlier changes may have no diffs.`;
     } catch (error) {
       retain = retainedToolOwnership(error);
       if (retain)

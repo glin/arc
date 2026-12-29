@@ -13,3 +13,6 @@ export function formatCost(dollars: number | null): string | null {
   }
   return `$${Math.round(dollars)}`;
 }
+
+// The rate source of Codex Auto Review, which its figures name in place of an API list price.
+export const CODEX_RATE_CARD_SOURCE = 'OpenAI Codex rate card';

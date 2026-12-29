@@ -81,7 +81,7 @@ Read, pin, and archive actions update shared extension state and the affected su
 
 ### New sessions from existing work
 
-Ordinary turn and response summary file links offer Send to a New Session with the Same Labels before Send to a New Session. Selected response text offers the same entries. Both create editable drafts, retain source-turn navigation, and inherit the source setup and recorded working directory. Only the first snapshots every source label from extension state. Without selected text, a line offers neither selected-text action.
+Ordinary turn and response summary file links offer Send to a New Session with the Same Labels before Send to a New Session. Selected response text offers the same entries. Both create editable drafts, keep a link to the source session, and inherit the source setup and recorded working directory. Only the first snapshots every source label from extension state. Without selected text, a line offers neither selected-text action.
 
 Turn cards, compaction cards, headings, and session list cards offer New Session with the Same Labels, even without source labels. It needs no selection. Selection hides it only on finished turn cards while Send entries apply. Changed-file rows and rendered links retain their own menus.
 

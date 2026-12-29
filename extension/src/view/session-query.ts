@@ -16,7 +16,6 @@ import {
   type ActiveWindow,
   type QueryToken,
   type SearchWhere,
-  WHERE_PREFIX,
   withoutQueryTokens,
 } from '../domain/session-query.ts';
 import { labelKey } from '../domain/labels.ts';
@@ -28,21 +27,12 @@ export interface LabelSuggestionCount {
   countName: string;
 }
 
-export const SEARCH_WHERE_UNKNOWN = 'was not understood. Use in:prompt, in:summary or in:both.';
 export const COST_UNKNOWN = 'was not understood. Use cost:>5.43 or cost:<5.43.';
 export const CACHE_EXPIRY_UNKNOWN = 'was not understood. Use cache-expiry:>0 or cache-expiry:<3.';
 // Build invalid-status guidance from IS_VALUES, the same list used by query completion.
 export const IS_UNKNOWN = `was not understood. Use ${IS_VALUES.map((status) => `${IS_PREFIX}:${status}`)
   .slice(0, -1)
   .join(', ')} or ${IS_PREFIX}:${IS_VALUES[IS_VALUES.length - 1]}.`;
-
-export function whereNote(query: string): string | null {
-  const unknown = parseSessionQuery(query).unknownWhere;
-  if (!unknown.length) {
-    return null;
-  }
-  return `${WHERE_PREFIX}:${unknown[0]} ${SEARCH_WHERE_UNKNOWN}`;
-}
 
 export function costNote(query: string): string | null {
   const invalid = parseSessionQuery(query).terms.find((term) => term.field === 'cost' && !term.comparison);
@@ -54,7 +44,7 @@ export function cacheExpiryNote(query: string): string | null {
   return invalid ? `cache-expiry:${invalid.needle} ${CACHE_EXPIRY_UNKNOWN}` : null;
 }
 
-export const ACTIVE_UNKNOWN = `is not a time window. Use ${ACTIVE_PREFIX}:6h, ${ACTIVE_PREFIX}:2d or ${ACTIVE_PREFIX}:today.`;
+export const ACTIVE_UNKNOWN = `is not a time window. Use ${ACTIVE_PREFIX}:6h, ${ACTIVE_PREFIX}:2d, or ${ACTIVE_PREFIX}:today.`;
 
 // The first `active:` word that names no window, spelled as the reader typed it, quotes included.
 export function activeNote(query: string): string | null {

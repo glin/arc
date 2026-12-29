@@ -13,7 +13,6 @@ import {
   railTermFold,
   type RailQueryTerm,
   type RailTermWords,
-  whereNote,
   withoutRailQueryTerm,
 } from './session-query.ts';
 import { RAIL_ACTIVE_WINDOWS, pressRailLens, railActiveWindow, railLensWords } from '../domain/rail-filters.ts';
@@ -92,11 +91,6 @@ test('one label becomes one query term, quoted where the grammar needs it', () =
   assert.equal(labelFilterToken('say "yes"'), 'label:"say ""yes"""');
 });
 
-test('unknown search areas receive one stable note', () => {
-  assert.equal(whereNote('find: x in:respons'), 'in:respons was not understood. Use in:prompt, in:summary or in:both.');
-  assert.equal(whereNote('find: x in:response'), null);
-});
-
 test('an unknown is value is corrected with every value the grammar takes', () => {
   assert.equal(
     isNote('is:sideways'),
@@ -115,7 +109,7 @@ test('an unknown is value is corrected with every value the grammar takes', () =
 });
 
 test('an active: value that names no window receives a correction in the spelling the reader typed', () => {
-  const use = 'is not a time window. Use active:6h, active:2d or active:today.';
+  const use = 'is not a time window. Use active:6h, active:2d, or active:today.';
   assert.equal(activeNote('active:6x'), `active:6x ${use}`);
   assert.equal(activeNote('label:ui active:"6h"'), `active:"6h" ${use}`);
   assert.equal(activeNote('-active:0h'), `-active:0h ${use}`);

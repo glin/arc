@@ -5647,7 +5647,7 @@ test('the corner of a comment box sets a height that typing keeps and Home reset
       assert.equal(
         await page.evaluate(() => document.activeElement?.getAttribute('data-control')),
         'usage:read',
-        'Tab from the usage bar did not reach Read again',
+        'Tab from the usage bar did not reach refresh',
       );
       await page.keyboard.press('Tab');
       await focusedToTop();

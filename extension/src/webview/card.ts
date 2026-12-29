@@ -1546,7 +1546,7 @@ function ActivitySection({
                           : part.choice === 'messages'
                             ? cardWords().logMessagesOnly
                             : cardWords().logRepliesOnly,
-                        'data-hint-detail': cardWords().logFilterDetail,
+                        'data-hint-detail': part.pressed ? undefined : cardWords().logFilterDetail,
                         onClick(event: MouseEvent) {
                           stop(event);
                           chooseFilter(part.pressed ? 'everything' : part.choice);

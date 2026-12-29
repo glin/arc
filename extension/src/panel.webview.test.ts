@@ -4070,7 +4070,7 @@ import {
   withWhere,
   type SessionQueryContext,
 } from './domain/session-query.ts';
-import { labelSuggestions, whereNote } from './view/session-query.ts';
+import { labelSuggestions } from './view/session-query.ts';
 import { RAIL_FOLDS, railBuckets, railCountButtons, railCounts, railTimeSlot, sessionCount } from './view/rail.ts';
 import { RailMeta } from './webview/rail-lines.ts';
 import { formatRelative } from './view/time.ts';
@@ -10700,7 +10700,7 @@ test('typed owners hold browser comment and read behavior', () => {
 test('the panel narrows the command list the way the tested rule does', () => {
   sourceMatch(
     browserComposerSource,
-    /historyPress, isSendChord, lineIntent, lineRange, matchCommandNames, PATH_COMPLETION_DEBOUNCE_MS, pathToken,[\s\S]*from '\.\.\/domain\/composer-editing\.ts';/,
+    /historyPress, isSendChord, lineIntent, lineRange, matchPromptEntries, PATH_COMPLETION_DEBOUNCE_MS, pathToken,[\s\S]*from '\.\.\/domain\/composer-editing\.ts';/,
   );
   const match = matchCommandNames;
   const names = PANEL_COMMANDS.map((c) => c.name);
@@ -11246,7 +11246,7 @@ test('saving a pin keeps its order and key across the panel and window launch ro
     await refuseSave({}, /setup changed.*Edit the current row/);
     await refuseSave({ original: values, values: peer }, /already pinned/);
     await refuseSave({ original: values, values: { ...values, model: 'retired' } }, /available settings/);
-    const refreshed = /project setups refreshed.*Open the New session menu and edit the pin again/;
+    const refreshed = /could not save your changes to the pinned setup\. Open the New session menu and edit it again/;
     await refuseSave({ owner: 'old-project', original: values, values: original }, refreshed);
     assert.deepEqual(writes, [next]);
     const persist = provider.persistPinnedSetups;
@@ -13605,6 +13605,9 @@ test('usage refresh renders busy phases without an action and retains the availa
       assert.equal(footer.tag, 'button', phase);
       assert.equal(footer.attributes.type, 'button', phase);
       assert.equal(footer.attributes['data-control'], 'usage:read', phase);
+      const { announcement } = bar.refresh!;
+      assert.ok(announcement, phase);
+      assert.equal(footer.attributes['aria-label'], `refresh. ${announcement}`, phase);
       footer.attributes.onClick();
     }
   }
@@ -20348,7 +20351,7 @@ function catalogRefreshFixture(
 }
 
 for (const session of ['no running', 'an idle', 'a busy']) {
-  test(`Read again after sign-in replaces the signed-out model list with ${session} Claude session`, async () => {
+  test(`refresh after sign-in replaces the signed-out model list with ${session} Claude session`, async () => {
     const rows = (count: number) =>
       Array.from({ length: count }, (_, at) => ({
         value: `model-${at}`,
@@ -20434,11 +20437,11 @@ for (const live of [false, true]) {
       assert.deepEqual(expired.briefs, []);
       assert.deepEqual(expired.groups[0].lines, []);
       assert.equal(expired.age, '');
-      assert.equal(expired.read, 'Read again');
+      assert.equal(expired.read, 'refresh');
       assert.deepEqual(book.usages(), original);
       fixture.control.failure = 'empty';
       const empty = await read();
-      assert.match(empty.groups[0].status, /No usable usage reading/);
+      assert.equal(empty.groups[0].status, 'No usage figures');
       fixture.control.failure = 'refused';
       const failed = await read();
       assert.match(failed.groups[0].status, /Account reading refused/);
@@ -20461,8 +20464,8 @@ for (const live of [false, true]) {
       assert.deepEqual(missing.briefs, []);
       assert.deepEqual(missing.groups[0].lines, []);
       assert.equal(missing.groups[0].exact, '');
-      assert.equal(missing.read, 'Read again');
-      assert.equal(missing.refresh?.name, 'Read again');
+      assert.equal(missing.read, 'refresh');
+      assert.equal(missing.refresh?.name, '');
     } finally {
       fixture.usageReads.dispose();
       vi.useRealTimers();
@@ -20712,7 +20715,7 @@ test('classified Bedrock busy timeout stays excluded and later explicit retry re
   }
 });
 
-test('Read again excludes Bedrock live usage, persists removal, and rediscovers a supported account', async () => {
+test('refresh excludes Bedrock live usage, persists removal, and rediscovers a supported account', async () => {
   const book = catalogUsageBook();
   const reading = {
     plan: 'max',
@@ -20824,7 +20827,7 @@ test('manual account refresh uses an idle sibling for both agents and publishes 
 });
 
 test.each(['claude', 'codex'])(
-  'Read again uses an idle sibling while selected %s command discovery keeps its own directory',
+  'refresh uses an idle sibling while selected %s command discovery keeps its own directory',
   async (agent) => {
     vi.useFakeTimers();
     const discovery = draftDiscoveryFixture();
@@ -20841,7 +20844,7 @@ test.each(['claude', 'codex'])(
     try {
       refresh({ agent: null, force: true });
       await vi.advanceTimersByTimeAsync(0);
-      assert.equal(fixture.calls.includes('usage idle-sibling'), true, 'Read again waited on the busy selected child');
+      assert.equal(fixture.calls.includes('usage idle-sibling'), true, 'refresh waited on the busy selected child');
       assert.equal(fixture.calls.includes('usage live'), false);
       assert.equal(
         fixture.usageResults.some((result) => result.agent === agent && result.phase === 'success'),
@@ -20863,7 +20866,7 @@ test.each(['claude', 'codex'])(
 );
 
 test.each(['claude', 'codex'])(
-  'Read again discovers the selected %s directory while an account read is pending',
+  'refresh discovers the selected %s directory while an account read is pending',
   async (agent) => {
     vi.useFakeTimers();
     const discovery = draftDiscoveryFixture();
@@ -20960,7 +20963,7 @@ test('manual usage terminal failures and empty answers retain previous reading t
   }
 });
 
-test('Read again keeps a keyless Bedrock child excluded', async () => {
+test('refresh keeps a keyless Bedrock child excluded', async () => {
   const book = catalogUsageBook();
   book.setAccount('codex', null);
   const fixture = catalogRefreshFixture(book);
@@ -20981,7 +20984,7 @@ test('Read again keeps a keyless Bedrock child excluded', async () => {
   }
 });
 
-test('Read again skips an idle child from the previous Claude login', async () => {
+test('refresh skips an idle child from the previous Claude login', async () => {
   const fixture = catalogRefreshFixture();
   Object.assign(fixture.control, { agent: 'claude', live: true, idleSibling: true, answer: { readAt: 42 } });
   fixture.control.accounts.set('idle-sibling', {
@@ -22529,7 +22532,6 @@ test('the panel imports the shared session query rules', () => {
   assert.equal(canStartSearch('title:foo'), false);
   assert.equal(canStartSearch('foo'), true);
   assert.equal(withWhere('find: root', 'prompt'), 'find: root in:prompt');
-  assert.equal(whereNote('find: x in:respons'), 'in:respons was not understood. Use in:prompt, in:summary or in:both.');
 });
 test('the panel keeps no copy of asQuote, because nothing in it quotes a selection', () => {
   // panel.ts contains no local asQuote implementation.
@@ -29000,7 +29002,7 @@ test('the card menu offers the read state and the copy, and none of it in the pa
   assert.equal(titles.get('arc.markTurnUnread'), 'Mark as Unread');
   assert.equal(titles.get('arc.copyTurnSummary'), 'Copy Response');
   assert.equal(titles.get('arc.copyCompactionSummary'), 'Copy Summary');
-  assert.equal(titles.get('arc.commentOnTurn'), 'Add a Comment');
+  assert.equal(titles.get('arc.commentOnTurn'), 'Add Comment');
 
   const menu = manifest.contributes.menus['webview/context'] as { command: string; when: string; group: string }[];
   const whenOf = (command: string) => menu.filter((m) => m.command === command).map((m) => m.when);
@@ -30536,7 +30538,7 @@ test('persisted repeated-paragraph comments retain their block across model spee
   assert.equal(rulesSource.lineQuote(fenced), '```\n' + fenced.textContent + '\n```');
   assert.equal(clones, clonesBeforeCode);
   const painted: Array<{ from: number; to: number }> = [];
-  const runValues = ['Read \u{1d11e} GPT ', '? Fast recorded speed setting', ' tail'];
+  const runValues = ['Read \u{1d11e} GPT ', '? Fast speed', ' tail'];
   const rowText = runValues.join('');
   const rowBlock = {
     textContent: rowText,
@@ -33459,7 +33461,7 @@ test.each(['admission', 'attempt'] as const)(
       await attempt.saving();
       await vi.waitFor(() => {
         const reset = composerView(provider.stateFor(source))?.queue.find((entry) => entry.id === resetId);
-        assert.equal(reset?.dropLabel, 'Drop');
+        assert.equal(reset?.dropLabel, 'Remove');
         const waiting = normalizePanelState(writes.at(-1)).queues[source];
         assert.deepEqual(
           waiting.map((entry) => entry.text),
@@ -33616,7 +33618,7 @@ test('typed /clear after an exit waits behind the held prompt, which reaches the
   await vi.waitFor(() => assert.deepEqual(requests, ['older prompt:source', 'reset unnamed:source']));
 });
 
-test('typed /clear runs at once past a failed prompt that waits for Edit or Drop', async () => {
+test('typed /clear runs at once past a failed prompt that waits for Edit or Remove', async () => {
   const { provider, requests } = resetRequests();
   const [failed] = queueSubmissionAfter([], 'failed', 'failed prompt', [], [], 1, false, {
     agent: 'codex',
@@ -57197,10 +57199,14 @@ test('a Codex refusal names the holding session as the session list does, and it
     isInside: () => true,
     AGENT_NAMES: { codex: 'Codex' },
   });
-  const showNotice = compiledProviderMethod('function (result, agent)', 'private showRemoteControlNotice(', {
-    remoteControlNotice,
-    vscode: { window: { showWarningMessage: (text: string) => shown.push(text) } },
-  });
+  const showNotice = compiledProviderMethod(
+    'function (result, agent, wasOn = false)',
+    'private showRemoteControlNotice(',
+    {
+      remoteControlNotice,
+      vscode: { window: { showWarningMessage: (text: string) => shown.push(text) } },
+    },
+  );
   const provider = {
     sessionRows: [{ id: 'listed', label: '[Open](command:x)', agentKey: 'codex' }],
     newDrafts: {},
@@ -57339,7 +57345,7 @@ test('a queued Remote Control command stays queued when its files exceed the pro
       ],
       `the queued files were not kept at the ${limit} limit`,
     );
-    assert.match(provider.queues.s6[0].reason, /Edit or drop this prompt\.$/);
+    assert.match(provider.queues.s6[0].reason, /Edit or remove this prompt\.$/);
     assert.deepEqual(delivered, [], `the prompt behind the held command was delivered at the ${limit} limit`);
   }
 });
@@ -58717,7 +58723,7 @@ test('a draft needs a positive catalog report before Fast turns on, and always t
   for (const [name, models, notice] of [
     ['no row', [{ value: 'other', label: 'O', description: '', efforts: [] }], /has not reported/],
     ['no list', [noList], /has not reported/],
-    ['empty list', [{ ...noList, serviceTiers: [] }], /does not offer/],
+    ['empty list', [{ ...noList, serviceTiers: [] }], /Fast is not available/],
   ] as const) {
     const { provider, session, reads, restored, settled } = draftFastProvider([...models]);
     provider.sendPrompt('/fast', session, 1);

@@ -63,6 +63,18 @@ export function exportScriptJson(value: unknown): string {
   );
 }
 
+// Why an export leaves a session's work out. A reason without its own sentence shows the reason's name.
+function omissionSentence(reason: string | undefined): string {
+  const known: Record<string, string> = {
+    missing: 'Arc could not find the linked session.',
+    unreadable: 'Arc could not read the linked session.',
+    ambiguous: 'Arc found more than one matching session.',
+    conflicting: 'The records disagree about which session started this work.',
+    'inventory-incomplete': 'Arc could not finish checking for the linked session.',
+  };
+  return reason && Object.hasOwn(known, reason) ? known[reason] : `Work is not included: ${reason ?? 'unresolved'}.`;
+}
+
 function usage(value: ExportUsage): TurnUsage {
   return {
     requests: value.requests ?? 0,
@@ -911,10 +923,7 @@ export async function projectSessionSite(
             if (edge.kind === 'subagent' && existing >= 0 && card.agents?.[existing]) {
               card.agents[existing].sessionId = edge.to;
               if (edge.coverage === 'partial')
-                card.agents[existing].hintDetail = [
-                  card.agents[existing].hintDetail,
-                  `Work is not included: ${edge.reason ?? 'unresolved'}.`,
-                ]
+                card.agents[existing].hintDetail = [card.agents[existing].hintDetail, omissionSentence(edge.reason)]
                   .filter(Boolean)
                   .join(' ');
               continue;
@@ -945,8 +954,7 @@ export async function projectSessionSite(
                 : {
                     kind: edge.kind === 'dispatched' ? ('dispatch' as const) : ('subagent' as const),
                     description:
-                      target?.title ??
-                      `${edge.label ? edge.label + '. ' : ''}Work is not included: ${edge.reason ?? 'unresolved'}.`,
+                      target?.title ?? `${edge.label ? edge.label + '. ' : ''}${omissionSentence(edge.reason)}`,
                     model: null,
                     effort: null,
                     state: 'done' as const,

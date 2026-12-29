@@ -1300,7 +1300,7 @@ export class CompactHost<C extends CompactChild> {
     for (const held of heldRequests)
       if (held.carry && !held.carry.size)
         this.rebind(held.id, held.binding, { readerRevision: this.revision(sessionId) });
-    // Drop, Edit or a failed agent message can clear the last blocker of an idle session, and no later event starts
+    // Remove, Edit or a failed agent message can clear the last blocker of an idle session, and no later event starts
     // its waiting work.
     queueMicrotask(() => void this.drain(sessionId));
   }

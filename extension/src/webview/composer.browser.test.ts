@@ -31,7 +31,7 @@ import {
 import { composerView, pickMenu, newSessionDraft, sendRefusal, type ComposerState } from '../composerview.ts';
 import type { SessionLauncherView } from '../view/launcher.ts';
 import { SUBMITTED_PROMPT_CHARS } from './state.ts';
-import { usageBar } from '../usageview.ts';
+import { usageBar, USAGE_TIMED_OUT } from '../usageview.ts';
 import { normalizeContext } from '../domain/context-detail.ts';
 
 test('Stop, Escape and the live card cancel the same compaction without editing the draft', async (t) => {
@@ -407,7 +407,7 @@ test(
       assert.equal(await read.count(), 0);
       assert.equal(await progress.count(), 1);
       assert.equal(await page.evaluate('window.usageAnnouncements.length'), 0);
-      refresh.agents.claude = { phase: 'failed', detail: 'Usage reading timed out. Read again to retry.' };
+      refresh.agents.claude = { phase: 'failed', detail: USAGE_TIMED_OUT };
       await send();
       await page.clock.runFor(0);
       await page.waitForFunction('window.usageAnnouncements.length === 1');

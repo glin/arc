@@ -1,5 +1,6 @@
 import type { CacheLifetime, TurnUsage, UsageContextBand, UsageInferenceClass } from './transcript';
 import { compareVersion, parseVersion } from './domain/version';
+import { CODEX_RATE_CARD_SOURCE } from './view/cost.ts';
 
 export { formatCost } from './view/cost.ts';
 
@@ -884,7 +885,7 @@ function publicRateFor(
     rate,
     source:
       model === CODEX_AUTO_REVIEW_MODEL
-        ? 'OpenAI Codex rate card'
+        ? CODEX_RATE_CARD_SOURCE
         : model?.startsWith('claude-')
           ? 'Anthropic list price'
           : 'OpenAI list price',

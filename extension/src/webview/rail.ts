@@ -261,6 +261,7 @@ interface RailWords extends SessionRenameWords, RailHoverWords {
   railMoreIn: string;
   railFilterLabelsFewer: string;
   railFilterLabelsNone: string;
+  railFilterLabelsNoneBare: string;
   railFilterSaveChanges: string;
   railFilterSaveAsNew: string;
   railFilterRename: string;
@@ -1017,6 +1018,7 @@ function RailFilterPicker({
   groupBy,
   density,
   labels,
+  hasSessions,
   labelsExpanded,
   search,
   nameMode,
@@ -1036,6 +1038,7 @@ function RailFilterPicker({
   groupBy: RailGroupBy;
   density: RailDensity;
   labels: readonly LabelSuggestionCount[];
+  hasSessions: boolean;
   labelsExpanded: boolean;
   search: string;
   nameMode: RailFilterNameMode | null;
@@ -1311,7 +1314,16 @@ function RailFilterPicker({
                 ),
           ])
         : null,
-      labels.length ? null : h('div', { class: 'labelempty' }, options.words.railFilterLabelsNone),
+      labels.length
+        ? null
+        : h(
+            'div',
+            { class: 'labelempty' },
+            // An export and a project without sessions have no session menu to name.
+            options.readOnly || !hasSessions
+              ? options.words.railFilterLabelsNoneBare
+              : options.words.railFilterLabelsNone,
+          ),
     ]),
     h('div', { class: 'railfiltersection', key: 'saved' }, [
       h('div', { class: 'railfiltersectionname' }, options.words.railFilterPresets),
@@ -2228,6 +2240,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
         density: railDensity,
         // A session a Show switch hides leaves the chip counts with the list. The closed menu reads no counts.
         labels: railFilterOpen ? railShownLabelCounts(labels, latestCards, shownBuckets()) : [],
+        hasSessions: latestCards.length > 0,
         labelsExpanded: railFilterLabelsExpanded,
         search: railFilterSearch,
         nameMode: railFilterNameMode,

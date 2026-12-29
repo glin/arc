@@ -2044,7 +2044,10 @@ test('a listed GPT spelling reaches child cost records, main fallback, unpriced 
   const cost = JSON.stringify(listed.chips.find((chip) => chip.metric === 'cost')!.detailList);
   assert.match(cost, /Main agent · GPT-5\.6-Sol Listed/);
   assert.match(cost, /Check the writer · GPT-5\.6-Sol Listed/);
-  assert.match(listed.chips.find((chip) => chip.label.includes(' ctx '))!.detail, /fallback for GPT-5\.6-Sol Listed/);
+  assert.match(
+    listed.chips.find((chip) => chip.label.includes(' ctx '))!.detail,
+    /Arc estimated this window size from the model and provider\./,
+  );
   // Without a list, the same card reads the hyphenated fallback.
   assert.match(JSON.stringify(toCard(shown, false, NOW)), /Main agent · GPT-5\.6-Sol"/);
   const session = sessionCostProjection(
@@ -2342,7 +2345,7 @@ test('indexed compaction detail falls back to turns and preserves lifetime turn 
   );
   assert.equal(merged.detailList?.entries.at(-1)?.value, 'Automatic');
   assert.deepEqual(merged.detailList?.notes, [
-    'The turn count excludes delegated work.',
+    'Turns of subagents and dispatched sessions are not counted.',
     'Elapsed time includes gaps between turns.',
   ]);
   assert.equal(
@@ -2352,11 +2355,11 @@ test('indexed compaction detail falls back to turns and preserves lifetime turn 
       'First to last turn: 1m',
       'Compactions: 3',
       'Latest compaction: Automatic',
-      'The turn count excludes delegated work.',
+      'Turns of subagents and dispatched sessions are not counted.',
       'Elapsed time includes gaps between turns.',
     ].join('\n'),
   );
-  assert.match(merged.detail, /The turn count excludes delegated work\./);
+  assert.match(merged.detail, /Turns of subagents and dispatched sessions are not counted\./);
   assert.match(merged.detail, /Elapsed time includes gaps between turns\./);
 });
 
@@ -3323,7 +3326,7 @@ test('the window a turn recorded beats the one the price table would have guesse
   assert.equal(chip?.level, 'gettingFull');
   // The tooltip identifies the recorded window separately from the model fallback.
 
-  assert.match(chip?.detail ?? '', /77% of 258k[\s\S]*Recorded context window size/);
+  assert.match(chip?.detail ?? '', /77% of 258k[\s\S]*Context window size from the session record/);
   // An absent recorded window uses the pricing table's model window.
 
   const tabled = toCard(
@@ -3339,7 +3342,7 @@ test('the window a turn recorded beats the one the price table would have guesse
   const fallback = tabled.chips.find((c) => c.label.includes(' ctx '));
   assert.equal(fallback?.label, '74% of 272k ctx (200k)');
   assert.equal(fallback?.level, 'filling', 'the two windows no longer put the share in two bands');
-  assert.match(fallback?.detail ?? '', /74% of 272k[\s\S]*model fallback for GPT-5\.6-Sol/);
+  assert.match(fallback?.detail ?? '', /74% of 272k[\s\S]*Arc estimated this window size/);
 });
 
 // Quiet-window checks use the fixture turn's end time.
@@ -4189,7 +4192,7 @@ test('the files figure names a Write and a shell edit apart, and folds a subagen
   assert.deepEqual(files.detail.split('\n'), ['3 files: +3', '', 'kept.ts: +3', 'shelled.ts', 'written.ts']);
   assert.deepEqual(files.detailList?.footer, [
     '1 file was written whole, so its old lines are unknown.',
-    '1 file was named by the shell without its lines, so its line counts are unknown.',
+    '1 file was reported by a shell command, so its line counts are unknown.',
   ]);
   // The child file row retains its maker attribution independently of the files figure's footer.
 
@@ -4397,7 +4400,7 @@ test('the context chip leads with the share of the window, once that window is k
   assert.deepEqual(chip.detail.split('\n'), [
     'Context window used: 20% of 1M',
     'Context at the end of the turn: 204,000 tokens',
-    'Window size from the model fallback for Opus 5.',
+    'Arc estimated this window size from the model and provider.',
   ]);
   const head = contextReadingHead(chip.detailList!.contextHead!);
   assert.equal(head.value, '20% of 1M (204k)');
@@ -4501,15 +4504,20 @@ test('a context size past the window falls back rather than claiming an impossib
   assert.equal(chip.kind, 'plain');
   assert.equal(chip.detail, 'Context at the end of the turn: 1,200,000 tokens');
   // The popover says where the window size comes from, as it does below the window. The flat text does not.
-  assert.deepEqual(chip.detailList!.footer, ['Window size from the model fallback for Opus 5.']);
+  assert.deepEqual(chip.detailList!.footer, ['Arc estimated this window size from the model and provider.']);
   const recorded = ctxChip(toCard(turn({ contextTokens: 210_000, contextWindow: 200_000 }), false, NOW))!;
-  assert.deepEqual(recorded.detailList!.notes, ['Recorded context window size.']);
+  assert.deepEqual(recorded.detailList!.notes, ['Context window size from the session record.']);
   assert.equal(recorded.detail, 'Context at the end of the turn: 210,000 tokens');
   const session = sessionStats([turn({ contextTokens: 210_000, contextWindow: 200_000 })], []).find(
     (stat) => stat.metric === 'context',
   )!;
-  assert.ok(session.detailList!.notes!.includes('Recorded context window size.'));
-  assert.doesNotMatch(session.detail, /Recorded context window|Context window used/);
+  assert.ok(session.detailList!.notes!.includes('Context window size from the session record.'));
+  assert.doesNotMatch(session.detail, /Context window size from the session record|Context window used/);
+  const guessed = sessionStats([turn({ contextTokens: 160_000, model: 'claude-opus-5' })], []).find(
+    (stat) => stat.metric === 'context',
+  )!;
+  assert.ok(guessed.detailList!.notes!.includes('Arc estimated this window size from the model and provider.'));
+  assert.ok(!guessed.detailList!.notes!.includes('Context window size from the session record.'));
 });
 
 test('a chip with no share behind it wears no band, whichever way the share went unknown', () => {
@@ -6496,7 +6504,7 @@ test('a turn explains its priced cached input reads once', () => {
   assert.equal(cost.label, '$0.50');
   assert.match(cost.detail, /Cached input reads: \$0\.50/);
   assert.equal(cost.detail.split(CACHED_INPUT_READ_EXPLANATION).length - 1, 1);
-  assert.match(cost.detail, /Estimated from published model rates\. Your actual charge may differ/);
+  assert.match(cost.detail, /Estimated from API list prices\. Your actual charge can differ/);
   assert.equal(
     card.chips.some((chip) => chip.label.endsWith(' reread')),
     false,
@@ -6622,7 +6630,7 @@ test('a Bedrock Codex turn shows recorded usage and its list-price estimate', ()
   assert.equal(costChip(card), '$0.15');
   const cost = card.chips.find((chip) => chip.label === '$0.15')!;
   assert.match(cost.detail, /30-minute cache writes: \$0\.11/);
-  assert.match(cost.detail, /Estimated from published model rates\. Your actual charge may differ/);
+  assert.match(cost.detail, /Estimated from API list prices\. Your actual charge can differ/);
   const token = card.chips.find((chip) => chip.metric === 'rate')!;
   assert.equal(token.label, '81 tok/s');
   assert.match(token.detail, /30-minute cache writes: 21k tokens/);
@@ -6703,7 +6711,7 @@ test('a direct OpenAI turn prices mixed request bands together', () => {
   assert.equal(costChip(card), '$4.70');
   assert.match(
     card.chips.find((chip) => chip.label === '$4.70')!.detail,
-    /Estimated from published model rates\. Your actual charge may differ/,
+    /Estimated from API list prices\. Your actual charge can differ/,
   );
 });
 
@@ -7579,7 +7587,7 @@ test('the cost chip includes child transcripts and its hover breaks the total do
     '  Cached input reads: $0 (0% cached)',
     '  Uncached input: $1.00',
     'Some usage does not record its speed setting.',
-    'Estimated from published model rates. Your actual charge may differ.',
+    'Estimated from API list prices. Your actual charge can differ.',
   ];
   assert.deepEqual(costDetail(t), expectedDetail);
   const cost = card.chips.find((chip) => chip.label.startsWith('$'));
@@ -7599,7 +7607,7 @@ test('the cost chip includes child transcripts and its hover breaks the total do
     ],
     notes: [
       'Some usage does not record its speed setting.',
-      'Estimated from published model rates. Your actual charge may differ.',
+      'Estimated from API list prices. Your actual charge can differ.',
     ],
   });
   assert.equal(cost?.headDetail, true);
@@ -7693,7 +7701,7 @@ test('a compaction cost figure names its model, the context sent and the summary
   );
   // The reader sees that a Claude compaction cost is modelled without opening the notes.
   assert.deepEqual(list.footer, ['Claude Code records no usage for a compaction, so this cost is an estimate.']);
-  assert.equal(list.notes?.at(-1), 'Estimated from published model rates. Your actual charge may differ.');
+  assert.equal(list.notes?.at(-1), 'Estimated from API list prices. Your actual charge can differ.');
   assert.match(list.notes?.[0] ?? '', /^Estimated as /, 'the estimate basis joins the notes');
   assert.equal(cost.detail.split('\n')[0], 'Compaction · Opus 5');
   assert.ok(cost.detail.endsWith([...list.footer!, ...list.notes!].join('\n')), cost.detail);
@@ -9608,7 +9616,7 @@ test('the cost detail follows the shared usage category order', () => {
     '  5-minute cache writes: $0.05',
     'Some usage does not record its speed setting.',
     CACHED_INPUT_READ_EXPLANATION,
-    'Estimated from published model rates. Your actual charge may differ.',
+    'Estimated from API list prices. Your actual charge can differ.',
   ]);
 });
 
@@ -9958,7 +9966,7 @@ test('a compaction says why it ran, what it cost and how long it took', () => {
   );
   assert.equal(card.chips[0].detail.split('\n')[1], '  631k of context sent · 14k summary written');
   assert.match(card.chips[0].detail, /Claude Code records no usage for a compaction, so this cost is an estimate\./);
-  assert.match(card.chips[0].detail, /Estimated from published model rates\. Your actual charge may differ/);
+  assert.match(card.chips[0].detail, /Estimated from API list prices\. Your actual charge can differ/);
   // A compaction draws the same row whether it is open or shut.
   assert.deepEqual(
     foldedChips(card.chips).map((c) => c.label),
@@ -11110,7 +11118,7 @@ test('the tree the worktrees came from is not called a worktree', () => {
 
   const main = 'C:/Users/dev/Projects/work/arc';
   const card = commitCard(made({ place: { kind: 'maintree', dir: main } }), NOW);
-  assert.equal(card.where, 'in the main tree');
+  assert.equal(card.where, 'in the main checkout');
   assert.equal(card.detail, 'Note the run\n3 files changed');
   if (card.where === null) {
     assert.fail('the main-tree label is missing');
@@ -11192,7 +11200,7 @@ test('a commit row says which repository it landed in, and only when that is not
   assert.equal(elsewhere.where, 'in another repository');
   assert.equal(
     elsewhere.detail,
-    'Note the run\n3 files changed\nIn another repository. The call committed to more than one, so which one cannot be said.',
+    'Note the run\n3 files changed\nIn another repository. The command committed to more than one, and Arc cannot tell which.',
   );
   // Ambiguous repository detail names no directory.
   if (elsewhere.where === null) {
@@ -11210,7 +11218,7 @@ test('a commit row says which repository it landed in, and only when that is not
   assert.equal(commitCard(made({ files: null, added: null, removed: null }), NOW).detail, 'Note the run');
   assert.equal(
     commitCard(made({ files: null, added: null, removed: null, place: { kind: 'unnamed' } }), NOW).detail,
-    'Note the run\nIn another repository. The call committed to more than one, so which one cannot be said.',
+    'Note the run\nIn another repository. The command committed to more than one, and Arc cannot tell which.',
   );
   // One file changed is one file, not one files.
   assert.equal(commitCard(made({ files: 1 }), NOW).detail, 'Note the run\n1 file changed');
@@ -11830,7 +11838,7 @@ test('indexed lifetime cost rolls every priced bucket into one ordered usage bre
     notes: [
       CACHED_INPUT_READ_EXPLANATION,
       'Includes the main session and delegated work.',
-      'Estimated from published model rates. Your actual charge may differ.',
+      'Estimated from API list prices. Your actual charge can differ.',
     ],
   });
   assert.equal(
@@ -11842,7 +11850,7 @@ test('indexed lifetime cost rolls every priced bucket into one ordered usage bre
       ...lineTexts.map((line) => `  ${line}`),
       CACHED_INPUT_READ_EXPLANATION,
       'Includes the main session and delegated work.',
-      'Estimated from published model rates. Your actual charge may differ.',
+      'Estimated from API list prices. Your actual charge can differ.',
     ].join('\n'),
     'the rail hover and selected-heading detail were built from different content',
   );
@@ -12678,7 +12686,7 @@ test('a ledger with no span and no compaction count leaves both lines out of the
 
   assert.equal(
     sessionTurnStats(turnStats(12))[0].detail,
-    'Turns in the main session: 12\nThe turn count excludes delegated work.',
+    'Turns in the main session: 12\nTurns of subagents and dispatched sessions are not counted.',
   );
 });
 
@@ -12693,12 +12701,12 @@ test('the turn figure lists its counts as label and value rows and folds its not
       { label: 'First to last turn', value: '9d 3h' },
       { label: 'Compactions', value: '3' },
     ],
-    notes: ['The turn count excludes delegated work.', 'Elapsed time includes gaps between turns.'],
+    notes: ['Turns of subagents and dispatched sessions are not counted.', 'Elapsed time includes gaps between turns.'],
   });
   assert.equal(
     chip.detail,
     'Turns in the main session: 22\nFirst to last turn: 9d 3h\nCompactions: 3\n' +
-      'The turn count excludes delegated work.\nElapsed time includes gaps between turns.',
+      'Turns of subagents and dispatched sessions are not counted.\nElapsed time includes gaps between turns.',
   );
 });
 
@@ -12726,7 +12734,10 @@ test('a first running turn and unavailable clocks omit elapsed detail', () => {
     [first, null],
   ]) {
     const chip = sessionTurnStats(turnStats(1, { firstTurnAt, lastTurnAt, compactionCount: 0 }))[0];
-    assert.equal(chip.detail, 'Turns in the main session: 1\nThe turn count excludes delegated work.');
+    assert.equal(
+      chip.detail,
+      'Turns in the main session: 1\nTurns of subagents and dispatched sessions are not counted.',
+    );
   }
   const chip = sessionTurnStats(turnStats(1, { firstTurnAt: first, lastTurnAt: first + 500, compactionCount: 1 }))[0];
   assert.deepEqual(chip.detailList?.entries.slice(1), [
@@ -12898,12 +12909,14 @@ test('context is the newest turn level, never a sum of the turns', () => {
   );
   const ctx = chips.find((c) => c.label.includes('ctx'));
   assert.equal(ctx?.label, '20% of 1M ctx (200k)');
-  assert.match(ctx!.detail, /Context measures the current level, not cumulative token usage\./);
+  assert.match(ctx!.detail, /This is the latest recorded context, not all the tokens used\./);
   // The standing explanation sits under the notes disclosure, not in the visible breakdown.
-  assert.ok(ctx!.detailList?.notes?.includes('Context measures the current level, not cumulative token usage.'));
+  assert.ok(ctx!.detailList?.notes?.includes('This is the latest recorded context, not all the tokens used.'));
   assert.ok(
     !ctx!.detailList?.entries.some((entry) =>
-      (entry.lines ?? []).some((line) => typeof line === 'string' && line.startsWith('Context measures')),
+      (entry.lines ?? []).some(
+        (line) => typeof line === 'string' && line.startsWith('This is the latest recorded context'),
+      ),
     ),
     'the context explanation is still a visible line',
   );
@@ -13112,7 +13125,7 @@ test('the context hover says what the newest turn paid for cached input reads', 
     hoverLines([turn({ contextTokens: 200_000, usage: reread })]).includes(said),
     `the hover does not say: ${said}`,
   );
-  assert.match(ctxDetail([turn({ contextTokens: 200_000, usage: reread })]), /Estimated from published model rates\./);
+  assert.match(ctxDetail([turn({ contextTokens: 200_000, usage: reread })]), /Estimated from API list prices\./);
   // A fact about the turn that ran, never a rate for the ones to come.
   assert.doesNotMatch(ctxDetail([turn({ contextTokens: 200_000, usage: reread })]), /per turn|turns? (left|remaining)/);
   assert.ok(
@@ -13179,13 +13192,13 @@ test('a path the shell names without hunks in one turn and a later turn edits ke
   const files = chips.find((c) => c.metric === 'files')!;
   assert.equal(files.name, '1 file, 5 lines added');
   assert.deepEqual(files.detail.split('\n'), [
-    'Distinct files changed: 1',
+    'Files changed: 1',
     'Lines changed: +5',
     '  Across the 2 loaded turns',
     // The sentence names its file, so it never reads as a sentence about the turns above it.
-    '1 file was named by the shell without its lines, so its line counts are partial.',
+    '1 file was reported by a shell command, so its line counts are partial.',
     'Each file counts once, even when several turns change it.',
-    'Line totals add recorded edits across those turns, rather than a final net diff.',
+    'Line totals add up every recorded edit in those turns.',
   ]);
 });
 
@@ -15596,13 +15609,15 @@ test('the context chip shows the subagent results in context at the end of each 
       if (list) {
         const recorded = !!context.contextWindow;
         const notes = [
-          ...(recorded ? ['Recorded context window size.'] : []),
+          ...(recorded ? ['Context window size from the session record.'] : []),
           ...(entry ? ['Estimated from text size.'] : []),
         ];
         assert.deepEqual(list.notes, notes.length ? notes : undefined);
         assert.deepEqual(
           list.footer,
-          context.model === 'claude-sonnet-5' ? ['Window size from the model fallback for Sonnet 5.'] : undefined,
+          context.model === 'claude-sonnet-5'
+            ? ['Arc estimated this window size from the model and provider.']
+            : undefined,
         );
       }
     }
@@ -15975,7 +15990,7 @@ test('a child keeps its own speed while its same-model descendant prices separat
   });
   const card = toCard(t, false, NOW);
   assert.equal(card.speed, 'Fast');
-  assert.match(card.label, /Fast recorded speed setting/);
+  assert.match(card.label, /Fast speed/);
   assert.equal(card.agents[0].speed, undefined);
   const rows = card.chips.find((chip) => chip.metric === 'cost')!.detailList!.cost!.tabs[0].parts[1].rows;
   assert.deepEqual(

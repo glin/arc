@@ -69,7 +69,7 @@ test('the Project cost rates read as one line each and not as a chain of joining
   const on = (year: number, month: number, day: number): string =>
     new Date(year, month, day).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   const ordered = [
-    'Provider-reported, where recorded',
+    'Reported by the provider',
     `Workspace contract, effective ${on(2026, 7, 1)}`,
     `Anthropic list price, effective ${on(2026, 7, 1)}`,
   ];
@@ -77,7 +77,7 @@ test('the Project cost rates read as one line each and not as a chain of joining
   assert.deepEqual(projectSpendRateLines([...PROJECT_SPEND.rateSources].reverse()), ordered);
   assert.doesNotMatch(projectSpendRateLines(PROJECT_SPEND.rateSources).join(' '), /list price list price/);
   assert.deepEqual(projectSpendRateLines(PROJECT_SPEND_UNDATED_RATES), [
-    'Provider-reported, where recorded',
+    'Reported by the provider',
     `Workspace contract, effective ${on(2026, 7, 1)}`,
     'OpenAI list price',
   ]);
@@ -88,7 +88,7 @@ test('the Project cost rates read as one line each and not as a chain of joining
       { source: 'Anthropic list price', effectiveDate: '2026-07-01', provenance: 'public' },
     ]),
     [
-      'Provider-reported, where recorded',
+      'Reported by the provider',
       `Workspace contract, effective ${on(2026, 7, 1)}`,
       `Anthropic list price, effective ${on(2026, 6, 1)}`,
     ],
@@ -122,7 +122,7 @@ test('the Project cost rates read as one line each and not as a chain of joining
   const one = (provenance: string): string =>
     projectSpendRateLines([{ source: 'Workspace contract', effectiveDate: null, provenance }])[0];
   assert.doesNotMatch(one('reported'), /[Ee]stimate/);
-  assert.equal(one('reported'), 'Provider-reported, where recorded');
+  assert.equal(one('reported'), 'Reported by the provider');
   assert.equal(one('configured'), 'Workspace contract');
   assert.equal(one('public'), 'Workspace contract');
   assert.deepEqual(projectSpendRateLines([]), []);

@@ -1435,7 +1435,7 @@ function railGroups<T extends RailSectionCard>(
   // The remainder starts folded, because most sessions carry no label and the groups above
   // hold what the reader filed.
   if (unlabelled.length) {
-    add(railGroupFoldId('label', ''), 'Unlabelled', unlabelled, true);
+    add(railGroupFoldId('label', ''), 'Unlabeled', unlabelled, true);
   }
 }
 

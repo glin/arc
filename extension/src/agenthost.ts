@@ -27,7 +27,7 @@ import {
   type AccountUsageRead,
   type UsageAccount,
 } from './usageaccount';
-import { USAGE_FRESH_MS } from './usageview';
+import { USAGE_FRESH_MS, USAGE_NOT_RETURNED, USAGE_TIMED_OUT } from './usageview';
 import { defaultsKey } from './configwatch';
 import { commandConfiguration, commandScope } from './commandcatalog';
 import { parseEnv } from 'node:util';
@@ -3376,9 +3376,9 @@ export class UsageReadQueue {
       this.timer = null;
       for (const [agent, state] of Object.entries(this.attempt?.agents ?? {})) {
         if (!this.pending(state.phase)) continue;
-        this.update(agent, id, 'failed', 'Usage reading timed out.');
+        this.update(agent, id, 'failed', USAGE_TIMED_OUT);
         const waiting = this.deferred.get(agent);
-        if (waiting?.attempt === id) this.failDeferred(agent, new Error('Usage reading timed out.'));
+        if (waiting?.attempt === id) this.failDeferred(agent, new Error(USAGE_TIMED_OUT));
       }
     }, USAGE_REFRESH_DEADLINE_MS);
     this.emit();
@@ -3412,7 +3412,7 @@ export class UsageReadQueue {
     if (this.disposed || this.attempt?.id !== id || !this.pending(this.attempt.agents[agent]?.phase)) return;
     if (Date.now() >= this.expiresAt) {
       phase = 'failed';
-      detail = 'Usage reading timed out.';
+      detail = USAGE_TIMED_OUT;
     }
     if (phase === 'failed' && this.excluded(agent)) {
       phase = 'excluded';
@@ -3565,7 +3565,7 @@ export class UsageReadQueue {
       background,
     });
     const clear = () => {
-      this.result(agent, attempt, 'empty', 'No usable usage reading was returned.', operation);
+      this.result(agent, attempt, 'empty', USAGE_NOT_RETURNED, operation);
       release();
     };
     void promise.then(clear, (error: Error) => {

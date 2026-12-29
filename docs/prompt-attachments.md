@@ -10,7 +10,7 @@ Arc does not sweep the shared staging root for files without references. Copies 
 
 If the agent does not take a prompt, the descriptors stay with that prompt on a [waiting card](prompt-delivery.md#sending-queueing-and-stopping), or go back into the prompt box with it when it [returns](prompt-delivery.md#return-of-an-unread-prompt). If the agent accepts the prompt, Arc removes those descriptors and keeps the staged files until the turn ends. Codex can finish before acceptance returns, so cleanup also checks completion when acceptance finishes. When Arc replaces a provisional session with its durable session, it transfers the attachment state.
 
-Drop deletes staged data only after drafts, queues, and handoffs release every reference.
+Remove deletes staged data only after drafts, queues, and handoffs release every reference.
 
 ## Size limits
 

@@ -2594,7 +2594,7 @@ for (const conflict of ['disabled settings', 'project', 'local'])
       assert.match(r.stderr, /Arc extension is installed, but Claude snapshot plugin setup failed/);
       assert.match(
         r.stderr,
-        conflict === 'disabled settings' ? /Claude hooks are disabled/ : /belong to another installation or scope/,
+        conflict === 'disabled settings' ? /Claude hooks are disabled/ : /already installed another way/,
       );
       assert.doesNotMatch(r.commands, /plugin (?:marketplace (?:add|update|remove)|install|update|enable)/);
       for (const [index, file] of [settings, f.settings, f.plugins, f.marketplaces].entries())

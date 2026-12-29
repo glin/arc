@@ -68,8 +68,8 @@ export const TIMELINE_LAYOUT_WORDS = {
         'The card lists its subagents, commits, and files beside the response on a wide card, and under Activity on a narrow one.',
     } satisfies Record<CardLayout, string>,
     promptPosition: {
-      above: 'The prompt leads the card, clamped to two lines.',
-      below: 'The prompt follows the response, under its opening heading.',
+      above: 'The prompt shows above the response, cut to two lines until you expand it.',
+      below: 'The prompt shows below the response, cut to four lines until you expand it.',
     } satisfies Record<PromptPosition, string>,
     response: {
       latest: 'The response shows the latest reply. Earlier replies and messages are in Activity.',

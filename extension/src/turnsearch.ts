@@ -37,7 +37,7 @@ export type {
   SessionField,
   SessionQuery as Query,
 } from './domain/session-query.ts';
-export { isNote, labelSuggestions, whereNote } from './view/session-query.ts';
+export { isNote, labelSuggestions } from './view/session-query.ts';
 
 // Joins completed answers in source order, followed by an unclosed summary when present.
 // Search includes earlier answers and keeps snippets spanning answers in reading order.

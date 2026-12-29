@@ -17,6 +17,7 @@ import {
   WindowReading,
   MAX_USAGE_RESET_DELAY_MS,
   USAGE_FRESH_MS,
+  USAGE_NOT_RETURNED,
   USAGE_AGENT_ORDER,
   agentsWithNewTurns,
   foldUsage,
@@ -156,7 +157,7 @@ test('failed and empty groups omit the provider prefix while accessible refresh 
       ['failed', 'Usage reading failed'],
       ['empty', 'No usable usage reading'],
     ] as const) {
-      const detail = 'Read again to retry.';
+      const detail = 'refresh to retry.';
       const bar = usageBar([], NOW, { id: 9, agents: { [agent]: { phase, detail } } })!;
       assert.equal(bar.groups[0].status, `${text}. ${detail}`);
       assert.equal(bar.groups[0].age, '');
@@ -165,6 +166,13 @@ test('failed and empty groups omit the provider prefix while accessible refresh 
       assert.equal(bar.refresh!.announcement, `${label}: ${text}. ${detail}`);
     }
   }
+  // An empty answer keeps the saved window, so the short status does not stand above its bar.
+  const kept = usageBar([usage({ agent: 'codex' })], NOW, {
+    id: 9,
+    agents: { codex: { phase: 'empty', detail: USAGE_NOT_RETURNED } },
+  })!;
+  assert.equal(kept.groups[0].status, `No usable usage reading. ${USAGE_NOT_RETURNED}`);
+  assert.equal(kept.refresh!.announcement, `Codex: ${kept.groups[0].status}`);
 });
 
 test('usage progress survives absent or expired figures and retains retry after mixed outcomes', () => {
@@ -187,10 +195,10 @@ test('usage progress survives absent or expired figures and retains retry after 
     assert.equal(bar.refresh?.busy, true);
     assert.equal(bar.refresh?.announcement, '');
     assert.match(bar.refresh!.name, /Claude: Waiting.*Codex: Usage read/);
-    refresh.agents.claude = { phase: 'failed', detail: 'Read again to retry.' };
+    refresh.agents.claude = { phase: 'failed', detail: 'refresh to retry.' };
     const terminal = usageBar(readings, NOW, refresh)!;
     assert.equal(terminal.refresh?.busy, false);
-    assert.equal(terminal.read, 'Read again');
+    assert.equal(terminal.read, 'refresh');
     assert.match(
       terminal.name,
       /^Account usage, Claude: Usage reading failed.*Codex: Usage read\. Press to show every limit\.$/,

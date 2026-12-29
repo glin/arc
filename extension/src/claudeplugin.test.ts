@@ -486,7 +486,7 @@ test.each([
   });
   const frozen = { ...f.target.env };
   f.markets([{ name: 'arc', ...source }]);
-  assert.match(await f.setup.install(f.target, f.signal), /fresh Claude session/);
+  assert.match(await f.setup.install(f.target, f.signal), /Start a new Claude session/);
   assert.equal(f.mutations().length, 1);
   assert.equal(f.nodeReads(), 2);
   for (const command of f.commands) {
@@ -846,7 +846,7 @@ test('ordinary local setup reaches installation through the production default c
     await owner.check(true);
     assert.equal(reports.length, 2);
     // Only the installation report mentions file capture, and setup never checks it.
-    assert.match(reports[0].message, /File capture has not been checked\./);
+    assert.match(reports[0].message, /Arc has not checked that file changes are recorded\./);
     for (const report of reports) {
       assert.equal(report.error, false);
       assert.match(report.message, /Claude hooks are installed and enabled/i);
@@ -1261,9 +1261,9 @@ test('bundled enabled project and foreign user entries never change scope or pay
     { ...a.f.entry, installPath: owned },
     { ...a.f.entry, scope: 'project', projectPath: a.f.target.cwd },
   ]);
-  await assert.rejects(a.setup.install(a.f.target, a.f.signal), /another installation or scope/);
+  await assert.rejects(a.setup.install(a.f.target, a.f.signal), /already installed another way/);
   a.f.entries([{ ...a.f.entry, installPath: a.f.entry.installPath }]);
-  await assert.rejects(a.setup.install(a.f.target, a.f.signal), /another installation or scope/);
+  await assert.rejects(a.setup.install(a.f.target, a.f.signal), /already installed another way/);
   assert.equal(fs.readFileSync(path.join(owned, 'scripts/capture.cjs'), 'utf8'), 'A');
 });
 test.each(['.claude-plugin', 'releases'])(

@@ -1,11 +1,12 @@
 import { h, render, type ComponentChildren } from 'preact';
+import { inlineText } from './inline-text.ts';
 import { chevronIcon, stopIcon } from './icons.ts';
 import {
   historyPress,
   isSendChord,
   lineIntent,
   lineRange,
-  matchCommandNames,
+  matchPromptEntries,
   PATH_COMPLETION_DEBOUNCE_MS,
   pathToken,
   promptToken,
@@ -276,10 +277,17 @@ function SlashRows(props: {
         onClick: () => props.take(entry),
       },
       [
-        h('span', { class: 'slashhead', key: 'head' }, [
-          h('span', { class: 'slashname', key: 'name' }, entry.label),
-          'hint' in entry && entry.hint ? h('span', { class: 'slashhint', key: 'hint' }, entry.hint) : null,
-        ]),
+        h(
+          'span',
+          { class: 'slashhead', key: 'head' },
+          inlineText([
+            h('span', { class: 'slashname', key: 'name' }, entry.label),
+            'alias' in entry && entry.alias
+              ? h('span', { class: 'slashhint', key: 'alias' }, `${entry.prefix}${entry.alias}`)
+              : null,
+            'hint' in entry && entry.hint ? h('span', { class: 'slashhint', key: 'hint' }, entry.hint) : null,
+          ]),
+        ),
         'description' in entry && entry.description
           ? h('span', { class: 'slashwhy', key: 'description' }, entry.description)
           : null,
@@ -811,10 +819,7 @@ export function createComposerRenderer(options: ComposerOptions): ComposerRender
       return [];
     }
     const entries = current.commands.filter((entry) => entry.prefix === token.prefix);
-    const byName = new Map(entries.map((entry) => [entry.command, entry]));
-    return matchCommandNames([...byName.keys()], token.typed)
-      .map((name) => byName.get(name))
-      .filter((entry): entry is PromptEntryView => entry !== undefined);
+    return matchPromptEntries(entries, token.typed, (entry) => [entry.command, entry.alias]);
   };
   const pathIdentity = (): string | null => {
     if (historyWalk || slashBox !== prompt || aim === null || prompt.selectionStart !== prompt.selectionEnd) {

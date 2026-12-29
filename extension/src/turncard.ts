@@ -120,7 +120,7 @@ import {
 import { childFileTotals, settleCounts, type ChildFileChange } from './childartifacts';
 import { escapeHtml, markdownCodeBlocks, readableRichText, renderInlineMarkdown, visibleTextOf } from './richtext';
 import type { WireActivity } from './agentwire';
-import { CARD_ACTIONS, cacheWriteWarningCondition } from './view/card-words';
+import { CARD_ACTIONS, cacheWriteWarningCondition, MIXED_SPEEDS } from './view/card-words';
 import { commitHeadFact, groupCommitRows, repositoryWorkLabel } from './view/card-presentation';
 import { answerPart, saidPart, type CommentPart } from './view/comments.ts';
 import {
@@ -1843,13 +1843,13 @@ const FILE_CHANGED_BY = (madeBy: string): string => `changed by ${madeBy}`;
 const COMMIT_ELSEWHERE = 'in another repository';
 
 const COMMIT_ELSEWHERE_DETAIL =
-  'In another repository. The call committed to more than one, so which one cannot be said.';
+  'In another repository. The command committed to more than one, and Arc cannot tell which.';
 
 // Location label for a linked worktree. A matching branch name suppresses this label.
 const COMMIT_WORKTREE = (dir: string): string => `in worktree ${baseName(dir)}`;
 
 // Location label for the main checkout when the open folder is a linked worktree.
-const COMMIT_MAINTREE = 'in the main tree';
+const COMMIT_MAINTREE = 'in the main checkout';
 
 // Projects a commit with repository, branch, line counts, and hover detail.
 // A separate `absolute` field lets clock updates leave content detail unchanged.
@@ -2863,8 +2863,11 @@ const USAGE_COST_CATEGORIES: readonly { key: PricedUsageKey; label: string }[] =
   { key: 'cacheWrite30m', label: '30-minute cache writes' },
 ];
 
-const COST_ESTIMATE_NOTE = 'Estimated from published model rates. Your actual charge may differ.';
+const COST_ESTIMATE_NOTE = 'Estimated from API list prices. Your actual charge can differ.';
 const AUTO_REVIEW_RATE_NOTE = 'Codex Auto Review uses the OpenAI Codex rate card.';
+// A figure that includes Auto Review does not come from API list prices alone.
+const MIXED_RATE_ESTIMATE_NOTE = 'Estimated from published model rates. Your actual charge may differ.';
+const AUTO_REVIEW_MODEL = 'codex-auto-review';
 export const CACHED_INPUT_READ_EXPLANATION =
   "Input tokens served from the provider's prompt cache, billed at the cache-read rate. They can include tools, system and project instructions, and earlier messages.";
 
@@ -3634,7 +3637,7 @@ function costDetailList(
       ...(hasCacheRead ? [CACHED_INPUT_READ_EXPLANATION] : []),
       ...(hasPublicAutoReview ? [AUTO_REVIEW_RATE_NOTE] : []),
       ...(expiry?.compaction ? [COMPACTION_EXPIRY_OVERLAP_NOTE] : []),
-      COST_ESTIMATE_NOTE,
+      hasPublicAutoReview ? MIXED_RATE_ESTIMATE_NOTE : COST_ESTIMATE_NOTE,
     ],
   };
 }
@@ -3927,7 +3930,7 @@ export function sessionCacheExpiryStats(facts: CacheExpiryFacts): SessionStatChi
     ],
     footer: [
       ...(facts.incompleteSources
-        ? ['Subagent records are incomplete. Cache expiry counts and cost added are lower bounds.']
+        ? ['Subagent records are incomplete, so there may be more cache expiries and more cost.']
         : []),
       ...(allReturns((item) => item.request.reportedCost !== null)
         ? ['One or more affected requests have only a provider-reported total. Cost added is not available for them.']
@@ -4254,7 +4257,7 @@ function compactionChips(c: Compaction, labels?: ModelLabels): StatChip[] {
       ? {
           entries: [],
           cost: view,
-          notes: ['Exact request usage priced at the recorded model and provider context.', COST_ESTIMATE_NOTE],
+          notes: ['Priced from recorded usage.', COST_ESTIMATE_NOTE],
         }
       : {
           entries: [],
@@ -4524,8 +4527,8 @@ function contextShare(turn: ContextTurn): number | null {
   return turn.contextTokens / window;
 }
 
-const RECORDED_WINDOW_NOTE = 'Recorded context window size.';
-const FALLBACK_WINDOW_NOTE = 'Window size from the model fallback for ';
+const RECORDED_WINDOW_NOTE = 'Context window size from the session record.';
+const ESTIMATED_WINDOW_NOTE = 'Arc estimated this window size from the model and provider.';
 
 // A context popover's plain text, sent as the chip's `detail`. `contextHead` carries no second copy of the head's lines.
 // Above the window it gives the count alone, without the share or where the window size comes from.
@@ -4533,7 +4536,7 @@ function flatContextList(list: StatDetailList, when: string): string {
   const { used, window } = list.contextHead!;
   const over = !!window && used > window;
   const shown = (lines: string[] | undefined) =>
-    over ? lines?.filter((line) => line !== RECORDED_WINDOW_NOTE && !line.startsWith(FALLBACK_WINDOW_NOTE)) : lines;
+    over ? lines?.filter((line) => line !== RECORDED_WINDOW_NOTE && line !== ESTIMATED_WINDOW_NOTE) : lines;
   return flatDetailList({ ...list, footer: shown(list.footer), notes: shown(list.notes) }, [
     ...(window && !over ? [`Context window used: ${wholePercent(used / window)}% of ${formatTokens(window)}`] : []),
     `${when}: ${used.toLocaleString()} tokens`,
@@ -4544,8 +4547,9 @@ function contextChip(
   turn: ContextTurn,
   when = 'Context at the end of the turn',
   subagents = turn.subagentContext,
-  labels?: ModelLabels,
   hover = when,
+  // `turn.contextWindow` holds a size from the model table, and the note that says so stays in the fold.
+  estimatedInNotes = false,
 ): StatChip | null {
   if (!turn.contextTokens) {
     return null;
@@ -4561,9 +4565,11 @@ function contextChip(
     contextHead: { used: turn.contextTokens, ...(window ? { window } : {}), when: hover },
     entries: subagentEntry ? [subagentEntry] : [],
     ...(window
-      ? turn.contextWindow
-        ? { notes: [RECORDED_WINDOW_NOTE] }
-        : { footer: [`${FALLBACK_WINDOW_NOTE}${compactModel(turn.model, labels)}.`] }
+      ? estimatedInNotes
+        ? { notes: [ESTIMATED_WINDOW_NOTE] }
+        : turn.contextWindow
+          ? { notes: [RECORDED_WINDOW_NOTE] }
+          : { footer: [ESTIMATED_WINDOW_NOTE] }
       : {}),
   };
   if (subagentEntry) {
@@ -4602,7 +4608,7 @@ interface FileCauseWords {
 // Clauses allow several calls to contribute the same file count.
 const FILE_COUNT_CAUSES: Record<FileCountReason, (words: FileCauseWords) => string> = {
   write: ({ count, files, was }) => `${count} ${files} ${was} written whole`,
-  shell: ({ count, files, was, its }) => `${count} ${files} ${was} named by the shell without ${its} lines`,
+  shell: ({ count, files, was }) => `${count} ${files} ${was} reported by a shell command`,
   replaceAll: ({ count, files, was }) =>
     `${count} ${files} ${was} edited with replace_all, which does not say how many times it matched`,
   // The notebook's cells rather than one cell, so the clause stays true of a file that lost
@@ -4771,7 +4777,6 @@ function chipsOf(
     turn,
     undefined,
     undefined,
-    labels,
     // Each request rewrites a running turn's level. A Codex compaction replaces it with an estimate that has no request.
     status !== 'running'
       ? undefined
@@ -5930,7 +5935,7 @@ export function toCard(
       lastRelative,
       duration ? `${durationWord(status)} ${duration}` : null,
       `started ${formatWhen(turn.startedAt, now)}`,
-      [AGENT_NAMES[turn.agent], model, effort, speed ? `${speed} recorded speed setting` : null]
+      [AGENT_NAMES[turn.agent], model, effort, speed && (speed === MIXED_SPEEDS ? speed : `${speed} speed`)]
         .filter(Boolean)
         .join(' ') || null,
       marks.map((m) => m.word).join(', ') || null,
@@ -6288,6 +6293,7 @@ function costStat(
   costs: readonly SessionCostTotal[],
   scope: string,
   partialDetail: (missing: number) => string,
+  autoReview = false,
 ): SessionStatChip | null {
   let missing = 0;
   for (const cost of costs) {
@@ -6312,7 +6318,9 @@ function costStat(
     dollars,
     partial: missing > 0,
     detail: [
-      `${label} estimated from published model rates. Your actual charge may differ.`,
+      autoReview
+        ? `${label} estimated from published model rates. Your actual charge may differ.`
+        : `${label} estimated from API list prices. Your actual charge can differ.`,
       ...(missing ? [partialDetail(missing)] : []),
       scope,
     ].join('\n'),
@@ -7859,6 +7867,7 @@ export function sessionCostProjection(
           ...[compactionEstimateNote(delegated)].filter((note) => note !== null),
         ]
       : [compactionEstimateNote(costs)].filter((note) => note !== null);
+  const hasPublicAutoReview = costs.some((cost) => cost.part.model === AUTO_REVIEW_MODEL && cost.publiclyPriced);
   const detailList: StatDetailList = {
     heading: {
       label: 'Estimated total',
@@ -7882,15 +7891,13 @@ export function sessionCostProjection(
       ...(costs.some((cost) => cost.categories.some((category) => category.key === 'cacheRead' && category.dollars > 0))
         ? [CACHED_INPUT_READ_EXPLANATION]
         : []),
-      ...(costs.some((cost) => cost.part.model === 'codex-auto-review' && cost.publiclyPriced)
-        ? [AUTO_REVIEW_RATE_NOTE]
-        : []),
+      ...(hasPublicAutoReview ? [AUTO_REVIEW_RATE_NOTE] : []),
       ...(expiryCount > 0 ? [CACHE_EXPIRY_ROW_NOTE] : []),
       ...(overheads.expiry?.returns.some((item) => item.request.compactionUsage)
         ? [COMPACTION_EXPIRY_OVERLAP_NOTE]
         : []),
       scope,
-      COST_ESTIMATE_NOTE,
+      hasPublicAutoReview ? MIXED_RATE_ESTIMATE_NOTE : COST_ESTIMATE_NOTE,
     ],
   };
   const mainTotal = captured?.main ?? {
@@ -8079,7 +8086,7 @@ export function sessionTurnStats(stats: SessionTurnStats | null | undefined): Se
   const label = `${turns} turn${turns === 1 ? '' : 's'}`;
   // Label and right-aligned value rows, as the cache-expiry figure draws them.
   const entries: StatDetailEntry[] = [{ label: 'Turns in the main session', value: String(turns) }];
-  const notes = ['The turn count excludes delegated work.'];
+  const notes = ['Turns of subagents and dispatched sessions are not counted.'];
   const first = stats?.firstTurnAt;
   const last = stats?.lastTurnAt;
   if (
@@ -8124,6 +8131,15 @@ function sessionContextHover(detailList: StatDetailList): string {
   return shown.contextHead ? flatContextList(shown, shown.contextHead.when) : flatDetailList(shown).join('\n');
 }
 
+// Whether a turn or one of its subagents records Auto Review usage. Session facts carry no subagents.
+function usesAutoReview(turn: SessionFigureTurn & Partial<Pick<Turn, 'agents'>>): boolean {
+  return (
+    turn.model === AUTO_REVIEW_MODEL ||
+    Boolean(turn.usageParts?.some((part) => part.model === AUTO_REVIEW_MODEL)) ||
+    Boolean(turn.agents?.some((agent) => agent.spend.some((part) => part.model === AUTO_REVIEW_MODEL)))
+  );
+}
+
 function sessionFigureStats(
   turns: readonly SessionFigureTurn[],
   compactions: readonly SessionFigureCompaction[],
@@ -8140,6 +8156,7 @@ function sessionFigureStats(
     read,
     (missing) =>
       `Some usage could not be priced in ${missing} of ${turns.length} turn${turns.length === 1 ? '' : 's'}, so the estimated total may be low.`,
+    turns.some(usesAutoReview),
   );
   if (cost) {
     chips.push(cost);
@@ -8166,7 +8183,11 @@ function sessionFigureStats(
           }
         : undefined))
     : measured.subagentContext;
-  const ctx = current ? contextChip(contextTurn, contextLabel, subagentFigure) : null;
+  // `current.window` also holds a size from the model table, where the record that it is read from names none.
+  const recordedWindow = current?.afterCompaction ? lastCompaction?.retainedContext?.window : measured.contextWindow;
+  const ctx = current
+    ? contextChip(contextTurn, contextLabel, subagentFigure, contextLabel, recordedWindow == null)
+    : null;
   if (ctx && current) {
     const share = contextShare(contextTurn);
     const detailList = ctx.detailList!;
@@ -8177,7 +8198,7 @@ function sessionFigureStats(
     // The facts follow the head, and the subagent results entry stays last.
     detailList.entries.unshift(...facts.entries);
     detailList.notes = [
-      'Context measures the current level, not cumulative token usage.',
+      'This is the latest recorded context, not all the tokens used.',
       ...(facts.notes ?? []),
       ...(detailList.notes ?? []),
     ];
@@ -8250,7 +8271,7 @@ export function sessionStats(turns: Turn[], compactions: Compaction[]): SessionS
     const caveats = fileCountCaveats(floorFiles);
     const detailList: StatDetailList = {
       entries: [
-        { label: 'Distinct files changed', value: String(byPath.size) },
+        { label: 'Files changed', value: String(byPath.size) },
         {
           label: 'Lines changed',
           value: diffValue(added, removed),
@@ -8260,7 +8281,7 @@ export function sessionStats(turns: Turn[], compactions: Compaction[]): SessionS
       ...(caveats.length ? { footer: caveats } : {}),
       notes: [
         'Each file counts once, even when several turns change it.',
-        'Line totals add recorded edits across those turns, rather than a final net diff.',
+        'Line totals add up every recorded edit in those turns.',
       ],
     };
     const files = {

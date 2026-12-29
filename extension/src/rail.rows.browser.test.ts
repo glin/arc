@@ -855,7 +855,7 @@ test(
         await labelSection([], ''),
         {
           sections: ['Filter', 'Quick filters', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
-          empty: "No labels yet. Add one from a session's Labels line.",
+          empty: "No labels yet. Choose Edit Labels... from a session's menu.",
           groups: 0,
         },
         'a workspace with no labels drew chips or a Match line',

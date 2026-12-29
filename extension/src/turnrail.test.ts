@@ -820,7 +820,7 @@ test('the session list context hover excludes subagent results when compaction d
   assert.ok(context);
   assert.match(context.detail, /Latest recorded context: 80,000 tokens/);
   assert.match(context.detail, /Latest compaction: Automatic/);
-  assert.match(context.detail, /Context measures the current level, not cumulative token usage\./);
+  assert.match(context.detail, /This is the latest recorded context, not all the tokens used\./);
   assert.doesNotMatch(context.detail, /Subagent results|Reviewer|Estimated from text size\./);
   assert.deepEqual(context.detailList?.entries.at(-1), {
     label: 'Subagent results',
@@ -894,7 +894,7 @@ test('the latest indexed compaction trigger attaches to turns when current conte
     },
   );
   assert.match(turns?.detail ?? '', /Compactions: 1/);
-  assert.match(turns?.detail ?? '', /The turn count excludes delegated work\./);
+  assert.match(turns?.detail ?? '', /Turns of subagents and dispatched sessions are not counted\./);
 });
 
 test('the open heading and rail use one lifetime cost and turn count', () => {
@@ -1858,14 +1858,14 @@ test('a rail card shows the labels it has room for, counts the rest, and says al
 
   assert.equal(
     railCardName(rail[0]),
-    'Session a, Claude, 3 hours ago, showing now, labelled composer, release 0.4, perf',
+    'Session a, Claude, 3 hours ago, showing now, labeled composer, release 0.4, perf',
   );
   // Labels that fit produce no fold count.
 
   assert.deepEqual(rail[1].labelChips, ['release 0.4']);
   assert.deepEqual(rail[1].labels, ['release 0.4']);
   assert.equal(rail[1].labelsMore, null);
-  assert.equal(railCardName(rail[1]), 'Session b, Claude, 3 hours ago, labelled release 0.4');
+  assert.equal(railCardName(rail[1]), 'Session b, Claude, 3 hours ago, labeled release 0.4');
   // Unlabelled sessions omit label wording.
 
   assert.deepEqual(rail[2].labelChips, []);

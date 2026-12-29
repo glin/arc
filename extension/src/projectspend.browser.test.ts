@@ -83,11 +83,11 @@ const PICKER_FLOOR = 72;
 
 // Share the unsupported-usage explanation between its two checks.
 
-const NO_PRICE_NOTE = 'Some Claude usage has no rate. The totals leave it out.';
+const NO_PRICE_NOTE = 'Some Claude usage has no known price. The totals leave it out.';
 
 // The subscription caveat stays inside Pricing details.
 
-const RATE_CAVEAT = 'These amounts price the usage at API rates. A subscription plan charges differently.';
+const RATE_CAVEAT = "Arc's estimates use API list prices. A subscription is charged differently.";
 
 // Every Claude cost is unknown in this fixture. Unknown values also exercise the table's widest text.
 
@@ -244,7 +244,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     assert.deepEqual(
       drawn.items,
       [
-        'Provider-reported, where recorded',
+        'Reported by the provider',
         'Workspace contract, effective Aug 1, 2026',
         'Anthropic list price, effective Aug 1, 2026',
       ],
@@ -272,7 +272,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       'Records since Aug 3',
       RATE_CAVEAT,
       'Pricing sources:',
-      'Provider-reported, where recorded',
+      'Reported by the provider',
       'Workspace contract, effective Aug 1, 2026',
       'Anthropic list price, effective Aug 1, 2026',
     ]) {
@@ -319,7 +319,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       'the primary UI still qualifies Codex with its provider',
     );
     assert.equal(
-      opened.visibleText.includes('A subscription plan charges differently'),
+      opened.visibleText.includes(RATE_CAVEAT),
       false,
       'the closed Pricing details disclosure leaves its caveat in the primary view',
     );
@@ -351,11 +351,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
     );
     await page.evaluate(SETTLED);
     const undated = (await page.locator('#projectspendpop').textContent()) ?? '';
-    for (const line of [
-      'Provider-reported, where recorded',
-      'Workspace contract, effective Aug 1, 2026',
-      'OpenAI list price',
-    ]) {
+    for (const line of ['Reported by the provider', 'Workspace contract, effective Aug 1, 2026', 'OpenAI list price']) {
       assert.ok(undated.includes(line), `the popover reads "${undated}", so it lost the rate line "${line}"`);
     }
     assert.equal(
@@ -483,7 +479,7 @@ test('project cost uses one popover without moving the rail or list', { timeout:
       await page.evaluate(SETTLED);
       assert.match(await page.locator('.projectspendperiod[aria-pressed="true"]').innerText(), /7 days/);
       assert.equal(await page.locator('#projectspendpop .projectspendpricing').count(), rateSources.length ? 1 : 0);
-      assert.doesNotMatch((await page.locator('#projectspendpop').textContent())!, /usage has no rate/);
+      assert.doesNotMatch((await page.locator('#projectspendpop').textContent())!, /usage has no known price/);
     }
 
     const boundedSpend = lowerBoundProjectSpend();

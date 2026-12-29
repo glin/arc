@@ -95,7 +95,7 @@ export function projectSpendRateRank(provenance: string): number {
 }
 
 export function projectSpendRatePhrase(source: ProjectSpendRateSource): string {
-  return source.provenance === 'reported' ? 'Provider-reported, where recorded' : source.source;
+  return source.provenance === 'reported' ? 'Reported by the provider' : source.source;
 }
 
 export function projectSpendRateLines(rateSources: unknown): string[] {

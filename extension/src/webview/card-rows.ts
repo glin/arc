@@ -653,7 +653,7 @@ export function AgentRow({
                           ? h('span', { 'aria-hidden': 'true' }, '· ')
                           : null,
                         agent.speed,
-                        h('span', { class: 'sr-only' }, ' recorded speed setting'),
+                        agent.speed === MIXED_SPEEDS ? null : h('span', { class: 'sr-only' }, ' speed'),
                       ])
                     : null,
                 ]),

@@ -139,6 +139,7 @@ import {
   UsageResetTimer,
   UsageWriteQueue,
   USAGE_AGENT_ORDER,
+  USAGE_NOT_RETURNED,
 } from './usageview';
 import { usageConfig, type AccountUsageRead, type UsageAccount } from './usageaccount';
 import { ClaudeProfileReader, gateUsageOnClaudeTier } from './claudeprofile';
@@ -1733,7 +1734,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             await finishUsageRead(agent, answer, source, attempt, operation, '', false);
           } else {
-            usageReads.result(agent, attempt, 'empty', 'No usable usage reading was returned.', operation);
+            usageReads.result(agent, attempt, 'empty', USAGE_NOT_RETURNED, operation);
           }
         } catch (error) {
           if (!currentLogin()) return;
@@ -2086,8 +2087,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               }
               if (accountChanged) publishUsage();
               const reading = usageReads.reading(agent, attempt, operation);
-              if (!reading)
-                usageReads.result(agent, attempt, 'empty', 'No usable usage reading was returned.', operation);
+              if (!reading) usageReads.result(agent, attempt, 'empty', USAGE_NOT_RETURNED, operation);
               return reading;
             },
             force,

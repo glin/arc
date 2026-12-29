@@ -19,7 +19,6 @@ import {
   searchableSummary,
   snippetAround,
   snippetRanges,
-  whereNote,
   withWhere,
 } from './turnsearch.ts';
 import { labelCounts } from './turnlabels.ts';
@@ -151,19 +150,6 @@ test('an in: value the grammar does not read is remembered so the panel can say 
   const proto = parseSessionQuery('find: x in:constructor');
   assert.equal(proto.where, 'both');
   assert.deepEqual(proto.unknownWhere, ['constructor']);
-});
-
-test('whereNote says an in: value was not understood, and stays quiet otherwise', () => {
-  // whereNote returns the complete correction string for an unknown search-area value.
-  assert.equal(whereNote('find: x in:respons'), 'in:respons was not understood. Use in:prompt, in:summary or in:both.');
-  assert.equal(whereNote('find: x in:response'), null);
-  assert.equal(whereNote('find: x in:prompt'), null);
-  assert.equal(whereNote(''), null);
-  // Report the first unknown search-area value.
-  assert.equal(
-    whereNote('in:respons in:summry'),
-    'in:respons was not understood. Use in:prompt, in:summary or in:both.',
-  );
 });
 
 test('match positions merge where they touch, and vanish where nothing matched', () => {

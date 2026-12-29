@@ -1303,7 +1303,7 @@ test('nested child artifacts and unavailable or unfinished figures retain their 
       }
       const missing = card.dispatched!.find((row) => !row.sessionId)!;
       assert.deepEqual(missing.figures, []);
-      assert.match(missing.description, /missing/);
+      assert.match(missing.description, /Arc could not find the linked session\./);
     } finally {
       await writer.dispose();
     }
@@ -1946,7 +1946,7 @@ test(
     );
     assert.equal(cards[0].card.statusWord, 'Unfinished at capture');
     assert.equal(cards[0].card.fileCount, 1);
-    assert.match(cards[0].card.dispatched![0].description, /Work is not included: missing/);
+    assert.match(cards[0].card.dispatched![0].description, /Arc could not find the linked session\./);
     assert.equal(cards[0].card.added, 5);
     assert.equal(cards[0].card.removed, 2);
     const blocks = cards[0].blocks;
@@ -2305,7 +2305,12 @@ test('one admitted large card keeps its full text on a separate decoded page', a
 });
 
 test('matched native agent rows retain completion and figures with missing or ambiguous child qualifications', async () => {
-  for (const reason of ['missing', 'ambiguous', 'unreadable', 'conflicting'] as const) {
+  for (const [reason, sentence] of [
+    ['missing', 'Arc could not find the linked session.'],
+    ['ambiguous', 'Arc found more than one matching session.'],
+    ['unreadable', 'Arc could not read the linked session.'],
+    ['conflicting', 'The records disagree about which session started this work.'],
+  ] as const) {
     const writer = await ExportTransaction.create(tempDir('arc-site-child-'));
     try {
       const model = await sessionSiteFixture(writer);
@@ -2341,7 +2346,7 @@ test('matched native agent rows retain completion and figures with missing or am
       assert.equal(native.stateWord, expected.stateWord);
       assert.deepEqual(native.figures, JSON.parse(JSON.stringify(expected.figures)));
       assert.equal(native.sessionId, null);
-      assert.ok(native.hintDetail?.includes(`Work is not included: ${reason}.`));
+      assert.ok(native.hintDetail?.includes(sentence));
     } finally {
       await writer.dispose();
     }

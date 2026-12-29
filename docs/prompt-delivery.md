@@ -48,21 +48,21 @@ Prompt assembly places typed text before comments. Codex retains surrounding whi
 
 Native compaction bypasses prompt assembly, comments, and ordinary prompt callbacks. Context detail's Compact now leaves the draft unchanged. Reader compaction holds new prompts in Arc's queue for Claude and Codex. Compact now and typed `/compact` wait behind a queued Codex `/new`. Typed `/clear` waits behind the first waiting reader entry unless that entry failed or waits behind a failed reset. Codex also rejects `turn/start` during other native compactions.
 
-A bare `/compact` awaiting delivery without comment claims or files offers Cancel. A Claude compaction with instructions offers Drop. A queued `/compact` with comments or files uses ordinary prompt delivery and offers Drop. A compaction with uncertain delivery stays in the queue for recovery and offers Drop. After a confirmed cancellation, Arc saves the queue without that entry before sending the next prompt.
+A bare `/compact` awaiting delivery without comment claims or files offers Cancel. A Claude compaction with instructions offers Remove. A queued `/compact` with comments or files uses ordinary prompt delivery and offers Remove. A compaction with uncertain delivery stays in the queue for recovery and offers Remove. After a confirmed cancellation, Arc saves the queue without that entry before sending the next prompt.
 
 Clear starts no turn and draws no temporary card on success. Codex `/new` uses the same transition and passes its optional name to the successor. Before resetting, the queue owns the command's files and comment claims. Arc captures unclaimed comments from the source session immediately before it sends the control request. These commands never become model input.
 
 To finish a reset, Arc needs the agent to accept the request and identify the successor. Claude reports acceptance first. Codex reports the successor first. When the reset succeeds, Arc moves the payload and dependent prompts before draining the successor's queue. The source session keeps its transcript, comments, labels, and session list row.
 
-Drop or Edit on a waiting Codex `/new` lets Compact now, `/clear`, and dependent prompts proceed on the source session.
+Remove or Edit on a waiting Codex `/new` lets Compact now, `/clear`, and dependent prompts proceed on the source session.
 
-If a queued Codex `/new` fails, Arc keeps its payload for recovery on the source session. Arc does the same if a queued reset with comments or files fails. In both cases, dependent prompts wait until the reader chooses Edit or Drop. Other failed resets release the source queue.
+If a queued Codex `/new` fails, Arc keeps its payload for recovery on the source session. Arc does the same if a queued reset with comments or files fails. In both cases, dependent prompts wait until the reader chooses Edit or Remove. Other failed resets release the source queue.
 
-Reload converts an in-flight reset to unknown and starts no work. A recorded successor retains ownership through refusal, failure, Edit, Drop, and reload. Stale panel submissions follow that successor until the panel paints it. Afterward the source is independently selectable.
+Reload converts an in-flight reset to unknown and starts no work. A recorded successor retains ownership through refusal, failure, Edit, Remove, and reload. Stale panel submissions follow that successor until the panel paints it. Afterward the source is independently selectable.
 
 To queue a submission, Arc needs persistent storage for the whole submission, including prompts with only attachments. Arc does not truncate or evict submissions to fit. After reload, Arc restores the queue before sending anything from it.
 
-If storage refuses a queue save, the queue still advances when the agent is ready. Arc saves each prompt, compaction, and reset attempt before delivery. A queued Remote Control toggle runs without a saved attempt. If storage refuses the attempt save too, the entry stays unsent with the reason and offers Edit and Drop. A failed reset attempt keeps its barrier until then. Drop deletes staged files only after storage accepts the queue without them.
+If storage refuses a queue save, the queue still advances when the agent is ready. Arc saves each prompt, compaction, and reset attempt before delivery. A queued Remote Control toggle runs without a saved attempt. If storage refuses the attempt save too, the entry stays unsent with the reason and offers Edit and Remove. A failed reset attempt keeps its barrier until then. Remove deletes staged files only after storage accepts the queue without them.
 
 Persist an attempt before crossing the agent boundary. Reload converts active attempts to recovery and never resubmits them automatically because the agent can already have received them. Edit explicitly retries. Reset-recovery edits retain a hidden durable barrier until the edited draft is accepted. [Attachments](prompt-attachments.md#storage-and-acceptance) owns staged-file lifetime.
 
@@ -73,7 +73,7 @@ Deferred agent messages share the queue. They carry only their supplied text and
 When Arc observes an agent exit, it moves waiting messages bound to an unavailable agent into recovery. Reader prompts, session visibility, and queue position do not block recovery. Messages with a delivery in progress settle through their existing receipts. Later entries wait while Arc saves an agent message's delivery result. A replacement agent can receive the next message if Arc queued it for that agent. An exit leaves reader prompts waiting, including any attempt Arc is saving before delivery starts. These events resume delivery in queue order:
 
 - A new queued reader submission.
-- An accepted queue edit or drop.
+- An accepted queue edit or removal.
 - An idle report from a live agent.
 - A turn ending that leaves a live agent with no running work.
 
@@ -97,7 +97,7 @@ Continuation handoffs move submissions to the new session. Queued handoff failur
 
 [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares Codex `/rename` recognition, and `/remote-control` or `/rc` recognition for both agents, between browser and host. They bypass running work and staging without answering requests or carrying files and comments. Claude sends `/rename` to its CLI.
 
-Remote Control refuses trailing text, including newlines. It also refuses to connect a Codex session that has had no turn. Those two refusals restore the line of a fresh command and keep the entry of a queued command. Later entries wait until the reader chooses Edit or Drop. A refusal that the toggle itself returns, such as one for a change still in progress, arrives after the command has left the prompt box or the queue. It shows only a notification, and the queue goes on. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
+Remote Control refuses trailing text, including newlines. It also refuses to connect a Codex session that has had no turn. Those two refusals restore the line of a fresh command and keep the entry of a queued command. Later entries wait until the reader chooses Edit or Remove. A refusal that the toggle itself returns, such as one for a change still in progress, arrives after the command has left the prompt box or the queue. It shows only a notification, and the queue goes on. Queued toggles return comments and files to the prompt box. Files that do not fit leave the entry queued and block later entries.
 
 A bare `/fast`, ignoring case and surrounding whitespace, turns Fast on or off for the session's next turns. [`domain/composer-editing.ts`](../extension/src/domain/composer-editing.ts) shares its recognition between browser and host. Text after the name refuses with usage. Embedded, quoted, escaped, fenced, and partial forms remain ordinary input. `ClaudeWire.prompt` refuses a bare `/fast` and `/fast` with text after the name. Every prompt that an Arc window sends to Claude passes there, including queued, recovered, and agent-sent text. A standalone `arc run` sends its prompt without this check.
 
