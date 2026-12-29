@@ -1077,8 +1077,8 @@ test('a reset is rounded down, so the time it names is time the reader has', () 
   assert.equal(resetWord(inHours(24) - 60, NOW).resets, 'resets in 23h');
 });
 
-test('a reset about to happen is said in words rather than as no time at all', () => {
-  assert.equal(resetWord(seconds(NOW + 59_000), NOW).resets, 'resets in less than a minute');
+test('a reset under a minute keeps the countdown compact', () => {
+  assert.equal(resetWord(seconds(NOW + 59_000), NOW).resets, 'resets in <1m');
   assert.equal(resetWord(seconds(NOW + 60_000), NOW).resets, 'resets in 1m');
 });
 

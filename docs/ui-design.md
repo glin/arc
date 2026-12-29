@@ -118,7 +118,7 @@ A popover that holds only a text field and its buttons has no visible heading. T
 
 Aim for at least 3:1 contrast against the panel for the outline of a floating surface for writing over panel text. Use `--vscode-contrastBorder` or fall back to mixing 60% of `--vscode-foreground` with transparent in sRGB. The mix can fall below 3:1 in themes with low text contrast. Menus and other popovers use the quiet border. The prompt box stays fixed in the panel with its inset style.
 
-A popover the reader can move shows a grip. A popover with a heading has the grip at the end of the heading, and the heading drags it. A popover with a text field and no heading has its grip in the top right corner of the field, level with the first line of text. The grip and the empty part of the button row drag it. The arrow keys move the popover from the grip.
+A popover the reader can move shows a grip. A popover with a heading has the grip at the end of the heading, and the heading drags it. A popover with a text field and no heading has its grip in the top right corner of the field, level with the first line of text. When the text scrolls, the scrollbar runs along the right edge of the field and the grip sits to its left. The grip and the empty part of the button row drag it. The arrow keys move the popover from the grip.
 
 A popover the reader can resize has one resize control, at the bottom right corner of its outer frame. It changes the width, and the height of a field for longer text. Shift and the arrow keys on the grip change both from the keyboard. A field for longer text in a popover grows with its text to a limit and then scrolls. The corner and the keys set its height past that limit.
 

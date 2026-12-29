@@ -297,11 +297,9 @@ function lengthWord(span: number): string {
   return `${Math.floor(span / A_DAY_MS)}d`;
 }
 
-// How far off a moment is. Under a minute is said in words: "in 0m" reads as a limit that
-// has already gone.
+// Use the compact minute form for a reset less than a minute away.
 function countdown(away: number): string {
-  const length = lengthWord(away);
-  return length ? `in ${length}` : 'in less than a minute';
+  return `in ${lengthWord(away) || '<1m'}`;
 }
 
 export function foldUsage(current: AgentUsage | null, agent: string, reading: UsageReading): AgentUsage {

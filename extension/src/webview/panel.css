@@ -784,7 +784,7 @@ button.railtermmore:hover {
 .quoteslot .notegrip {
   position: absolute;
   top: calc(var(--field-frame) / 2 + 0.5lh);
-  right: 2px;
+  right: calc(2px + var(--note-scrollbar-width, 0px));
   transform: translateY(-50%);
   outline-offset: 0;
 }
@@ -3024,6 +3024,7 @@ button.railtermremove:hover {
   color: var(--vscode-input-foreground);
   background: none;
   border: 0 solid transparent;
+  /* Transparent block borders keep scrolled text inside its vertical inset. */
   border-block-width: calc(var(--field-frame) / 2);
 }
 .notearea::placeholder {
@@ -3032,10 +3033,9 @@ button.railtermremove:hover {
 .notearea:focus-visible {
   outline: none;
 }
-/* Transparent borders keep scrolled text inside its vertical inset and clear of the grip. */
+/* Reserve the grip icon, button padding, inset, a 16px overlay scrollbar, and 1px of clearance. */
 .quoteslot .notearea {
-  padding-right: 0.2em;
-  border-right-width: 2.2em;
+  padding-right: calc(1.333em + 23px);
 }
 /* A forced palette draws a transparent border in the text color. */
 @media (forced-colors: active) {

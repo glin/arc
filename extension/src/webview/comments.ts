@@ -731,6 +731,16 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     if (area.style.getPropertyValue(name) !== value) area.style.setProperty(name, value);
   };
 
+  const placeQuoteGrip = (area: HTMLTextAreaElement) => {
+    let width = 0;
+    if (area.scrollHeight > area.clientHeight) {
+      const gutter = area.offsetWidth - area.clientWidth;
+      // An overlay scrollbar can grow to 16px under the pointer.
+      width = gutter > 0 ? gutter : 16;
+    }
+    setSize(area.parentElement!, '--note-scrollbar-width', `${width}px`);
+  };
+
   const fieldKey = (area: HTMLTextAreaElement): string => area.closest<HTMLElement>('.marknote')?.dataset.note ?? '';
 
   // Bound each text field, so that the list heading and its buttons fit in the space the surface has. A height the reader
@@ -1540,9 +1550,12 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     // Longer text can move a resized surface up again.
     area.addEventListener('input', () => {
       const surface = surfaceOf(area);
-      if (!surface || surface.spot.hold === null) return;
-      surface.spot.hold = null;
-      surface.place();
+      if (surface && surface.spot.hold !== null) {
+        surface.spot.hold = null;
+        surface.place();
+      } else if (moves) {
+        placeQuoteGrip(area);
+      }
     });
     form.addEventListener('keydown', (event) => {
       // The completion menu of the field took the key.
@@ -1581,6 +1594,7 @@ export function createCommentRenderer(options: CommentRendererOptions): CommentR
     const bounds = surfaceBounds();
     const holds = leastHeight(host) <= bounds.bottom - bounds.top;
     placeSurface(host, rect, holds ? bounds : listBounds(), EDITOR_GAP, editorSpot);
+    placeQuoteGrip(host.querySelector<HTMLTextAreaElement>('.notearea')!);
   };
 
   const refreshSelection = () => {
