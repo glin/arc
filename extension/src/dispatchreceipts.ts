@@ -156,6 +156,12 @@ class DispatchPathRedirected extends Error {
 }
 type LockHold = { owner?: string; keep: () => boolean };
 
+// The launch saved its result and closed, so no process observes it again.
+export class DispatchLaunchClosed extends Error {
+  constructor() {
+    super('This dispatch launch is complete.');
+  }
+}
 // An alias publication that failed, or waits behind an earlier unpublished slice, keeps its slice queued for a retry.
 export class CapturePublicationPending extends Error {
   readonly code = 'EPERM';
@@ -248,6 +254,15 @@ function readChanging(file: string): string {
     if (error instanceof DispatchFileChanged)
       throw new Error('The dispatch write changed during recovery. Try again.', { cause: error });
     throw error;
+  }
+}
+// Windows flushes a file only through a handle that can write.
+function flushFile(file: string): void {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 function exclusive(file: string, text: string): void {
@@ -2701,6 +2716,21 @@ export class DispatchReceipts {
       close: () => fs.closeSync(raw),
     };
   }
+  // True when the requested log is still the file that the capture wrote, and holds every byte of both channels. An
+  // unpublished slice ends past the position of its channel, so its bytes count as missing.
+  logDelivered(id: string): boolean {
+    const alias = this.launch(id).standalone?.logAlias;
+    const state = JSON.parse(read(this.file(id, 'capture.json'))) as SourceCaptureState;
+    if (!alias || !state.sourceFiles || !state.alias) return false;
+    safePath(alias);
+    return (
+      equalIdentity(state.alias, identity(alias)) &&
+      fs.statSync(alias).size === state.bytes &&
+      (['stdout.log', 'stderr.log'] as const).every(
+        (name) => fs.statSync(this.file(id, name)).size === (state.sources[name]?.offset ?? 0),
+      )
+    );
+  }
 
   observation(id: string, value?: StandaloneObservation): StandaloneObservation | null {
     const launch = this.launch(id);
@@ -2847,7 +2877,7 @@ export class DispatchReceipts {
   monitor(
     id: string,
     channel: 'monitor' | 'output-monitor' = 'monitor',
-  ): { token: string; releaseNative: () => void; release: () => void } {
+  ): { token: string; releaseNative: () => void; release: () => void; close: (eventId: string) => void } {
     if (this.launch(id).transport !== 'standalone') throw new Error('Hosted dispatch has no standalone monitor.');
     const file = this.file(id, `${channel}.json`);
     const token = randomUUID();
@@ -2857,6 +2887,7 @@ export class DispatchReceipts {
       () => {
         if (fs.existsSync(file)) {
           const owner = JSON.parse(read(file));
+          if (owner.phase === 'closed' && channel === 'monitor') throw new DispatchLaunchClosed();
           if (!Number.isSafeInteger(owner.pid) || owner.pid < 1 || !DISPATCH_ID.test(owner.token))
             throw new Error('The dispatch monitor identity is unavailable.');
           if (
@@ -2878,21 +2909,26 @@ export class DispatchReceipts {
       },
       lock,
     );
-    const release = (pending: boolean) => {
-      if (pending && channel !== 'monitor') throw new Error('This dispatch capture has no pending session source.');
+    const release = (next?: 'witness-pending' | 'closed') => {
+      if (next && channel !== 'monitor') throw new Error('This dispatch capture has no pending session source.');
       this.lock(
         id,
         () => {
           const owner = JSON.parse(read(file));
+          // A close that failed after it saved its record stays closed.
+          if (owner.phase === 'closed' && owner.token === token) return;
           if (owner.pid !== process.pid || owner.token !== token)
             throw new Error('The dispatch monitor owner changed.');
-          const { phase: _phase, ...native } = owner;
+          // Without a process number, every monitor refuses the record.
+          const native = next === 'closed' ? { token } : { pid: owner.pid, token };
           writeFileAtomically(
             file,
-            JSON.stringify({ ...native, released: true, ...(pending ? { phase: 'witness-pending' } : {}) }),
+            JSON.stringify({ ...native, released: true, ...(next ? { phase: next } : {}) }),
             this.replace,
             0o600,
             false,
+            undefined,
+            next === 'closed',
           );
         },
         lock,
@@ -2900,8 +2936,24 @@ export class DispatchReceipts {
     };
     return {
       token,
-      releaseNative: () => release(true),
-      release: () => release(false),
+      releaseNative: () => release('witness-pending'),
+      release: () => release(),
+      // Saves what the closed launch still answers from to the disk, and then the closed record.
+      close: (eventId: string) => {
+        const { standalone } = this.launch(id);
+        flushFile(path.join(this.root, `${id}.json`));
+        for (const name of [
+          'receipt.json',
+          `${eventId}.md`,
+          `${eventId}.json`,
+          `${eventId}.anchor.json`,
+          'state.json',
+          'observation.json',
+        ])
+          flushFile(this.file(id, name));
+        if (standalone?.logAlias) flushFile(standalone.logAlias);
+        release('closed');
+      },
     };
   }
   bind(

@@ -447,9 +447,11 @@ process.stdin.on('end',()=>{
     );
     assert.equal(report.text, 'Original report');
     assert.equal(readFileSync(alias, 'utf8'), 'Original report');
-    const stdout = readFileSync(receipts.artifact(launchId, 'stdout.log'), 'utf8');
+    await assertClosed(home, launchId, env);
     const stderr = readFileSync(receipts.artifact(launchId, 'stderr.log'), 'utf8');
-    assert.deepEqual(JSON.parse(stdout), {
+    const captured = readFileSync(log, 'utf8');
+    assert.equal(captured.startsWith(stderr), true);
+    assert.deepEqual(JSON.parse(captured.slice(stderr.length)), {
       type: 'result',
       subtype: 'success',
       is_error: false,
@@ -457,7 +459,6 @@ process.stdin.on('end',()=>{
       result: 'Original report',
     });
     assert.equal(stderr, 'Original worker is running.\n');
-    assert.equal(readFileSync(log, 'utf8'), stderr + stdout);
     assert.equal(readFileSync(receipts.artifact(launchId, 'worker.log'), 'utf8'), '');
     passed = true;
   } finally {
@@ -496,6 +497,22 @@ process.stdin.on('end',()=>{
     rmSync(home, { recursive: true, force: true });
   }
 }, 30_000);
+
+// Waits until the run empties its private stdout, and checks that a later monitor changes nothing.
+async function assertClosed(home, launchId, env) {
+  const receipts = new DispatchReceipts(home);
+  const monitor = join(home, 'dispatch', launchId, 'monitor.json');
+  await vi.waitFor(() => assert.equal(readFileSync(receipts.artifact(launchId, 'stdout.log'), 'utf8'), ''), {
+    timeout: 10_000,
+  });
+  const closed = readFileSync(monitor, 'utf8');
+  assert.equal(JSON.parse(closed).phase, 'closed');
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'dispatch', 'monitor', launchId, '--json'], {
+    env,
+  });
+  assert.deepEqual(JSON.parse(stdout), receipts.status(launchId));
+  assert.equal(readFileSync(monitor, 'utf8'), closed);
+}
 
 async function cleanupNativeReceipt(home, launchId, bodyError) {
   try {
@@ -622,12 +639,7 @@ for(const row of [{type:'thread.started',thread_id:'${id}'},{type:'turn.started'
       owned: true,
     });
     assert.equal(result.stdout.includes(spoof), false);
-    await vi.waitFor(() =>
-      assert.equal(
-        JSON.parse(readFileSync(join(home, 'dispatch', launch.launchId, 'monitor.json'), 'utf8')).released,
-        true,
-      ),
-    );
+    await assertClosed(home, launchId, env);
     const help = await run(process.execPath, [cli, 'dispatch', 'rm', '--help'], { env, encoding: 'utf8', signal });
     assert.match(help.stdout, /preservation is established/);
     await assert.rejects(

@@ -61,7 +61,7 @@ Source observation and continuity share work allowance, cancellation, and deadli
 
 ### Process release and management
 
-Arc publishes foreground native endings after one source check. Pending checks continue in the same supervisor within its deadline. Native completion sets `released: true` and `phase: "witness-pending"` on that monitor owner. Live or uncertain pending owners block acquisition until settlement. Dedicated unattended supervisors leave cwd before native release. Manual, attended, and library observations retain caller cwd.
+Arc publishes foreground native endings after one source check. Pending checks continue in the same supervisor within its deadline. While a check is pending, native completion sets `released: true` and `phase: "witness-pending"` on that monitor owner. Live or uncertain pending owners block acquisition until settlement. Dedicated unattended supervisors leave cwd before native release and before the wait for a print producer. Manual, attended, and library observations retain caller cwd.
 
 Resolve explicit configuration selectors against launch cwd before admission. Absent Claude selectors stay absent, while receipts keep absolute transcript roots. Without selector evidence, Claude background launches retain saved reports but refuse native management, registry recovery, and capture. Logs, attach, and stop use the immutable background binding's original executable, cwd, and nonsecret selectors. A background job ID grants only that launch's management, without transcript identity or process termination authority. Registry disappearance supplies neither exit nor success evidence. The supervisor, output producer, and provider that Arc spawns with the standalone environment never receive `ARC_WINDOW` or the caller's `ARC_EDITOR_EXECUTABLE`. They receive the executable of the CLI process that starts them as `ARC_EDITOR_EXECUTABLE`. On Windows that value uses forward slashes. A private launcher on the launch PATH then runs `arc`.
 
@@ -83,7 +83,7 @@ Immutable write-lock successors serialize writes and dead-owner recovery. Succes
 
 ### Output capture
 
-Detached providers write inherited files independently of supervisors and editors. Private stdout and stderr retain all output without a total size limit. Keep stdout, stderr, combined diagnostics, native Claude logs, and frozen responses distinct. Requested aliases remain separate from result observation.
+Detached providers write inherited files independently of supervisors and editors. Private stdout and stderr have no total size limit. [Output of a closed launch](#output-of-a-closed-launch) states when Arc empties the private `stdout.log`. Keep stdout, stderr, combined diagnostics, native Claude logs, and frozen responses distinct. Requested aliases remain separate from result observation.
 
 Claude native capture holds an exclusive output claim and drains bounded slices from durable positions. Native terminal evidence ends capture after remaining bytes drain. Exhausted drains retain positions and private output for recovery. Capture checkpoints keep private positions and alias physical identities. A separate receipt lock reloads committed positions before append. Preserve another launch's alias. Without an alias witness, resume private output only.
 
@@ -116,6 +116,21 @@ Capture initialization selects its mode from the accepted checkpoint. Combined c
 `FrameStream` and `logChunks` own frame and read-chunk limits. Versioned checkpoints keep completed frames, bounded pending bytes, and file identity. Recognized versions check device, inode, and minimum size before restoring positions. Missing, replaced, or truncated output supplies no new report. These checks prove neither prefix integrity nor historical truncate-and-regrow detection. Older versions remain readable. Unknown versions restart from original output.
 
 Checkpoints encode at most one 49 MiB pending frame as base64. JSON allowance also covers an eight MiB report and retained native message identities. Serialization and parsing have no hard latency bound. Appends share one cumulative allowance and deadline. Snapshot EOF alone does not establish work exhaustion.
+
+### Output of a closed launch
+
+The first supervisor of a foreground launch can close the launch and then empty its private `stdout.log`. The launch keeps every other file. The provider transcript keeps the history. The supervisor closes the launch only when all of these are true:
+
+- The final event is `succeeded`, and its saved report is readable.
+- The accepted session and startup records are saved, and no source check is pending.
+- The supervisor read every byte of `stdout.log`.
+- With `--log`, the print producer ended within 30 seconds after the source checks and saved `finished`. The requested log is the original file and holds every byte of both channels.
+
+Any other launch keeps its output, and `arc dispatch monitor` can resume its observation. That includes a failed, timed-out or recovered run, a background launch, and a `--log` launch without a producer process. While the supervisor waits for the print producer, `arc dispatch monitor` refuses the launch.
+
+The supervisor flushes the receipt, final event, their anchors, report, state, observation, and requested log. It then replaces the monitor owner with a record that has `released: true`, `phase: "closed"` and no process number. Every later monitor refuses that record, and `arc dispatch monitor` returns the saved status. The supervisor empties the file last, through a handle that it opened before the worker started. If that step or any step before it fails, the output stays. After a power loss, the order of these writes depends on the file system.
+
+The worker appends to `stdout.log`. A process that outlives the run therefore leaves only its own later bytes there. Output that such a process writes after the supervisor compares the size of `stdout.log`, and before it empties the file, is lost. Arc does not copy its later `stderr.log` text to the requested log.
 
 ### Attended launches and refusal
 

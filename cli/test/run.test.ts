@@ -34,6 +34,7 @@ import {
 } from '../src/standalone.ts';
 import {
   CapturePublicationPending,
+  DispatchLaunchClosed,
   DispatchReceipts,
   type DispatchLaunch,
   type DispatchOutcome,
@@ -351,6 +352,15 @@ function denyOpen(target: string, when: () => boolean = () => true, code = 'EPER
   const open = fs.openSync;
   return vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
     if (String(file) === target && when()) throw Object.assign(new Error(message), { code });
+    return Reflect.apply(open, fs, [file, ...args]);
+  });
+}
+// Refuses the handle that empties `stdout.log`, so a successful run keeps its raw output.
+function keepRawOutput() {
+  const open = fs.openSync;
+  return vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
+    if (path.basename(String(file)) === 'stdout.log' && args[0] === 'r+')
+      throw Object.assign(new Error('Handle refused'), { code: 'EACCES' });
     return Reflect.apply(open, fs, [file, ...args]);
   });
 }
@@ -2332,7 +2342,14 @@ test.each(
       assert.equal(receipts.sourceBaseline(launch.launchId), null);
     }
     Object.assign(runtime, { wait: runtime.yield });
+    // A run that keeps its raw output still checks its source again.
+    const kept = provider === 'codex' && ['replaced', 'digest'].includes(state) ? keepRawOutput() : undefined;
     await superviseStandalone(receipts, launch.launchId, false, bounds, runtime);
+    if (kept) {
+      assert.equal(receipts.latest(launch.launchId)?.outcome, 'succeeded');
+      assert.ok(fs.statSync(receipts.artifact(launch.launchId, 'stdout.log')).size);
+      kept.mockRestore();
+    }
     assert.equal(vi.mocked(childProcess.spawn).mock.calls.length, launchCalls + 1);
     if (state === 'exhausted') assert.equal(receipts.sourceBaseline(launch.launchId)?.state, 'unavailable');
     const accepted =
@@ -2593,10 +2610,18 @@ test.each(['arrives', 'qualification fails', 'deadline', 'cancelled'] as const)(
     assert.equal(receipts.standaloneSession(launch.launchId), session);
     assert.equal(!!receipts.startup(launch.launchId), state === 'arrives' || state === 'qualification fails');
     assert.equal(receipts.startupRefused(launch.launchId), false);
+    const ready = state === 'arrives' || state === 'qualification fails';
     const owner = JSON.parse(fs.readFileSync(path.join(receipts.root, launch.launchId, 'monitor.json'), 'utf8'));
-    assert.equal(owner.phase, undefined);
-    const next = receipts.monitor(launch.launchId);
-    next.release();
+    assert.equal(owner.phase, ready ? 'closed' : undefined);
+    assert.equal(fs.statSync(receipts.artifact(launch.launchId, 'stdout.log')).size === 0, ready);
+    if (ready) assert.throws(() => receipts.monitor(launch.launchId), DispatchLaunchClosed);
+    else {
+      fs.writeFileSync(file, opening);
+      vi.mocked(ObservationWork.prototype.reserve).mockRestore();
+      vi.mocked(fs.readSync).mockRestore();
+      await superviseStandalone(receipts, launch.launchId, true, bounds, frozenRuntime());
+      assert.ok(receipts.startup(launch.launchId), 'A later monitor must save the startup record.');
+    }
   },
 );
 
@@ -5292,11 +5317,11 @@ function recoveryFixture() {
   fs.writeFileSync(receipts.artifact(launch.launchId, 'stdout.log'), '');
   return { receipts, launch, launcher };
 }
-function outputFrames() {
+function outputFrames(text: string | null = 'Report') {
   return jsonLines([
     { type: 'thread.started', thread_id: session },
     { type: 'turn.started' },
-    { type: 'item.completed', item: { type: 'agent_message', id: 'item_1', text: 'Report' } },
+    ...(text === null ? [] : [{ type: 'item.completed', item: { type: 'agent_message', id: 'item_1', text } }]),
     { type: 'turn.completed' },
   ]);
 }
@@ -8600,12 +8625,12 @@ test.each([
       const owner = monitorClaim(...values);
       return {
         ...owner,
-        release: () => {
+        close: (eventId) => {
           fs.unlinkSync(path.join(directory, 'receipt.json'));
           settled = true;
           retainedMonitor = fs.readFileSync(monitor);
           retainedFiles = fs.readdirSync(directory).sort();
-          owner.release();
+          owner.close(eventId);
         },
       };
     });
@@ -8681,6 +8706,454 @@ test.each([
   if (mode === 'source arrives') assert.equal(receipts.latest(id)?.availability, 'available');
   assert.equal(vi.mocked(childProcess.spawn).mock.calls.length, 1);
 });
+
+// A Codex or Claude run whose worker writes its complete output at once. With `log`, the producer is a child that this
+// process plays: it delivers both channels, saves its state and exits at `exit()`. Without `producer`, the supervisor
+// gets no producer entry and starts the worker itself.
+function rawOutputRun({
+  log = false,
+  producer = log,
+  provider = 'codex',
+  code = 0,
+  frames: output = outputFrames(),
+  report = 'Report',
+  transcript: saved = true,
+}: {
+  log?: boolean;
+  producer?: boolean;
+  provider?: 'claude' | 'codex';
+  code?: number;
+  frames?: string;
+  report?: string | null;
+  transcript?: boolean;
+} = {}) {
+  const { home, args } = fixture();
+  const root = path.join(home, 'native');
+  fs.mkdirSync(root);
+  const parsed = parseRun(
+    [...withProvider(args, provider), ...(provider === 'claude' ? ['--read-only'] : [])].concat(
+      log ? ['--log', path.join(home, 'output.log')] : [],
+    ),
+    { CODEX_BIN: process.execPath, CLAUDE_BIN: process.execPath, ARC_CODEX_ROOT: root, ARC_PROJECTS_ROOT: root },
+  );
+  const receipts = new DispatchReceipts(home);
+  const { launchId: id } = admitParsed(receipts, parsed);
+  const source = path.join(root, `rollout-${session}.jsonl`);
+  const child = providerChild({ pid: 4242 });
+  const raw = path.join(receipts.root, id, 'stdout.log');
+  const stderr = path.join(receipts.root, id, 'stderr.log');
+  const text = provider === 'codex' ? output : claudeResult(parsed.options.sessionHint);
+  vi.mocked(childProcess.spawn).mockImplementationOnce((_command, _args, settings) => {
+    const [, out, diagnostic] = settings.stdio as number[];
+    if (saved) fs.writeFileSync(source, jsonLines([{ type: 'session_meta', payload: { id: session, cwd: home } }]));
+    fs.writeSync(out, text);
+    fs.writeSync(diagnostic, 'Diagnostic\n');
+    if (report !== null) fs.writeFileSync(receipts.artifact(id, 'native.md'), report);
+    queueMicrotask(() => {
+      if (!producer) return child.emit('close', code, null);
+      const capture = receipts.capture(id, 65536, true);
+      for (const name of ['stdout.log', 'stderr.log'] as const) {
+        const bytes = fs.readFileSync(receipts.artifact(id, name));
+        const stat = fs.statSync(receipts.artifact(id, name), { bigint: true });
+        capture.write(bytes, name, { offset: bytes.length, identity: `${stat.dev}:${stat.ino}` });
+      }
+      capture.close();
+      fs.writeFileSync(receipts.artifact(id, 'output-owner.json'), JSON.stringify({ pid: 4242, state: 'finished' }));
+      child.emit('message', { type: 'started', pid: 2147483646 });
+      return child.emit('message', { type: 'ended', code, signal: null });
+    });
+    return child;
+  });
+  return {
+    receipts,
+    id,
+    raw,
+    text,
+    stderr,
+    source,
+    logFile: parsed.options.logAlias!,
+    exit: () => child.emit('exit', 0, null),
+    monitor: () => JSON.parse(fs.readFileSync(path.join(receipts.root, id, 'monitor.json'), 'utf8')),
+    supervise: (recovery = false, runtime: Parameters<typeof superviseStandalone>[4] = frozenRuntime()) =>
+      superviseStandalone(
+        receipts,
+        id,
+        recovery,
+        undefined,
+        runtime,
+        undefined,
+        false,
+        producer && !recovery ? 'producer-entry' : undefined,
+      ),
+  };
+}
+// Counts the descriptors of this process that still hold `file`.
+function openHandles(file: string) {
+  const { dev, ino } = fs.statSync(file, { bigint: true });
+  return Array.from({ length: 1024 }, (_, fd) => fd).filter((fd) => {
+    try {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      return stat.dev === dev && stat.ino === ino;
+    } catch {
+      return false;
+    }
+  }).length;
+}
+// Runs `change` once, just after the run publishes its result.
+function afterPublish(receipts: DispatchReceipts, change: () => void) {
+  const publish = receipts.publish.bind(receipts);
+  vi.spyOn(receipts, 'publish').mockImplementationOnce((...values) => {
+    const event = publish(...values);
+    change();
+    return event;
+  });
+}
+function assertKept(run: ReturnType<typeof rawOutputRun>, bytes: string | Buffer = run.text) {
+  assert.deepEqual(fs.readFileSync(run.raw), Buffer.from(bytes));
+  assert.equal(openHandles(run.raw), 0);
+  assert.equal(run.monitor().phase, undefined);
+  assert.equal(run.monitor().released, true);
+  run.receipts.monitor(run.id).release();
+}
+
+test.each([false, true])(
+  'a successful run clears its raw output and answers from its saved status, log %s',
+  async (log) => {
+    const run = rawOutputRun({ log });
+    const { receipts, id } = run;
+    afterPublish(receipts, run.exit);
+    const status = await run.supervise();
+    assert.equal(fs.readFileSync(run.raw, 'utf8'), '');
+    assert.equal(openHandles(run.raw), 0);
+    assert.equal(fs.readFileSync(run.stderr, 'utf8'), 'Diagnostic\n');
+    assert.deepEqual(run.monitor(), {
+      token: receipts.observation(id)!.supervisor.token,
+      released: true,
+      phase: 'closed',
+    });
+    fs.rmSync(run.source);
+    const files = () =>
+      fs.readdirSync(path.dirname(run.raw)).filter((name) => !name.endsWith('.lock') && !name.endsWith('.released'));
+    const before = files();
+    assert.deepEqual(await run.supervise(true), status);
+    assert.deepEqual(files(), before);
+    assert.equal(receipts.observation(id)?.monitor, 'finished');
+    assert.equal((receipts.result(id, receipts.latest(id)!.eventId) as { text: string }).text, 'Report');
+    if (log) assert.equal(fs.readFileSync(run.logFile, 'utf8'), run.text + 'Diagnostic\n');
+  },
+);
+
+test('a successful run closes after a claim held its write lock', async () => {
+  const run = rawOutputRun();
+  const { receipts, id } = run;
+  const claim = receipts.monitor.bind(receipts);
+  const tries: string[] = [];
+  vi.spyOn(receipts, 'monitor').mockImplementationOnce((...values) => {
+    const lease = claim(...values);
+    const close = (eventId: string) => {
+      try {
+        lease.close(eventId);
+        tries.push('closed');
+      } catch (error) {
+        tries.push(String(error));
+        throw error;
+      }
+    };
+    return {
+      ...lease,
+      close: (eventId) => {
+        if (tries.length) return close(eventId);
+        // The claim reads the event while it holds the lock, and the first try of the close runs there.
+        const event = receipts.event.bind(receipts);
+        let refused: unknown;
+        vi.spyOn(receipts, 'event').mockImplementationOnce((...one) => {
+          try {
+            close(eventId);
+          } catch (error) {
+            refused = error;
+          }
+          return event(...one);
+        });
+        receipts.claim(id, eventId, receipts.launch(id).origin, 'reader');
+        // oxlint-disable-next-line typescript/only-throw-error -- Rethrows the caught value unchanged.
+        if (refused) throw refused;
+      },
+    };
+  });
+  await run.supervise();
+  assert.deepEqual(tries, ['Error: Another process holds this dispatch write.', 'closed']);
+  assert.equal(run.monitor().phase, 'closed');
+  assert.equal(fs.readFileSync(run.raw, 'utf8'), '');
+});
+
+test('a closing run flushes its records, saves the closed record and only then empties its output', async () => {
+  const run = rawOutputRun({ log: true });
+  const { receipts, id } = run;
+  afterPublish(receipts, run.exit);
+  const originalFs = (await vi.importActual<{ default: typeof import('node:fs') }>('node:fs')).default;
+  const names = new Map<number, string>();
+  const order: string[] = [];
+  for (const target of [fs, originalFs]) {
+    const { openSync, fsyncSync } = target;
+    vi.spyOn(target, 'openSync').mockImplementation((file, ...args) => {
+      const fd = Reflect.apply(openSync, target, [file, ...args]);
+      names.set(fd, path.basename(String(file)).replace(/\.\d+\.\d+\.tmp$/, ''));
+      return fd;
+    });
+    vi.spyOn(target, 'fsyncSync').mockImplementation((fd) => {
+      const name = names.get(fd)!;
+      if (name === id) return;
+      order.push(name);
+      assert.equal(fs.readFileSync(run.raw, 'utf8'), run.text);
+      assert.equal(run.monitor().phase, undefined);
+      assert.throws(() => receipts.monitor(id), /Another process/);
+      fsyncSync(fd);
+    });
+  }
+  const truncate = fs.ftruncateSync;
+  let recovery: Promise<unknown> | undefined;
+  vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, length) => {
+    if (names.get(fd) === 'stdout.log') {
+      order.push('empty');
+      assert.equal(run.monitor().phase, 'closed');
+      recovery = run.supervise(true);
+    }
+    truncate(fd, length);
+  });
+  const status = await run.supervise();
+  const { eventId } = receipts.latest(id)!;
+  const flushed = [
+    `${id}.json`,
+    'receipt.json',
+    `${eventId}.md`,
+    `${eventId}.json`,
+    `${eventId}.anchor.json`,
+    'state.json',
+    'observation.json',
+    'output.log',
+    'monitor.json',
+  ];
+  assert.deepEqual(order, [...flushed, 'empty']);
+  assert.deepEqual(await recovery, status, 'A monitor during the close must start no recovery.');
+  assert.equal(receipts.scan(id), null);
+  assert.equal(fs.statSync(run.raw).size, 0);
+});
+
+test.each(['the anchor', 'the report', 'the requested log', 'the closed record'] as const)(
+  'a run that cannot flush %s keeps its raw output',
+  async (target) => {
+    const run = rawOutputRun({ log: true });
+    const { receipts, id } = run;
+    afterPublish(receipts, run.exit);
+    const originalFs = (await vi.importActual<{ default: typeof import('node:fs') }>('node:fs')).default;
+    const fails = (fd: number) => {
+      const name = {
+        'the anchor': () => path.join(receipts.root, `${id}.json`),
+        'the report': () => receipts.latest(id)!.report!.path,
+        'the requested log': () => run.logFile,
+        'the closed record': () => null,
+      }[target]();
+      if (!name) return true;
+      const [one, two] = [fs.fstatSync(fd, { bigint: true }), fs.statSync(name, { bigint: true })];
+      return one.dev === two.dev && one.ino === two.ino;
+    };
+    const flushed = target === 'the closed record' ? originalFs : fs;
+    const flush = flushed.fsyncSync;
+    let refused = 0;
+    vi.spyOn(flushed, 'fsyncSync').mockImplementation((fd) => {
+      if (fails(fd)) {
+        refused++;
+        throw Object.assign(new Error('Flush refused'), { code: 'EIO' });
+      }
+      flush(fd);
+    });
+    await run.supervise();
+    assert.equal(refused, 1);
+    assertKept(run);
+  },
+);
+
+test.each([
+  'shortened',
+  'removed',
+  'replaced',
+  'unfinished producer',
+  'another producer',
+  'undelivered channel',
+  'late output',
+] as const)('a run with a requested log keeps its raw output: %s', async (mode) => {
+  const run = rawOutputRun({ log: true });
+  const { receipts, id, logFile } = run;
+  const owner = (value: object) =>
+    fs.writeFileSync(
+      receipts.artifact(id, 'output-owner.json'),
+      JSON.stringify({ pid: 4242, state: 'finished', ...value }),
+    );
+  afterPublish(receipts, () => {
+    if (mode === 'shortened') fs.truncateSync(logFile, 5);
+    if (mode === 'removed') fs.rmSync(logFile);
+    if (mode === 'replaced') {
+      fs.renameSync(logFile, logFile + '.original');
+      fs.copyFileSync(logFile + '.original', logFile);
+    }
+    if (mode === 'unfinished producer') owner({ state: 'unavailable' });
+    if (mode === 'another producer') owner({ pid: 4243 });
+    if (mode === 'undelivered channel') fs.appendFileSync(run.stderr, 'Late');
+    if (mode === 'late output') fs.appendFileSync(run.raw, 'Late');
+    run.exit();
+  });
+  await run.supervise();
+  assert.equal(receipts.latest(id)?.outcome, 'succeeded');
+  assertKept(run, run.text + (mode === 'late output' ? 'Late' : ''));
+  if (mode === 'unfinished producer') {
+    const status = (await run.supervise(true)) as { observation: StandaloneObservation };
+    assert.equal(status.observation.monitor, 'finished');
+    assert.ok(receipts.scan(id), 'A later monitor must read the kept output.');
+  }
+});
+
+test('a run waits for its producer outside its folder, admits a claim, and keeps its output after 30 seconds', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const run = rawOutputRun({ log: true });
+  const { receipts, id } = run;
+  const argv = process.argv;
+  process.argv = [process.execPath, argv[1], '__standalone-supervise', id];
+  const chdir = vi.spyOn(process, 'chdir').mockImplementation(() => {});
+  let settled = false;
+  const pending = run.supervise().finally(() => (settled = true));
+  try {
+    const limit = Date.now() + 10_000;
+    while (!chdir.mock.calls.length) {
+      assert.ok(!settled && Date.now() < limit, 'The supervisor must leave its folder before it ends.');
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepEqual(chdir.mock.calls, [[fs.realpathSync.native(path.parse(process.execPath).root)]]);
+    const { eventId } = receipts.latest(id)!;
+    const claim = receipts.claim(id, eventId, receipts.launch(id).origin, 'reader') as { status: string };
+    assert.equal(claim.status, 'claimed');
+    await vi.advanceTimersByTimeAsync(29_999);
+    assert.equal(settled, false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+  } finally {
+    process.argv = argv;
+  }
+  assertKept(run);
+});
+
+const failedFrames = outputFrames().replace('"turn.completed"', '"turn.failed","error":{"message":"Refused"}');
+test.each([
+  { mode: 'failed with a report', options: { frames: failedFrames, code: 1 } },
+  { mode: 'failed without a report', options: { frames: failedFrames, code: 1, report: null } },
+  { mode: 'late output', options: {} },
+  { mode: 'changed report', options: { log: true } },
+  { mode: 'succeeded without a report', options: { frames: outputFrames(null), report: null } },
+  { mode: 'no startup record', options: { provider: 'claude' as const, transcript: false } },
+  { mode: 'pending source check', options: {} },
+  { mode: 'another file at the second open', options: {} },
+  { mode: 'log without a producer process', options: { log: true, producer: false } },
+])('a foreground run keeps its raw output: $mode', async ({ mode, options }) => {
+  const run = rawOutputRun(options);
+  const { receipts, id } = run;
+  let clock = 0;
+  const runtime = { ...frozenRuntime(), now: () => clock, wait: async () => void (clock = Number.MAX_SAFE_INTEGER) };
+  if (mode === 'late output') afterPublish(receipts, () => fs.appendFileSync(run.raw, 'Late'));
+  if (mode === 'changed report') {
+    afterPublish(receipts, run.exit);
+    // The report changes after the producer ended.
+    const delivered = receipts.logDelivered.bind(receipts);
+    vi.spyOn(receipts, 'logDelivered').mockImplementationOnce((one) => {
+      fs.writeFileSync(receipts.latest(id)!.report!.path, 'Edited');
+      return delivered(one);
+    });
+  }
+  if (mode === 'pending source check') {
+    const list = receipts.artifact(id, 'source-paths.bin');
+    denyOpen(list, () => !!receipts.startup(id));
+  }
+  // The other file ends with the same bytes, so only its identity differs.
+  const other = path.join(path.dirname(run.raw), 'other.log');
+  if (mode === 'another file at the second open') {
+    fs.writeFileSync(other, run.text);
+    const open = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
+      const second = String(file) === run.raw && args[0] === 'r+';
+      return Reflect.apply(open, fs, [second ? other : file, ...args]);
+    });
+  }
+  await run.supervise(false, runtime);
+  const event = receipts.latest(id)!;
+  assert.equal(event.outcome, mode.startsWith('failed') ? 'failed' : 'succeeded');
+  assert.equal(!!event.report, !mode.endsWith('without a report'));
+  if (mode === 'pending source check') assert.ok(receipts.startup(id));
+  if (mode === 'another file at the second open') assert.equal(fs.readFileSync(other, 'utf8'), run.text);
+  assertKept(run, run.text + (mode === 'late output' ? 'Late' : ''));
+});
+
+test.each(['swapped', 'refused'] as const)('a closed run never empties another file: %s', async (mode) => {
+  const run = rawOutputRun();
+  // Windows refuses to rename a folder while a file inside it is open.
+  const target = process.platform === 'win32' ? run.raw : path.dirname(run.raw);
+  const claim = run.receipts.monitor.bind(run.receipts);
+  vi.spyOn(run.receipts, 'monitor').mockImplementationOnce((...values) => {
+    const lease = claim(...values);
+    return {
+      ...lease,
+      close: (eventId) => {
+        lease.close(eventId);
+        if (mode === 'refused')
+          vi.spyOn(fs, 'ftruncateSync').mockImplementationOnce(() => {
+            throw Object.assign(new Error('Truncation refused'), { code: 'EPERM' });
+          });
+        else {
+          fs.renameSync(target, target + '.original');
+          fs.cpSync(target + '.original', target, { recursive: true });
+        }
+      },
+    };
+  });
+  await run.supervise();
+  assert.equal(fs.readFileSync(run.raw, 'utf8'), run.text);
+  assert.equal(run.monitor().phase, 'closed');
+  if (mode === 'swapped')
+    assert.equal(
+      fs.statSync(target === run.raw ? target + '.original' : path.join(target + '.original', 'stdout.log')).size,
+      0,
+    );
+});
+
+test(
+  'a process that outlives a closed run leaves only its own bytes in the raw output',
+  { tags: ['subprocess', 'platform'], timeout: PROCESS_CASE },
+  async () => {
+    const extra = `
+fs.writeFileSync('sessions/rollout-${session}.jsonl',JSON.stringify({type:'session_meta',payload:{id:'${session}',cwd:process.cwd()}})+'\\n');
+const late=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(
+      "const fs=require('node:fs');const write=()=>{if(!fs.existsSync('late-release'))return;watcher.close();fs.writeSync(1,'late\\n');};const watcher=fs.watch('.',write);fs.writeFileSync('late-started',String(process.pid));write();",
+    )}],{detached:true,windowsHide:true,stdio:['ignore',1,'ignore']});late.unref();`;
+    const { receipts, launch, options, release } = workerFixture(extra, 60_000, false, false, { ownedCodexRoot: true });
+    const id = launch.launchId;
+    const started = path.join(options.cwd, 'late-started');
+    fs.mkdirSync(path.join(options.cwd, 'sessions'));
+    fs.writeFileSync(release, 'finish');
+    try {
+      await superviseStandalone(receipts, id, false);
+      assert.equal(receipts.latest(id)?.outcome, 'succeeded');
+      const raw = receipts.artifact(id, 'stdout.log');
+      assert.equal(fs.readFileSync(raw, 'utf8'), '');
+      await vi.waitFor(() => assert.ok(fs.existsSync(started)), PROCESS_WAIT);
+      fs.writeFileSync(path.join(options.cwd, 'late-release'), 'write');
+      await vi.waitFor(() => assert.equal(fs.readFileSync(raw, 'utf8'), 'late\n'), PROCESS_WAIT);
+    } finally {
+      fs.writeFileSync(path.join(options.cwd, 'late-release'), 'write');
+      if (fs.existsSync(started))
+        await vi.waitFor(
+          () => assert.equal(processAlive(Number(fs.readFileSync(started, 'utf8'))), false),
+          PROCESS_WAIT,
+        );
+    }
+  },
+);
 
 test.each(['source arrives', 'receipt removed'] as const)(
   'dedicated supervisor releases its working folder during pending readiness: %s',

@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { afterEach, test, vi } from 'vitest';
 import { tempDir } from './temproot';
 import {
+  DispatchLaunchClosed,
   DispatchReceipts,
   outsideDispatchStorage,
   safeDispatchPath,
@@ -2723,7 +2724,27 @@ test('monitor transitions refuse acquisition before and after atomic native and 
   vi.restoreAllMocks();
   syncBuiltinESMExports();
   const next = receipts.monitor(id);
+  const { eventId } = receipts.publish(
+    id,
+    { outcome: 'succeeded', availability: 'available', nativeEnding: null, askId: null },
+    'Report',
+  );
+  receipts.observation(id, {
+    supervisor: { pid: process.pid, token: next.token },
+    worker: null,
+    sessionId: null,
+    exitCode: 0,
+    signal: null,
+    monitor: 'finished',
+  });
+  fs.writeFileSync(standalone.standalone!.logAlias!, 'Log');
+  next.releaseNative();
+  next.close(eventId);
+  const closed = fs.readFileSync(file, 'utf8');
+  assert.deepEqual(JSON.parse(closed), { token: next.token, released: true, phase: 'closed' });
   next.release();
+  assert.throws(() => receipts.monitor(id), DispatchLaunchClosed);
+  assert.equal(fs.readFileSync(file, 'utf8'), closed);
 });
 const nativeBackground: Partial<StandaloneOptions> = { provider: 'claude', args: ['--bg'], background: true };
 test.each([false, true])('standalone accepted identity preserves startup requirement %s', (initialStartup) => {

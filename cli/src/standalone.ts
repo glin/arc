@@ -8,6 +8,7 @@ import {
   CaptureOrderPending,
   CaptureOrderUnknown,
   CapturePublicationPending,
+  DispatchLaunchClosed,
   DispatchReceipts,
   DISPATCH_ID,
   safeDispatchPath,
@@ -41,6 +42,10 @@ const FRAME_BYTES = 49 * 1024 * 1024;
 const READ_BYTES = 64 * 1024;
 // After the worker ends, a requested log that cannot be opened, written or trimmed this long ends the print drain.
 const LOG_STALL_MS = 60_000;
+// The wait for the print producer to deliver the requested log before the run clears its raw output.
+const PRODUCER_END_MS = 30_000;
+// The retries of a close that finds the launch's write lock busy, for example while an agent claims the result.
+const CLOSE_RETRY_MS = 5_000;
 type ReadBounds = { frameBytes: number; readBytes: number; workBytes?: number };
 interface ObservationRuntime {
   wait?: (milliseconds: number) => Promise<void>;
@@ -1642,7 +1647,7 @@ function captureWriteBusy(error: unknown): boolean {
   );
 }
 
-async function openCapture<T>(construct: () => T, deadline: number, runtime = OBSERVATION_RUNTIME): Promise<T> {
+async function retryBusyWrite<T>(construct: () => T, deadline: number, runtime = OBSERVATION_RUNTIME): Promise<T> {
   let waits = Math.ceil(Math.max(0, deadline - runtime.now()) / 50);
   while (true) {
     try {
@@ -1817,6 +1822,7 @@ function outputProducer(receipts: DispatchReceipts, id: string, entry: string, s
   const worker = new ChildProcess();
   let started!: () => void;
   const ready = new Promise<void>((resolve) => (started = resolve));
+  const exited = new Promise<true>((resolve) => adapter.once('exit', () => resolve(true)));
   let ended = false;
   const fail = () => {
     started();
@@ -1841,7 +1847,68 @@ function outputProducer(receipts: DispatchReceipts, id: string, entry: string, s
     adapter.unref();
     return worker;
   };
-  return { worker, ready };
+  return { worker, ready, exited, pid: adapter.pid };
+}
+
+interface RawOutput {
+  // A second handle of `stdout.log`. The first one appends only, and Windows cannot empty a file through it.
+  fd: number;
+  // The position where the supervisor stopped reading.
+  read: { offset: number };
+  producer: ReturnType<typeof outputProducer> | null;
+}
+
+function openRawOutput(file: string, stdout: number): number | undefined {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r+');
+    const [appended, opened] = [stdout, fd].map((one) => fs.fstatSync(one, { bigint: true }));
+    if (appended.dev === opened.dev && appended.ino === opened.ino) return fd;
+  } catch {
+    /* The run starts without the handle and keeps its output. */
+  }
+  if (fd !== undefined) fs.closeSync(fd);
+  return undefined;
+}
+
+// Closes a successful launch and empties its raw output when the report, the session link and the requested log are
+// saved. False means that the caller still holds the monitor and the output stays.
+async function closeRawOutput(
+  receipts: DispatchReceipts,
+  id: string,
+  lease: ReturnType<DispatchReceipts['monitor']>,
+  { fd, read, producer }: RawOutput,
+): Promise<boolean> {
+  try {
+    const event = receipts.latest(id);
+    if (event?.outcome !== 'succeeded' || !event.report || !receipts.startup(id)) return false;
+    if (receipts.launch(id).standalone!.logAlias) {
+      if (!producer) return false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), PRODUCER_END_MS)));
+      const ended = await Promise.race([producer.exited, late]);
+      clearTimeout(timer);
+      const owner = JSON.parse(fs.readFileSync(receipts.artifact(id, 'output-owner.json'), 'utf8'));
+      if (!ended || owner.pid !== producer.pid || owner.state !== 'finished' || !receipts.logDelivered(id))
+        return false;
+    }
+    // Each try checks the saved report and the size again, because both can change during a pause.
+    const close = () => {
+      receipts.result(id, event.eventId);
+      if (fs.fstatSync(fd).size !== read.offset) return false;
+      lease.close(event.eventId);
+      return true;
+    };
+    if (!(await retryBusyWrite(close, Date.now() + CLOSE_RETRY_MS))) return false;
+  } catch {
+    return false;
+  }
+  try {
+    fs.ftruncateSync(fd, 0);
+  } catch {
+    /* The output stays when the system refuses. */
+  }
+  return true;
 }
 
 // The private reason in `output-owner.json` names the error and up to four of its causes.
@@ -1869,7 +1936,7 @@ export async function produceStandaloneOutput(receipts: DispatchReceipts, id: st
   });
   let capture: ReturnType<typeof logCapture>;
   try {
-    capture = await openCapture(() => logCapture(receipts, id, READ_BOUNDS), Date.now() + options.deadlineMs);
+    capture = await retryBusyWrite(() => logCapture(receipts, id, READ_BOUNDS), Date.now() + options.deadlineMs);
   } catch (error) {
     save('unavailable', producerFailure(error));
     throw error;
@@ -2038,8 +2105,8 @@ async function produceBackgroundOutput(receipts: DispatchReceipts, id: string, o
   try {
     save('capturing');
     const deadline = Date.now() + options.deadlineMs;
-    capture = await openCapture(() => logCapture(receipts, id, READ_BOUNDS), deadline);
-    nativeCapture = await openCapture(() => receipts.capture(id), deadline);
+    capture = await retryBusyWrite(() => logCapture(receipts, id, READ_BOUNDS), deadline);
+    nativeCapture = await retryBusyWrite(() => receipts.capture(id), deadline);
     const source = receipts.artifact(id, 'native-source.log');
     if (fs.existsSync(source)) safeDispatchPath(source);
     else fs.writeFileSync(source, '', { flag: 'wx', mode: 0o600 });
@@ -2131,7 +2198,13 @@ export async function superviseStandalone(
     process.argv[3] === id
       ? fs.realpathSync.native(path.parse(process.execPath).root)
       : null;
-  const lease = receipts.monitor(id);
+  let lease: ReturnType<DispatchReceipts['monitor']>;
+  try {
+    lease = receipts.monitor(id);
+  } catch (error) {
+    if (recovery && error instanceof DispatchLaunchClosed) return receipts.status(id);
+    throw error;
+  }
   const retained = receipts.observation(id);
   const observation: StandaloneObservation = retained ?? {
     supervisor: { pid: process.pid, token: lease.token },
@@ -2175,7 +2248,10 @@ export async function superviseStandalone(
     }
   };
   let capture: ReturnType<typeof liveLogCapture> | undefined;
-  let pendingWitness: (() => Promise<unknown>) | undefined;
+  let pendingWitness: (() => Promise<WitnessState>) | undefined;
+  let sourceState: WitnessState | undefined;
+  let rawOutput: RawOutput | undefined;
+  let closed = false;
   let witnessTail = false;
   let receiptMissing = false;
   const retainReceipt = () => {
@@ -2216,7 +2292,7 @@ export async function superviseStandalone(
       if (dedicatedDirectory) process.chdir(dedicatedDirectory);
       lease.releaseNative();
       witnessTail = true;
-      await settle();
+      sourceState = await settle();
     }
     return witnessTail && !retainReceipt() ? status : receipts.status(id);
   };
@@ -2263,11 +2339,11 @@ export async function superviseStandalone(
     };
     // Foreground delivery takes one witness attempt and leaves a pending source to finishObservation.
     const attemptWitness = async (sessionId: string) => {
-      const state = await witness(sessionId);
-      pendingWitness = state === 'pending' ? () => settleWitness(sessionId) : undefined;
+      sourceState = await witness(sessionId);
+      pendingWitness = sourceState === 'pending' ? () => settleWitness(sessionId) : undefined;
     };
     if (options.logAlias && !outputEntry && (!recovery || options.background))
-      capture = await openCapture(() => liveLogCapture(receipts, id, bounds), observationDeadline, runtime);
+      capture = await retryBusyWrite(() => liveLogCapture(receipts, id, bounds), observationDeadline, runtime);
     if (recovery && !options.background) {
       // A saved provider message survives a later pass that cannot read the logs again.
       const savedEnding = observation.reason?.startsWith(`${FOREGROUND_UNREFUSED} ${PROVIDER_MESSAGE}`)
@@ -2298,7 +2374,7 @@ export async function superviseStandalone(
         return receipts.status(id);
       }
       if (options.logAlias)
-        capture = await openCapture(() => liveLogCapture(receipts, id, bounds), observationDeadline, runtime);
+        capture = await retryBusyWrite(() => liveLogCapture(receipts, id, bounds), observationDeadline, runtime);
       observation.monitor = 'observing';
       receipts.observation(id, observation);
       let work = 0;
@@ -2530,7 +2606,8 @@ export async function superviseStandalone(
         );
         return receipts.status(id);
       }
-      const stdout = fs.openSync(receipts.artifact(id, 'stdout.log'), 'wx', 0o600);
+      // In append mode, a process that outlives the run writes after the current end of an emptied file.
+      const stdout = fs.openSync(receipts.artifact(id, 'stdout.log'), 'ax', 0o600);
       const stderr = fs.openSync(receipts.artifact(id, 'stderr.log'), 'a', 0o600);
       try {
         const args = [
@@ -2547,10 +2624,14 @@ export async function superviseStandalone(
           observationWork,
           (evidence) => receipts.sourceCandidate(id, evidence),
         );
+        const rawHandle = options.background ? undefined : openRawOutput(receipts.artifact(id, 'stdout.log'), stdout);
+        const read = { offset: 0, identity: '' };
+        if (rawHandle !== undefined) rawOutput = { fd: rawHandle, read, producer: null };
         const producer =
           outputEntry && options.logAlias && !options.background
             ? outputProducer(receipts, id, outputEntry, stdout, stderr)
             : null;
+        if (rawOutput) rawOutput.producer = producer;
         const worker =
           producer?.worker ??
           spawn(options.command, args, {
@@ -2572,7 +2653,7 @@ export async function superviseStandalone(
           },
           stdout,
           stderr,
-          (cursor = { offset: 0, identity: outputIdentity }) => {
+          (cursor = read) => {
             if (!cursor.identity) cursor.identity = outputIdentity;
             return logChunks(
               receipts.artifact(id, 'stdout.log'),
@@ -2766,12 +2847,22 @@ export async function superviseStandalone(
         { outcome: final.outcome, availability: final.availability, nativeEnding: final.evidence, askId: null },
         final.text,
       );
-    return await finishObservation();
+    const status = await finishObservation();
+    if (rawOutput && sourceState === 'ready') {
+      // The wait for the producer never holds the working folder.
+      if (dedicatedDirectory) process.chdir(dedicatedDirectory);
+      closed = await closeRawOutput(receipts, id, lease, rawOutput);
+    }
+    return status;
   } finally {
     try {
       await capture?.close(observationDeadline, runtime);
     } finally {
-      releaseMonitor();
+      try {
+        if (!closed) releaseMonitor();
+      } finally {
+        if (rawOutput) fs.closeSync(rawOutput.fd);
+      }
     }
   }
 }
