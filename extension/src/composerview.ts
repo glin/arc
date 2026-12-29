@@ -10,6 +10,7 @@ import {
   effortLabel,
   type AppliedDefaults,
   defaultsForModel,
+  defaultIdentity,
   LOADING_DEFAULTS,
   modelAfterPick,
   effortAfterPick,
@@ -1745,17 +1746,43 @@ function selectionRan(state: ComposerState): boolean {
   return sameModelIdentity(selectedModel, recorded) || namesDeploymentOf(selectedModel, recorded);
 }
 
+// The model ID that the running child or the last turn recorded. Empty while the selection is one that has not run.
+function namedRecord(state: ComposerState): string {
+  const child = childModelBesideRow(state);
+  if (child) return child.attachment || child.model;
+  if (selectionWaits(state) && !selectionRan(state)) return '';
+  return state.settings.confirmedModelAttachment || state.settings.confirmedModel || '';
+}
+
+// The `default` row of the recorded or running model, for the effort choices and the marked Model row alone.
+// recordedModel skips that row, so no label or launch value reads it. An explicit row that names the model wins.
+function defaultRowRun(state: ComposerState): ModelChoice | null {
+  const recorded = namedRecord(state);
+  if (!recorded) return null;
+  const bare = recorded.replace(WINDOW_SUFFIX, '');
+  const names = (row: ModelChoice) =>
+    sameModelIdentity(row.resolvedModel, recorded) || namesDeploymentOf(row.resolvedModel, bare);
+  if (state.models.some((row) => row.value !== 'default' && names(row))) return null;
+  return state.models.find((row) => row.value === 'default' && names(row)) ?? null;
+}
+
 // The applied default that the session started on, and the model whose effort choices its Model menu offers. That model
 // is the one the Model control names, and it is null when no catalog row matches it.
 function effortBasis(state: ComposerState): { started: AppliedDefaults | null; model: ModelChoice | null } {
   const started = startedDefault(state);
-  if (childModelBesideRow(state)) return { started, model: childRow(state) };
+  if (childModelBesideRow(state)) return { started, model: childRow(state) ?? defaultRowRun(state) };
   // settledModel falls back to the recorded model, which answers for a waiting selection only when that selection ran.
   const settled =
     selectionWaits(state) && !selectionRan(state)
       ? chosenModel(state.models, state.settings.selectedModel)
       : settledModel(state);
-  return { started, model: settled ?? (started ? resolvedChoice(state.models, '', state.defaults) : null) };
+  // An empty list has no `default` row to look for.
+  const unsettled = started
+    ? resolvedChoice(state.models, '', state.defaults)
+    : state.models.length
+      ? defaultRowRun(state)
+      : null;
+  return { started, model: settled ?? unsettled };
 }
 
 // The model that an effort press on a session applies to, under the given settings. Empty when Arc does not know it.
@@ -2941,6 +2968,11 @@ function modelEmpty(name: string): string {
   return `${name} has not said yet which models it runs.`;
 }
 
+// A default row's own label names a choice, so the Effort section names the model that it resolves to.
+function namedRow(models: readonly ModelChoice[], row: ModelChoice): ModelChoice {
+  return row.value === 'default' && row.resolvedModel ? { ...row, label: modelLabel(models, row.value) } : row;
+}
+
 // Distinguish an unresolved model from a model without effort settings. `unlisted` names a model that no
 // catalog row matches.
 function effortEmpty(model: ModelChoice | null, unlisted = ''): string {
@@ -2951,12 +2983,18 @@ function effortEmpty(model: ModelChoice | null, unlisted = ''): string {
       : 'Effort choices are unavailable until Arc knows the model.';
 }
 
-// The reading name of the model that a session with a saved or recorded effort runs on, when Arc knows its ID.
+// The reading name of the model that the control of a session names, when no catalog row matches it. Empty when Arc
+// does not know that model, and for a session with no model list and no saved or recorded effort.
 function unlistedModelName(state: ComposerState): string {
   const { selectedEffort, confirmedEffort, selectedModel, confirmedModel } = state.settings;
-  if (!selectedEffort && !confirmedEffort) return '';
+  if (!selectedEffort && !confirmedEffort && !state.models.length) return '';
   const recorded = selectionWaits(state) ? '' : confirmedModel;
-  const id = childModelBesideRow(state)?.model || recorded || selectedModel || '';
+  const id =
+    childModelBesideRow(state)?.model ||
+    recorded ||
+    selectedModel ||
+    defaultIdentity(state.models, state.defaults) ||
+    '';
   return id && id !== 'default' ? modelLabel(state.models, id, state.defaults) : '';
 }
 
@@ -2991,10 +3029,18 @@ function stateAfterModelPick(state: ComposerState, model: ModelPick): ComposerSt
 
 function modelMenu(state: ComposerState, name: string): Menu {
   const child = state.settings.childModel ? childModelBesideRow(state) : null;
-  const value = settledModel(state)?.value || state.settings.selectedModel;
+  const value =
+    settledModel(state)?.value ||
+    (state.models.length ? defaultRowRun(state)?.value : '') ||
+    state.settings.selectedModel;
   // The chosen row names the model on the button. A child that runs a model without a row has no chosen row.
   const chosen = child
-    ? selectedModelPick(state.models, childRow(state)?.value ?? child.model, state.defaults, true)
+    ? selectedModelPick(
+        state.models,
+        childRow(state)?.value ?? defaultRowRun(state)?.value ?? child.model,
+        state.defaults,
+        true,
+      )
     : selectedModelPick(state.models, value, state.defaults, true);
   return {
     revision: state.defaults?.revision,
@@ -3058,7 +3104,7 @@ function effortMenu(held: ComposerState): Menu {
     model: model?.value ?? '',
     head: 'Effort',
     items: efforts.map((effort) => menuItem(effort, effort === chosen)),
-    empty: efforts.length === 0 ? effortEmpty(model, unlistedModelName(state)) : '',
+    empty: efforts.length === 0 ? effortEmpty(model && namedRow(state.models, model), unlistedModelName(state)) : '',
   };
 }
 
@@ -3230,6 +3276,13 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
   };
 }
 
+// The draft control names the picked model, else the applied default.
+function draftEffortEmpty(state: ComposerState, picked: string, model: ModelPick | null | undefined): string {
+  if (model && !model.unlisted) return effortEmpty({ ...model, label: model.readingLabel });
+  const id = picked === 'default' ? '' : picked;
+  return effortEmpty(null, model?.readingLabel ?? (id ? modelLabel(state.models, id, state.defaults) : ''));
+}
+
 function draftEffortMenu(held: ComposerState, profile: SessionProfile): Menu {
   const row = resolvedChoice(held.models, profile.model, held.defaults);
   const state = { ...held, defaults: expectedDefaults(held, row, profile.model) };
@@ -3244,7 +3297,7 @@ function draftEffortMenu(held: ComposerState, profile: SessionProfile): Menu {
     model: model?.value ?? '',
     head: 'Effort',
     items: rows.map((effort) => menuItem(effort, effort.value === at)),
-    empty: rows.length === 0 ? effortEmpty(model ? { ...model, label: model.readingLabel } : null) : '',
+    empty: rows.length === 0 ? draftEffortEmpty(state, profile.model, model) : '',
   };
 }
 

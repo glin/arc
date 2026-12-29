@@ -23,6 +23,7 @@ import {
   defaultsForModel,
   selectedModelPick,
   defaultIdentity,
+  type DefaultContext,
 } from './view/model-picks';
 import { test, vi } from 'vitest';
 import { marked } from 'marked';
@@ -11150,12 +11151,12 @@ test('a saved model the list lacks reads its name and offers no effort of anothe
 
 test('the control, the Effort section and the check of a press use one model', () => {
   const efforts = [{ value: 'high', label: 'high', description: '' }];
-  const row = (value: string, resolvedModel: string, label: string) => ({
+  const row = (value: string, resolvedModel: string, label: string, levels = efforts) => ({
     value,
     resolvedModel,
     label,
     description: '',
-    efforts,
+    efforts: levels,
   });
   const models = [
     row('default', 'us.anthropic.claude-sonnet-5-5-v1:0', 'Default (recommended)'),
@@ -11185,6 +11186,10 @@ test('the control, the Effort section and the check of a press use one model', (
     ['child with a row', 'opus', opus, 'Haiku', 'haiku', { child: 'claude-haiku-5-5' }],
     ['child without a row', 'opus', opus, 'Opus 5.5', '', { child: unlisted }],
     ['child on the default row', 'default', '', 'Sonnet 5.5', 'default', { child: 'claude-sonnet-5-5' }],
+    ['idle, default row only', '', 'claude-sonnet-5-5', 'Sonnet 5.5', 'default'],
+    ['idle, default row only, after a pick ran', 'claude-sonnet-5-5', 'claude-sonnet-5-5', 'Sonnet 5.5', 'default'],
+    ['idle, default row of another version', '', 'claude-sonnet-5-4', 'Sonnet 5.4', ''],
+    ['child, only the default row', 'opus', opus, 'Sonnet 5.5', 'default', { child: 'claude-sonnet-5-5' }],
     ['pending, listed', 'haiku', opus, 'Haiku', 'haiku', { pendingModel: 'haiku' }],
     ['pending, unlisted', unlisted, opus, 'Opus 5.5', '', { pendingModel: unlisted }],
     // A running Claude child takes a pick at once, which leaves no pending model.
@@ -11222,10 +11227,78 @@ test('the control, the Effort section and the check of a press use one model', (
   }
 });
 
+test('a recorded model that only the default row names keeps the value `default`', () => {
+  const ran = { model: 'claude-sonnet-5-5', effort: 'high' };
+  const state = composerState({ models: SIGNED_OUT_MODELS, model: '', ran });
+  assert.equal(pickMenu('effort', state)!.model, 'default');
+  assert.equal(effortModelOf(state, state.settings), 'default');
+  const checked = pickMenu('model', state)!.items.filter((item) => item.checked);
+  assert.deepEqual(
+    checked.map((item) => [item.value, item.label]),
+    [['default', 'Sonnet 5.5']],
+  );
+  const inherited = (over: ComposerState) => sessionLauncherView(over, [], {}, [], {}).inherited!.profile.model;
+  assert.equal(inherited(state), '');
+  // A saved pick that the list lacks keeps its own name and value.
+  const picked = composerState({ models: SIGNED_OUT_MODELS, model: 'claude-opus-5-5', ran });
+  assert.equal(inherited(picked), 'claude-opus-5-5');
+  assert.equal(effortModelOf(picked, picked.settings), '');
+});
+
+test('an explicit row and a default row without a resolved model keep their part', () => {
+  const [fallback] = SIGNED_OUT_MODELS;
+  const sonnet = { ...SIGNED_OUT_MODELS[3], resolvedModel: 'claude-sonnet-5-5' };
+  const ran = { model: 'claude-sonnet-5-5', effort: 'high' };
+  const answers = (models: ModelChoice[]) => {
+    const state = composerState({ models, model: '', ran });
+    return effortModelOf(state, state.settings);
+  };
+  assert.equal(answers([fallback, sonnet]), 'sonnet');
+  assert.equal(answers([{ ...fallback, resolvedModel: undefined }]), '');
+});
+
+test('a 1M default row offers its efforts without naming the control', () => {
+  const [fallback] = SIGNED_OUT_MODELS;
+  const models = [{ ...fallback, resolvedModel: 'claude-sonnet-5-5[1m]' }];
+  const state = composerState({ models, model: '', ran: { model: 'claude-sonnet-5-5', effort: 'high' } });
+  assert.equal(composerView(state)!.picks[0].label, 'Sonnet 5.5');
+  assert.equal(effortModelOf(state, state.settings), 'default');
+});
+
+test('the effort message names the model on the control', () => {
+  const unconfirmed = 'Arc can’t confirm effort choices for Opus 5.5.';
+  const unlisted = 'claude-opus-5-5';
+  const applied: DefaultContext = { base: { status: 'ready', model: unlisted, effort: null, reason: '' } };
+  const session = composerState({ models: SIGNED_OUT_MODELS, model: unlisted, effort: '' });
+  const picked = composerState({ models: SIGNED_OUT_MODELS, profile: draftProfile({ model: unlisted, effort: '' }) });
+  const defaulted = composerState({
+    models: SIGNED_OUT_MODELS,
+    profile: draftProfile({ model: '', effort: '' }),
+    defaults: applied,
+  });
+  for (const state of [session, picked, defaulted]) {
+    const control = composerView(state)!.picks.find((pick) => pick.control === 'model')!;
+    assert.equal(control.label, 'Opus 5.5');
+    assert.equal(pickMenu('effort', state)!.empty, unconfirmed);
+    assert.equal(control.hintDetail, unconfirmed);
+    // A draft's accessible name leaves its hover's note out.
+    if (state === session) assert.ok(control.name.includes(unconfirmed), control.name);
+  }
+  const quick = { ...SIGNED_OUT_MODELS[0], efforts: [] };
+  const listed = composerState({ models: [quick], model: 'default', effort: '' });
+  assert.equal(pickMenu('effort', listed)!.empty, 'Effort is not available for Sonnet 5.5.');
+  const unresolved = { ...quick, resolvedModel: undefined };
+  const nameless = composerState({ models: [unresolved, SIGNED_OUT_MODELS[1]], model: 'default', effort: '' });
+  assert.equal(pickMenu('effort', nameless)!.empty, 'Effort is not available for Default (recommended).');
+});
+
 test('the effort message never names a model that Arc does not know', () => {
   const state = composerState({ models: SIGNED_OUT_MODELS, model: '', effort: 'high' });
   const empty = pickMenu('effort', { ...state, defaults: {} })!.empty;
   assert.equal(empty, 'Effort choices are unavailable until Arc knows the model.');
+  // Without a model list or an effort, the section names no model.
+  const unloaded = composerState({ models: [], model: '', effort: '', ran: { model: 'claude-sonnet-5-5' } as never });
+  assert.equal(pickMenu('effort', unloaded)!.empty, empty);
 });
 
 test('model names in the list keep what tells two IDs apart', () => {
