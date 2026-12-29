@@ -792,7 +792,7 @@ export function projectSpendSaveRetryDelay(retries: number): number | null {
 // Saved source records require a rebuild when the parser generation of their agent differs.
 // Increase an agent's generation when a stored field of its records changes the conclusions consumers draw from it.
 // Increase both generations for a change that alters both agents' records.
-export const PROJECT_SPEND_PARSER_GENERATIONS: Readonly<Record<'claude' | 'codex', number>> = { claude: 74, codex: 71 };
+export const PROJECT_SPEND_PARSER_GENERATIONS: Readonly<Record<'claude' | 'codex', number>> = { claude: 74, codex: 72 };
 
 // Earlier shared generations whose records of one agent match that agent's generation.
 // Each mapping names the agent generation of the stored facts.
@@ -3798,7 +3798,7 @@ function* directClaudeSourceSteps(
 function addBucket(total: Accumulator, bucket: ProjectUsageBucket, price: ProjectSpendPrice | null): void {
   total.activity = true;
   const tokens = usageTokens(bucket.usage) + (bucket.unclassifiedCacheWrite ?? 0);
-  // A failed or malformed Claude print result has no tokens and stands for a whole Claude session.
+  // A `claude -p` run that Arc cannot price has no tokens and stands for a whole Claude session.
   const unreadSession = bucket.incomplete && (bucket.linkedInvocationId || bucket.linkedSessionId) && tokens === 0;
   if (unreadSession || (bucket.requestCountExact === false && bucket.agent.toLowerCase() === 'codex'))
     total.unsized = true;

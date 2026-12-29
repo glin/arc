@@ -342,7 +342,15 @@ import {
 import { RETAINED_COMPACTIONS } from './parserstate.ts';
 import { estimateCodexContext, inspectCodexContext, readCodexContext, CODEX_CONTEXT_ITEMS } from './codexcontext.ts';
 import { normalizeContext, type ContextIdentity } from './domain/context-detail';
-import { bedrockAstraRecords, clockWriter, codexContextRecords } from './turnfixtures.ts';
+import {
+  bedrockAstraRecords,
+  CLAUDE_CLI_SESSION,
+  claudeCliExecution,
+  claudeCliHeredocCommand,
+  claudeCliResult,
+  clockWriter,
+  codexContextRecords,
+} from './turnfixtures.ts';
 import { emptyCodexResponseClock, reduceCodexResponseClock } from './outputrate';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -2729,7 +2737,7 @@ test('Claude command model aggregates do not claim an exact request count', () =
 
 test('Claude command identity counts duplicate completions once and resumed sessions per invocation', () => {
   const first = claudeCommandCompleted(4, 'first');
-  const second = claudeCommandCompleted(5, 'second');
+  const second = claudeCommandCompleted(5, 'second', claudePrintResult({ duration_ms: 500 }));
   const duplicate = claudeCommandCompleted(6, 'first');
   const [turn] = readCodexSession(writeRollout(turnWithClaudeCommands(first, second, duplicate)), 'sess').turns;
   assert.deepEqual(
@@ -2784,7 +2792,10 @@ test('concurrent exec wrappers do not prevent either Claude completion from bein
 });
 
 test('failed and malformed Claude results mark the parent cost as incomplete', () => {
-  const failed = claudeCommandCompleted(4, 'failed', claudePrintResult(), { status: 'failed', exit_code: 1 });
+  const failed = claudeCommandCompleted(4, 'failed', claudePrintResult({ is_error: true }), {
+    status: 'failed',
+    exit_code: 1,
+  });
   const truncated = claudeCommandCompleted(5, 'truncated', '{"type":"result","session_id":');
   const negative = claudeCommandCompleted(6, 'negative', claudePrintResult({ total_cost_usd: -1 }));
   const unrelated = commandCompleted(7, 'echo json');
@@ -2795,8 +2806,198 @@ test('failed and malformed Claude results mark the parent cost as incomplete', (
     'sess',
   ).turns;
   assert.equal(turn.agents.length, 3);
-  assert.ok(turn.agents.every((agent) => !agent.spendFound && agent.spendPartial && agent.status === 'failed'));
+  assert.ok(turn.agents.every((agent) => !agent.spendFound && agent.spendPartial));
+  assert.deepEqual(
+    turn.agents.map((agent) => agent.status),
+    ['failed', 'done', 'done'],
+  );
   assert.deepEqual(turnCost(turn), { dollars: 0, partial: true });
+});
+
+const claudeCliRow = (output?: string, command?: string, over?: Record<string, unknown>) =>
+  claudeCommandResult({ item: claudeCliExecution(output, command, over) });
+const claudeCliCost = (row: ReturnType<typeof claudeCliRow>) =>
+  row && [row.status, row.accepted, row.models.reduce((sum, part) => sum + (part.recordedCost ?? 0), 0)];
+
+test('a Claude run recorded with only aggregated output gives one priced row, also when the record repeats', () => {
+  const completed = event('item_completed', 4, { item: claudeCliExecution() });
+  const [turn] = readCodexSession(writeRollout(turnWithClaudeCommands(completed, completed)), 'sess').turns;
+  assert.deepEqual(
+    turn.agents.map((agent) => [agent.id, agent.status, agent.spendFound, agent.spendPartial, agent.durationMs]),
+    [[CLAUDE_CLI_SESSION, 'done', true, false, 4_200]],
+  );
+  assert.deepEqual(turnCost(turn), { dollars: 0.25, partial: false });
+});
+
+test('the Claude result is the one result line among other command output', () => {
+  const line = JSON.stringify(claudeCliResult());
+  const priced = ['done', true, 0.25];
+  const unpriced = ['done', false, 0];
+  for (const [name, output, expected] of [
+    ['stderr around the result', `Warning: no stdin data received in 3s\n${line}\nExample notice\n`, priced],
+    ['CRLF line ends', `Example notice\r\n${line}\r\n`, priced],
+    ['a pretty-printed result', JSON.stringify(claudeCliResult(), null, 2), priced],
+    ['a stream with one result', `{"type":"system"}\n{"type":"user","x":{"type":"result"}}\n${line}`, priced],
+    ['two results', `${line}\n${line}`, unpriced],
+    ['many lines that nest a result type', `${'{"type":"user","x":{"type":"result"}}\n'.repeat(100)}${line}`, priced],
+    ['a truncated result', line.slice(0, -10), unpriced],
+    ['plain text', 'Example report', unpriced],
+    ['no output', '', unpriced],
+    ['another JSON object', JSON.stringify({ type: 'other', result: 'x' }), unpriced],
+  ] as const) {
+    assert.deepEqual(claudeCliCost(claudeCliRow(output)), expected, name);
+  }
+});
+
+test('the Claude result decides the status, and the exit code decides without one', () => {
+  const failedExit = { status: 'failed', exit_code: 1 };
+  const line = JSON.stringify(claudeCliResult());
+  const error = JSON.stringify(claudeCliResult({ is_error: true }));
+  assert.deepEqual(claudeCliCost(claudeCliRow('Example report', undefined, failedExit)), ['failed', false, 0]);
+  assert.deepEqual(claudeCliCost(claudeCliRow(error)), ['failed', false, 0]);
+  const later = 'claude -p review --output-format json; test -f missing';
+  assert.deepEqual(claudeCliCost(claudeCliRow(line, later, failedExit)), ['done', true, 0.25]);
+});
+
+test('a command that runs Claude twice has no price and names no session', () => {
+  for (const output of [claudeCliResult(), claudeCliResult({ is_error: true })]) {
+    const row = claudeCliRow(JSON.stringify(output), 'claude -p one --output-format json && claude -p two');
+    assert.deepEqual(
+      [row?.status, row?.accepted, row?.sessionId, row?.durationMs],
+      [output.is_error ? 'failed' : 'done', false, null, null],
+    );
+  }
+});
+
+test('a Claude run counts when Codex splits its command into several parts', () => {
+  const command = 'cd app && claude -p review --output-format json';
+  const parts = { parsed_cmd: [{ cmd: 'cd app' }, { cmd: 'claude -p review --output-format json' }] };
+  assert.deepEqual(claudeCliCost(claudeCliRow(undefined, command, parts)), ['done', true, 0.25]);
+});
+
+test('a result that an earlier command printed prices no later command', () => {
+  const run = (id: string, command: string, output: string) =>
+    event('item_completed', 4, { item: claudeCliExecution(output, command, { id }) });
+  const saved = (over: Record<string, unknown> = {}) => JSON.stringify(claudeCliResult(over));
+  const next = 'cat a.json; claude -p two';
+  const withId = saved({ uuid: 'result-a' });
+  // The same session, cost and duration under another uuid is another result.
+  const otherId = saved({ uuid: 'result-b' });
+  const first = 'claude -p one --output-format json | tee a.json';
+  const read = (records: object[]) => {
+    const reducer = createCodexSessionReducer('sess');
+    const lines = turnWithClaudeCommands(...records).map((record) => JSON.stringify(record));
+    for (const line of lines.slice(0, 5)) reducer.pushLine(line);
+    const resumed = createCodexSessionReducer('sess', {}, null, reducer.snapshot());
+    for (const line of lines.slice(5)) resumed.pushLine(line);
+    const ledger = createCodexUsageLineReducer();
+    const usage = lines.flatMap((line) => ledger.pushLine(line));
+    const turn = resumed.finish().turns[0];
+    return {
+      rows: turn.agents.map((agent) => [agent.id, agent.status, agent.spendFound, agent.spendPartial]),
+      card: turnCost(turn),
+      usage: usage.reduce((sum, entry) => sum + (entry.reportedCost ?? 0), 0),
+      partial: usage.some((entry) => entry.incomplete),
+    };
+  };
+  const priced = [CLAUDE_CLI_SESSION, 'done', true, false];
+  const unpriced = [null, 'done', false, true];
+  // One plain command that prints this many other results.
+  const others = (count: number) =>
+    run('others', 'cat *.json', Array.from({ length: count }, (_, n) => saved({ uuid: `other-${n}` })).join('\n'));
+  const limit = CODEX_USAGE_ASSOCIATION_LIMIT;
+  for (const [name, records, rows, dollars] of [
+    ['uuid', [run('a', first, withId), run('b', next, withId)], [priced, unpriced], 0.25],
+    ['no uuid', [run('a', first, saved()), run('b', next, `${saved()}\nplain text`)], [priced, unpriced], 0.25],
+    [
+      'repeated completions',
+      [run('a', first, withId), run('b', next, withId), run('b', next, withId), run('a', first, withId)],
+      [priced, unpriced],
+      0.25,
+    ],
+    ['another uuid', [run('a', first, withId), run('b', first, otherId)], [priced, priced], 0.5],
+    ['printed by a plain command', [run('a', 'cat a.json', withId), run('b', next, withId)], [unpriced], 0],
+    [
+      'printed beside another result',
+      [run('a', 'cat a.json b.json', `${withId}\n${otherId}`), run('b', next, otherId)],
+      [unpriced],
+      0,
+    ],
+    [
+      'the oldest remembered result',
+      [run('a', first, withId), others(limit - 1), run('b', next, withId)],
+      [priced, unpriced],
+      0.25,
+    ],
+    ['a forgotten result', [run('a', first, withId), others(limit), run('b', next, withId)], [priced, priced], 0.5],
+    [
+      'a repeat after its result is forgotten',
+      [run('a', first, withId), others(limit), run('a', first, withId)],
+      [priced],
+      0.25,
+    ],
+    [
+      'an old and a new result in one command at the limit',
+      [
+        run('a', first, withId),
+        others(limit - 1),
+        run('c', 'cat a.json b.json', `${withId}\n${otherId}`),
+        run('b', next, saved({ uuid: 'other-0' })),
+      ],
+      [priced, unpriced],
+      0.25,
+    ],
+    ['printed from its own file', [run('a', 'claude -p one > a.json; cat a.json', withId)], [priced], 0.25],
+  ] as const) {
+    const actual = read([...records]);
+    assert.deepEqual(actual.rows, rows, name);
+    const partial = rows.some((row) => row === unpriced);
+    assert.deepEqual(actual.card, { dollars, partial }, name);
+    assert.deepEqual([actual.usage, actual.partial], [dollars, partial], name);
+  }
+  // The exit code decides the status of the later command, because the result is not its own.
+  const failed = saved({ is_error: true });
+  assert.equal(read([run('a', first, failed), run('b', next, failed)]).rows[1][1], 'done');
+});
+
+test('Bash quoting and heredocs decide which Claude runs a command holds', () => {
+  const shells = ['/bin/bash', '/bin/zsh', '/bin/sh', 'C:\\Program Files\\Git\\bin\\bash.exe'];
+  const run = 'claude -p review --output-format json';
+  for (const [command, runs] of [
+    [claudeCliHeredocCommand, 1],
+    ["claude -p<<'EOF'\nExample\nEOF", 1],
+    [`cat <<'EOF'\n${run}\nEOF`, 0],
+    [`cat <<"EOF"\n${run}\nEOF`, 0],
+    [`cat <<EOF\n${run}\nEOF`, 0],
+    [`cat <<-EOF\n\t${run}\n\tEOF`, 0],
+    [`cat <<'EOF' > note.txt\nIt's an example\nEOF\n${run}`, 1],
+    [`cat <<'A' <<'B'\n${run}\nA\n${run}\nB\n${run}`, 1],
+    [`cat <<<EOF\n${run}`, 1],
+    [`x=$((1 << 3))\n${run}`, 1],
+    [`echo it\\'s ready; ${run}`, 1],
+    [`echo user@'host'\n${run}`, 1],
+    [`echo "$(date) \`date\`"; ${run}`, 1],
+    [`echo "say \\"hi\\""; ${run} 2>&1 | tee out.txt`, 1],
+    [`# it's a comment\n${run}`, 1],
+    [`# ${run}`, 0],
+    [`echo '; ${run}'`, 0],
+    [`echo "; ${run}"`, 0],
+    [`${run}\n${run}`, 2],
+  ] as const) {
+    for (const shell of shells) {
+      const row = claudeCliRow(undefined, command, { command: [shell, '-lc', command] });
+      assert.equal(row === null ? 0 : row.accepted ? 1 : 2, runs, `${shell}: ${command}`);
+    }
+  }
+});
+
+test('a Claude run without a known shell needs both shell grammars to find it', () => {
+  const run = 'claude -p review --output-format json';
+  const row = (command: string) => claudeCliRow(undefined, command, { command });
+  assert.equal(row(run)?.accepted, true);
+  assert.equal(row(`cat <<'EOF'\n${run}\nEOF`), null);
+  assert.equal(row(`$example = @'\n${run}\n'@`), null);
+  assert.equal(row(`${run}; ${run}`)?.accepted, false);
 });
 
 test('quoted and commented Claude examples are not treated as executed commands', () => {
@@ -2884,7 +3085,16 @@ test('the incremental usage reducer persists Claude invocation deduplication', (
   );
   const resumed = createCodexUsageLineReducer(reducer.snapshot());
   assert.deepEqual(resumed.pushLine(completion), []);
-  assert.equal(resumed.pushLine(JSON.stringify(claudeCommandCompleted(5, 'new-command'))).length, 2);
+  // A later command that prints the saved result again gets no price, also when it completes twice.
+  const repeated = JSON.stringify(claudeCommandCompleted(5, 'printed-again'));
+  assert.deepEqual(
+    resumed.pushLine(repeated).map((entry) => [entry.incomplete, entry.reportedCost, entry.linkedSessionId]),
+    [[true, null, null]],
+  );
+  const again = createCodexUsageLineReducer(resumed.snapshot());
+  assert.deepEqual(again.pushLine(repeated), []);
+  const other = claudePrintResult({ duration_ms: 500 });
+  assert.equal(again.pushLine(JSON.stringify(claudeCommandCompleted(6, 'new-command', other))).length, 2);
 });
 
 test('the incremental reducer replaces a persisted incomplete result with complete usage', () => {
@@ -11075,7 +11285,12 @@ test('the incremental Codex spend reducer bounds Claude command identities', () 
       ),
     );
   }
+  // A result without a short uuid or numeric figures is not remembered.
+  const malformed = claudePrintResult({ uuid: 'x'.repeat(201), total_cost_usd: '1'.repeat(1_000) });
+  const before = reducer.snapshot().seenClaudeInvocations;
+  reducer.pushLine(JSON.stringify(claudeCommandCompleted(total + 4, 'malformed', malformed)));
   let state = reducer.snapshot();
+  assert.deepEqual(state.seenClaudeInvocations, before);
   assert.deepEqual(
     {
       invocationIds: state.recentClaudeInvocationIds.length,
@@ -13067,7 +13282,7 @@ test(
         [
           ...task('linked', 40, 10),
           claudeCommandCompleted(43, 'shared-invocation', result),
-          claudeCommandCompleted(44, id, result),
+          claudeCommandCompleted(44, id, { ...result, duration_ms: 500 }),
           event('task_complete', 45, { turn_id: 'linked', last_agent_message: 'done' }),
         ]
           .map((record) => JSON.stringify(record))

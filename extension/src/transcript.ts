@@ -7824,6 +7824,12 @@ export function commandTextRegions(command: string, shell: ClaudeShellDialect): 
   return regions;
 }
 
+// A Bash command at its original length, with quoted text, comments and heredoc bodies masked. An extended glob does
+// not mask the rest of the command.
+export function maskedShellScript(command: string): string {
+  return maskQuoted(command, 'bash', []);
+}
+
 // The heredoc opener whose `<<` sits at `at`. `delim` is its delimiter word after quote
 // removal, or null when no word follows. `word` is where that word starts, and `after` is the index just past it.
 function heredocOpener(

@@ -204,7 +204,7 @@ test('linked preparatory compactions change placement while card identity and cl
 import assert from 'node:assert';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { readCodexAgentSpend, refreshCodexStructuralAgents } from './codex.ts';
+import { readCodexAgentSpend, readCodexSession, refreshCodexStructuralAgents } from './codex.ts';
 import {
   AgentSpendCache,
   addUsage,
@@ -346,6 +346,8 @@ import {
   skillUse,
   subagent,
   subagentCommitTurn,
+  claudeCliExecution,
+  claudeCliRollout,
   turn,
 } from './turnfixtures.ts';
 import { commitRowSpoken, commitRowTitle } from './webview/card-rows.ts';
@@ -15250,6 +15252,32 @@ test('the turn Delegated model rows sum to the heading when a dispatched session
     dollars(cost.sections[1].value!),
     'the print row counted twice',
   );
+});
+
+test('a Claude run without a price in a Codex command draws its state', () => {
+  const read = (execution: Record<string, unknown>) => {
+    const file = path.join(tempDir('claude-cli-card-'), 'rollout-2026-12-20T10-00-00-parent.jsonl');
+    fs.writeFileSync(file, claudeCliRollout(execution));
+    return readCodexSession(file, 'parent').turns[0];
+  };
+  const row = (execution: Record<string, unknown>) => {
+    const turn = read(execution);
+    const card = toCard(turn, false, NOW);
+    assert.equal(card.agents.length, 1);
+    assert.equal(card.agents[0].description, 'Claude CLI');
+    return {
+      state: [card.agents[0].state, card.agents[0].stateWord],
+      detail: costDetail(turn).join('\n'),
+      cost: turnCost(turn),
+    };
+  };
+  const text = row(claudeCliExecution('Example report'));
+  assert.deepEqual(text.state, ['done', '']);
+  assert.deepEqual(text.cost, { dollars: 0, partial: true });
+  assert.match(text.detail, /Claude CLI.*cost unavailable/);
+  assert.doesNotMatch(text.detail, /Still running|no billed usage/);
+  const failed = row(claudeCliExecution('Example', undefined, { status: 'failed', exit_code: 1 }));
+  assert.deepEqual(failed.state, ['failed', 'failed']);
 });
 
 // A Codex turn that ran `claude -p --resume child` holds a print row with the child's id, which

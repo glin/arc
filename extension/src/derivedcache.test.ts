@@ -1564,11 +1564,14 @@ test('derived cache drops saved dispatched facts of another facts version and ke
     dispatch('dispatched', 1),
   );
   const currentBytes = fs.readFileSync(file, 'utf8');
-  // Version 7 saved a GovCloud child under the regional class.
-  const beforeGovCloud = JSON.parse(currentBytes);
-  beforeGovCloud.claudeChildReferences[0].entry.dispatch.version = 7;
-  fs.writeFileSync(file, JSON.stringify(beforeGovCloud));
-  assert.equal(loadClaudeCache(file).claudeChildReferences.get('/dispatched.jsonl')?.dispatch, undefined);
+  // Version 7 saved a GovCloud child under the regional class. Versions 10 and 11 saved a Codex child's successful
+  // `claude -p` run without its cost.
+  for (const version of [7, 10, 11]) {
+    const older = JSON.parse(currentBytes);
+    older.claudeChildReferences[0].entry.dispatch.version = version;
+    fs.writeFileSync(file, JSON.stringify(older));
+    assert.equal(loadClaudeCache(file).claudeChildReferences.get('/dispatched.jsonl')?.dispatch, undefined);
+  }
   const parentCache = JSON.parse(currentBytes);
   parentCache.metadataGenerations = { claude: 71, codex: 71 };
   parentCache.claudeChildReferences[0].entry.dispatch.version = 3;
@@ -4383,6 +4386,10 @@ test('v1 import keeps each agent by its own generation through migration, restar
     assert.deepEqual([...loaded.titles.keys()], [survivor], `a ${agent}-only change kept the wrong entries`);
     assert.equal(loaded.reuse?.rejectedTitles, 1);
   }
+  // Codex generation 75 saved a successful `claude -p` run as failed.
+  fs.writeFileSync(current, JSON.stringify({ ...both, metadataGenerations: { ...METADATA_GENERATIONS, codex: 75 } }));
+  assert.deepEqual([...load().titles.keys()], [claudeFile]);
+  fs.writeFileSync(current, JSON.stringify(both));
   const shared = loadDerivedCache(
     current,
     { previous, agentOf },

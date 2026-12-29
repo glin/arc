@@ -154,6 +154,9 @@ import {
   subagent,
   turn,
   type ClaudeCompactionTranscriptOptions,
+  CLAUDE_CLI_SESSION,
+  claudeCliExecution,
+  claudeCliRollout,
 } from './turnfixtures.ts';
 import {
   claudeUsage,
@@ -2112,7 +2115,7 @@ test('a linked Claude result is used only when its direct transcript is absent',
     {
       ...emptyCodexUsageReducerState(),
       recentClaudeInvocationIds: [`parent-command:${sessionId}`],
-      seenClaudeInvocations: { [`parent-command:${sessionId}`]: true },
+      seenClaudeInvocations: { [`parent-command:${sessionId}`]: 'parent-command' },
     },
     'codex',
   );
@@ -4546,10 +4549,10 @@ test('saved shared generation 65 rebuilds Claude and Codex reductions', () => {
   assert.equal(rebuiltCodex.rebuilt, true);
   assert.equal(rebuiltCodex.record.parserGeneration, PROJECT_SPEND_PARSER_GENERATIONS.codex);
   assert.deepEqual(rebuiltCodex.record.buckets, codex.buckets);
-  // Generation 71 of both agents precedes the turn that an attachment-only Claude prompt opens.
+  // Claude generation 71 precedes the turn that an attachment-only prompt opens.
   const beforeAttachments = reload([
     { ...claude, parserGeneration: 71 },
-    { ...codex, parserGeneration: 71 },
+    { ...codex, parserGeneration: PROJECT_SPEND_PARSER_GENERATIONS.codex },
   ]);
   assert.equal(beforeAttachments.get(claude.file)!.parserState, undefined);
   assert.ok(beforeAttachments.get(codex.file)!.parserState, 'the Claude change dropped a Codex record');
@@ -8178,6 +8181,42 @@ test('a GovCloud cost saved at the regional price rebuilds at 1.2 times list', (
     indexSpendFile(kept, codexFile, 'w', createCodexUsageLineReducer as UsageReducerFactory, 2).rebuilt,
     false,
   );
+});
+
+test('a Claude run with only aggregated output adds its cost once, and a record of generation 71 is read again', () => {
+  const file = path.join(dir(), 'rollout-2026-12-20T10-00-00-parent.jsonl');
+  fs.writeFileSync(file, claudeCliRollout(claudeCliExecution(), claudeCliExecution()));
+  const factory = createCodexUsageLineReducer as UsageReducerFactory;
+  const current = indexSpendFile(undefined, file, 'w', factory, 1).record;
+  const linked = (buckets: readonly ProjectUsageBucket[]) =>
+    buckets
+      .filter((bucket) => bucket.linkedInvocationId)
+      .map((bucket) => [bucket.linkedSessionId, publicProjectSpendPrice(bucket)?.dollars, Boolean(bucket.incomplete)]);
+  const once = [[CLAUDE_CLI_SESSION, 0.25, false]];
+  assert.deepEqual(linked(current.buckets), once);
+  assert.deepEqual(linked(current.lifetimeBuckets!), once);
+  const now = Date.UTC(2026, 11, 20, 11);
+  for (const window of prepareProjectSpendView([current], () => null, { now }).windows) {
+    assert.deepEqual([window.display, window.unpricedRequests], ['$0.25', 0]);
+  }
+
+  // Codex generation 71 stored the run without a cost.
+  const unpriced = current.buckets.map((bucket) => ({
+    ...bucket,
+    model: null,
+    reportedCost: null,
+    reportedCostBasis: null,
+    incomplete: true as const,
+  }));
+  const storage = dir();
+  saveSpendLedger(storage, 'w', [
+    { ...current, parserGeneration: 71, buckets: unpriced, lifetimeBuckets: unpriced } as SpendFileIndex,
+  ]);
+  const saved = loadSpendLedger(storage, 'w').files[0];
+  assert.deepEqual(linked(saved.buckets), [[CLAUDE_CLI_SESSION, undefined, true]]);
+  const rebuilt = indexSpendFile(saved, file, 'w', factory, 2);
+  assert.equal(rebuilt.rebuilt, true);
+  assert.deepEqual(linked(rebuilt.record.buckets), once);
 });
 
 test('newline followed by NUL padding indexes an appended line the same after a rebuild', () => {

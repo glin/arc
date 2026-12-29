@@ -654,7 +654,7 @@ function codexState(value: unknown): value is CodexUsageReducerState {
         record(item) && nonNegativeInteger(item.start) && nonNegativeInteger(item.end) && item.end >= item.start,
     ) ||
     !boundedIdentityList(value.recentClaudeInvocationIds) ||
-    !trueDictionary(value.seenClaudeInvocations) ||
+    !dictionary(value.seenClaudeInvocations, (item) => typeof item === 'string') ||
     !boundedIdentityList(value.recentClaudeCommandIds) ||
     !trueDictionary(value.seenClaudeCommands) ||
     !boundedIdentityList(value.pendingClaudeResultIds) ||
@@ -723,7 +723,7 @@ function codexState(value: unknown): value is CodexUsageReducerState {
   }
   if (
     !sameIdentities(value.seenTurnIds, value.recentTurnIds) ||
-    !sameIdentities(value.seenClaudeInvocations, value.recentClaudeInvocationIds) ||
+    !sameIdentities(value.seenClaudeInvocations as Record<string, unknown>, value.recentClaudeInvocationIds) ||
     !sameIdentities(value.seenClaudeCommands, value.recentClaudeCommandIds) ||
     !sameIdentities(value.pendingClaudeResults as Record<string, unknown>, value.pendingClaudeResultIds)
   ) {

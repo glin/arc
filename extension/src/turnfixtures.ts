@@ -1688,6 +1688,84 @@ export const powershellDispatchExecution = {
   exit_code: 0,
 };
 
+export const CLAUDE_CLI_SESSION = '00000000-0000-4000-8000-0000000000c1';
+
+// The one-line result of a `claude -p --output-format json` run, with made-up figures.
+export const claudeCliResult = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  duration_ms: 4_200,
+  num_turns: 2,
+  result: 'Example report',
+  session_id: CLAUDE_CLI_SESSION,
+  total_cost_usd: 0.25,
+  usage: {
+    input_tokens: 100,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    output_tokens: 20,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+  },
+  modelUsage: {
+    'claude-haiku-5-5': {
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      thinkingTokens: 0,
+      costUSD: 0.25,
+      contextWindow: 200_000,
+      canonicalModel: 'claude-haiku-5-5',
+      costBasis: 'list',
+    },
+  },
+  permission_denials: [],
+  ...over,
+});
+
+export const claudeCliHeredocCommand = `set -eu
+claude -p --model claude-haiku-5-5 --output-format json <<'EOF'
+Example prompt that isn't long.
+claude -p is only a phrase in this prompt.
+EOF`;
+
+// A completed command as Codex 0.177.4 to 0.180 records it, with `aggregated_output` and no `stdout`.
+export const claudeCliExecution = (
+  output: string = JSON.stringify(claudeCliResult()),
+  command = claudeCliHeredocCommand,
+  over: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  type: 'CommandExecution',
+  id: 'exec-claude-cli',
+  command: ['/bin/bash', '-lc', command],
+  cwd: 'file:///fixtures/repo',
+  parsed_cmd: [{ type: 'unknown', cmd: command }],
+  status: 'completed',
+  aggregated_output: output,
+  exit_code: 0,
+  ...over,
+});
+
+// One finished Codex turn that ran the given commands.
+export const claudeCliRollout = (...items: Record<string, unknown>[]): string => {
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 20, 10, 0, second)).toISOString();
+  return [
+    { type: 'session_meta', timestamp: at(0), payload: { id: 'parent', source: 'cli', model_provider: 'openai' } },
+    { type: 'event_msg', timestamp: at(1), payload: { type: 'task_started', turn_id: 'own' } },
+    { type: 'turn_context', timestamp: at(2), payload: { turn_id: 'own', model: 'gpt-5.6-sol' } },
+    { type: 'event_msg', timestamp: at(3), payload: { type: 'user_message', message: 'Example request' } },
+    ...items.map((item, index) => ({
+      type: 'event_msg',
+      timestamp: at(4 + index),
+      payload: { type: 'item_completed', turn_id: 'own', item },
+    })),
+    { type: 'event_msg', timestamp: at(50), payload: { type: 'task_complete', turn_id: 'own' } },
+  ]
+    .map((record) => JSON.stringify(record) + '\n')
+    .join('');
+};
+
 export function claudeDispatchTranscript(
   command: string,
   output: string,

@@ -89,6 +89,7 @@ import {
   setTurnStepStatus,
   headLines,
   claudeLaunchKind,
+  maskedShellScript,
   shellDispatchFromOutput,
   type ClaudeDispatchSessionReference,
   WALK_SLICE_MS,
@@ -1953,7 +1954,8 @@ export interface CodexUsageReducerState {
   pendingRequestKeys: string[];
   pendingRequestSources: Record<string, { start: number; end: number }>;
   recentClaudeInvocationIds: string[];
-  seenClaudeInvocations: Record<string, true>;
+  // Maps each remembered Claude result to the command that first printed it.
+  seenClaudeInvocations: Record<string, string>;
   recentClaudeCommandIds: string[];
   seenClaudeCommands: Record<string, true>;
   pendingClaudeResultIds: string[];
@@ -2132,7 +2134,6 @@ function synchronizeCodexSpendAssociations(state: CodexUsageReducerState): void 
     state.pendingRequestKeys,
     Object.values(state.pendingRequests).flatMap((events) => events.map((event) => event.requestKey)),
   );
-  synchronizeIdentityQueue(state.recentClaudeInvocationIds, Object.keys(state.seenClaudeInvocations));
   synchronizeIdentityQueue(state.recentClaudeCommandIds, Object.keys(state.seenClaudeCommands));
   synchronizeIdentityQueue(state.pendingClaudeResultIds, Object.keys(state.pendingClaudeResults));
 }
@@ -2203,12 +2204,6 @@ function compactCodexSpendAssociations(state: CodexUsageReducerState): UsageEven
       const turnId =
         event.visibleTurnId?.replace(/^codex-turn:/, '') ?? /^codex:([^:]+):/.exec(event.requestKey)?.[1] ?? '';
       released.push(unresolved(event, turnId));
-    }
-  }
-  while (state.recentClaudeInvocationIds.length > CODEX_USAGE_ASSOCIATION_LIMIT) {
-    const id = state.recentClaudeInvocationIds.shift();
-    if (id) {
-      delete state.seenClaudeInvocations[id];
     }
   }
   while (state.recentClaudeCommandIds.length > CODEX_USAGE_ASSOCIATION_LIMIT) {
@@ -3095,7 +3090,7 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
     return [];
   }
   if (kind === 'item_completed') {
-    const result = claudeCommandResult(payload);
+    const result = claudeCommandResult(payload, state, true);
     if (!result || !state.currentTurnId) {
       return [];
     }
@@ -3130,11 +3125,10 @@ function reduceCodexUsageEventsInner(state: CodexUsageReducerState, record: Code
       }
       return [incomplete];
     }
-    if (state.seenClaudeCommands[commandKey] || state.seenClaudeInvocations[result.invocationId]) {
+    if (state.seenClaudeCommands[commandKey]) {
       return [];
     }
     state.seenClaudeCommands[commandKey] = true;
-    state.seenClaudeInvocations[result.invocationId] = true;
     const pending = state.pendingClaudeResults[commandKey];
     delete state.pendingClaudeResults[commandKey];
     const heldIncomplete = pending?.visibleTurnId ? releasePendingRequest(state, pending.requestKey) : null;
@@ -3442,7 +3436,10 @@ export function createCodexUsageLineReducer(restored?: CodexUsageReducerState): 
           JSON.stringify(restored.pendingRequestSources ?? {}),
         ) as CodexUsageReducerState['pendingRequestSources'],
         recentClaudeInvocationIds: [...(restored.recentClaudeInvocationIds ?? [])],
-        seenClaudeInvocations: JSON.parse(JSON.stringify(restored.seenClaudeInvocations ?? {})) as Record<string, true>,
+        seenClaudeInvocations: JSON.parse(JSON.stringify(restored.seenClaudeInvocations ?? {})) as Record<
+          string,
+          string
+        >,
         recentClaudeCommandIds: [...(restored.recentClaudeCommandIds ?? [])],
         seenClaudeCommands: JSON.parse(JSON.stringify(restored.seenClaudeCommands ?? {})) as Record<string, true>,
         pendingClaudeResultIds: [...(restored.pendingClaudeResultIds ?? [])],
@@ -4177,16 +4174,24 @@ function commandOutput(item: Record<string, unknown>): string {
       : '';
 }
 
+function commandExecutable(item: Record<string, unknown>): string {
+  const executable: unknown = Array.isArray(item.command) ? item.command[0] : null;
+  return typeof executable === 'string'
+    ? (executable
+        .replace(/\\/g, '/')
+        .split('/')
+        .at(-1)
+        ?.toLowerCase()
+        .replace(/\.exe$/, '') ?? '')
+    : '';
+}
+
 // Only the recorded runtime invocation establishes the selected command's shell grammar.
 function commandShell(item: Record<string, unknown>): 'bash' | 'powershell' | undefined {
   const argv = item.command;
   if (!Array.isArray(argv) || argv.some((arg) => typeof arg !== 'string')) return undefined;
-  const executable = (argv[0] as string | undefined)?.replace(/\\/g, '/').split('/').at(-1)?.toLowerCase();
-  const shell = /^(?:powershell|pwsh)(?:\.exe)?$/.test(executable ?? '')
-    ? 'powershell'
-    : /^bash(?:\.exe)?$/.test(executable ?? '')
-      ? 'bash'
-      : undefined;
+  const executable = commandExecutable(item);
+  const shell = /^(?:powershell|pwsh)$/.test(executable) ? 'powershell' : executable === 'bash' ? 'bash' : undefined;
   if (!shell) return undefined;
   const at = argv.findIndex(
     (arg, index) => index > 0 && (shell === 'powershell' ? /^-(?:command|c)$/i : /^-[a-z]*c$/).test(arg),
@@ -4683,7 +4688,26 @@ function* codexDispatchSteps(
   }
 }
 
-function claudePrintCommand(command: string): boolean {
+const CLAUDE_PRINT = /^\s*claude(?:\.exe|\.cmd)?\s+-p(?=[\s<]|$)/i;
+
+// How many command segments start with `claude -p`. Bash quoting and heredocs apply to the POSIX shells,
+// and PowerShell quoting and here-strings apply to PowerShell. Without a known shell, a run counts
+// only when both grammars find one, and the larger count holds.
+function claudePrintRuns(item: Record<string, unknown>): number {
+  const command = commandText(item, true);
+  // Both scanners keep unquoted text as written, so a run that they find is also in the raw command.
+  if (!/claude(?:\.exe|\.cmd)?\s+-p/i.test(command)) return 0;
+  const executable = commandExecutable(item);
+  if (/^(?:powershell|pwsh)$/.test(executable)) return powershellPrintRuns(command);
+  const posix = maskedShellScript(command)
+    .split(/[;&|\r\n]/)
+    .filter((part) => CLAUDE_PRINT.test(part)).length;
+  if (/^(?:ba|z|da|k)?sh$/.test(executable)) return posix;
+  const powershell = powershellPrintRuns(command);
+  return posix && powershell ? Math.max(posix, powershell) : 0;
+}
+
+function powershellPrintRuns(command: string): number {
   const segments: string[] = [];
   let segment = '';
   let quote: "'" | '"' | null = null;
@@ -4765,7 +4789,71 @@ function claudePrintCommand(command: string): boolean {
     segment += char;
   }
   finish();
-  return segments.some((part) => /^claude(?:\.exe|\.cmd)?\s+-p(?:\s|$)/i.test(part));
+  return segments.filter((part) => CLAUDE_PRINT.test(part)).length;
+}
+
+function parsedObject(text: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(text) as unknown;
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const CLAUDE_RESULT_TYPE = /"type"\s*:\s*"result"/;
+
+// The result objects in a command's output, which can also hold stderr and other commands' text. An output that
+// looks like one object is parsed whole. If that fails, each line that looks like one object and names the
+// result type is parsed alone.
+function claudeResultObjects(output: string): Record<string, unknown>[] {
+  const text = output.trim();
+  if (!CLAUDE_RESULT_TYPE.test(text)) return [];
+  if (text.startsWith('{') && text.endsWith('}')) {
+    const whole = parsedObject(text);
+    if (whole) return whole.type === 'result' ? [whole] : [];
+  }
+  const found: Record<string, unknown>[] = [];
+  for (let start = 0; start < text.length;) {
+    const stop = text.indexOf('\n', start);
+    const end = stop < 0 ? text.length : stop;
+    const line = text.slice(start, end).trim();
+    start = end + 1;
+    if (!line.startsWith('{') || !line.endsWith('}') || !CLAUDE_RESULT_TYPE.test(line)) continue;
+    const parsed = parsedObject(line);
+    if (parsed?.type === 'result') found.push(parsed);
+  }
+  return found;
+}
+
+type PrintedClaudeResults = Pick<CodexUsageReducerState, 'recentClaudeInvocationIds' | 'seenClaudeInvocations'>;
+
+// A result's `uuid` identifies it. Without a usable one, its session, cost and duration do.
+function claudeResultKey(result: Record<string, unknown>): string | null {
+  const id = (value: unknown) => (typeof value === 'string' && value.length <= 200 ? value : '');
+  const uuid = id(result.uuid);
+  if (uuid) return `uuid:${uuid}`;
+  const sessionId = id(result.session_id);
+  const cost = nonnegative(result.total_cost_usd);
+  const duration = nonnegative(result.duration_ms);
+  return sessionId && cost !== null && duration !== null ? `run:${sessionId}:${cost}:${duration}` : null;
+}
+
+// Remembers the command that first printed each result, for the last CODEX_USAGE_ASSOCIATION_LIMIT results.
+function rememberClaudeResults(
+  printed: PrintedClaudeResults,
+  commandId: string | null,
+  results: readonly Record<string, unknown>[],
+): void {
+  for (const result of results) {
+    const key = claudeResultKey(result);
+    if (!key || printed.seenClaudeInvocations[key] !== undefined) continue;
+    printed.seenClaudeInvocations[key] = commandId ?? '';
+    printed.recentClaudeInvocationIds.push(key);
+    if (printed.recentClaudeInvocationIds.length > CODEX_USAGE_ASSOCIATION_LIMIT) {
+      delete printed.seenClaudeInvocations[printed.recentClaudeInvocationIds.shift()!];
+    }
+  }
 }
 
 function nonnegative(value: unknown): number | null {
@@ -4778,47 +4866,53 @@ function tokenCount(value: unknown): number | null {
   return parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-// A Claude print-mode result is useful only when the completed command supplies both the
-// execution identity and the provider's complete result object. The command check keeps
-// unrelated JSON output on its ordinary activity row.
-export function claudeCommandResult(payload: Record<string, unknown>): ClaudeCommandResult | null {
+// A completed command that runs `claude -p` gives one row. The result object prices it only when the
+// command holds one run and the object is complete. The object's `is_error` decides the status, because
+// the exit code can belong to a later command. Without exactly one readable result with a Boolean `is_error`,
+// or when an earlier command printed that result, a completed command with exit code 0 is done and any other
+// is failed. `printed` holds the results of the session's earlier commands. Only the usage reducer sets
+// `remember`, so a second read of the same record leaves the remembered results as they are.
+export function claudeCommandResult(
+  payload: Record<string, unknown>,
+  printed?: PrintedClaudeResults,
+  remember = false,
+): ClaudeCommandResult | null {
   const item = isRecord(payload.item) ? payload.item : null;
   if (!item || str(item.type) !== 'CommandExecution') {
     return null;
   }
-  const command = commandText(item);
-  if (!claudePrintCommand(command)) {
+  const commandId = str(item.id);
+  const results = claudeResultObjects(commandOutput(item));
+  const key = results.length === 1 ? claudeResultKey(results[0]) : null;
+  const first = key ? printed?.seenClaudeInvocations[key] : undefined;
+  // A repeated completion of the same command is not an earlier command.
+  const earlier = first !== undefined && first !== (commandId ?? '');
+  // A command that runs no Claude session can print a saved result too.
+  if (printed && remember) rememberClaudeResults(printed, commandId, results);
+  const runs = claudePrintRuns(item);
+  if (!runs) {
     return null;
   }
-  const commandId = str(item.id);
-  const failed = str(item.status) !== 'completed' || nonnegative(item.exit_code) !== 0;
-  const incomplete = (sessionId: string | null = null, durationMs: number | null = null): ClaudeCommandResult => ({
+  const reported = results.length === 1 && !earlier ? results[0] : null;
+  const exited = str(item.status) === 'completed' && nonnegative(item.exit_code) === 0;
+  const succeeded = typeof reported?.is_error === 'boolean' ? !reported.is_error : exited;
+  // The result decides the status of several runs too. Only its price, session and duration are withheld.
+  const result = runs === 1 ? reported : null;
+  const sessionId = str(result?.session_id);
+  const durationMs = nonnegative(result?.duration_ms);
+  const incomplete = (): ClaudeCommandResult => ({
     accepted: false,
     commandId,
     invocationId: `claude-command:${commandId ?? 'unknown'}`,
     sessionId,
     durationMs,
     models: [],
-    status: 'failed',
+    status: succeeded ? 'done' : 'failed',
   });
-  const stdout = typeof item.stdout === 'string' ? item.stdout.trim() : '';
-  let result: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(stdout) as unknown;
-    if (!isRecord(parsed)) {
-      return incomplete();
-    }
-    result = parsed;
-  } catch {
-    return incomplete();
-  }
-  const sessionId = str(result.session_id);
-  const durationMs = nonnegative(result.duration_ms);
-  const totalCost = nonnegative(result.total_cost_usd);
-  const rawModels = isRecord(result.modelUsage) ? Object.entries(result.modelUsage) : [];
+  const totalCost = nonnegative(result?.total_cost_usd);
+  const rawModels = isRecord(result?.modelUsage) ? Object.entries(result.modelUsage) : [];
   if (
-    failed ||
-    result.type !== 'result' ||
+    !result ||
     result.is_error !== false ||
     !commandId ||
     !sessionId ||
@@ -4826,14 +4920,14 @@ export function claudeCommandResult(payload: Record<string, unknown>): ClaudeCom
     !isRecord(result.modelUsage) ||
     rawModels.length > CLAUDE_RESULT_MODEL_LIMIT
   ) {
-    return incomplete(sessionId, durationMs);
+    return incomplete();
   }
 
   const parsedModels: Array<ModelSpend & { cacheCreation: number }> = [];
   let recordedTotal = 0;
   for (const [key, value] of rawModels) {
     if (key.length > 200 || !isRecord(value)) {
-      return incomplete(sessionId, durationMs);
+      return incomplete();
     }
     const model = str(value.canonicalModel);
     const input = tokenCount(value.inputTokens);
@@ -4857,7 +4951,7 @@ export function claudeCommandResult(payload: Record<string, unknown>): ClaudeCom
       contextWindow <= 0 ||
       costBasis !== 'list'
     ) {
-      return incomplete(sessionId, durationMs);
+      return incomplete();
     }
     recordedTotal += recordedCost;
     // Claude Code records list price. The result's model key names the Bedrock inference
@@ -4883,7 +4977,7 @@ export function claudeCommandResult(payload: Record<string, unknown>): ClaudeCom
     });
   }
   if (Math.abs(recordedTotal - totalCost) > Math.max(1e-9, totalCost * 1e-9)) {
-    return incomplete(sessionId, durationMs);
+    return incomplete();
   }
 
   const aggregate = isRecord(result.usage) ? result.usage : null;
@@ -7872,7 +7966,8 @@ function reduceCodexSessionLine(
           }
         }
       }
-      const claudeResult = claudeCommandResult(payload);
+      // The usage reducer read this record first and remembered its results.
+      const claudeResult = claudeCommandResult(payload, state.usageState);
       if (claudeResult) {
         const commandKey = claudeResult.commandId ?? `source:${sourceStart}`;
         const seen = state.seenClaudeCommands[commandKey];
@@ -8514,6 +8609,7 @@ export function createCodexSessionReducer(
   state.usageState.legacyReplayLinks ??= [];
   state.usageState.replayResetRequired ??= false;
   state.usageState.pendingRequestSources ??= {};
+  state.usageState.recentClaudeInvocationIds ??= [];
   state.usageState.seenClaudeInvocations ??= {};
   state.usageState.seenClaudeCommands ??= {};
   state.usageState.pendingClaudeResults ??= {};
