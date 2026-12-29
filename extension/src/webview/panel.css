@@ -3391,6 +3391,47 @@ button.railtermremove:hover {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 2px;
 }
+/* A pane in a reply hangs its contents and a wrapped heading under the heading's words. A message that is not a
+   reply, a request card and a compaction summary keep their layout. The indent is the width of .foldmark plus its
+   right margin. */
+.summary:not(.caskmarkdown, .compaction .summary, .actrow.message:not(.reply) .summary) {
+  summary {
+    padding-left: 1.25em;
+    text-indent: -1.25em;
+  }
+
+  /* A comment mark or inline code in a heading inherits the indent without this. */
+  summary > * {
+    text-indent: 0;
+  }
+
+  details::details-content {
+    padding-left: 1.25em;
+  }
+
+  /* The line is painted on the contents, so it starts below a heading of any height and its focus outline. The top
+     padding keeps the first child's margin inside this box, and the negative margin takes its height back. A border
+     would show as a line across the contents under a forced palette. */
+  details[open]::details-content {
+    --paneguide: color-mix(in srgb, var(--vscode-foreground) 30%, transparent);
+    padding-top: 1px;
+    margin-top: -1px;
+    background: linear-gradient(var(--paneguide), var(--paneguide)) no-repeat calc(0.5em - 0.5px) 4px / 1px
+      calc(100% - 4px);
+  }
+
+  /* A forced palette drops a gradient unless the box opts out. The panes' elements opt back in. */
+  @media (forced-colors: active) {
+    details[open]::details-content {
+      --paneguide: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    details > * {
+      forced-color-adjust: auto;
+    }
+  }
+}
 /* The tab strip, under the head row. One button per question, wearing the agent's own short
    label for it. It takes the pick-one look, and an answered tab reports its value in --ok. */
 .casktabs {
