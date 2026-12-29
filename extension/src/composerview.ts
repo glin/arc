@@ -1711,18 +1711,42 @@ function startedDefault(state: ComposerState): AppliedDefaults | null {
     : null;
 }
 
-// The catalog row of the running child's model when the selected row names another one.
+// The catalog row of the running child's model when childModelBesideRow reports one. recordedChoice skips the default
+// row, so the selected row also answers when it names a deployment of that model.
 function childRow(state: ComposerState): ModelChoice | null {
   const child = state.settings.childModel ? childModelBesideRow(state) : null;
-  return child && recordedModel(stateOnChildModel(state, child));
+  if (!child) return null;
+  const chosen = chosenModel(state.models, state.settings.selectedModel);
+  return (
+    recordedModel(stateOnChildModel(state, child)) ??
+    (chosen && namesDeploymentOf(chosen.resolvedModel, child.model) ? chosen : null)
+  );
 }
 
-// The applied default that the session started on, and the model whose effort choices its Model menu offers.
+// Whether the saved selection has yet to run, so the Model control names it and no recorded model answers for it.
+function selectionWaits(state: ComposerState): boolean {
+  return Boolean(state.settings.selectedModel) && (modelPending(state) || state.settings.pendingModel === null);
+}
+
+// Whether the selection names the model that recordedModel reads, apart from a window, a Bedrock prefix or a
+// deployment suffix.
+function selectionRan(state: ComposerState): boolean {
+  const { selectedModel, confirmedModel, confirmedModelAttachment } = state.settings;
+  const recorded = confirmedModelAttachment || confirmedModel;
+  return sameModelIdentity(selectedModel, recorded) || namesDeploymentOf(selectedModel, recorded);
+}
+
+// The applied default that the session started on, and the model whose effort choices its Model menu offers. That model
+// is the one the Model control names, and it is null when no catalog row matches it.
 function effortBasis(state: ComposerState): { started: AppliedDefaults | null; model: ModelChoice | null } {
   const started = startedDefault(state);
-  const model =
-    childRow(state) ?? settledModel(state) ?? (started ? resolvedChoice(state.models, '', state.defaults) : null);
-  return { started, model };
+  if (childModelBesideRow(state)) return { started, model: childRow(state) };
+  // settledModel falls back to the recorded model, which answers for a waiting selection only when that selection ran.
+  const settled =
+    selectionWaits(state) && !selectionRan(state)
+      ? chosenModel(state.models, state.settings.selectedModel)
+      : settledModel(state);
+  return { started, model: settled ?? (started ? resolvedChoice(state.models, '', state.defaults) : null) };
 }
 
 // The model that an effort press on a session applies to, under the given settings. Empty when Arc does not know it.
@@ -2905,13 +2929,23 @@ function modelEmpty(name: string): string {
   return `${name} has not said yet which models it runs.`;
 }
 
-// Distinguish an unresolved model from a model without effort settings. A named effort keeps an unlisted model from reading as no model.
-function effortEmpty(model: ModelChoice | null, name: string, named = false): string {
+// Distinguish an unresolved model from a model without effort settings. `unlisted` names a model that no
+// catalog row matches.
+function effortEmpty(model: ModelChoice | null, unlisted = ''): string {
   return model
     ? `Effort is not available for ${model.label}.`
-    : named
-      ? `The effort cannot change until ${name} lists the model this session runs on.`
+    : unlisted
+      ? `Arc can’t confirm effort choices for ${unlisted}.`
       : 'Effort choices are unavailable until Arc knows the model.';
+}
+
+// The reading name of the model that a session with a saved or recorded effort runs on, when Arc knows its ID.
+function unlistedModelName(state: ComposerState): string {
+  const { selectedEffort, confirmedEffort, selectedModel, confirmedModel } = state.settings;
+  if (!selectedEffort && !confirmedEffort) return '';
+  const recorded = selectionWaits(state) ? '' : confirmedModel;
+  const id = childModelBesideRow(state)?.model || recorded || selectedModel || '';
+  return id && id !== 'default' ? modelLabel(state.models, id, state.defaults) : '';
 }
 
 // The efforts and speeds of the Model menu in the given state, without the row words that its pills do not draw.
@@ -2964,7 +2998,7 @@ function modelMenu(state: ComposerState, name: string): Menu {
       return {
         ...menuItem(model, false),
         older: model.older,
-        picked: pickedChoices(effortMenu(after, name), speedMenu(after)),
+        picked: pickedChoices(effortMenu(after), speedMenu(after)),
       };
     }),
     empty: state.models.length === 0 ? modelEmpty(name) : '',
@@ -2991,7 +3025,7 @@ function expectedDefaults(state: ComposerState, model: ModelChoice | null, selec
   return { ...context, models: { ...context.models, [model.value]: expected } };
 }
 
-function effortMenu(held: ComposerState, name: string): Menu {
+function effortMenu(held: ComposerState): Menu {
   const { started, model } = effortBasis(held);
   const state = { ...held, defaults: expectedDefaults(held, model, held.settings.selectedModel) };
   // Select the effort from the reader's choice, recorded level, then applied default. The default that a draft started on
@@ -3012,10 +3046,7 @@ function effortMenu(held: ComposerState, name: string): Menu {
     model: model?.value ?? '',
     head: 'Effort',
     items: efforts.map((effort) => menuItem(effort, effort === chosen)),
-    empty:
-      efforts.length === 0
-        ? effortEmpty(model, name, Boolean(state.settings.selectedEffort || state.settings.confirmedEffort))
-        : '',
+    empty: efforts.length === 0 ? effortEmpty(model, unlistedModelName(state)) : '',
   };
 }
 
@@ -3180,14 +3211,14 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
       return {
         ...menuItem(model, false),
         older: model.older,
-        picked: pickedChoices(draftEffortMenu(after, after.profile, name), speedMenu(after)),
+        picked: pickedChoices(draftEffortMenu(after, after.profile), speedMenu(after)),
       };
     }),
     empty: rows.length === 0 ? modelEmpty(name) : '',
   };
 }
 
-function draftEffortMenu(held: ComposerState, profile: SessionProfile, name: string): Menu {
+function draftEffortMenu(held: ComposerState, profile: SessionProfile): Menu {
   const row = resolvedChoice(held.models, profile.model, held.defaults);
   const state = { ...held, defaults: expectedDefaults(held, row, profile.model) };
   const model = selectedModelPick(state.models, profile.model, state.defaults);
@@ -3201,7 +3232,7 @@ function draftEffortMenu(held: ComposerState, profile: SessionProfile, name: str
     model: model?.value ?? '',
     head: 'Effort',
     items: rows.map((effort) => menuItem(effort, effort.value === at)),
-    empty: rows.length === 0 ? effortEmpty(model ? { ...model, label: model.readingLabel } : null, name) : '',
+    empty: rows.length === 0 ? effortEmpty(model ? { ...model, label: model.readingLabel } : null) : '',
   };
 }
 
@@ -3220,7 +3251,7 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
       return draftModelMenu(state, profile, drafted);
     }
     if (control === 'effort') {
-      return draftEffortMenu(state, profile, drafted);
+      return draftEffortMenu(state, profile);
     }
     if (control === 'speed') {
       return speedMenu(state);
@@ -3239,7 +3270,7 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
     return modelMenu(state, name);
   }
   if (control === 'effort') {
-    return effortMenu(state, name);
+    return effortMenu(state);
   }
   if (control === 'speed') {
     return speedMenu(state);
@@ -3303,13 +3334,12 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels, menu
   const recorded = readConfirmed ? recordedModelName(evidence, labels) : '';
   // An unconfirmed selection keeps its own label, including a stored value absent from the catalog.
   const baseLabel =
-    (readConfirmed ? running?.label || recorded : chosen?.label || selected) ||
-    modelLabel(state.models, selected, state.defaults);
+    (readConfirmed ? running?.label || recorded : chosen?.label) || modelLabel(state.models, selected, state.defaults);
   const projected = modelPicks(state.models, state.defaults, true).find(
     (item) =>
       (!child && item.aliases.includes(selected)) || item.identity === (running?.resolvedModel || running?.value),
   );
-  // While the field shows the saved selection, a `default` value reads as its menu row. That row names the combined model, the resolved model id, or keeps the `default` label.
+  // While the field shows the saved selection, a `default` value reads as its menu row. That row names the combined model, the resolved model's name, or keeps the `default` label.
   const foldedDefault = !readConfirmed && chosen?.value === 'default' && projected?.aliases.includes(selected);
   const label = projected && (projected.configuredDefault || foldedDefault) ? projected.readingLabel : baseLabel;
   const [menu, efforts, speeds] = [menuOf('model'), menuOf('effort'), menuOf('speed')];

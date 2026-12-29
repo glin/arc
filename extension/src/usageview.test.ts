@@ -529,7 +529,7 @@ test('an agent whose only reading is a cap draws one figure and one line', () =>
   const expectedReset = { resets: reset.resets, resetsExact: `expected ${reset.resetsExact}` };
   assert.deepEqual(
     bar.briefs.map((brief) => brief.figures.map((figure) => `${figure.percent}% ${figure.unit}`)),
-    [['94% Credits']],
+    [['94% credits']],
   );
   assert.equal(bar.groups.length, 1);
   assert.equal(bar.groups[0].lines.length, 1);
@@ -572,7 +572,7 @@ test('a live overage window supplies the credit reset instead of drawing a secon
   assert.ok(bar);
   assert.deepEqual(
     bar.briefs[0].figures.map((figure) => `${figure.percent}% ${figure.unit}`),
-    ['99% Credits'],
+    ['99% credits'],
   );
   assert.equal(bar.groups[0].lines.length, 1);
   assert.deepEqual(bar.groups[0].lines[0], {
@@ -715,7 +715,7 @@ test('a live overage window draws the credits row before the spend answer arrive
   assert.equal(bar.groups[0].lines[0].detail, '');
   assert.deepEqual(
     bar.briefs[0].figures.map((figure) => figure.unit),
-    ['Credits'],
+    ['credits'],
   );
   assert.ok(!bar.name.includes('overage'));
 });
@@ -778,7 +778,7 @@ test('the credit cap is still drawn beside that bucket', () => {
   );
   assert.deepEqual(
     bar?.briefs[0].figures.map((figure) => figure.unit),
-    ['Credits'],
+    ['credits'],
   );
 });
 
@@ -1366,7 +1366,7 @@ test('the cap reads last after every rate window', () => {
   );
   assert.deepEqual(
     bar?.briefs[0].figures.map((figure) => figure.unit),
-    ['5h', '7d', 'Credits'],
+    ['5h', '7d', 'credits'],
   );
 });
 

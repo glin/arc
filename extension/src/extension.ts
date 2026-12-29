@@ -1390,10 +1390,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   ): Promise<void> => {
     // An earlier press can have changed the model, or failed to, after the reader pressed this effort.
     const held = sessionSettings(settingBook(), session);
-    const model = panel.effortModelFor(session, held) || settledModel;
+    // Empty when the panel knows no catalog row for the model in use, which then takes no effort.
+    const known = panel.effortModelFor(session, held);
+    const model = known ?? settledModel;
     // The menu can show a list that Arc saved earlier, so the check reads the list that the menu shows.
     const rows = models.lists()[agent] ?? [];
-    const value = pickedEffort(effort, rows.length ? { models: rows, readAt: 0 } : null, model);
+    const value = known === '' ? '' : pickedEffort(effort, rows.length ? { models: rows, readAt: 0 } : null, model);
     if (effort && !value) throw new Error(effortRefusal(rows, model, effort));
     const live = host.find(agent, session);
     const update = {

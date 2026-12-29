@@ -14,6 +14,7 @@ import { statementFrom } from '../test/source-contract.ts';
 import { recallPromptsOf } from './composerview.ts';
 import {
   modelPicks,
+  newestFirst,
   modelAfterPick,
   effortAfterPick,
   modelLabel,
@@ -61,6 +62,7 @@ import {
   ComposerState,
   ComposerView,
   composerView,
+  effortModelOf,
   chosenModel,
   effortChoices,
   Menu,
@@ -7853,12 +7855,19 @@ test("a running child's model names the prompt box, the live card and the price 
     assert.deepEqual(chosen(running), [], at);
     assert.deepEqual(chosen(base), [`${listed} (default)`], at);
     // A list that names the child's model in its own row chooses that row, which then never folds away.
-    const own = { value: ran, resolvedModel: ran, label: ranLabel, description: '', efforts: [] };
+    const own = { value: ran, resolvedModel: ran, label: ranLabel, description: '', efforts: lists[list][0].efforts };
     const both = { ...running, models: [...lists[list], own] };
     assert.deepEqual(chosen(both), [composerView(both)!.picks[0].label], at);
     assert.equal(pickMenu('effort', both)!.model, ran, at);
+    // The alias row runs another model, so it lends the child's model no effort choices and takes no press for it.
+    const efforts = pickMenu('effort', running)!;
+    const unconfirmed = `Arc can’t confirm effort choices for ${ranLabel}.`;
+    assert.deepEqual([efforts.model, efforts.items, efforts.empty], ['', [], unconfirmed], at);
+    assert.equal(effortModelOf(running, running.settings), '', at);
+    assert.equal(item.suffix, 'high', at);
+    assert.ok(item.name.includes(unconfirmed), item.name);
+    assert.equal(pickMenu('effort', both)!.items.length, 1, at);
     assert.equal(sessionLauncherView(running, [], { claude: lists[list] }).primary?.profile.model, 'opus', at);
-    assert.equal(pickMenu('effort', running)!.model, 'opus', at);
     // A turn in progress has no confirmed model until its first answer. The child still runs the same one.
     const unanswered = { ...running, settings: { ...running.settings, confirmedModel: null }, nextTurn: null };
     assert.deepEqual(facts(unanswered).slice(0, 2), [ranLabel, ranLabel], `${at}, before the turn's first answer`);
@@ -8553,10 +8562,7 @@ test('an effort whose model is not listed reads the saved pick and never claims 
   const pick = composerView({ ...base, settings })!.picks[0];
   assert.equal(pick.suffix, 'max');
   assert.equal(pick.hint, 'Model and speed');
-  assert.ok(
-    pick.name.includes('The effort cannot change until Claude lists the model this session runs on.'),
-    pick.name,
-  );
+  assert.ok(pick.name.includes('Arc can’t confirm effort choices for claude-retired-1.'), pick.name);
   for (const text of [pick.name, pick.detail]) assert.ok(!text.includes('no model settled'), text);
   const ran = composerView({ ...base, settings: { ...settings, selectedEffort: '' } })!.picks[0];
   assert.equal(ran.suffix, 'high');
@@ -8767,10 +8773,10 @@ test('a saved default model value names the model it resolves to whatever the ap
   const unresolved = models.map((item) => (item.value === 'default' ? { ...item, resolvedModel: undefined } : item));
   const bare = composerView(composerState({ models: unresolved, model: 'default', effort: 'high' }))!;
   assert.equal(bare.picks.find((item) => item.control === 'model')!.label, 'Default (recommended)');
-  // A default row that no other row shares names its resolved model id.
+  // A default row that no other row shares names its resolved model.
   const sole = models.filter((item) => item.value !== 'opus');
   const alone = composerView(composerState({ models: sole, model: 'default', effort: 'high' }))!;
-  assert.equal(alone.picks.find((item) => item.control === 'model')!.label, 'claude-opus-5-5');
+  assert.equal(alone.picks.find((item) => item.control === 'model')!.label, 'Opus 5.5');
   // A default selection waiting for the next turn names the model and keeps the pending wording.
   const waiting = composerView(
     composerState({
@@ -10862,6 +10868,23 @@ test('the model menu lists the newest version of each model first and marks the 
       'older GPT-5.6-Luna',
     ],
   );
+  // The default row stays in place under its own value, though a newer version of its model is listed.
+  const sonnet = (value: string, version: string) => ({
+    value,
+    resolvedModel: `claude-sonnet-5-${version}`,
+    label: value === 'default' ? 'Default (recommended)' : `Sonnet 5.${version}`,
+    description: '',
+    efforts: [],
+  });
+  const models = [sonnet('default', '5'), sonnet('sonnet', '6'), sonnet('claude-sonnet-5-4', '4')];
+  assert.deepEqual(
+    pickMenu('model', composerState({ models, model: 'sonnet' }))!.items.map((item) => [item.value, item.older]),
+    [
+      ['default', false],
+      ['sonnet', false],
+      ['claude-sonnet-5-4', true],
+    ],
+  );
   // The context size is a part of the name, and a longer version is compared part by part as numbers.
   assert.deepEqual(order(['Opus 5.9', 'Opus 5.10', 'Opus 5.9 with 1M context', 'Default (recommended)']), [
     'Opus 5.10',
@@ -11068,4 +11091,172 @@ test('a pressed speed is selected as pressed, on the path of /fast', async () =>
     assert.deepEqual(saved, [], `${status} evidence saved a speed that can bill`);
     assert.deepEqual(await unknown('default'), { outcome: 'changed', tier: 'default' });
   }
+});
+
+// Claude Code's `list_models` answer while signed out, cut to the fields the panel reads.
+const SIGNED_OUT_MODELS: ModelChoice[] = readModels(
+  {
+    models: (
+      [
+        [
+          'default',
+          'Default (recommended)',
+          'claude-sonnet-5-5',
+          'Use the default model (currently Sonnet 5.5) · Org default',
+        ],
+        ['opus', 'Opus', 'claude-opus-5-6', 'Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok'],
+        ['fable', 'Fable', 'claude-fable-5-2', 'Fable 5.2 · For your toughest challenges · $8/$40 per Mtok'],
+        ['sonnet', 'Sonnet', 'claude-sonnet-5-6', 'Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok'],
+        [
+          'haiku',
+          'Haiku',
+          'claude-haiku-5-5',
+          'Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)',
+        ],
+      ] as const
+    ).map(([value, displayName, resolvedModel, description]) => ({
+      value,
+      displayName,
+      resolvedModel,
+      description,
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    })),
+  },
+  0,
+)!.models;
+
+test('the organization default row reads its model name and keeps its value and description', () => {
+  const rows = menu('model', { models: SIGNED_OUT_MODELS, model: '', effort: '' }).items;
+  const named = (value: string) => {
+    const row = rows.find((item) => item.value === value);
+    return [row?.label, row?.description];
+  };
+  assert.deepEqual(named('default'), ['Sonnet 5.5', 'Use the default model (currently Sonnet 5.5) · Org default']);
+  assert.deepEqual(named('sonnet'), ['Sonnet', 'Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok']);
+});
+
+test('a saved model the list lacks reads its name and offers no effort of another version', () => {
+  const state = composerState({ models: SIGNED_OUT_MODELS, model: 'claude-opus-5-5', effort: 'high' });
+  const pick = composerView(state)!.picks[0];
+  assert.deepEqual([pick.label, pick.suffix], ['Opus 5.5', 'high']);
+  const efforts = pickMenu('effort', state)!;
+  assert.deepEqual(efforts.items, []);
+  assert.equal(efforts.empty, 'Arc can’t confirm effort choices for Opus 5.5.');
+  assert.ok(pick.name.includes(efforts.empty), pick.name);
+});
+
+test('the control, the Effort section and the check of a press use one model', () => {
+  const efforts = [{ value: 'high', label: 'high', description: '' }];
+  const row = (value: string, resolvedModel: string, label: string) => ({
+    value,
+    resolvedModel,
+    label,
+    description: '',
+    efforts,
+  });
+  const models = [
+    row('default', 'us.anthropic.claude-sonnet-5-5-v1:0', 'Default (recommended)'),
+    row('opus', 'claude-opus-5-6', 'Opus'),
+    row('haiku', 'claude-haiku-5-5', 'Haiku'),
+  ];
+  const opus = 'claude-opus-5-6';
+  const bedrock = `us.anthropic.${opus}`;
+  const unlisted = 'claude-opus-5-5';
+  // The selection, the recorded model, the model on the control, and the row that answers for effort.
+  type State = [
+    at: string,
+    selected: string,
+    recorded: string,
+    shown: string,
+    answers: string,
+    over?: { attachment?: string; child?: string; pendingModel?: string; agent?: 'codex' },
+  ];
+  const windowed = `${opus}[1m]`;
+  const states: State[] = [
+    ['idle, exact', opus, opus, 'Opus', 'opus'],
+    ['idle, windowed', windowed, opus, 'Opus 5.6 with 1M context', 'opus', { attachment: windowed }],
+    ['idle, only the window differs', windowed, opus, 'Opus 5.6 with 1M context', 'opus'],
+    ['idle, Bedrock prefix', bedrock, bedrock, 'Opus 5.6', 'opus'],
+    ['idle, deployment suffix', `${bedrock}-v1:0`, opus, 'Opus 5.6', 'opus'],
+    ['idle, unlisted', unlisted, unlisted, 'Opus 5.5', ''],
+    ['child with a row', 'opus', opus, 'Haiku', 'haiku', { child: 'claude-haiku-5-5' }],
+    ['child without a row', 'opus', opus, 'Opus 5.5', '', { child: unlisted }],
+    ['child on the default row', 'default', '', 'Sonnet 5.5', 'default', { child: 'claude-sonnet-5-5' }],
+    ['pending, listed', 'haiku', opus, 'Haiku', 'haiku', { pendingModel: 'haiku' }],
+    ['pending, unlisted', unlisted, opus, 'Opus 5.5', '', { pendingModel: unlisted }],
+    // A running Claude child takes a pick at once, which leaves no pending model.
+    ['picked on a running child, unlisted', unlisted, opus, 'Opus 5.5', ''],
+    ['picked, unlisted Bedrock', `us.anthropic.${unlisted}`, bedrock, 'Opus 5.5', ''],
+    [
+      'pending Codex, unlisted',
+      'gpt-6.2-sol',
+      opus,
+      'GPT-6.2-Sol',
+      '',
+      { agent: 'codex', pendingModel: 'gpt-6.2-sol' },
+    ],
+  ];
+  for (const [at, selected, recorded, shown, answers, over = {}] of states) {
+    const base = composerState({
+      agent: over.agent ?? 'claude',
+      models,
+      model: selected,
+      ran: recorded ? { model: recorded, effort: 'high' } : null,
+    });
+    const settings = {
+      ...base.settings,
+      pendingModel: over.pendingModel ?? null,
+      confirmedModelAttachment: over.attachment,
+      childModel: over.child ? { model: over.child, attachment: null } : undefined,
+    };
+    const state = { ...base, settings };
+    const control = composerView(state)!.picks[0];
+    const menu = pickMenu('effort', state)!;
+    assert.deepEqual([control.label, control.suffix], [shown, 'high'], at);
+    assert.deepEqual([menu.model, menu.items.length], [answers, answers ? 1 : 0], at);
+    assert.equal(effortModelOf(state, state.settings), answers, at);
+    if (!answers) assert.equal(menu.empty, `Arc can’t confirm effort choices for ${shown}.`, at);
+  }
+});
+
+test('the effort message never names a model that Arc does not know', () => {
+  const state = composerState({ models: SIGNED_OUT_MODELS, model: '', effort: 'high' });
+  const empty = pickMenu('effort', { ...state, defaults: {} })!.empty;
+  assert.equal(empty, 'Effort choices are unavailable until Arc knows the model.');
+});
+
+test('model names in the list keep what tells two IDs apart', () => {
+  const row = (value: string, resolvedModel: string): ModelChoice => ({
+    value,
+    resolvedModel,
+    label: value,
+    description: '',
+    efforts: [],
+  });
+  const names = (models: ModelChoice[]) => modelPicks(models).map((item) => item.readingLabel);
+  assert.deepEqual(names([row('default', 'claude-opus-5-5[1m]')]), ['Opus 5.5 with 1M context']);
+  assert.deepEqual(names([row('default', 'global.anthropic.claude-opus-5-5-v1:0')]), ['Opus 5.5']);
+  assert.deepEqual(names([row('default', 'gpt-6.1-sol')]), ['GPT-6.1-Sol']);
+  assert.deepEqual(names([row('default', 'vendor-model-x')]), ['vendor-model-x']);
+  const routed = [
+    row('default', 'us.anthropic.claude-opus-5-5'),
+    { ...row('eu', 'eu.anthropic.claude-opus-5-5'), label: 'Opus 5.5' },
+  ];
+  assert.deepEqual(names(routed), ['us.anthropic.claude-opus-5-5', 'Opus 5.5']);
+  const unlisted = modelPicks([], { base: { status: 'ready', model: 'claude-sonnet-5-5', effort: null, reason: '' } });
+  assert.equal(unlisted[0].label, 'Sonnet 5.5 (default)');
+  assert.equal(unlisted[0].value, 'claude-sonnet-5-5');
+  // Another version in the list does not fold the applied default that the list lacks.
+  const listed = { ...row('sonnet', 'claude-sonnet-5-6'), label: 'Sonnet 5.6' };
+  const draft = modelPicks([listed], {
+    base: { status: 'ready', model: 'claude-sonnet-5-5', effort: null, reason: '' },
+  });
+  assert.deepEqual(
+    newestFirst(draft).map((item) => [item.label, item.older]),
+    [
+      ['Sonnet 5.6', false],
+      ['Sonnet 5.5 (default)', false],
+    ],
+  );
 });

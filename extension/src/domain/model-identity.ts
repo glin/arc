@@ -91,3 +91,76 @@ export function distinctModelTierIdentities(parts: Iterable<ModelTierIdentity>):
   }
   return [...held.values()];
 }
+
+const MODEL_WORD = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+
+export const BEDROCK_MODEL_PREFIX =
+  /^(?:(?:[a-z]{2}|global|apac|us-gov)\.)?(?:anthropic\.(?=claude-)|openai\.(?=gpt-))/i;
+const CLAUDE_DEPLOYMENT_SUFFIX = /-v\d+(?::\d+)?(?=\[[^\]]*\]$|$)/i;
+
+function displayModelBase(model: string): string {
+  const base = model.replace(BEDROCK_MODEL_PREFIX, '');
+  return /^claude-/i.test(base) ? base.replace(CLAUDE_DEPLOYMENT_SUFFIX, '') : base;
+}
+
+// Catalog lookup and export capture use the same display key for bare and Bedrock IDs.
+export function modelDisplayKey(model: string): string {
+  return normalizeModelIdentity(displayModelBase(model.trim()));
+}
+
+// The key of a model's own label: its full ID, with the routing prefix kept. The window, the snapshot date
+// and a Claude deployment suffix do not change it. Catalog lookup and export capture share this key.
+export function modelFullKey(model: string): string {
+  const id = model.trim();
+  return normalizeModelIdentity(
+    /^claude-/i.test(id.replace(BEDROCK_MODEL_PREFIX, '')) ? id.replace(CLAUDE_DEPLOYMENT_SUFFIX, '') : id,
+  );
+}
+
+// Display names keyed by modelDisplayKey. A Bedrock ID, with or without a routing prefix, also keeps
+// its label under its full ID from modelFullKey.
+export type ModelLabels = ReadonlyMap<string, string>;
+
+// A context suffix such as `[1m]` and a snapshot date name the same model.
+const bareModel = (model: string): string =>
+  model
+    .replace(WINDOW_SUFFIX, '')
+    .replace(/-\d{8}$/, '')
+    .replace(/-\d{4}-\d{2}-\d{2}$/, '');
+
+// The spelling the Codex model list uses for an OpenAI GPT ID without a display name, so
+// `gpt-6.1-sol` reads `GPT-6.1-Sol`. Null for any other ID.
+function gptModelName(model: string): string | null {
+  const gpt = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(model);
+  if (!gpt) return null;
+  return [`GPT-${gpt[1]}`, ...gpt[2].split('-').filter(Boolean).map(MODEL_WORD)].join('-');
+}
+
+// A model's reading name. The display name a CLI's model list gives it comes first. Otherwise
+// `claude-opus-5-5-20261001` reads `Opus 5.5` and `gpt-6.1-sol` reads `GPT-6.1-Sol`. Any other
+// model reads its recorded ID, and a missing model reads `Model not recorded`.
+export function friendlyModel(model: string | null | undefined, labels?: ModelLabels): string {
+  if (!model) {
+    return 'Model not recorded';
+  }
+  // The full ID comes before the shared name. An older export can hold the qualified ID, with its deployment
+  // suffix, as its key.
+  const listed =
+    labels?.get(modelFullKey(model)) ??
+    labels?.get(normalizeModelIdentity(model)) ??
+    labels?.get(modelDisplayKey(model));
+  if (listed) {
+    return listed;
+  }
+  const bare = bareModel(BEDROCK_MODEL_PREFIX.test(model) ? displayModelBase(model) : model);
+  // Newer Claude IDs put the family first, as `claude-opus-5-5`. Older ones put it last, as `claude-3-5-haiku`.
+  const named = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?$/.exec(bare);
+  const versioned = /^claude-(\d+)(?:-(\d+))?-(opus|sonnet|haiku|fable|mythos)$/.exec(bare);
+  if (named || versioned) {
+    const [family, major, minor] = named
+      ? [named[1], named[2], named[3]]
+      : [versioned![3], versioned![1], versioned![2]];
+    return `${MODEL_WORD(family)} ${major}${minor ? `.${minor}` : ''}`;
+  }
+  return gptModelName(bare) ?? model;
+}

@@ -1,6 +1,12 @@
 import { windowedChoice, type ModelChoice } from '../domain/model-catalog';
 import type { CodexAutoCompact } from '../domain/context-detail';
-import { modelWindowOf, namesDeploymentOf, sameModelIdentity, WINDOW_SUFFIX } from '../domain/model-identity';
+import {
+  friendlyModel,
+  modelWindowOf,
+  namesDeploymentOf,
+  sameModelIdentity,
+  WINDOW_SUFFIX,
+} from '../domain/model-identity';
 export type { ModelChoice } from '../domain/model-catalog';
 export { windowedChoice } from '../domain/model-catalog';
 
@@ -116,21 +122,35 @@ export function resolvedChoice(
   return exactChoice(models, value || defaultIdentity(models, context)) ?? windowedChoice(models, value);
 }
 
+// The name of a model that only its ID names. A context window stays in the name.
+function idName(id: string): string {
+  const name = friendlyModel(id);
+  const window = modelWindowOf(id);
+  if (name === id || !window) return name;
+  const size = /^\[(\d+)m\]$/i.exec(window)?.[1];
+  return size ? `${name} with ${size}M context` : id;
+}
+
 export interface ModelPick extends ModelChoice {
   readingLabel: string;
   identity: string;
+  // The row added for an applied default that the list lacks.
+  unlisted?: boolean;
   aliases: string[];
   configuredDefault: boolean;
 }
 export function modelPicks(models: readonly ModelChoice[], context: DefaultContext = {}, live = false): ModelPick[] {
   const rows = new Map<string, ModelPick>();
   const defaultModel = defaultIdentity(models, context);
+  // The rows whose name comes from their ID.
+  const fromId = new Set<string>();
   for (const item of models) {
     const identity = modelIdentity(item);
     const held = rows.get(identity);
     if (held) {
       held.aliases.push(item.value);
       if (held.value === 'default' && item.value !== 'default') {
+        fromId.delete(identity);
         Object.assign(held, item, {
           readingLabel: item.label,
           label: `${item.label}${identity === defaultModel ? ' (default)' : ''}`,
@@ -139,7 +159,8 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
       continue;
     }
     if (item.hidden || (item.value === 'default' && !item.resolvedModel)) continue;
-    const label = item.value === 'default' ? identity : item.label;
+    const label = item.value === 'default' ? idName(identity) : item.label;
+    if (item.value === 'default') fromId.add(identity);
     rows.set(identity, {
       ...item,
       identity,
@@ -151,19 +172,28 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
   }
   if (defaultModel && !rows.has(defaultModel) && !live) {
     const known = models.find((item) => modelIdentity(item) === defaultModel);
+    const label = known?.label ?? idName(defaultModel);
+    if (!known) fromId.add(defaultModel);
     rows.set(defaultModel, {
       value: defaultModel,
       resolvedModel: defaultModel,
       identity: defaultModel,
       aliases: known ? [known.value] : [],
-      readingLabel: known?.label ?? defaultModel,
-      label: `${known?.label ?? defaultModel} (default)`,
+      readingLabel: label,
+      label: `${label} (default)`,
       description: known?.description ?? '',
       efforts: known?.efforts ?? [],
       configuredDefault: true,
+      unlisted: !known,
     });
   }
-  return [...rows.values()];
+  // Two IDs can read as one name, as two Bedrock routes do. A row then keeps its whole ID.
+  const picks = [...rows.values()];
+  return picks.map((row) =>
+    fromId.has(row.identity) && picks.some((other) => other !== row && other.readingLabel === row.readingLabel)
+      ? { ...row, readingLabel: row.identity, label: `${row.identity}${row.configuredDefault ? ' (default)' : ''}` }
+      : row,
+  );
 }
 
 export function selectedModelPick(
@@ -209,7 +239,7 @@ export function effortPicks(models: readonly ModelChoice[], model: string, conte
 export function modelLabel(models: readonly ModelChoice[], model: string, context: DefaultContext = {}): string {
   return (
     selectedModelPick(models, model, context)?.readingLabel ??
-    (model || (context.base?.status === 'loading' ? 'Loading model' : 'Model not reported'))
+    (model ? idName(model) : context.base?.status === 'loading' ? 'Loading model' : 'Model not reported')
   );
 }
 export function effortLabel(
@@ -298,14 +328,20 @@ export function modelMenuSections(
 }
 
 // The newest version of each model, then the older ones. Both parts keep the agent's order. Two labels name one model
-// when only their version differs. A label without a version is never older.
-export function newestFirst<T extends { readingLabel: string }>(rows: readonly T[]): (T & { older: boolean })[] {
+// when only their version differs. A label without a version is never older. Neither is the row whose own value is
+// `default`, or the row added for an applied default that the list lacks.
+export function newestFirst<T extends { readingLabel: string; value: string; unlisted?: boolean }>(
+  rows: readonly T[],
+): (T & { older: boolean })[] {
   const named = rows.map((row) => ({ row, model: versionedName(row.readingLabel) }));
   const marked = named.map(({ row, model }) => ({
     ...row,
-    older: named.some(
-      (other) => model && other.model?.name === model.name && versionAfter(other.model.version, model.version),
-    ),
+    older:
+      row.value !== 'default' &&
+      !row.unlisted &&
+      named.some(
+        (other) => model && other.model?.name === model.name && versionAfter(other.model.version, model.version),
+      ),
   }));
   return [...marked.filter((row) => !row.older), ...marked.filter((row) => row.older)];
 }

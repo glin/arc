@@ -637,7 +637,7 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
         detail,
         name: [`${SPEND_LABEL}, ${percent}% used`, resets, resetsExact, detail].filter(Boolean).join(', '),
       });
-      figures.push({ percent, unit: SPEND_LABEL, level });
+      figures.push({ percent, unit: SPEND_LABEL.toLowerCase(), level });
       spoken.push(`${percent}% of ${SPEND_SPOKEN}`);
     }
     // Keep agents with only model-scoped limits in their own group. Omit them from the collapsed line, which has no account-wide figure for them.

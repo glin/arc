@@ -11,7 +11,17 @@ export {
 import { MIXED_SPEEDS } from './view/card-words.ts';
 export type { RelativeStep } from './view/time.ts';
 export { formatTokens } from './view/tokens.ts';
-import { modelWindowOf, normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity.ts';
+import {
+  BEDROCK_MODEL_PREFIX,
+  friendlyModel,
+  modelDisplayKey,
+  modelFullKey,
+  modelWindowOf,
+  normalizeModelIdentity,
+  type ModelLabels,
+} from './domain/model-identity.ts';
+export { friendlyModel, modelDisplayKey, modelFullKey } from './domain/model-identity.ts';
+export type { ModelLabels } from './domain/model-identity.ts';
 import type { ListedModel } from './domain/model-catalog.ts';
 import { canonicalPriceTier, BEDROCK_PROVIDERS } from './pricing';
 
@@ -110,34 +120,6 @@ export function modelPhrase(identity: readonly (string | null | undefined)[], sp
   return [named, speed].filter(Boolean).join(speed === MIXED_SPEEDS ? ' · ' : ' ');
 }
 
-const MODEL_WORD = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
-
-const BEDROCK_MODEL_PREFIX = /^(?:(?:[a-z]{2}|global|apac|us-gov)\.)?(?:anthropic\.(?=claude-)|openai\.(?=gpt-))/i;
-const CLAUDE_DEPLOYMENT_SUFFIX = /-v\d+(?::\d+)?(?=\[[^\]]*\]$|$)/i;
-
-function displayModelBase(model: string): string {
-  const base = model.replace(BEDROCK_MODEL_PREFIX, '');
-  return /^claude-/i.test(base) ? base.replace(CLAUDE_DEPLOYMENT_SUFFIX, '') : base;
-}
-
-// Catalog lookup and export capture use the same display key for bare and Bedrock IDs.
-export function modelDisplayKey(model: string): string {
-  return normalizeModelIdentity(displayModelBase(model.trim()));
-}
-
-// The key of a model's own label: its full ID, with the routing prefix kept. The window, the snapshot date
-// and a Claude deployment suffix do not change it. Catalog lookup and export capture share this key.
-export function modelFullKey(model: string): string {
-  const id = model.trim();
-  return normalizeModelIdentity(
-    /^claude-/i.test(id.replace(BEDROCK_MODEL_PREFIX, '')) ? id.replace(CLAUDE_DEPLOYMENT_SUFFIX, '') : id,
-  );
-}
-
-// Display names keyed by modelDisplayKey. A Bedrock ID, with or without a routing prefix, also keeps
-// its label under its full ID from modelFullKey.
-export type ModelLabels = ReadonlyMap<string, string>;
-
 // Display names from the model lists the CLIs publish, earlier lists first. Each entry names its
 // `value` and its `resolvedModel`. A `default` entry
 // names a choice, not a model. An entry whose label repeats its ID has no display name. An entry
@@ -181,21 +163,6 @@ export function sameModelLabels(left: ModelLabels, right: ModelLabels): boolean 
   return left.size === right.size && [...left].every(([key, label]) => right.get(key) === label);
 }
 
-// A context suffix such as `[1m]` and a snapshot date name the same model.
-const bareModel = (model: string): string =>
-  model
-    .replace(WINDOW_SUFFIX, '')
-    .replace(/-\d{8}$/, '')
-    .replace(/-\d{4}-\d{2}-\d{2}$/, '');
-
-// The spelling the Codex model list uses for an OpenAI GPT ID without a display name, so
-// `gpt-6.1-sol` reads `GPT-6.1-Sol`. Null for any other ID.
-function gptModelName(model: string): string | null {
-  const gpt = /^gpt-(\d+(?:\.\d+)?)((?:-[a-z]+)*)$/.exec(model);
-  if (!gpt) return null;
-  return [`GPT-${gpt[1]}`, ...gpt[2].split('-').filter(Boolean).map(MODEL_WORD)].join('-');
-}
-
 // A model's compact name, for turn headers, child rows and the prompt box. An ID that starts with
 // `claude-` reads its reading name, as `Opus 5.5`, or its `shortModel` form when nothing names it.
 // GPT and qualified Bedrock IDs use their reading names. Other IDs use shortModel, so a bare
@@ -212,35 +179,6 @@ export function compactModel(model: string | null | undefined, labels?: ModelLab
     return friendlyModel(model, labels);
   }
   return shortModel(model);
-}
-
-// A model's reading name. The display name a CLI's model list gives it comes first. Otherwise
-// `claude-opus-5-5-20261001` reads `Opus 5.5` and `gpt-6.1-sol` reads `GPT-6.1-Sol`. Any other
-// model reads its recorded ID, and a missing model reads `Model not recorded`.
-export function friendlyModel(model: string | null | undefined, labels?: ModelLabels): string {
-  if (!model) {
-    return 'Model not recorded';
-  }
-  // The full ID comes before the shared name. An older export can hold the qualified ID, with its deployment
-  // suffix, as its key.
-  const listed =
-    labels?.get(modelFullKey(model)) ??
-    labels?.get(normalizeModelIdentity(model)) ??
-    labels?.get(modelDisplayKey(model));
-  if (listed) {
-    return listed;
-  }
-  const bare = bareModel(BEDROCK_MODEL_PREFIX.test(model) ? displayModelBase(model) : model);
-  // Newer Claude IDs put the family first, as `claude-opus-5-5`. Older ones put it last, as `claude-3-5-haiku`.
-  const named = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d+))?$/.exec(bare);
-  const versioned = /^claude-(\d+)(?:-(\d+))?-(opus|sonnet|haiku|fable|mythos)$/.exec(bare);
-  if (named || versioned) {
-    const [family, major, minor] = named
-      ? [named[1], named[2], named[3]]
-      : [versioned![3], versioned![1], versioned![2]];
-    return `${MODEL_WORD(family)} ${major}${minor ? `.${minor}` : ''}`;
-  }
-  return gptModelName(bare) ?? model;
 }
 
 // Formats binary megabytes with one decimal below 10 MB and whole numbers above it.

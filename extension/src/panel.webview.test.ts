@@ -20099,6 +20099,10 @@ function catalogRefreshFixture(
     answer: null as object | 'unavailable' | null,
     cwd: 'C:/workspace' as string | null,
     cliFile: null as import('./agentwire').CliFile | null,
+    // What a new idle child and a running child answer for models, and what the profile gate finds.
+    freshModels: [] as import('./agentwire').ModelChoice[],
+    liveModels: null as import('./agentwire').ModelList | null,
+    profileRead: () => {},
   };
   const accountFor = (agent: string, key: string) =>
     control.accounts.get(key) ?? { folder: 'default', key: catalogUsageKeys[agent] ?? null };
@@ -20201,7 +20205,7 @@ function catalogRefreshFixture(
     },
     context: { subscriptions: [] },
     fs: watchers.fileSystem,
-    usageGate: { refresh: async () => {} },
+    usageGate: { refresh: async () => control.profileRead() },
     usageLogin: new UsageLoginChecks(),
     sharedUsageWindow: undefined,
     usageReads,
@@ -20247,7 +20251,7 @@ function catalogRefreshFixture(
             modelCalls.push(key);
             if (control.holdModels) await control.holdModels;
             if (control.failure === 'throw') throw new Error('read failed');
-            return null;
+            return control.liveModels;
           },
         }),
     },
@@ -20293,7 +20297,7 @@ function catalogRefreshFixture(
           );
         return {
           usage: {},
-          models: control.failure === 'empty' ? null : { readAt: Date.now(), models: [] },
+          models: control.failure === 'empty' ? null : { readAt: Date.now(), models: control.freshModels },
           commands: [],
         };
       }),
@@ -20341,6 +20345,44 @@ function catalogRefreshFixture(
     sourceOf,
     readLive: compiled.readFrom as (key: string, force: boolean, attempt?: number, operation?: number) => Promise<void>,
   };
+}
+
+for (const session of ['no running', 'an idle', 'a busy']) {
+  test(`Read again after sign-in replaces the signed-out model list with ${session} Claude session`, async () => {
+    const rows = (count: number) =>
+      Array.from({ length: count }, (_, at) => ({
+        value: `model-${at}`,
+        label: `Model ${at}`,
+        description: '',
+        efforts: [],
+      }));
+    const book = catalogUsageBook();
+    book.setAccount('claude', null);
+    const fixture = catalogRefreshFixture(book);
+    const signedOut = { readAt: Date.now(), models: rows(5) };
+    fixture.models.note('claude', signedOut);
+    Object.assign(fixture.control, {
+      agent: 'claude',
+      live: session !== 'no running',
+      ownerBusy: session === 'a busy',
+      freshModels: rows(16),
+      // A child from before the sign-in would still answer with its own list.
+      liveModels: signedOut,
+      profileRead: () => book.setAccount('claude', catalogUsageKeys.claude),
+    });
+    // The running child recorded no account when it started.
+    fixture.control.accounts.set('live', { folder: 'default', key: null });
+
+    fixture.refresh('claude', true);
+
+    await vi.waitFor(() => assert.equal(fixture.models.get('claude')?.models.length, 16));
+    assert.deepEqual(
+      fixture.calls.filter((call) => !call.startsWith('MCP ')),
+      ['catalog'],
+      'a new child answers, and the running one is not read',
+    );
+    assert.deepEqual(fixture.modelCalls, [], 'the child from before the sign-in is not asked for models');
+  });
 }
 
 for (const live of [false, true]) {
@@ -58593,6 +58635,10 @@ test('an effort press on a session is checked against the model that applies whe
   book = withSessionSettings(book, 's', { ...sessionSettings(book, 's'), selectedModel: 'b' });
   await setEffortFor('claude', 's', 'max', 'a');
   assert.deepEqual([sessionSettings(book, 's').selectedEffort, sessionSettings(book, 's').effortModel], ['max', 'b']);
+  assert.deepEqual(sent, ['max']);
+  // The panel knows no catalog row for the model that now runs, so the menu's model does not stand in for it.
+  scope.panel.effortModelFor = () => '';
+  await assert.rejects(setEffortFor('claude', 's', 'low', 'b'), /Effort not changed\./);
   assert.deepEqual(sent, ['max']);
 });
 

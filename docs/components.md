@@ -218,7 +218,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/composer-editing.ts` | Browser-safe prompt-history key decisions, the platform send chord, completion token parsing, command matching, and Remote Control command recognition | no |
 | `pathcompletion.ts` | Host-safe immediate directory resolution, filtering, ordering, and completion bounds | no |
 | `domain/labels.ts` | Browser-safe label identity, name ceiling, typed-name warning, label-count wording rules, and the choice of the row Tab applies | no |
-| `domain/model-identity.ts` | Model id comparison shared by transcript turns and the Prompt box: window suffix, snapshot date, Bedrock prefix, and deployment suffix | no |
+| `domain/model-identity.ts` | Model id comparison shared by transcript turns and the Prompt box: window suffix, snapshot date, Bedrock prefix, and deployment suffix. Reading names of model ids | no |
 | `domain/version.ts` | Release version parsing and semantic-version ordering for the Claude snapshot setup floor and the Codex applied-defaults floor | no |
 | `domain/link-path.ts` | Browser-safe local-path and URI-scheme classification, local link location parsing and display text, the host split of a web address, HTML and Markdown matching, and explicit browser destination contracts | no |
 | `domain/file-citation.ts` | Bounded assistant-directive grammar, source masking, and native literal file destination admission | no |
