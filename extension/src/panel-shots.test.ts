@@ -685,6 +685,11 @@ test('demo context replies cover both providers and preserve request identities 
     assert.equal(reply.detail.used, sample.contextTokens);
     assert.equal(reply.detail.capacity, sample.contextWindow);
     assert.equal(reply.detail.measurement, sample.agent === 'codex' ? 'local-estimate' : 'provider-estimate');
+    if (sample.agent === 'codex') {
+      const limit = Math.floor(Math.round(sample.contextWindow! * 100 / 95) * 9 / 10);
+      assert.equal(reply.detail.autoCompactLimit, limit);
+      assert.equal(reply.detail.remaining, Math.max(0, limit - sample.contextTokens));
+    }
     assert.equal(reply.detail.categories.reduce((sum, row) => sum + row.tokens, 0), reply.detail.used);
   }
 });

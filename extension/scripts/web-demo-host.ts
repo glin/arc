@@ -39,7 +39,7 @@ export const DEMO_HOST_POLICY = {
   sendPrompt: 'noop',
   importPromptRecovery: 'handled',
   compact: 'noop',
-  compactWhenIdle: 'noop',
+  compactWhenIdle: 'handled',
   cancelCompaction: 'noop',
   dismissLive: 'noop',
   restoreLive: 'noop',
@@ -84,7 +84,9 @@ export const DEMO_HOST_POLICY = {
 
 export function demoContextReply(
   message: Extract<PanelToHost, { type: 'contextDetail' }>,
-  sample: Pick<Turn, 'agent' | 'model' | 'contextTokens' | 'contextWindow'>,
+  sample: Pick<Turn, 'agent' | 'model' | 'contextTokens' | 'contextWindow'> & {
+    autoCompact?: { limit: number | null };
+  },
   capturedAt: number,
 ) {
   const provider = sample.agent === 'codex' ? 'codex' : 'claude';
@@ -138,6 +140,7 @@ export function demoContextReply(
           model,
           used,
           capacity,
+          autoCompact: sample.autoCompact,
           categories,
         }
       : {

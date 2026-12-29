@@ -2,6 +2,8 @@
   "config": {
     "model": null,
     "model_reasoning_effort": null,
-    "service_tier": null
+    "service_tier": null,
+    "model_auto_compact_token_limit": null,
+    "model_auto_compact_token_limit_scope": null
   }
 }

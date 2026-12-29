@@ -7,6 +7,8 @@
   let trail = placeRules.visitPlace(placeRules.emptyTrail(), selected);
   let layout = { cardLayout: 'two-columns', promptPosition: 'above', response: 'latest' };
   let autoCompact = { whenIdle: false, idleMinimum: 150_000 };
+  const idleChoices = new Map();
+  const idlePresses = new Map();
   let views = sample.payloads[selected].views;
   let railFilters = sample.payloads[selected].railFilters;
   const pinnedTop = new Set(sample.payloads[selected].pinnedTop);
@@ -117,11 +119,32 @@
       sessionAdoptions: [],
     });
   }
+  function usage() {
+    const original = sample.payloads[selected].usage;
+    const context = original.composer.context;
+    if (!context?.idle) return original;
+    return {
+      ...original,
+      composer: {
+        ...original.composer,
+        context: {
+          ...context,
+          idle: {
+            ...context.idle,
+            on: idleChoices.get(selected) ?? autoCompact.whenIdle,
+            minimum: autoCompact.idleMinimum,
+            press: idlePresses.get(selected),
+          },
+        },
+      },
+    };
+  }
   function render() {
     const { queryContext, ...original } = sample.payloads[selected];
     deliver({ type: 'queryContext', queryContext });
     deliver({
       ...original,
+      usage: usage(),
       comments,
       rail: railRows(),
       labels: labelRules.labelCounts(labels),
@@ -305,9 +328,17 @@
           else break;
           deliver({ type: 'layout', layout });
           break;
+        case 'compactWhenIdle':
+          if (message.session !== selected || !sample.payloads[selected].usage.composer.context?.idle) break;
+          if (message.on === autoCompact.whenIdle) idleChoices.delete(selected);
+          else idleChoices.set(selected, message.on);
+          idlePresses.set(selected, message.press);
+          deliver({ type: 'usage', usage: usage() });
+          break;
         case 'setAutoCompact':
           autoCompact = { ...autoCompact, [message.key]: message.value };
           deliver({ type: 'autoCompact', autoCompact });
+          deliver({ type: 'usage', usage: usage() });
           break;
         case 'saveState':
           browserState = message.state;

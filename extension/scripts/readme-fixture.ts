@@ -43,6 +43,7 @@ import {
 import type { TurnComment } from '../src/turncomments.ts';
 import { railCacheMarkOf, sessionParentOf } from '../src/turnrail.ts';
 import { DEMO_DEFAULTS, DEMO_MODELS } from './demo-catalog.ts';
+import { idleCompactTerms } from '../src/idlecompact.ts';
 import type { PinnedSetup } from '../src/domain/session-setups.ts';
 import type { RailCard, RailStatus, SessionParentEdge } from '../src/turnrail.ts';
 import { RAIL_FOLDS } from '../src/view/rail.ts';
@@ -841,7 +842,12 @@ const demoReadStateSummary = `Finished sessions stay unread when you switch view
  }
 \`\`\`
 
-Regression tests cover both behaviors.`;
+Regression tests cover both behaviors.
+
+<details><summary>Regression test coverage</summary>
+
+The tests switch views with two unread sessions, then open one result and check that the other stays unread.
+</details>`;
 
 const demoReadStateEarlierReply = {
   text: 'The first regression test passes. Switching views keeps both unread marks until you open a result.',
@@ -1832,6 +1838,7 @@ export function demoContextSample(sessionId: string) {
     model: item.model,
     contextTokens: newest?.contextAfter ?? item.contextTokens,
     contextWindow: item.contextWindow,
+    autoCompact: item.agent === 'codex' ? DEMO_DEFAULTS.codex.base?.autoCompact : undefined,
   };
 }
 
@@ -2056,6 +2063,7 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
         : null,
     effectivePermissionMode: item.agent === 'claude' ? 'auto' : null,
     context: { used: demoContextSample(selected).contextTokens, max: item.contextWindow ?? 200_000 },
+    idleCompact: demoParentEdges.has(selected) ? null : { ...idleCompactTerms(item.agent, 150_000), setting: false },
     nextTurn: nextTurnBasisOf(
       item,
       (DEMO_COMPACTIONS[selected] ?? []).reduce<Compaction | null>(

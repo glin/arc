@@ -515,6 +515,15 @@ describe('read-only web demo', () => {
           });
         };
         const main = page.locator('#list .turn').first();
+        const details = main.locator('.summary details').first();
+        await details.locator('summary').click();
+        await details.locator('p').first().waitFor({ state: 'visible' });
+        await expect
+          .poll(async () => (await details.locator('p').first().innerText()).trim().length)
+          .toBeGreaterThan(0);
+        await capture('details-open');
+        await details.locator('summary').click();
+        await expect.poll(() => details.getAttribute('open')).toBeNull();
         // Only a build that loaded the highlighter wraps fenced code in token spans.
         const turns = page.locator('#list .turn');
         await turns.nth(0).locator('pre .tok-add').first().waitFor();
@@ -584,25 +593,57 @@ describe('read-only web demo', () => {
         expect(await page.locator('#chippop .sharerows .costrow').count()).toBe(2);
         await capture('subagent-context');
         await page.keyboard.press('Escape');
+        await page.locator('.sessionstats [data-metric="context"]').click();
+        await page.locator('#chippop.pinned .popmainhead .chippoplabel').waitFor();
+        await page.locator('#chippop.pinned .popmainbar').waitFor();
+        await capture('session-context');
+        await page.keyboard.press('Escape');
         await page.locator('.sessionstats [data-metric="cache-expiry"]').click();
         await page.locator('#chippop').waitFor({ state: 'visible' });
         await capture('session-cache-expiry');
         await page.keyboard.press('Escape');
-        for (const session of ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12']) {
+        for (const session of ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'arc-codex-read-state']) {
           if (width === 1280) await page.locator(`[data-control="rail:${session}"]`).first().click();
           else await page.locator('[data-control="picker"]').selectOption(session);
           await page.locator('.cctx').focus();
           const detail = page.locator('#composer-context-detail');
-          await expect.poll(() => detail.locator('.context-categories li').count(), { timeout: 5_000 }).toBe(10);
+          await detail
+            .getByText(session === 'arc-codex-read-state' ? 'Instructions' : 'System prompt', { exact: true })
+            .waitFor({ state: 'visible' });
           expect(await detail.textContent()).not.toContain('Loading');
-          expect(await detail.locator('.context-messages .context-message-children li').allTextContents()).toEqual([
-            expect.stringContaining('Tool results'),
-            expect.stringContaining('Assistant messages'),
-            expect.stringContaining('Tool calls'),
-            expect.stringContaining('User messages'),
-            expect.stringContaining('Redirected context'),
-            expect.stringContaining('Unattributed'),
-          ]);
+          if (session !== 'arc-codex-read-state') {
+            const children = await detail.locator('.context-messages .context-message-children li').allTextContents();
+            const names = [
+              'Tool results',
+              'Assistant messages',
+              'Tool calls',
+              'User messages',
+              'Redirected context',
+              'Unattributed',
+            ];
+            assert.equal(children.length, names.length);
+            assert.ok(children.every((text, index) => text.trim().startsWith(names[index])));
+          }
+          const idle = detail.getByRole('button', { name: 'Compact when idle' });
+          const checkIdle = async (on: string) => expect.poll(() => idle.getAttribute('aria-pressed')).toBe(on);
+          await checkIdle('false');
+          if (session !== 'arc-codex-read-state') {
+            await idle.click();
+            await checkIdle('true');
+          } else {
+            await page.keyboard.press('Escape');
+            await page.locator('[data-control^="sessionlayout:"]').click();
+            await page.locator('[data-control="autocompact:whenIdle:true"]').click();
+            await page.keyboard.press('Escape');
+            await page.locator('.cctx').focus();
+            await checkIdle('true');
+            await page.keyboard.press('Escape');
+            await page.locator('[data-control^="sessionlayout:"]').click();
+            await page.locator('[data-control="autocompact:whenIdle:false"]').click();
+            await page.keyboard.press('Escape');
+            await page.locator('.cctx').focus();
+            await checkIdle('false');
+          }
           if (process.env.ARC_DEMO_SHOTS) {
             fs.mkdirSync(process.env.ARC_DEMO_SHOTS, { recursive: true });
             await page.screenshot({
@@ -624,9 +665,34 @@ describe('read-only web demo', () => {
           });
         await child.click();
         await page.locator('[data-control="session:arc-demo-sketch"]').waitFor();
+        await page.locator('.cctx').focus();
+        expect(await page.locator('#composer-context-detail .context-idle').count()).toBe(0);
+        await page.keyboard.press('Escape');
         expect(await page.locator('#list .turn .head').first().getAttribute('aria-label')).toContain('Codex');
         await page.locator('[data-control="sessionparent:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').click();
         await page.locator('[data-control="session:7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91"]').waitFor();
+        await page.locator('.cctx').focus();
+        await expect
+          .poll(() => page.locator('#composer-context-detail .context-idle').getAttribute('aria-pressed'))
+          .toBe('true');
+        await page.keyboard.press('Escape');
+        await page.locator('[data-control^="sessionlayout:"]').click();
+        await page.locator('[data-control="autocompact:whenIdle:true"]').click();
+        await page.keyboard.press('Escape');
+        await page.locator('.cctx').focus();
+        await expect
+          .poll(() => page.locator('#composer-context-detail .context-idle').getAttribute('aria-pressed'))
+          .toBe('true');
+        await page.locator('#composer-context-detail .context-idle').click();
+        await page.keyboard.press('Escape');
+        await page.locator('[data-control^="sessionlayout:"]').click();
+        await page.locator('[data-control="autocompact:whenIdle:false"]').click();
+        await page.keyboard.press('Escape');
+        await page.locator('.cctx').focus();
+        await expect
+          .poll(() => page.locator('#composer-context-detail .context-idle').getAttribute('aria-pressed'))
+          .toBe('false');
+        await page.keyboard.press('Escape');
         expect(await page.locator('#list .turn').count()).toBe(3);
         if (width === 1280) {
           await page.locator('[data-control="railarchived"]').click();
