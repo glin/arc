@@ -456,9 +456,9 @@ export interface Repetition {
 
 export type Side = 'baseline' | 'candidate';
 
-// The first repetition runs the baseline first. Each later repetition swaps the order of the one before.
-export function sidesOf(index: number): readonly Side[] {
-  return index % 2 === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
+export function sidesOf(index: number, candidateFirst = false): readonly Side[] {
+  const candidateStarts = index % 2 === 0 ? candidateFirst : !candidateFirst;
+  return candidateStarts ? ['candidate', 'baseline'] : ['baseline', 'candidate'];
 }
 
 // Run the sides in turn, `repeat` times each, in the order of `sidesOf`. Each side passes one build directory to every
@@ -466,6 +466,7 @@ export function sidesOf(index: number): readonly Side[] {
 // profile and store. Before each repetition, the runner deletes the scratch of the one before, unless `keep` is set.
 export async function runRepetitions(options: {
   repeat: number;
+  candidateFirst?: boolean;
   buildDirectory: (side: Side) => string;
   run: (side: Side, index: number, buildDirectory: string) => Promise<Repetition>;
   keep?: boolean;
@@ -474,7 +475,7 @@ export async function runRepetitions(options: {
   const out: Record<Side, Repetition[]> = { baseline: [], candidate: [] };
   let previous: string | null = null;
   for (let index = 0; index < options.repeat; index++)
-    for (const side of sidesOf(index)) {
+    for (const side of sidesOf(index, options.candidateFirst)) {
       if (previous && !options.keep) (options.discard ?? discardScratch)(previous);
       const repetition = await options.run(side, index, options.buildDirectory(side));
       out[side].push(repetition);
@@ -653,12 +654,13 @@ function runName({ side, commit, run }: Pick<RunState, 'side' | 'commit' | 'run'
   return `${side} ${commit}, run ${run} of ${repeat}`;
 }
 
-// The text of `status.md`: the run that starts now, or the report once it exists, then the state of each finished run.
+// `status.md` names the current run or report, followed by the finished runs and any comparison misses.
 // A job that its time limit stops leaves this file, so it names the run that the limit stopped.
 export function statusText(
   current: { side: Side; commit: string; run: number; startedAt: string } | 'reported',
   finished: RunState[],
   repeat: number,
+  comparisonMisses: readonly string[] = [],
 ): string {
   const head =
     current === 'reported'
@@ -668,7 +670,7 @@ export function statusText(
     (state) =>
       `- ${runName(state, repeat)}: ${state.complete ? 'complete.' : `incomplete. ${state.note ?? 'The run left no note.'}`}`,
   );
-  return [head, ...(states.length ? ['', 'Finished runs:', ...states] : [])].join('\n') + '\n';
+  return [head, ...(states.length ? ['', 'Finished runs:', ...states] : []), ...comparisonMisses].join('\n') + '\n';
 }
 
 // What a comparison calls outside itself. A test replaces them.
@@ -809,10 +811,15 @@ function refusalReasons(result: RunResult, side: Side, requirements: RefusalRequ
     values.firstListPostOrder === order,
     `place the first list post ${side === 'candidate' ? 'before' : 'after'} the first discovery request`,
   );
-  const floor = requirements.minimumFirstWaitMs;
-  if (side === 'baseline' && floor !== undefined) {
+  if (side === 'baseline') {
+    const floor = requirements.minimumFirstWaitMs ?? 0;
     const wait = values.firstDiscoveryWaitMs;
-    check('firstDiscoveryWaitMs', wait, Number.isFinite(wait) && wait! >= floor, `reach ${floor} ms`);
+    check(
+      'firstDiscoveryWaitMs',
+      wait,
+      wait !== undefined && Number.isFinite(wait) && wait > 0 && wait >= floor,
+      floor > 0 ? `reach ${floor} ms` : 'be above 0 ms',
+    );
   }
   return reasons;
 }
@@ -1072,6 +1079,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     };
     const repetitions = await runRepetitions({
       repeat,
+      candidateFirst: args.includes('--candidate-first'),
       buildDirectory: (side) => path.join(output, `${side}-build`),
       run,
       keep: args.includes('--keep'),
@@ -1102,6 +1110,27 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     refusal?.minimumFirstWaitMs !== undefined && firstRenderPostedGainMs !== null && firstRenderPostedGainMs <= 0
       ? `Candidate ${runCount === 1 ? 'run 1' : `runs 1 to ${runCount}`} median firstRenderPosted reads ${candidatePosting} ms. It must be below the baseline median of ${baselinePosting} ms.`
       : null;
+  const timing = (value: number) => (Number.isFinite(value) ? `${value} ms` : 'not reported');
+  const pairMisses = refusal
+    ? baselineResults.flatMap((baselineResult, index) => {
+        const baseline = baselineResult.startupRecord?.stages;
+        const candidate = candidateResults[index].startupRecord?.stages;
+        const timings = [
+          ['firstRenderPosted', 'firstRenderPosted'],
+          ['firstUsableRowMs', 'firstUsableRow'],
+        ] as const;
+        return timings.flatMap(([name, stage]) => {
+          const base = baseline?.[stage] ?? NaN;
+          const next = candidate?.[stage] ?? NaN;
+          if (Number.isFinite(base) && Number.isFinite(next) && next < base) return [];
+          const run = index + 1;
+          return [
+            `Candidate run ${run} ${name} reads ${timing(next)}. It must be below baseline run ${run}, which reads ${timing(base)}.`,
+          ];
+        });
+      })
+    : [];
+  const comparisonMisses = [...pairMisses, ...(postingMiss ? [postingMiss] : [])];
   const discovery = refusal
     ? finished.map(({ side, run }) => {
         const requests = runs[side][run - 1]?.refusedParentStartup?.['discoveryRequests:completeDiscovery'];
@@ -1123,7 +1152,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     !missing.baseline.length &&
     !missing.candidate.length &&
     !shortfalls.length &&
-    (!refusal || (finished.every((state) => state.complete) && !postingMiss));
+    (!refusal || (finished.every((state) => state.complete) && !comparisonMisses.length));
   const regressions = measures.filter((m) => m.regressed).map((m) => m.name);
   // The result line opens the report, and a line for each incomplete run follows it. Its note names what the runner
   // reported, each floor of `--prove-scale` that the run misses and each measure that it lacks. The run order and UTC
@@ -1135,7 +1164,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
         ...finished
           .filter((state) => !state.complete)
           .map((state) => `Incomplete run: ${runName(state, runCount)}. ${state.note ?? 'The run left no note.'}`),
-        ...(postingMiss ? [postingMiss] : []),
+        ...comparisonMisses,
       ].join('\n\n')
     : regressions.length
       ? `Result: regressed: ${regressions.join(', ')}.`
@@ -1162,15 +1191,16 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     ...(runOrder.length ? [`Run order: ${runOrder.join(', ')}.`] : []),
     ...(midnight ? [midnight] : []),
   ].join('\n\n');
-  // Each side reads its state from the runs that `compare.md` and `status.md` count, with the note of its first
-  // incomplete run.
+  // Each side reports its first incomplete run. The candidate also reports missed timing comparisons.
   const sideReport = (side: Side, label: string, runs: RunResult[]) => {
     const states = finished.filter((state) => state.side === side);
+    const misses = side === 'candidate' ? comparisonMisses : [];
+    const notes = [states.find((state) => !state.complete)?.note, ...misses].filter(Boolean);
     return {
       label,
       source: runs[0]?.source ?? null,
-      complete: states.every((state) => state.complete) && (side === 'baseline' || !postingMiss),
-      note: states.find((state) => !state.complete)?.note ?? (side === 'candidate' ? postingMiss : null),
+      complete: states.every((state) => state.complete) && !misses.length,
+      note: notes.join(' ') || null,
       repetitions: runs.length,
     };
   };
@@ -1206,7 +1236,7 @@ async function compareBuilds(args: string[], output: string, dependencies: Compa
     },
     table,
   );
-  fs.writeFileSync(path.join(output, 'status.md'), statusText('reported', finished, runCount));
+  fs.writeFileSync(path.join(output, 'status.md'), statusText('reported', finished, runCount, comparisonMisses));
   process.stdout.write(`\n${table}\n\nComparison: ${output}\n`);
   if (!complete) {
     process.stderr.write('A run remained incomplete or missed a required measure, so the comparison proves nothing.\n');

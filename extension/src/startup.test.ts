@@ -2468,7 +2468,7 @@ function runnerResult(end: Record<string, number> = {}, firstUsableRow = 60_000)
 test('the refused-parent comparison requires the path and timings on each side', async () => {
   const root = tempDir('compare-refused-parent');
   const result = (side: 'baseline' | 'candidate') => {
-    const base = runnerResult();
+    const base = runnerResult({}, side === 'baseline' ? 9000 : 4000);
     return {
       ...base,
       startupRecord: {
@@ -2529,7 +2529,11 @@ test('the refused-parent comparison requires the path and timings on each side',
   assert.doesNotMatch(passed.markdown, /\| firstCostPostedMs \|/);
   assert.match(passed.markdown, /No run reports [^.]*firstCostPostedMs/);
 
-  for (const [side, name, detail, change] of [
+  const shortWait = result('baseline');
+  shortWait.refusedParentStartup.firstDiscoveryWaitMs = 1413;
+  assert.equal((await compare('short-wait', shortWait, result('candidate'), refusalFlags)).status, 0);
+
+  for (const [side, name, detail, change, options = refusalFlags] of [
     [
       'baseline',
       'cachedLinks:refused:parent',
@@ -2613,10 +2617,35 @@ test('the refused-parent comparison requires the path and timings on each side',
     [
       'baseline',
       'firstDiscoveryWaitMs',
+      /reads not reported.*above 0 ms/,
+      (run) => {
+        delete run.refusedParentStartup.firstDiscoveryWaitMs;
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
+      /reads 0.*above 0 ms/,
+      (run) => {
+        run.refusedParentStartup.firstDiscoveryWaitMs = 0;
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
+      /reads -1.*above 0 ms/,
+      (run) => {
+        run.refusedParentStartup.firstDiscoveryWaitMs = -1;
+      },
+    ],
+    [
+      'baseline',
+      'firstDiscoveryWaitMs',
       /reads 1999.*reach 2000 ms/,
       (run) => {
         run.refusedParentStartup.firstDiscoveryWaitMs = 1999;
       },
+      flags,
     ],
     [
       'baseline',
@@ -2625,6 +2654,7 @@ test('the refused-parent comparison requires the path and timings on each side',
       (run) => {
         delete run.refusedParentStartup.firstDiscoveryWaitMs;
       },
+      flags,
     ],
     [
       'candidate',
@@ -2652,22 +2682,58 @@ test('the refused-parent comparison requires the path and timings on each side',
     ],
     [
       'candidate',
-      'median firstRenderPosted',
-      /reads 8000 ms.*below.*8000 ms/,
+      'firstRenderPosted',
+      /reads 8000 ms.*below baseline run 1, which reads 8000 ms/,
       (run) => {
         run.startupRecord.stages.firstRenderPosted = 8000;
       },
     ],
-  ] satisfies ['baseline' | 'candidate', string, RegExp, (run: ReturnType<typeof result>) => void][]) {
+    [
+      'candidate',
+      'firstRenderPosted',
+      /reads 8100 ms.*below baseline run 1, which reads 8000 ms/,
+      (run) => {
+        run.startupRecord.stages.firstRenderPosted = 8100;
+      },
+    ],
+    [
+      'candidate',
+      'firstUsableRowMs',
+      /reads 9000 ms.*below baseline run 1, which reads 9000 ms/,
+      (run) => {
+        run.startupRecord.stages.firstUsableRow = 9000;
+      },
+    ],
+    [
+      'candidate',
+      'firstUsableRowMs',
+      /reads 9100 ms.*below baseline run 1, which reads 9000 ms/,
+      (run) => {
+        run.startupRecord.stages.firstUsableRow = 9100;
+        run.startupRecord.stages.completeRender = 10_100;
+        Object.assign(run.soak.end, { firstUsableRowMs: 4000 });
+      },
+    ],
+    [
+      'candidate',
+      'firstUsableRowMs',
+      /reads not reported.*below baseline run 1, which reads 9000 ms/,
+      (run) => {
+        delete run.startupRecord.stages.firstUsableRow;
+      },
+    ],
+  ] satisfies ['baseline' | 'candidate', string, RegExp, (run: ReturnType<typeof result>) => void, string[]?][]) {
     const results = { baseline: result('baseline'), candidate: result('candidate') };
     change(results[side]);
-    const failure = await compare('missed', results.baseline, results.candidate, flags);
+    const failure = await compare('missed', results.baseline, results.candidate, options);
     assert.equal(failure.status, 2, failure.markdown);
-    const line = failure.markdown
+    const lines = failure.markdown
       .split('\n')
-      .find((line) => line.toLowerCase().includes(side) && line.includes('run 1') && line.includes(name));
-    assert.ok(line, failure.markdown);
-    assert.match(line, detail);
+      .filter((line) => line.toLowerCase().includes(side) && line.includes('run 1') && line.includes(name));
+    assert.match(lines.join('\n'), detail, failure.markdown);
+    const report = JSON.parse(failure.json);
+    assert.match(report[side].note, detail);
+    if (name === 'firstDiscoveryWaitMs') assert.equal(report.baseline.note.match(/firstDiscoveryWaitMs/g)?.length, 1);
   }
 
   const baseline = result('baseline');
@@ -2675,13 +2741,13 @@ test('the refused-parent comparison requires the path and timings on each side',
   const postedLater = result('candidate');
   postedLater.startupRecord.stages.firstRenderPosted = 8100;
   const withoutMinimum = await compare('posting-without-minimum', baseline, postedLater, refusalFlags);
-  assert.equal(withoutMinimum.status, 0);
+  assert.equal(withoutMinimum.status, 2);
   assert.match(withoutMinimum.markdown, /Posting gain .*: -100 ms/);
   assert.equal((await compare('posting-with-minimum', baseline, postedLater, flags)).status, 2);
   postedLater.startupRecord.stages.firstRenderPosted = 12_001;
   const postingRegression = await compare('posting-regression', baseline, postedLater, refusalFlags);
-  assert.equal(postingRegression.status, 1);
-  assert.match(postingRegression.markdown, /Result: regressed: firstRenderPosted\./);
+  assert.equal(postingRegression.status, 2);
+  assert.match(postingRegression.markdown, /Result: incomplete\./);
 
   candidate.discoveryCompleteMs = 13_501;
   assert.equal((await compare('regression', baseline, candidate, flags)).status, 1);
@@ -2710,47 +2776,103 @@ test('the refused-parent comparison requires the path and timings on each side',
   assert.equal(underFloor?.reportOnly, false);
   assert.equal(underFloor?.regressed, false);
 
-  const seen: string[] = [];
-  const repeated = path.join(root, 'repeated');
-  const status = await runComparison(
-    [
-      '--fixture',
-      save('manifest', {}),
-      '--baseline',
-      'baseline',
-      '--candidate',
-      'candidate',
-      '--repeat',
-      '2',
-      '--output',
-      repeated,
-      ...flags,
-    ],
-    {
-      installed: () => null,
-      measure: async (args) => {
-        const options = readOptions(args);
-        assert.equal(options.warmUp, true);
-        assert.equal(options.refuseSavedParent, true);
-        const side = options.commit === 'baseline' ? 'baseline' : 'candidate';
-        const run = result(side);
-        const seenSide = seen.includes(side);
-        run.startupRecord.stages.firstRenderPosted =
-          side === 'baseline' ? (seenSide ? 10_000 : 8000) : seenSide ? 6500 : 8500;
-        seen.push(side);
-        return { result: run, file: null, scratch: null };
+  const compareLive = async (
+    name: string,
+    runs: Record<'baseline' | 'candidate', ReturnType<typeof result>[]>,
+    comparisonFlags = flags,
+  ) => {
+    const seen: string[] = [];
+    const output = path.join(root, name);
+    const status = await runComparison(
+      [
+        '--fixture',
+        save('manifest', {}),
+        '--baseline',
+        'baseline',
+        '--candidate',
+        'candidate',
+        '--repeat',
+        String(runs.baseline.length),
+        '--output',
+        output,
+        ...comparisonFlags,
+      ],
+      {
+        installed: () => null,
+        measure: async (args) => {
+          const options = readOptions(args);
+          assert.equal(options.warmUp, true);
+          assert.equal(options.refuseSavedParent, true);
+          const side = options.commit === 'baseline' ? 'baseline' : 'candidate';
+          const run = runs[side][seen.filter((launch) => launch === side).length];
+          seen.push(side);
+          return { result: run, file: null, scratch: null };
+        },
       },
-    },
+    );
+    return {
+      status,
+      seen,
+      markdown: fs.readFileSync(path.join(output, 'compare.md'), 'utf8'),
+      report: JSON.parse(fs.readFileSync(path.join(output, 'compare.json'), 'utf8')),
+      statusMarkdown: fs.readFileSync(path.join(output, 'status.md'), 'utf8'),
+    };
+  };
+  const timedResult = (side: 'baseline' | 'candidate', post: number, row: number) => {
+    const run = result(side);
+    run.startupRecord.stages.firstRenderPosted = post;
+    run.startupRecord.stages.firstUsableRow = row;
+    run.startupRecord.stages.completeRender = row + 1000;
+    return run;
+  };
+  const repeatedBaseline = [timedResult('baseline', 8000, 11_000), timedResult('baseline', 10_000, 13_000)];
+  const firstCandidate = timedResult('candidate', 7500, 8500);
+  const secondCandidate = timedResult('candidate', 6500, 7500);
+  const repeated = await compareLive('repeated', {
+    baseline: repeatedBaseline,
+    candidate: [firstCandidate, secondCandidate],
+  });
+  assert.equal(repeated.status, 0);
+  assert.deepEqual(repeated.seen, ['baseline', 'candidate', 'candidate', 'baseline']);
+  assert.match(repeated.markdown, /Posting gain .*: 2000 ms/);
+  const missedPair = await compareLive('missed-pair', {
+    baseline: repeatedBaseline,
+    candidate: [timedResult('candidate', 8500, 9500), secondCandidate],
+  });
+  assert.equal(missedPair.status, 2);
+  assert.match(missedPair.markdown, /Posting gain .*: 1500 ms/);
+  const latePost = /Candidate run 1 firstRenderPosted reads 8500 ms.*baseline run 1, which reads 8000 ms/;
+  assert.match(missedPair.markdown, latePost);
+  assert.match(missedPair.report.candidate.note, latePost);
+
+  const missedSecondPair = await compareLive('missed-second-pair', {
+    baseline: repeatedBaseline,
+    candidate: [firstCandidate, timedResult('candidate', 10_100, 13_100)],
+  });
+  assert.equal(missedSecondPair.status, 2);
+  assert.match(missedSecondPair.markdown, /Posting gain .*: 200 ms/);
+  const secondPairMisses = [
+    'Candidate run 2 firstRenderPosted reads 10100 ms. It must be below baseline run 2, which reads 10000 ms.',
+    'Candidate run 2 firstUsableRowMs reads 13100 ms. It must be below baseline run 2, which reads 13000 ms.',
+  ];
+  assert.deepEqual(missedSecondPair.statusMarkdown.trimEnd().split('\n').slice(-2), secondPairMisses);
+  for (const miss of secondPairMisses) assert.ok(missedSecondPair.markdown.split('\n').includes(miss));
+
+  const infiniteWait = result('baseline');
+  infiniteWait.refusedParentStartup.firstDiscoveryWaitMs = Infinity;
+  const infinite = await compareLive(
+    'infinite-wait',
+    { baseline: [infiniteWait], candidate: [result('candidate')] },
+    refusalFlags,
   );
-  assert.equal(status, 0);
-  assert.deepEqual(seen, ['baseline', 'candidate', 'candidate', 'baseline']);
-  assert.match(fs.readFileSync(path.join(repeated, 'compare.md'), 'utf8'), /Posting gain .*: 1500 ms/);
+  assert.equal(infinite.status, 2);
+  assert.match(infinite.report.baseline.note, /firstDiscoveryWaitMs reads not reported\. It must be above 0 ms\./);
 
   const old = await compare(
     'old',
-    { ...runnerResult(), discoveryCompleteMs: 9000 },
+    { ...runnerResult({}, 9000), discoveryCompleteMs: 9000 },
     {
-      ...runnerResult(),
+      ...runnerResult({}, 4000),
       discoveryCompleteMs: 13_501,
     },
     [],
@@ -2871,6 +2993,40 @@ test('repeat builds each side once', async () => {
   assert.deepEqual(report.runOrder, runOrder);
   const markdown = fs.readFileSync(path.join(output, 'report', 'compare.md'), 'utf8');
   assert.ok(markdown.includes(`Run order: ${runOrder.join(', ')}.`));
+  for (const expected of [
+    ['candidate 1', 'baseline 1'],
+    ['candidate 1', 'baseline 1', 'baseline 2', 'candidate 2'],
+  ]) {
+    const repeat = expected.length / 2;
+    const directory = path.join(output, `candidate-first-${repeat}`);
+    const launched: string[] = [];
+    const status = await runComparison(
+      [
+        ...['--fixture', manifest, '--baseline', 'base', '--candidate', 'next'],
+        ...['--repeat', String(repeat), '--candidate-first', '--output', directory],
+        ...['--warm-until', 'stubPending=0'],
+      ],
+      {
+        installed: () => null,
+        measure: async (args) => {
+          const options = readOptions(args);
+          const side = options.commit === 'next' ? 'candidate' : 'baseline';
+          assert.equal(options.commit, side === 'candidate' ? 'next' : 'base');
+          assert.equal(options.requireKeyIndex, side === 'candidate');
+          assert.deepEqual(options.warmUntil, side === 'candidate' ? [{ measure: 'stubPending', value: 0 }] : []);
+          assert.equal(options.buildCache, path.join(directory, `${side}-build`));
+          const run = launched.filter((label) => label.startsWith(side)).length + 1;
+          launched.push(`${side} ${run}`);
+          return { result: runnerResult(), file: null, scratch: null };
+        },
+      },
+    );
+    assert.equal(status, 0);
+    assert.deepEqual(launched, expected);
+    const report = JSON.parse(fs.readFileSync(path.join(directory, 'compare.json'), 'utf8'));
+    assert.deepEqual(report.runOrder, expected);
+    assert.deepEqual([report.baseline.label, report.candidate.label], ['base', 'next']);
+  }
   const launchRows = (text: string) => text.split('\n').filter((line) => /^\| (baseline|candidate) \d+ \|/.test(line));
   const measuredRows = [
     '| baseline 1 | 1 | 50000 | 51000 | background-complete | 0 | 0 | 900 |',
