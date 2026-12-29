@@ -171,6 +171,17 @@ generators, or design approaches. A single mockup does not need a comparison she
 - The report link is still the self-contained file from step 9. Give it one heading per
   candidate, and one heading per theme within it.
 
+## Asking for many decisions
+
+Use this mode when the author needs to decide on several independent changes in one review. Replace steps 9 and 10 with these instructions. Assemble the decision page described below. Open it in a browser and check that every picture loads and every `details` element opens. Follow steps 11 and 12.
+
+- Give each change a numbered card with a short title, the comparison pictures, and at most two short lines explaining the change. Mark the changed part when it is easy to miss. On each card, quote all added or removed text and both versions of every rewording. Put long quotes in a closed `details` element.
+- Put demonstrated defects first, then quick and safe fixes, then risky changes and matters of taste. Within each category, put the recommendations you are most confident in first. Say what makes an uncertain recommendation uncertain.
+- Group changes that the author can accept together. The approval question names the card numbers it covers and follows [Feature proposals](../../../AGENTS.md#feature-proposals). Ask about each matter of taste separately. Give your recommendation, and what could go wrong, for each decision. The author can leave a card undecided without holding up its group.
+- For a wording change, keep the state, width, and surrounding content identical in both pictures.
+- Embed the pictures in the page as data. Show one theme for changes that leave colors alone, and keep the theme checks of step 7.
+- Keep a card's number when you redraw it after a comment.
+
 ## Rules
 
 - **Delete a review round's raw captures once its branch lands or drops. Keep the plan

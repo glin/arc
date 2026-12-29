@@ -43,6 +43,8 @@ A reader skims a breakdown before reading it. Each figure must be findable at a 
 - Show a limit as a mark on the main bar, with its name and figure under the mark. The track past the limit is fainter.
 - A short bar shows relative size. The share beside it gives the figure.
 - Show the figures a reader acts on. Put the meaning of a term, the method of an estimate, and a caveat in the hover of the words they explain and in the accessible text. Do not collect them under a fold. A popover that has the About these figures fold keeps it.
+- Before proposing a treatment for a figure, compare every surface that shows the same measurement. For the same reader question, match the units, the order of figures, and the mark. Keep labels that say when or over what period each figure was measured.
+- When a figure covers more than the event on its card, make its scope clear. Propose removing a session total that a reader could take for the amount of one event.
 - Keep every visible figure in a row of one kind. A cost row shows dollars and its share, and its hover gives the token count.
 - In a cost or context breakdown, show the first three rows of a long list and fold the rest behind a `View N more` expander, which opens to `Show fewer`.
 
@@ -135,12 +137,15 @@ Distinguish focus, selection, unread state, and agent state. Pair color with vis
 These rules cover every label, hover, menu, message, and accessible name a reader sees.
 
 - Name the thing or the action instead of explaining what it is for. A menu heading is a noun, not a question.
+- Before naming a control or a figure, trace the control to its effect and the figure to its calculation. Name the result as the reader meets it, even when the code calls it something else.
 - Call an agent vendor's feature by the name in the vendor's current UI, such as MCP servers or Accept edits.
 - Before writing a sentence, trace each state that reaches it, and keep it true in all of them. An empty list can also mean that no answer has arrived.
 - Never write that a thing takes, offers, names or gives no other thing, as in `Haiku 4.5 takes no effort setting`. Say what is missing in plain words, as in `Effort is not available for Haiku 4.5`.
 - Put a comma before the last `and` or `or` in a list of three or more, as in `subagents, commits, and files`. A title can list names with commas alone, as in `Model, effort, speed`.
 - Use the words a reader would say. When an exact label reads awkwardly, keep the short plain one and put its limits in the popover, as `no file changes` does.
-- Say it once. Drop a hint that repeats visible text, and a legend for a mark whose hover explains it.
+- Say it once. Drop a hint that repeats visible text, and a legend for a mark whose hover explains it. The hover of a menu button does not list the menu's items.
+- When a sentence has to correct what a button's label implies, change the label. Keep an explanation of a condition or a consequence that the label leaves out.
+- An error message says what failed, and gives the cause when Arc knows it. The reader must be able to understand it after a separate notification disappears.
 - When a control shows only its value and has no visible label, its hover names the setting. Add a sentence only for something that neither the control nor its open menu shows.
 - Map a known status code to words, or leave it out when the reader has nothing to do about it, and show an unrecognized value as reported. Never put an identifier or an internal name where a label belongs.
 - Capitalize each main word in command titles and native menu items, as VS Code does. The words `a`, `an`, `the`, `and`, `as`, `at`, `in`, `of`, `on`, `to`, and `with` stay lowercase unless first or last, as in `Mark as Read` and `Set Up Claude Hooks`. End a menu title that opens a dialog with three dots. Use sentence case for text the panel draws, and start text after a middle dot in lowercase.
