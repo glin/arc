@@ -10,6 +10,9 @@ import {
 export type { ModelChoice } from '../domain/model-catalog';
 export { windowedChoice } from '../domain/model-catalog';
 
+// The mark of a default model or effort in a menu or a setup summary.
+export const DEFAULT_MARK = ' (default)';
+
 export interface AppliedDefaults {
   status: 'loading' | 'ready' | 'unavailable';
   model: string | null;
@@ -153,7 +156,7 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
         fromId.delete(identity);
         Object.assign(held, item, {
           readingLabel: item.label,
-          label: `${item.label}${identity === defaultModel ? ' (default)' : ''}`,
+          label: `${item.label}${identity === defaultModel ? DEFAULT_MARK : ''}`,
         });
       }
       continue;
@@ -167,7 +170,7 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
       aliases: [item.value],
       readingLabel: label,
       configuredDefault: identity === defaultModel,
-      label: `${label}${identity === defaultModel ? ' (default)' : ''}`,
+      label: `${label}${identity === defaultModel ? DEFAULT_MARK : ''}`,
     });
   }
   if (defaultModel && !rows.has(defaultModel) && !live) {
@@ -180,7 +183,7 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
       identity: defaultModel,
       aliases: known ? [known.value] : [],
       readingLabel: label,
-      label: `${label} (default)`,
+      label: `${label}${DEFAULT_MARK}`,
       description: known?.description ?? '',
       efforts: known?.efforts ?? [],
       configuredDefault: true,
@@ -191,7 +194,7 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
   const picks = [...rows.values()];
   return picks.map((row) =>
     fromId.has(row.identity) && picks.some((other) => other !== row && other.readingLabel === row.readingLabel)
-      ? { ...row, readingLabel: row.identity, label: `${row.identity}${row.configuredDefault ? ' (default)' : ''}` }
+      ? { ...row, readingLabel: row.identity, label: `${row.identity}${row.configuredDefault ? DEFAULT_MARK : ''}` }
       : row,
   );
 }
@@ -232,7 +235,7 @@ export function effortPicks(models: readonly ModelChoice[], model: string, conte
     ...item,
     readingLabel: item.label,
     configuredDefault: defaults?.status === 'ready' && defaults.effort === item.value,
-    label: `${item.label}${defaults?.status === 'ready' && defaults.effort === item.value ? ' (default)' : ''}`,
+    label: `${item.label}${defaults?.status === 'ready' && defaults.effort === item.value ? DEFAULT_MARK : ''}`,
   }));
 }
 

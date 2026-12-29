@@ -5703,6 +5703,7 @@ button.sbread:hover {
   display: inline-block;
   margin: 2px 3px;
   vertical-align: top;
+  text-align: center;
 }
 /* In a panel too low for the pills and one model row, the whole menu scrolls. */
 .modelpop.is-low {
@@ -7299,12 +7300,14 @@ button.railfilterlabel:focus-visible {
 .context-idle[aria-pressed='false'] .picktick {
   display: none;
 }
-/* The words hold the width of their semibold form, so the box keeps its width when the choice turns on. */
+/* The words hold the width of their semibold form, so the box keeps its width when the choice turns on. The pills of
+   the Model menu do the same, so a choice does not move the pills beside it. */
 .context-idle-words {
   display: inline-block;
   vertical-align: top;
 }
-.context-idle-words::after {
+.context-idle-words::after,
+.modelpop button.railfilterlabel::after {
   display: block;
   height: 0;
   overflow: hidden;

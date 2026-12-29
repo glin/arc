@@ -7522,6 +7522,118 @@ test(
         true,
         'a low panel clipped the last pill',
       );
+
+      // Another effort leaves the open menu in place, also where the longer words wrap the controls row. In any font the
+      // row holds `low` on one line of this page and does not hold the long effort beside it.
+      await page.keyboard.press('Escape');
+      await page.setViewportSize({ width: 720, height: 500 });
+      const long = 'exhaustive-'.repeat(6);
+      const efforts = ['low', long].map((value) => ({ value, label: value, description: '' }));
+      const two = [{ value: 'Astra 6.3', label: 'Astra 6.3', description: '', efforts, serviceTiers: ['default'] }];
+      const on = (effort: string): ComposerState => ({ ...at('Astra 6.3', effort), models: two });
+      let remote = true;
+      let draft = false;
+      let recorded: 'flex' | undefined;
+      const show = async (effort: string) => {
+        const state = on(effort);
+        if (recorded) {
+          const read = { confirmedModel: 'Astra 6.3', confirmedProvider: 'openai', confirmedServiceTier: recorded };
+          state.settings = { ...state.settings, ...read, confirmedSpeed: 'Flex' };
+        }
+        if (draft) {
+          const profile = { agent: 'codex' as const, model: 'Astra 6.3', effort, permissionMode: '' };
+          state.profile = { ...profile, source: 'custom' };
+          state.history = [];
+        }
+        if (remote) state.remoteControl = { url: null };
+        await send(state, draft ? 'draft:effort' : 's1');
+      };
+      const place = () =>
+        page.evaluate(() => {
+          const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+          const box = rect('#composer-model-menu');
+          const control = rect('#composer-model');
+          return {
+            menu: [box.left, box.top, box.bottom].map(Math.round),
+            width: box.width,
+            control: Math.round(control.left),
+            clear: box.bottom <= control.top,
+            row: rect('.cpicks').height,
+          };
+        });
+      const press = async (effort: string) => {
+        await page.getByRole('radio', { name: effort, exact: true }).click();
+        const pressed = await place();
+        answered = (await page.evaluate(
+          'Object.fromEntries(window.__posted.filter((m) => m.type === "pick").map((m) => [m.control, m.press]))',
+        )) as ComposerState['answeredPicks'];
+        await show(effort);
+        const after = await place();
+        assert.deepEqual([pressed.menu, after.menu], [pressed.menu, pressed.menu], `the menu moved for ${effort}`);
+        assert.equal(after.clear, true, `the menu covered the control for ${effort}`);
+        return after;
+      };
+      const glyph = () => page.locator('#composer-remote').evaluate((node) => node.classList.contains('is-glyph'));
+      await show('low');
+      await page.locator('#composer-model').click();
+      const short = await place();
+      const wrapped = await press(long);
+      assert.deepEqual(wrapped.menu, short.menu);
+      assert.notEqual(wrapped.row, short.row, 'the long effort did not wrap the controls row');
+      assert.deepEqual((await press('low')).menu, short.menu);
+      await page.keyboard.press('Escape');
+      await show(long);
+      await page.locator('#composer-model').click();
+      assert.deepEqual((await place()).menu, short.menu, 'the opening effort changed the place');
+      assert.deepEqual((await press('low')).menu, short.menu);
+
+      // The place also counts the Remote Control words, which give way to the glyph in the longer row.
+      // The prompt box stays at the bottom of the page, so a taller page must move the menu down.
+      await page.setViewportSize({ width: 700, height: 560 });
+      await page.waitForFunction(
+        (bottom) => document.querySelector('#composer-model-menu')!.getBoundingClientRect().bottom > bottom + 30,
+        short.menu[2],
+      );
+      assert.equal(await glyph(), false);
+      const resized = await place();
+      assert.deepEqual((await press(long)).menu, resized.menu);
+      assert.equal(await glyph(), true, 'the long effort kept the Remote Control words');
+
+      // A draft has the Agent control first, so the longer words move the Model control to the next line.
+      await page.keyboard.press('Escape');
+      remote = false;
+      draft = true;
+      await show('low');
+      await page.locator('#composer-model').click();
+      const first = await place();
+      assert.equal(first.width < 700 - 12, true, 'a menu as wide as the page cannot move sideways');
+      const next = await press(long);
+      assert.notEqual(next.control, first.control, 'the Model control stayed beside the Agent control');
+      assert.deepEqual(next.menu, first.menu);
+
+      // The place also counts a recorded speed that the Speed menu does not list. The page takes the least width that
+      // holds the long effort alone on one line, so only the speed wraps the row.
+      await page.keyboard.press('Escape');
+      draft = false;
+      const height = () => page.locator('.cpicks').evaluate((node) => node.getBoundingClientRect().height);
+      await page.setViewportSize({ width: 1200, height: 500 });
+      await show(long);
+      const line = await height();
+      let [under, fits] = [300, 1200];
+      while (fits - under > 1) {
+        const width = Math.floor((under + fits) / 2);
+        await page.setViewportSize({ width, height: 500 });
+        if ((await height()) > line) under = width;
+        else fits = width;
+      }
+      await page.setViewportSize({ width: fits, height: 500 });
+      recorded = 'flex';
+      await show('low');
+      await page.locator('#composer-model').click();
+      assert.equal(await page.getByRole('radio', { name: 'Flex' }).count(), 0, 'the Speed menu lists Flex');
+      const single = await place();
+      assert.equal(single.row, line);
+      assert.notEqual((await press(long)).row, line, 'the speed did not wrap the controls row');
     } finally {
       await browser.close();
     }

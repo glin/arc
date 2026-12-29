@@ -10045,6 +10045,8 @@ test('the model button names a speed other than Standard beside the model', () =
     return picked({ ...state, settings: { ...state.settings, ...(serviceTier && { serviceTier }) } });
   };
   assert.equal(codex('priority').suffix, 'Fast');
+  assert.equal(codex('priority').suffixSpeed, 'Fast');
+  assert.equal(codex('default').suffixSpeed, undefined);
   assert.equal(codex('ultrafast').suffix, 'Ultrafast');
   assert.equal(codex('default').suffix, undefined);
   assert.equal(codex().suffix, undefined, 'an unknown speed names nothing');

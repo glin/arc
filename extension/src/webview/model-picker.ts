@@ -3,7 +3,7 @@
 
 import { h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { modelMenuSections } from '../view/model-picks.ts';
+import { DEFAULT_MARK, modelMenuSections } from '../view/model-picks.ts';
 import { focusNextControl, ownPicker, searchNames } from './choice-picker.ts';
 import { foldMark, menuCaretIcon } from './icons.ts';
 import type { ComposerView, Menu } from './protocol.ts';
@@ -23,6 +23,53 @@ export interface ModelPickerProps {
   open: boolean;
   setOpen(open: boolean): void;
   choose(menu: Menu, item: Item): void;
+  // Draws the Remote Control item's words or its glyph to suit the controls row.
+  fitRow(): void;
+}
+
+// Where the Model control can be with one of the offered efforts: its smallest left edge, its highest top and its
+// lowest bottom. Each is measured from the left and bottom edges of the controls row, which stay put as the row wraps,
+// so the answer does not depend on the effort that the control shows.
+function controlReach(button: HTMLElement, { pick, efforts, fitRow }: ModelPickerProps) {
+  // The control names an effort without the default mark of its pill.
+  const words = (efforts?.items ?? []).map(({ label }) =>
+    label.endsWith(DEFAULT_MARK) ? label.slice(0, -DEFAULT_MARK.length) : label,
+  );
+  if (!words.length) return button.getBoundingClientRect();
+  const row = button.closest<HTMLElement>('.cpicks')!;
+  let suffix = button.querySelector<HTMLElement>('.choice-suffix');
+  const added: ChildNode[] = [];
+  // A control that shows neither an effort nor a speed has no element for them.
+  if (!suffix) {
+    suffix = button.ownerDocument.createElement('span');
+    suffix.className = 'choice-suffix';
+    suffix.append('');
+    added.push(suffix, button.ownerDocument.createTextNode(' '));
+    button.querySelector('.cchev')!.before(...added);
+  }
+  // Preact keeps the text node, so only its words change.
+  const node = suffix.firstChild as Text;
+  const shown = node.data;
+  const speed = pick.suffixSpeed;
+  const marked = button.classList.contains('has-speed');
+  button.classList.add('has-speed');
+  const places = words.map((effort) => {
+    node.data = speed ? `${effort} ${speed}` : effort;
+    fitRow();
+    const at = button.getBoundingClientRect();
+    const box = row.getBoundingClientRect();
+    return { left: at.left - box.left, top: box.bottom - at.top, bottom: box.bottom - at.bottom };
+  });
+  node.data = shown;
+  for (const one of added) one.remove();
+  button.classList.toggle('has-speed', marked);
+  fitRow();
+  const box = row.getBoundingClientRect();
+  return {
+    left: box.left + Math.min(...places.map((place) => place.left)),
+    top: box.bottom - Math.max(...places.map((place) => place.top)),
+    bottom: box.bottom - Math.min(...places.map((place) => place.bottom)),
+  };
 }
 
 // A model takes the row of the Permissions menu.
@@ -77,6 +124,7 @@ function PillSection({ menu, sets, choose }: { menu: Menu; sets: readonly string
                   'aria-checked': String(item.checked),
                   tabIndex: item.checked ? 0 : -1,
                   'data-control': `${menu.control}:${item.value}`,
+                  'data-words': item.label,
                   onClick: () => choose(item),
                 },
                 item.label,
@@ -175,7 +223,7 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
     const list = node.querySelector<HTMLElement>('.modellist');
     const scrolled = node.scrollTop;
     node.classList.remove('is-low');
-    const at = button.getBoundingClientRect();
+    const at = controlReach(button, current.current);
     const view = button.ownerDocument.defaultView!;
     const below = view.innerHeight - EDGE - at.bottom - GAP;
     const above = at.top - GAP - EDGE;
@@ -224,8 +272,9 @@ export function ModelPicker(props: ModelPickerProps): ComponentChildren {
     doc.body.appendChild(node);
     popup.current = node;
     const disown = ownPicker(doc, {
+      // The prompt box is fixed, so a scroll cannot move the control, and each placement measures every effort.
       place(event) {
-        if (!(event.target instanceof Node && node.contains(event.target))) place();
+        if (event.type !== 'scroll') place();
       },
       outside(event) {
         const to = event.target;

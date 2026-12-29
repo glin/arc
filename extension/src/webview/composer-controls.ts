@@ -546,6 +546,7 @@ function ControlsView(props: {
             choose(menu, item.value, props.holdPick(menu.control, item.value));
             props.redraw();
           },
+          fitRow: () => fitRemote(row.current, remote.current),
         });
       return pick.control !== 'mcp'
         ? h(ChoicePicker, {

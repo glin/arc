@@ -11,6 +11,7 @@ import {
   type AppliedDefaults,
   defaultsForModel,
   defaultIdentity,
+  DEFAULT_MARK,
   LOADING_DEFAULTS,
   modelAfterPick,
   effortAfterPick,
@@ -509,6 +510,8 @@ export interface ComposerPick {
   label: string;
   // The effort, then a speed other than Standard, drawn after the label of the model control. The name says both.
   suffix?: string;
+  // The speed in that suffix. It can be one that the Speed menu does not list.
+  suffixSpeed?: string;
   // The accessible name includes the control's purpose and selected value.
   name: string;
   // The button's accessible description. A button without `hint` also shows it on hover.
@@ -1920,9 +1923,6 @@ function launcherProfileAvailable(profile: SessionProfile, agents: readonly Laun
 
 // Separator between setup facts.
 const PROFILE_FACT_SEPARATOR = ' · ';
-
-// The mark of a default model in a menu or a setup summary.
-const DEFAULT_MARK = ' (default)';
 
 // Describe agent, model, effort, and permissions in the shared setup order.
 function profileFacts(
@@ -3466,6 +3466,7 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels, menu
     control: 'model',
     label,
     ...(suffix && { suffix }),
+    ...(shownSpeed && { suffixSpeed: shownSpeed }),
     hint: modelMenuSections(menu.items, efforts.items, speeds.items),
     // A single recorded speed stays off the hover.
     hintDetail: [speedNote, waiting ? menu.empty : effort.note || (effort.unknown && `${effort.unknown}.`)]
@@ -5345,6 +5346,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
       control: 'model',
       label: modelLabel,
       ...(suffix && { suffix }),
+      ...(shownSpeed && { suffixSpeed: shownSpeed }),
       name: draftName(
         [`${namedSetup(modelLabel, effort, shownSpeed)}${DRAFT_SCOPE}`, speedNote].filter(Boolean).join(' '),
         'Press to change it.',
