@@ -782,7 +782,11 @@ import {
   type DerivedCacheSources,
   METADATA_EXHAUSTED_RULE,
   onlyGrew,
+  provedAtStart,
+  provedForListing,
+  provedStartsRevision,
   railEnrichmentNeeds,
+  sameEntryRevision,
   withMetadataCoverage,
   saveDerivedCache,
   scanForRailEnrichment,
@@ -790,9 +794,11 @@ import {
   shownTitleFacts,
   shownTurnStarts,
   withAgentRunScanProgress,
+  withoutAgentRunAnswer,
   withoutHeldStarts,
   withRailEnrichment,
   withSessionName,
+  withStartProof,
   type CarriedName,
   type ClaudeChildReferenceCacheEntry,
   type SavedDiscoveryLinks,
@@ -2353,6 +2359,8 @@ export class PanelProvider implements vscode.Disposable {
   // Keep the saved session list revisions from activation because a coverage event sets the live size to -1.
   private readonly savedMetadataRevisions = new Map<string, Pick<SessionFile, 'size' | 'mtimeMs'>>();
   private readonly metadataExpiredByCoverage = new Set<string>();
+  // The files whose loaded entry a start can reuse without a read. The first metadata visit of a file takes it out.
+  private readonly provedTitles = new Set<string>();
   private metadataRevision = 0;
   private drawnMetadataRevision = 0;
   // Counts metadata reads that stored an entry whose drawn facts differ from the entry before the read.
@@ -5044,9 +5052,10 @@ export class PanelProvider implements vscode.Disposable {
           [...(cached.unsettledAdoptions ?? [])].map(([plain, twin]) => [plain, { twin, row: null, running: false }]),
         );
         this.titles = cached.titles;
-        // Cached negative answers require current classifier evidence after restart.
+        // Cached negative answers without a proof require current classifier evidence after restart.
         for (const [file, entry] of this.titles) {
-          if (entry.agentRun === false) this.titles.set(file, { ...entry, agentRun: null, foldedLabel: undefined });
+          if (provedAtStart(entry)) this.provedTitles.add(file);
+          else if (entry.agentRun === false) this.titles.set(file, withoutAgentRunAnswer(entry));
         }
         this.claudeChildReferenceEntries = cached.claudeChildReferences;
         this.discoveryCheckpoint = cached.discovery;
@@ -6377,9 +6386,9 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // A bounded read skips records the repeated-record map does not reach yet. When the map of the extension
-  // host or the worker reaches the end of a file, drop its search entries and expire its session-list facts.
-  // The held facts stay on screen until the new read replaces them. A coverage refresh requests catalog reuse.
-  // A missing named file can require a walk.
+  // host or the worker reaches the end of a file, drop its search entries, expire its session-list facts and
+  // remove their start proof. The held facts stay on screen until the new read replaces them. A coverage refresh
+  // requests catalog reuse. A missing named file can require a walk.
   // During the first scan, coverage queues a background refresh and marks one forced redraw due when the scan closes.
   // After the first scan, coverage requests a forced refresh. Either refresh can send a discovery or spend request.
   // When the worker's map covers a dispatched member, the worker reads its activity again in its next spend pass.
@@ -6388,7 +6397,8 @@ export class PanelProvider implements vscode.Disposable {
     this.corpus.delete(file);
     const held = this.titles.get(file);
     if (held) {
-      this.titles.set(file, { ...held, size: -1 });
+      const unproved = withStartProof(held, { metadata: false, starts: false, verdict: false });
+      this.titles.set(file, { ...unproved, size: -1 });
       this.metadataExpiredByCoverage.add(file);
       this.noteChangedSession(file);
     }
@@ -22518,7 +22528,16 @@ export class PanelProvider implements vscode.Disposable {
     let remaining = INITIAL_RAIL_READ_BYTES;
     for (const session of sessions) {
       if (isCompressedRollout(session.file)) continue;
-      const previous = this.titles.get(session.file);
+      let previous = this.titles.get(session.file);
+      if (previous && this.provedTitles.delete(session.file)) {
+        if (provedForListing(previous, session)) {
+          const size = session.size <= 256 * 1024 ? 'small' : 'large';
+          this.performanceCounters?.recordWork?.(`metadataReuse:${size}:${this.metadataReadPhase(workspace)}`);
+        } else {
+          previous = withoutAgentRunAnswer(previous);
+          this.titles.set(session.file, previous);
+        }
+      }
       if (previous && sameSessionRevision(previous, session) && previous.foldedLabel !== undefined) {
         this.observeStoredEntry(session, previous);
         continue;
@@ -22686,7 +22705,12 @@ export class PanelProvider implements vscode.Disposable {
         if (result.value.kind !== 'starts') {
           continue;
         }
-        next = withRailEnrichment(next, result.value.starts, result.value.agentRunScan);
+        next = withRailEnrichment(
+          next,
+          result.value.starts,
+          result.value.agentRunScan,
+          result.value.complete ? result.revision : null,
+        );
         store(session, previous, next);
       }
       if (needsMetadata) {
@@ -22728,6 +22752,7 @@ export class PanelProvider implements vscode.Disposable {
           result.value.entry,
           next.starts!,
           scanForRailEnrichment(session, next.agentRunScan),
+          provedStartsRevision(next),
         );
         next = carryDerivedTitleFacts(next, withMetadataCoverage(found, result.value.coverage), session);
         next = this.observeStoredName(session, next);
@@ -22834,6 +22859,8 @@ export class PanelProvider implements vscode.Disposable {
                     exhaustedRule: METADATA_EXHAUSTED_RULE,
                   },
                 };
+          if (value.status === 'complete' && !(value.complete && sameEntryRevision(previous, result.revision)))
+            next = withStartProof(next, { metadata: false });
           next = this.observeStoredName(active, next);
           if (JSON.stringify(previous) !== JSON.stringify(next)) {
             this.storeTitleEntry(active.file, next);

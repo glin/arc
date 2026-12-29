@@ -1661,6 +1661,9 @@ export function readTurnStartsFromTail(
   bytes = TURN_START_BYTES,
   // Set for a Claude transcript, whose repeated records the window skips.
   claude = false,
+  // Runs when the read fails, or when a window that it tried skips a record that the repeated-record map does not
+  // reach.
+  onIncomplete?: () => void,
 ): TurnStarts {
   let fd = -1;
   try {
@@ -1691,7 +1694,9 @@ export function readTurnStartsFromTail(
       // Include the first line so a record starting exactly at the window boundary remains eligible.
       // The scanners reject partial JSON records.
       const split = body.toString('utf8').split('\n');
-      const lines = claude ? blankClaudeRepeated(file, split, start, size, size - start) : split;
+      const lines = claude
+        ? blankClaudeRepeated(file, split, start, size, size - start, undefined, onIncomplete)
+        : split;
       const found = startsIn(lines);
       if (found.starts.length > (found.scheduled?.length ?? 0) || start === 0 || targetBytes >= maxBytes) {
         return { ...found, whole: start === 0 };
@@ -1700,6 +1705,7 @@ export function readTurnStartsFromTail(
       targetBytes = Math.min(size, maxBytes, targetBytes * 2);
     }
   } catch {
+    onIncomplete?.();
     return { starts: [], whole: false };
   } finally {
     if (fd >= 0) {
@@ -1713,8 +1719,19 @@ export function readTurnStartsFromTail(
 }
 
 // Turn starts in oldest-first order. Read failures return an empty, incomplete result.
-export function readSessionTurnStarts(file: string, bytes = TURN_START_BYTES, childTranscript = false): TurnStarts {
-  return readTurnStartsFromTail(file, (lines) => sessionTurnStartsIn(lines, childTranscript), bytes, true);
+export function readSessionTurnStarts(
+  file: string,
+  bytes = TURN_START_BYTES,
+  childTranscript = false,
+  onIncomplete?: () => void,
+): TurnStarts {
+  return readTurnStartsFromTail(
+    file,
+    (lines) => sessionTurnStartsIn(lines, childTranscript),
+    bytes,
+    true,
+    onIncomplete,
+  );
 }
 
 // A command's identity and pairing state in file order.
@@ -2233,12 +2250,13 @@ function headOf(file: string, bytes: number): { lines: string[]; key?: string; r
 // Reads on past the head window until the lines name the session, the file ends, or SESSION_TITLE_HEAD_BYTES are read.
 // A step is the window or a quarter of the bytes already read, whichever is larger, so a long head is scanned few times.
 // The last step ends at the cap and can be shorter. Repeated records are blanked, so a copy supplies no name.
-// `bytes` counts what this read took after the window.
+// `bytes` counts what this read took after the window. `complete` is false when the read failed or ended before the
+// file end.
 function promptPastHead(
   file: string,
   head: { lines: string[]; rest: Buffer },
   childTranscript: boolean,
-): { prompt: ReturnType<typeof firstPromptIn> | null; bytes: number } {
+): { prompt: ReturnType<typeof firstPromptIn> | null; bytes: number; complete: boolean } {
   const repeated = createClaudeRepeatedFilter();
   // Spaces of the same byte length keep the offsets that command pairing uses.
   const genuine = (line: string) => (repeated(line) ? ' '.repeat(Buffer.byteLength(line)) : line);
@@ -2247,6 +2265,7 @@ function promptPastHead(
   let pending = [head.rest];
   let at = SESSION_HEAD_BYTES;
   let prompt: ReturnType<typeof firstPromptIn> | null = null;
+  let readAll = true;
   let fd = -1;
   try {
     fd = fs.openSync(file, 'r');
@@ -2256,6 +2275,7 @@ function promptPastHead(
       const read = meterRead(file, fs.readSync(fd, buf, 0, length, at), at);
       at += read;
       const ended = read < length;
+      if (ended) readAll = fs.fstatSync(fd).size === at;
       const chunk = buf.subarray(0, read);
       const newline = chunk.lastIndexOf(10);
       if (!ended && newline < 0) {
@@ -2270,7 +2290,8 @@ function promptPastHead(
       if (prompt.short || ended) break;
     }
   } catch {
-    /* an unreadable rest names nothing */
+    // An unreadable rest names nothing.
+    readAll = false;
   } finally {
     if (fd >= 0) {
       try {
@@ -2280,7 +2301,7 @@ function promptPastHead(
       }
     }
   }
-  return { prompt, bytes: at - SESSION_HEAD_BYTES };
+  return { prompt, bytes: at - SESSION_HEAD_BYTES, complete: readAll };
 }
 
 type SessionTitle = {
@@ -2293,17 +2314,20 @@ type SessionTitle = {
 // A session's name with the source it came from, and the fingerprint of the file's first
 // record. The recorded title comes from the tail window. The first prompt comes from the tail
 // when the window reaches the start of the file, else from a read of the head. `readOn` lets that read pass the head window.
+// `onIncomplete` runs when a head read fails or gives fewer bytes than it asked for.
 function sessionTitleOf(
   file: string,
   read: TailRead,
   childTranscript: boolean,
   fullHead?: ReturnType<typeof headOf>,
   readOn = false,
+  onIncomplete?: () => void,
 ): { title: SessionTitle; headKey?: string; withdrawnPrompt?: boolean; readOnBytes?: number } {
   const recorded = recordedTitlePairIn(read.lines, read.offset);
   const head = read.whole
     ? { lines: read.lines, ...(read.lines.length > 1 ? { key: headKeyOf(read.lines[0]) } : {}) }
     : (fullHead ?? headOf(file, recorded.short ? HEAD_KEY_BYTES : SESSION_HEAD_BYTES));
+  if (!read.whole && !('rest' in head && head.rest)) onIncomplete?.();
   if (recorded.short) {
     return { title: recorded, headKey: head.key };
   }
@@ -2313,6 +2337,7 @@ function sessionTitleOf(
     const past = promptPastHead(file, { lines: head.lines, rest: head.rest }, childTranscript);
     prompt = past.prompt ?? prompt;
     readOnBytes = past.bytes;
+    if (!past.complete) onIncomplete?.();
   }
   return {
     title: prompt.short ? { ...prompt, source: 'prompt', at: 0 } : { short: null, full: null, source: null },
@@ -2889,6 +2914,8 @@ export interface SessionMeta {
 
 // Reads metadata and optional stats through a shared tail window. A separate head read supplies title fallback and fingerprinting when needed.
 // It also supplies the model profile of the Bedrock requests that no attachment in the tail precedes.
+// `onIncomplete` runs when the tail read or a head read fails or ends early. It also runs when the read skips a record
+// that the repeated-record map does not reach.
 export function readSessionMeta(
   file: string,
   bytes = 256 * 1024,
@@ -2896,9 +2923,19 @@ export function readSessionMeta(
   childTranscript = false,
   readOnForName = false,
   onHeldMap?: (heldToEnd: boolean) => void,
+  onIncomplete?: () => void,
 ): SessionMeta {
   const read = tailOf(file, bytes);
-  read.lines = blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes, onHeldMap);
+  if (!read.success) onIncomplete?.();
+  read.lines = blankClaudeRepeated(
+    file,
+    read.lines,
+    read.offset ?? 0,
+    Number.MAX_SAFE_INTEGER,
+    bytes,
+    onHeldMap,
+    onIncomplete,
+  );
   let fullHead: ReturnType<typeof headOf> | undefined;
   const modelProfileBefore = () => {
     fullHead = headOf(file, SESSION_HEAD_BYTES);
@@ -2912,6 +2949,7 @@ export function readSessionMeta(
     childTranscript,
     fullHead,
     readOnForName,
+    onIncomplete,
   );
   const tail = outcomeIn(read.lines, childTranscript);
   return {
@@ -3167,6 +3205,10 @@ export interface AgentRunScan extends AgentRunTally {
   // The file size the scan read to the end of, when every byte past `bytes` belongs to one
   // half-written last line. Absent when the scan stopped short of the end.
   end?: number;
+  // The revision that the last scan read. Absent when its caller did not name one.
+  source?: FileRevision;
+  // Set when a complete line that does not parse ended the scan.
+  malformed?: true;
 }
 
 // Classifies an EOF-covered SDK or background transcript through its retained tally.
@@ -3215,9 +3257,15 @@ export function createClaudeRunClassifier(requireLaunchEvidence = false) {
 
 // Resumes classification from the complete-line cursor and stops at the first reader sign.
 // Malformed complete lines establish reader evidence. Shrinkage restarts the tally.
-export function scanForAgentRun(file: string, size: number, prev?: AgentRunScan): AgentRunScan {
+// With `source`, the revision that this scan reads, an earlier scan resumes only when it read that revision or a
+// smaller size of the same device and inode. Any other earlier scan starts again at byte zero, also one that found a
+// reader sign.
+export function scanForAgentRun(file: string, size: number, prev?: AgentRunScan, source?: FileRevision): AgentRunScan {
+  if (source && !(prev?.source && savedOpeningCurrent(prev.source, source))) {
+    prev = undefined;
+  }
   if (prev?.person) {
-    return prev;
+    return source ? { ...prev, source } : prev;
   }
   const resumed = prev && prev.bytes <= size ? prev : undefined;
   const scan: AgentRunScan = resumed
@@ -3244,6 +3292,7 @@ export function scanForAgentRun(file: string, size: number, prev?: AgentRunScan)
         parsed = JSON.parse(line);
       } catch {
         scan.person = true;
+        scan.malformed = true;
         return true;
       }
       if (personSignIn(parsed, scan)) {
@@ -3254,6 +3303,8 @@ export function scanForAgentRun(file: string, size: number, prev?: AgentRunScan)
     return false;
   });
   scan.bytes = read.bytes;
+  if (source) scan.source = source;
+  else delete scan.source;
   // An unterminated last line that parses is a record the scan has not read, so the scan
   // stays short of the end until its newline arrives.
   const rest = read.rest?.toString('utf8');
@@ -6287,11 +6338,15 @@ export function claudeTailOf(file: string, bytes: number, keepCursor = false, bo
   };
 }
 
-// Read options whose session reducer skips the repeated records of `file`.
-export function withClaudeRepeated(file: string, opts: ReadOptions): ReadOptions {
+// Read options whose session reducer skips the repeated records of `file`. `onIncomplete` runs when the reducer skips a
+// record that the repeated-record map does not reach.
+export function withClaudeRepeated(file: string, opts: ReadOptions, onIncomplete?: () => void): ReadOptions {
   return opts.repeatedRecord
     ? opts
-    : { ...opts, repeatedRecord: claudeRepeatedClassifier(file, Number.MAX_SAFE_INTEGER) };
+    : {
+        ...opts,
+        repeatedRecord: claudeRepeatedClassifier(file, Number.MAX_SAFE_INTEGER, undefined, undefined, onIncomplete),
+      };
 }
 
 // Opened source revision used to reject replaced or changed files during backward reads.

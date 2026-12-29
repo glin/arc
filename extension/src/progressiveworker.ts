@@ -677,8 +677,11 @@ export type ProgressiveValue =
       through: number;
       read?: SessionRead;
       reset?: boolean;
+      // Set for a Claude transcript when the repeated-record map reached each record that a complete recovery judged.
+      complete?: true;
     }
-  | { kind: 'starts'; starts: TurnStarts; agentRunScan?: AgentRunScan }
+  // `complete` marks a Claude read that ended, when the repeated-record map reached each record that it judged.
+  | { kind: 'starts'; starts: TurnStarts; agentRunScan?: AgentRunScan; complete?: true }
   // `stdout` is null when Git failed. `startMs` is the time that the worker spent in the synchronous start of the process.
   // `expired` means that the request reached the worker after its deadline, so the worker started no process.
   | { kind: 'worktree-list'; stdout: string | null; startMs: number; expired?: true }

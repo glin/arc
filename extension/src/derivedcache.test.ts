@@ -281,6 +281,10 @@ import {
   loadDerivedCache,
   limitCodexDispatchCursors,
   needsAgentRunScan,
+  provedAtStart,
+  agentRunScanUnread,
+  agentRunScanPending,
+  withStartProof,
   railEnrichmentNeeds,
   METADATA_EXHAUSTED_RULE,
   saveDerivedCache,
@@ -2531,6 +2535,7 @@ test('a read that confirms carried turn starts or widens its coverage changes no
     drawn,
     'a read that only widened its coverage',
   );
+  assert.equal(shownTitleFacts(withStartProof(confirmed, { metadata: true }), session), drawn, 'a proof of a read');
   for (const [subject, next] of [
     ['a new turn start', withRailEnrichment(carried, { starts: [10, 30], whole: true }, undefined)],
     ['new context', { ...confirmed, stats: { ...stats, turns: [{ ...stats.turns[0], contextTokens: 200 }] } }],
@@ -2567,6 +2572,94 @@ test('a read that confirms carried turn starts or widens its coverage changes no
     shownTitleFacts(scanned(300_000, false), large),
     'an agent-run answer that no longer waits for its scan',
   );
+});
+
+// A session above the metadata tail with a person scan that read `source`.
+const provedSource = { size: 300_000, mtimeMs: 10, dev: '1', ino: '2' };
+const personScan = (change: Partial<AgentRunScan> = {}): AgentRunScan => ({
+  bytes: 262_144,
+  prompts: 0,
+  finished: false,
+  unattended: false,
+  changedFile: false,
+  deniedTool: false,
+  command: false,
+  bridgeSession: false,
+  bg: false,
+  person: true,
+  source: provedSource,
+  ...change,
+});
+const provedTitle = {
+  ...withStartProof({ ...title, size: 300_000, sourceIdentity: { dev: '1', ino: '2' } }, { metadata: true }),
+};
+
+test.each([
+  { name: 'a sign of a person', scan: personScan(), verdict: true },
+  { name: 'the end of the file', scan: personScan({ person: false, bytes: 300_000 }), verdict: true },
+  { name: 'a half-written last line', scan: personScan({ person: false, end: 300_000 }), verdict: true },
+  {
+    name: 'numbers for the device and inode',
+    scan: personScan({ source: { ...provedSource, dev: 1, ino: 2 } }),
+    verdict: true,
+  },
+  { name: 'unread bytes', scan: personScan({ person: false }) },
+  { name: 'a malformed line', scan: personScan({ malformed: true }) },
+  { name: 'no revision', scan: personScan({ source: undefined }) },
+  { name: 'another write time', scan: personScan({ source: { ...provedSource, mtimeMs: 9 } }) },
+  { name: 'another inode', scan: personScan({ source: { ...provedSource, ino: '3' } }) },
+  {
+    name: 'an agent run',
+    scan: personScan({ person: false, bytes: 300_000, entrypoint: 'sdk', prompts: 1, finished: true }),
+  },
+])('an agent-run scan that ended at $name proves a negative answer only with evidence', ({ scan, verdict }) => {
+  const held = withStartProof(provedTitle, { verdict: true });
+  const next = withRailEnrichment(held, title.starts!, scan, provedSource);
+  assert.deepEqual(next.startProof, { rules: 1, metadata: true, starts: true, ...(verdict ? { verdict } : {}) });
+  assert.equal(provedAtStart(next), verdict === true);
+});
+
+test('turn starts are proved only by a complete read of the revision of the entry', () => {
+  const held = withStartProof(provedTitle, { starts: true, verdict: true });
+  for (const revision of [undefined, null, { ...provedSource, mtimeMs: 9 }, { ...provedSource, ino: '3' }])
+    assert.deepEqual(withRailEnrichment(held, title.starts!, undefined, revision).startProof, {
+      rules: 1,
+      metadata: true,
+      verdict: true,
+    });
+});
+
+test('a person scan without a revision is charged again and accepts a scan with one', () => {
+  const session = { agent: 'claude', size: 300_000 };
+  const old = personScan({ source: undefined });
+  assert.equal(agentRunScanUnread(session, old), 262_144);
+  assert.equal(agentRunScanUnread({ ...session, size: 262_145 }, { ...old, bytes: 400_000 }), 262_145);
+  assert.equal(agentRunScanUnread(session, personScan()), 0);
+  assert.equal(agentRunScanPending(session, old), false, 'a session of a person waits for its answer again');
+  const entry = { ...provedTitle, agentRunScan: old };
+  assert.deepEqual(withAgentRunScanProgress(entry, personScan())?.agentRunScan, personScan());
+  assert.equal(withAgentRunScanProgress({ ...entry, agentRunScan: personScan() }, personScan()), null);
+});
+
+test('the cache keeps an entry without a proof and drops only a malformed proof or a proof of other rules', () => {
+  const file = path.join(folder(), 'cache.json');
+  const proof = { rules: 1, metadata: true as const, starts: true as const, verdict: true as const };
+  const { startProof: _proof, ...unproved } = { ...provedTitle, agentRunScan: personScan() };
+  saveClaudeCache(
+    file,
+    ['none', 'held', 'rules', 'member', 'text'].map((name) => [`/${name}.jsonl`, { ...unproved, startProof: proof }]),
+  );
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const row = (name: string) => stored.titles.find((entry: { file: string }) => entry.file === `/${name}.jsonl`).entry;
+  delete row('none').startProof;
+  row('rules').startProof.rules = 0;
+  row('member').startProof.verdict = false;
+  row('text').startProof = 'proved';
+  fs.writeFileSync(file, JSON.stringify(stored));
+  const { titles } = loadClaudeCache(file);
+  assert.deepEqual(titles.get('/held.jsonl'), { ...unproved, startProof: proof });
+  for (const name of ['none', 'rules', 'member', 'text'])
+    assert.deepEqual(titles.get(`/${name}.jsonl`), unproved, name);
 });
 
 test('a turn that has not reported its context draws the figures the session last had', () => {

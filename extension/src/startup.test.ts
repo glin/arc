@@ -124,7 +124,12 @@ import {
   humanPromptScanSteps,
   promptScanLists,
   readClaudeChildSessionReferences,
+  readSessionMeta,
+  readSessionTurnStarts,
+  sessionOutcomeOf,
+  sessionStatFactsOf,
   readSessionWork,
+  scanForAgentRun,
   changedClaudeChildReferences,
   isSlashPrompt,
   commitSourceStamp,
@@ -254,6 +259,13 @@ import {
   withRailEnrichment,
   withMetadataCoverage,
   withSessionName,
+  type DerivedTitleEntry,
+  provedAtStart,
+  provedForListing,
+  provedStartsRevision,
+  sameEntryRevision,
+  withoutAgentRunAnswer,
+  withStartProof,
   savedLinksRefusal,
   admittedSpendSources,
   savedSpendSourcesOf,
@@ -372,6 +384,7 @@ import {
   turnBudget,
 } from './turnview';
 import {
+  outcomeWithWiderChildren,
   groupBySession,
   hasUnsentPrompt,
   openChildrenKey,
@@ -6523,8 +6536,18 @@ function walkStepScope(scope: Record<string, unknown>): Record<string, unknown> 
   };
 }
 
+// The module helpers that the start proof of a session list entry adds to the metadata passes.
+const startProofScope = {
+  provedForListing,
+  provedStartsRevision,
+  sameEntryRevision,
+  withoutAgentRunAnswer,
+  withStartProof,
+};
+
 const OPTIONAL_PANEL_PROVIDER_STUBS = `
       savedMetadataRevisions = new Map();
+      provedTitles = new Set();
       metadataExpiredByCoverage = new Set();
       loadedLedgerMaps = new Set();
       arcTabs() { return []; }
@@ -7019,6 +7042,7 @@ function completeDiscoveryHarness(
     projectsRoot: () => 'projects',
     codexSessionsRoot: () => 'sessions',
     sameSessionRevision,
+    withStartProof,
     outcomesFor,
     runningKey,
     StoppedTurnStore,
@@ -7612,6 +7636,10 @@ function railEnrichmentHarness(
     'withMetadataCoverage',
     'shownTitleFacts',
     'withoutHeldStarts',
+    ...Object.keys(startProofScope),
+    'sessionOutcomeOf',
+    'sessionStatFactsOf',
+    'outcomeWithWiderChildren',
     compiled,
   )(
     module,
@@ -7632,6 +7660,10 @@ function railEnrichmentHarness(
     withMetadataCoverage,
     shownTitleFacts,
     withoutHeldStarts,
+    ...Object.values(startProofScope),
+    sessionOutcomeOf,
+    sessionStatFactsOf,
+    outcomeWithWiderChildren,
   );
   return guardedHarness(new module.exports.Harness(run));
 }
@@ -7766,6 +7798,8 @@ function metadataHarness(
     projectSpendWorkspace,
     MULTI_ROOT_SPEND_WORKSPACE_PREFIX,
     normalizeWorkspace,
+    provedAtStart,
+    ...startProofScope,
   };
   new Function('module', 'exports', ...Object.keys(scope), compiled)(module, module.exports, ...Object.values(scope));
   return guardedHarness(new module.exports.Harness(run, sessionNames, derivedCacheFile));
@@ -13541,6 +13575,55 @@ test('restored startup waits for all required metadata before its first payload'
   assert.equal(provider.messages.length, 1);
 });
 
+// The production methods that derive the session list, and the module helpers that they use.
+const SESSION_LIST_METHODS = [
+  'outcomesFor',
+  'glanceAt',
+  'railStatuses',
+  'runningSessions',
+  'runningSince',
+  'liveBackgroundCommands',
+  'liveOpenChildren',
+  'waitingSessions',
+  'railInputFor',
+  'railRows',
+  'newestTurns',
+  'activityFor',
+  'metaFor',
+  'unreadCounts',
+  'observeStoredEntry',
+  'observeStoredName',
+  'sessionLabel',
+  'claudeName',
+  'titleFor',
+  'fullTitleFor',
+  'agentRunFor',
+  'postRail',
+];
+const sessionListScope = {
+  sessionDirectoryOwners,
+  sessionRunningSince,
+  liveBackgroundCommands,
+  runningSessions,
+  runningSessionsSince,
+  timelineRailState,
+  liveTimelineChildren,
+  railCachesOf,
+  unsentBySession,
+  stableRailOrder,
+  newestTurnStarts,
+  isCompressedRollout,
+  transcriptIdentity,
+  codexTitleFor,
+  withSessionName,
+  agentRunScanUnread,
+  shownTurnStarts,
+  agentRunAnswer,
+  newCounts,
+  projectAgentRead,
+  turnKey,
+};
+
 // The harness controls discovery and failed worker requests. Successful requests read fixture records through the production worker.
 
 function titlePublicationHarness(
@@ -13601,6 +13684,7 @@ function titlePublicationHarness(
       withoutHeldStarts,
       DERIVED_CACHE_CHECKPOINT_MS: 5 * 60 * 1000,
       DERIVED_CACHE_LIMITED_CHECKPOINT_MS: 2 * 60 * 1000,
+      ...startProofScope,
       ...real.scope,
     },
     real.railCacheMark,
@@ -13612,6 +13696,7 @@ function titlePublicationHarness(
     discovery: Promise.resolve(true),
     titles: cached?.titles ?? new Map(),
     savedMetadataRevisions: cached?.savedMetadataRevisions ?? new Map(),
+    provedTitles: cached?.provedTitles ?? new Set(),
     carriedNames: cached?.carriedNames ?? new Map(),
     claudeChildReferenceEntries: cached?.claudeChildReferenceEntries ?? new Map(),
     discoveryCheckpoint: cached?.discoveryCheckpoint,
@@ -14220,6 +14305,18 @@ test('bounded startup metadata batches recover every Codex name and settle witho
   }
 });
 
+// The last response of a finished turn, with a positive context.
+const finishedReply = {
+  type: 'assistant',
+  message: {
+    role: 'assistant',
+    model: 'claude-opus-4-8',
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 1200, output_tokens: 30 },
+    content: [{ type: 'text', text: 'Done' }],
+  },
+};
+
 function metadataCounterLedger(mapIn: 'both' | 'files' | 'completeFiles' | 'neither' = 'both') {
   const workspace = fs.realpathSync.native(tempDir('metadata-counter-'));
   const sessionId = 'b04ca120-72bd-4332-9028-ffea4bae9f56';
@@ -14231,6 +14328,7 @@ function metadataCounterLedger(mapIn: 'both' | 'files' | 'completeFiles' | 'neit
       type: 'assistant',
       message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(50 * 1024) }] },
     })),
+    finishedReply,
   ].map((line, index) =>
     JSON.stringify({ ...line, sessionId, uuid: `record-${index}`, timestamp: new Date(at + index).toISOString() }),
   );
@@ -14277,91 +14375,455 @@ function metadataCounterProvider(
   return provider;
 }
 
-// At restart Arc reads an unchanged Claude session above 256 KiB without its saved map.
-// Arc reads it once more after the worker completes the map.
-test('metadata counters at restart', async () => {
-  const { workspace, session } = metadataCounterLedger();
-  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+type RestartSession = SessionFile & { activity: number };
+
+// A Claude transcript of `bytes` or more with one turn. `entrypoint` decides whether a person opened it. The
+// last record gives the write time.
+function restartTranscript(
+  workspace: string,
+  sessionId: string,
+  { bytes = 0, entrypoint = 'cli', minute = 0, finished = true } = {},
+): RestartSession {
+  const file = path.join(workspace, `${sessionId}.jsonl`);
+  const at = Date.parse('2026-12-01T12:00:00Z') + minute * 60_000;
+  const lines = [
+    { type: 'user', entrypoint, message: { role: 'user', content: `Review ${sessionId}` } },
+    ...Array.from({ length: Math.ceil(bytes / (50 * 1024)) }, () => ({
+      type: 'assistant',
+      entrypoint,
+      message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(50 * 1024) }] },
+    })),
+    ...(finished ? [{ ...finishedReply, entrypoint }] : []),
+  ].map((line, index) =>
+    JSON.stringify({
+      ...line,
+      sessionId,
+      uuid: `${sessionId}-${index}`,
+      timestamp: new Date(at + index * 1000).toISOString(),
+    }),
+  );
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  const last = at + (lines.length - 1) * 1000;
+  fs.utimesSync(file, last / 1000, last / 1000);
+  return listedAgain({ file, sessionId, agent: 'claude', activity: last, size: 0, mtimeMs: 0 });
+}
+
+// The listing row of a session file at its present revision.
+function listedAgain(session: RestartSession): RestartSession {
+  return { ...session, ...revisionOf(fs.statSync(session.file, { bigint: true })) };
+}
+
+// One start of Arc over `sessions` with a new worker process, the saved caches in `workspace` and the production
+// methods of the session list. `requests` holds each metadata, turn-start and recovery request.
+function restartArc(
+  workspace: string,
+  cacheFile: string,
+  sessions: RestartSession[],
+  { references = [] as unknown[], beforeRequest = (_request: ProgressiveRequest) => {} } = {},
+) {
+  forgetClaudeRepeatedMaps();
+  const requests: string[] = [];
   const work: string[] = [];
   const coverage: string[] = [];
-  let provider: ReturnType<typeof titlePublicationHarness> = null;
+  let provider: any = null;
   const worker = titleWorker('', (file) => {
     coverage.push(file);
     provider.repeatedCoverage(file, 'worker');
   });
-  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
-  try {
-    saveDerivedCache(
-      cacheFile,
-      new Map([
-        [
-          session.file,
-          {
-            size: session.size,
-            mtimeMs: session.mtimeMs,
-            label: 'Review this transcript',
-            fullLabel: 'Review this transcript',
-            foldedLabel: 'review this transcript',
-            activityMs: session.activity,
-            agentRun: false,
-            outcome: null,
-            stats: null,
-          },
-        ],
-      ]),
-    );
-    provider = titlePublicationHarness([session], worker.run.bind(worker), cacheFile, {
-      methods: ['repeatedCoverage', 'hydrateProjectSpend'],
-      scope: { loadSpendLedger, pruneSpendFilesWithResult },
-    });
-    Object.assign(provider, {
-      corpus: new Map(),
-      folders: () => [workspace],
-      projectSpendWorkspace: workspace,
-      projectSpendStorageDir: workspace,
-      projectSpendRevision: 0,
-      projectSpendHydrated: false,
-      projectSpendHydrationReady: false,
-      scheduleProjectSpendMidnight() {},
-      scheduleProjectSpendSave() {},
-      // Keep the first refresh active until its ledger timer runs.
-      async prepareRailEnrichment() {
-        await vi.waitFor(() => assert.equal(provider.projectSpendHydrated, true), { timeout: 5_000 });
-        return { changed: false, stale: [], progress: false };
-      },
-    });
-    provider.performanceCounters.recordWork = (name: string) => {
-      if (name.startsWith('metadataRead:') || name.startsWith('metadataReread:')) work.push(name);
-    };
-    await provider.refresh(true);
-    await vi.waitFor(
-      () => {
-        assert.equal(provider.refreshController, null);
-        assert.equal(provider.projectSpendHydrated, true);
-        assert.ok(provider.projectSpendFiles[0]?.claudeRepeated?.samples?.length);
-        assert.ok(provider.loadedLedgerMaps.has(normalizeWorkspace(session.file)));
-      },
-      { timeout: 5_000 },
-    );
-    const expected = [
-      'metadataRead:unchanged:noMap:before',
-      'metadataRead:unchanged:map:after',
-      'metadataReread:unchanged:map:after',
-    ];
-    await vi.waitUntil(() => work.length >= expected.length, { timeout: 5_000 }).catch(() => {});
-    assert.deepEqual(work, expected);
-    assert.deepEqual(coverage, [session.file]);
-  } finally {
-    if (provider) {
+  const run: typeof worker.run = (request, generation, signal) => {
+    if ('session' in request) requests.push(`${request.kind} ${request.session.sessionId}`);
+    beforeRequest(request);
+    return worker.run(request, generation, signal);
+  };
+  provider = titlePublicationHarness(sessions, run, cacheFile, {
+    methods: ['repeatedCoverage', 'hydrateProjectSpend', ...SESSION_LIST_METHODS],
+    scope: { loadSpendLedger, pruneSpendFilesWithResult, agentRunScanPending, ...sessionListScope },
+  });
+  Object.assign(provider, {
+    corpus: new Map(),
+    folders: () => [workspace],
+    projectSpendWorkspace: workspace,
+    projectSpendStorageDir: workspace,
+    projectSpendRevision: 0,
+    projectSpendHydrated: false,
+    projectSpendHydrationReady: false,
+    scheduleProjectSpendMidnight() {},
+    scheduleProjectSpendSave() {},
+    revisionOf: (session: RestartSession) => revisionOf(fs.statSync(session.file, { bigint: true })),
+    claudeChildReferences: references,
+    dispatchFacts: new Map(),
+    startedHere: new Set(),
+    railOrder: [],
+    hidden: new Set(),
+    pinnedTop: new Set(),
+    running: new Set(),
+    runningSinceKeys: new Map(),
+    exitedSinceKeys: new Map(),
+    exitedNow: new Set(),
+    asks: [],
+    claudeChildStatWrites: new Map(),
+    claudeChildVersion: () => '?',
+    claudeChildWork: { read: () => 0, forgetOther() {} },
+    readFacts: () => () => null,
+    saved: { ...provider.saved, read: [], readTo: {}, since: 0, views: [], railFilters: [] },
+  });
+  provider.useSessionStats(sessionStatsFromFacts);
+  provider.performanceCounters.recordWork = (name: string) => {
+    if (/^metadata(Read|Reread|Reuse):/.test(name)) work.push(name);
+  };
+  return {
+    provider,
+    requests,
+    work,
+    coverage,
+    // Refreshes until no refresh runs, the ledger is loaded and `ready` holds.
+    async settle(ready: () => boolean = () => true) {
+      await provider.refresh(true);
+      await vi.waitFor(
+        () => {
+          assert.equal(provider.refreshController, null);
+          assert.equal(provider.pendingRefresh, null);
+          assert.equal(provider.projectSpendHydrated, true);
+          assert.ok(ready(), JSON.stringify([requests, ...provider.titles.values()]));
+        },
+        { timeout: 8_000 },
+      );
+    },
+    // The facts that the session list draws for each session, from the production derivations.
+    rows() {
+      const now = Date.parse('2026-12-02T12:00:00Z');
+      const edges = provider.sessionParentEdges(sessions).edges;
+      const { statuses } = provider.railStatuses(now);
+      const unread = provider.unreadCounts();
+      const outcomes = provider.outcomesFor(sessions);
+      return sessions.map((session) => {
+        const { sessionId } = session;
+        const meta = provider.metaFor(session);
+        return {
+          sessionId,
+          agentRun: provider.agentRunFor(session, edges),
+          status: statuses.get(sessionId),
+          unread: unread.get(sessionId),
+          outcome: outcomes.get(sessionId),
+          turns: provider.glanceAt([session], new Map()).get(sessionId),
+          facts: JSON.parse(shownTitleFacts(meta, session)),
+        };
+      });
+    },
+    stop() {
       provider.abandonCatalogRefresh();
       provider.cancelProjectSpendHydration();
       clearTimeout(provider.derivedCacheCheckpointTick);
-    }
-    worker.stop();
-    forgetClaudeRepeatedMaps();
+      worker.stop();
+      forgetClaudeRepeatedMaps();
+    },
+  };
+}
+
+// The entry that complete reads of an unchanged person session leave in the saved cache.
+function provedEntry(session: SessionFile): DerivedTitleEntry {
+  const window = 16 * 1024 * 1024;
+  const meta = readSessionMeta(session.file, window, session.sessionId);
+  const source = { dev: session.dev!, ino: session.ino! };
+  const large = session.size > 256 * 1024;
+  return {
+    size: session.size,
+    mtimeMs: session.mtimeMs,
+    sourceIdentity: source,
+    label: 'Saved title',
+    fullLabel: 'Saved title',
+    foldedLabel: 'saved title',
+    nameSource: 'custom',
+    activityMs: meta.activityMs,
+    agentRun: false,
+    outcome: meta.outcome,
+    stats: meta.stats ?? null,
+    metadataWindow: { whole: true, windowBytes: window },
+    expandedStatsRead: true,
+    starts: readSessionTurnStarts(session.file),
+    ...(large
+      ? {
+          agentRunScan: {
+            ...scanForAgentRun(session.file, session.size),
+            source: { ...source, size: session.size, mtimeMs: session.mtimeMs },
+          },
+        }
+      : {}),
+    startProof: { rules: 1, metadata: true, starts: true, verdict: true },
+  } as DerivedTitleEntry;
+}
+
+test('a start does not read an unchanged session whose saved facts are proved complete', async () => {
+  const { workspace, session } = metadataCounterLedger();
+  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+  const saved = provedEntry(session);
+  assert.ok(session.size > 256 * 1024 && saved.outcome?.finished && saved.stats?.turns[0]?.contextTokens);
+  saveDerivedCache(cacheFile, new Map([[session.file, saved]]));
+  const arc = restartArc(workspace, cacheFile, [session]);
+  try {
+    await arc.settle();
+    assert.ok(arc.provider.loadedLedgerMaps.has(normalizeWorkspace(session.file)));
+    assert.deepEqual(arc.requests, [], 'the start reads an unchanged session again');
+    assert.deepEqual(arc.work, ['metadataReuse:large:before']);
+    assert.deepEqual(arc.coverage, []);
+    const [row] = arc.rows();
+    assert.equal(row.agentRun, false);
+    assert.equal(row.status, 'done');
+    assert.equal(row.turns.starts.length, 1);
+    assert.equal(row.facts.foldedLabel, 'saved title');
+    assert.deepEqual(row.facts.stats, JSON.parse(JSON.stringify(saved.stats)));
+    const drawn = arc.provider.messages.at(-1).rail.find((entry: any) => entry.id === session.sessionId);
+    assert.equal(drawn.label, 'Saved title');
+
+    // A coverage event expires the entry, so its proof leaves the saved cache until the file is read again.
+    const savedAgain = () => {
+      assert.equal(arc.provider.writeDerivedCache(), true);
+      return JSON.parse(fs.readFileSync(cacheFile, 'utf8')).titles[0].entry;
+    };
+    arc.provider.repeatedCoverage(session.file, 'worker');
+    const expired = savedAgain();
+    assert.equal(expired.size, -1);
+    assert.equal(expired.startProof, undefined, 'an expired entry kept its proof');
+    await vi.waitFor(() => assert.ok(provedAtStart(arc.provider.titles.get(session.file))), { timeout: 8_000 });
+    const reread = savedAgain();
+    assert.equal(reread.size, session.size);
+    assert.deepEqual(reread.startProof, saved.startProof);
+  } finally {
+    arc.stop();
     vi.unstubAllEnvs();
   }
 });
+
+test('a start that reuses proved entries draws the session list of a start that reads every file', async () => {
+  const workspace = fs.realpathSync.native(tempDir('restart-equal-'));
+  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+  const large = { bytes: 300 * 1024 };
+  const people = [
+    restartTranscript(workspace, 'small', { minute: 3 }),
+    restartTranscript(workspace, 'large', { ...large, minute: 2 }),
+    restartTranscript(workspace, 'dispatched', { ...large, minute: 1 }),
+  ];
+  const run = restartTranscript(workspace, 'run', { ...large, entrypoint: 'sdk-cli' });
+  const sessions = [...people, run];
+  const references = [
+    {
+      kind: 'dispatch',
+      agent: 'claude',
+      parentSessionId: 'large',
+      sessionId: 'dispatched',
+      file: people[2].file,
+      toolUseIds: ['launch'],
+      name: null,
+      owned: false,
+    },
+  ];
+  // An earlier version saved an unknown answer as false, with a scan that ended at a sign that the entry does not name.
+  const old = (session: RestartSession): [string, DerivedTitleEntry] => {
+    const { startProof: _proof, agentRunScan, ...entry } = provedEntry(session);
+    if (!agentRunScan) return [session.file, entry];
+    const { source: _source, ...scan } = agentRunScan;
+    return [session.file, { ...entry, agentRunScan: { ...scan, person: true } }];
+  };
+  saveDerivedCache(cacheFile, new Map(sessions.map(old)));
+  const start = async (requested: string[]) => {
+    const arc = restartArc(workspace, cacheFile, sessions, { references });
+    try {
+      await arc.settle(
+        () =>
+          people.every(({ file }) => provedAtStart(arc.provider.titles.get(file))) &&
+          arc.provider.titles.get(run.file).agentRun === true &&
+          arc.provider.titles.get(run.file).starts,
+      );
+      assert.deepEqual([...new Set(arc.requests.map((request) => request.split(' ')[1]))].sort(), requested);
+      for (const message of arc.provider.messages)
+        for (const row of message.sessions ?? [])
+          if (row.id === run.sessionId)
+            assert.notEqual(row.agentRun, false, 'an agent run showed as a session of a person');
+      assert.equal(arc.provider.writeDerivedCache(), true);
+      return { rows: arc.rows(), rail: arc.provider.messages.at(-1).rail, work: arc.work };
+    } finally {
+      arc.stop();
+    }
+  };
+  try {
+    const first = await start(['dispatched', 'large', 'run', 'small']);
+    assert.deepEqual(
+      first.rows.map((row) => row.agentRun),
+      [false, false, true, true],
+    );
+    const reused = await start([]);
+    assert.deepEqual(reused.work.sort(), [
+      'metadataReuse:large:before',
+      'metadataReuse:large:before',
+      'metadataReuse:small:before',
+    ]);
+    const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    for (const row of cache.titles) delete row.entry.startProof;
+    fs.writeFileSync(cacheFile, JSON.stringify(cache));
+    const fresh = await start(['dispatched', 'large', 'small']);
+    for (const other of [reused, fresh]) {
+      assert.deepEqual(other.rows, first.rows);
+      assert.deepEqual(other.rail, first.rail);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test('an append between the turn-start read and the wide metadata read leaves no proof of the old turn starts', async () => {
+  const workspace = fs.realpathSync.native(tempDir('restart-append-'));
+  const cacheFile = path.join(workspace, 'derived-session-cache.json');
+  vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+  // The turn has no outcome yet, so the wide read follows. The wide read of a small file also gives its agent-run answer.
+  let session = restartTranscript(workspace, 'appended', { finished: false });
+  const { file } = session;
+  let appended = false;
+  const first = restartArc(workspace, cacheFile, [session], {
+    beforeRequest(request) {
+      if (appended || request.kind !== 'metadata' || request.tailBytes === undefined) return;
+      appended = true;
+      const at = '2026-12-01T13:00:00.000Z';
+      const records = [{ type: 'user', message: { role: 'user', content: 'And the tests' } }, finishedReply].map(
+        (record, index) =>
+          JSON.stringify({ ...record, sessionId: session.sessionId, uuid: `later-${index}`, timestamp: at }),
+      );
+      fs.appendFileSync(file, records.join('\n') + '\n');
+    },
+  });
+  // Arc saves its cache and ends between the wide read and the next refresh.
+  let mixed: DerivedTitleEntry | undefined;
+  const store = first.provider.storeTitleEntry.bind(first.provider);
+  first.provider.storeTitleEntry = (stored: string, entry: DerivedTitleEntry) => {
+    store(stored, entry);
+    if (mixed || !entry.starts || entry.size <= session.size) return;
+    mixed = entry;
+    assert.equal(first.provider.writeDerivedCache(), true);
+  };
+  try {
+    await first.settle(() => mixed !== undefined);
+    assert.equal(mixed?.starts?.starts.length, 1, 'the fixture read the turn starts of the new revision');
+  } finally {
+    first.stop();
+  }
+  session = listedAgain(session);
+  const second = restartArc(workspace, cacheFile, [session]);
+  try {
+    await second.settle();
+    assert.equal(second.rows()[0].turns.starts.length, 2, 'the start kept the turn count of the old revision');
+  } finally {
+    second.stop();
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  { name: 'the proved entry', reused: true },
+  { name: 'the proved entry of a small file', small: true, reused: true },
+  {
+    name: 'text for the saved numbers of device and inode',
+    entry: { sourceIdentity: { dev: '1', ino: '2' } },
+    reused: true,
+  },
+  { name: 'no proof', entry: { startProof: undefined } },
+  { name: 'an older proof rule', entry: { startProof: { rules: 0, metadata: true, starts: true, verdict: true } } },
+  { name: 'a metadata read without a proof', entry: { startProof: { rules: 1, starts: true, verdict: true } } },
+  { name: 'a turn-start read without a proof', entry: { startProof: { rules: 1, metadata: true, verdict: true } } },
+  { name: 'an unknown answer', entry: { startProof: { rules: 1, metadata: true, starts: true } } },
+  {
+    name: 'exhausted recovery',
+    entry: { metadataWindow: { whole: false, windowBytes: 1, exhausted: true, exhaustedRule: 2 } },
+  },
+  {
+    name: 'waiting recovery',
+    entry: { outcome: null, expandedStatsRead: false, metadataWindow: { whole: false, windowBytes: 1 } },
+  },
+  { name: 'no turn starts', entry: { starts: undefined } },
+  { name: 'no folded label', entry: { foldedLabel: undefined } },
+  { name: 'no known inode', entry: { sourceIdentity: { dev: 1, ino: 0 } }, listed: { ino: 0 } },
+  { name: 'an older generation', generation: METADATA_GENERATIONS.claude - 1 },
+  { name: 'another size', listed: { size: 300_001 } },
+  { name: 'an entry that was saved as expired', entry: { size: -1 }, read: 'metadataRead:expired:unknown:after' },
+  { name: 'another write time', listed: { mtimeMs: 2 } },
+  { name: 'another inode', listed: { ino: 3 } },
+  { name: 'another device', listed: { dev: 2 } },
+  { name: 'a child transcript', listed: { childTranscript: true } },
+  { name: 'a listed agent run', listed: { agentRun: true } },
+] as {
+  name: string;
+  small?: boolean;
+  reused?: boolean;
+  entry?: Record<string, unknown>;
+  listed?: Record<string, unknown>;
+  generation?: number;
+  read?: string;
+}[])(
+  'a start with $name decides on the read of the file',
+  async ({ small, reused, entry, listed, generation, read }) => {
+    const workspace = tempDir('restart-control-');
+    const cacheFile = path.join(workspace, 'derived-session-cache.json');
+    const size = small ? 1000 : 300_000;
+    const file = path.join(workspace, 'session.jsonl');
+    const session = {
+      file,
+      sessionId: 'session',
+      agent: 'claude' as const,
+      size,
+      mtimeMs: 1,
+      dev: 1,
+      ino: 2,
+      ...listed,
+    };
+    const saved = {
+      size,
+      mtimeMs: 1,
+      sourceIdentity: { dev: 1, ino: 2 },
+      label: 'Saved title',
+      fullLabel: 'Saved title',
+      foldedLabel: 'saved title',
+      nameSource: 'custom',
+      activityMs: 1,
+      agentRun: false,
+      outcome: { finished: true, error: false, interrupted: false, endedAt: 1 },
+      stats: null,
+      expandedStatsRead: true,
+      starts: { starts: [1], whole: true },
+      startProof: { rules: 1, metadata: true, starts: true, verdict: true },
+      ...entry,
+    } as DerivedTitleEntry;
+    vi.stubEnv('ARC_PROJECTS_ROOT', workspace);
+    try {
+      saveDerivedCache(cacheFile, new Map([[file, saved]]));
+      if (generation !== undefined) {
+        const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        cache.metadataGenerations.claude = generation;
+        fs.writeFileSync(cacheFile, JSON.stringify(cache));
+      }
+      let requests = 0;
+      const names = new SessionNames();
+      const run = async () => {
+        requests++;
+        return null;
+      };
+      const provider = metadataHarness(run, names, cacheFile);
+      const work: string[] = [];
+      provider.performanceCounters = { recordWork: (name: string) => work.push(name) };
+      for (const pass of [1, 2]) {
+        await provider.prepareMetadata([session], 1, new AbortController().signal);
+        assert.equal(requests, reused ? 0 : pass);
+      }
+      const reuse = work.filter((name) => name.startsWith('metadataReuse:'));
+      assert.deepEqual(reuse, reused ? [`metadataReuse:${small ? 'small' : 'large'}:after`] : []);
+      if (read) assert.deepEqual(work, [read, read]);
+      // A reused entry gives its name to the session names, as each skipped entry does.
+      assert.equal(names.get('session')?.label, reused ? 'Saved title' : undefined);
+      if (!reused && generation === undefined) assert.equal(provider.titles.get(file).agentRun, null);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 test.each([
   { name: 'changed', saved: true, agent: 'claude', size: 300 * 1024, expected: 'changed:noMap:before' },
@@ -18961,8 +19423,10 @@ test.skipIf(!rolloutCompression.zstdCompressSync)(
     fresh.adoptionsUnsettled = new Map();
     new Function(
       'loadDerivedCache',
+      'provedAtStart',
+      'withoutAgentRunAnswer',
       `return function () {${transformSync(derivedCacheRestoreSource(), { loader: 'ts' }).code}}`,
-    )(loadDerivedCache).call(fresh);
+    )(loadDerivedCache, provedAtStart, withoutAgentRunAnswer).call(fresh);
     assert.deepEqual(
       [...fresh.adoptionsUnsettled],
       [[plain, { twin, row: null, running: false }]],
@@ -32259,6 +32723,101 @@ test('failed turn start and recovery reads of one session are each logged once u
   );
 });
 
+// Each case is one reply of the pass that completes an entry whose earlier reads proved the members of `held`.
+test.each([
+  {
+    name: 'a complete turn-start read',
+    needs: 'starts',
+    held: ['metadata'],
+    complete: true,
+    left: ['metadata', 'starts'],
+  },
+  {
+    name: 'a turn-start read that skipped a record',
+    needs: 'starts',
+    held: ['metadata', 'starts'],
+    left: ['metadata'],
+  },
+  {
+    name: 'a complete wide read',
+    needs: 'metadata',
+    held: ['metadata', 'starts'],
+    complete: true,
+    left: ['metadata', 'starts'],
+  },
+  { name: 'a wide read that skipped a record', needs: 'metadata', held: ['metadata', 'starts'], left: ['starts'] },
+  {
+    name: 'a complete recovery',
+    needs: 'recovery',
+    held: ['metadata', 'starts'],
+    complete: true,
+    left: ['metadata', 'starts'],
+  },
+  { name: 'a recovery that skipped a record', needs: 'recovery', held: ['metadata', 'starts'], left: ['starts'] },
+  { name: 'a recovery after an unproved read', needs: 'recovery', held: ['starts'], complete: true, left: ['starts'] },
+  {
+    name: 'a recovery of another file',
+    needs: 'recovery',
+    held: ['metadata', 'starts'],
+    complete: true,
+    ino: 9,
+    left: ['starts'],
+  },
+] as {
+  name: string;
+  needs: 'starts' | 'metadata' | 'recovery';
+  held: ('metadata' | 'starts')[];
+  complete?: true;
+  ino?: number;
+  left: string[];
+}[])('$name decides what the entry proves', async ({ needs, held, complete, ino = 2, left }) => {
+  const session = { file: 'session.jsonl', sessionId: 'session', agent: 'claude' as const, size: 10, mtimeMs: 10 };
+  const members = (names: string[]) => Object.fromEntries(names.map((name) => [name, true]));
+  const starts = { starts: [1], whole: true };
+  const unproved: DerivedTitleEntry = {
+    size: 10,
+    mtimeMs: 10,
+    sourceIdentity: { dev: 1, ino },
+    label: 'Session',
+    fullLabel: 'Session',
+    foldedLabel: 'session',
+    activityMs: 1,
+    agentRun: false,
+    outcome: null,
+    stats: null,
+  };
+  const provider = railEnrichmentHarness(async (request, generation) => ({
+    generation,
+    revision: { size: 10, mtimeMs: 10, dev: 1, ino: 2 },
+    value:
+      request.kind === 'starts'
+        ? { kind: 'starts', starts, complete }
+        : request.kind === 'metadata'
+          ? {
+              kind: 'metadata',
+              coverage: { whole: true, windowBytes: 1 },
+              entry: withStartProof(unproved, { metadata: complete === true }),
+            }
+          : {
+              kind: 'metadata-recovery',
+              status: 'complete',
+              readBytes: 1,
+              through: 10,
+              read: { turns: [], compactions: [], readBytes: 1, turnLimitReached: false },
+              complete,
+            },
+  }));
+  provider.titles.set(session.file, {
+    ...withStartProof(unproved, members(held)),
+    ...(needs === 'starts' ? { expandedStatsRead: true } : { starts }),
+    ...(needs === 'recovery' ? { metadataWindow: { whole: false, windowBytes: 1 } } : {}),
+  });
+  await provider.prepareRailEnrichment([session], 1, new AbortController().signal);
+  const entry = provider.titles.get(session.file);
+  assert.equal(railEnrichmentNeeds(entry, session), null, 'the pass left a read to do');
+  assert.deepEqual(entry.startProof, { rules: 1, ...members(left) });
+});
+
 test('a session read cancelled by its refresh writes no failure record', async () => {
   const session = {
     file: 'Mixed/Session.jsonl',
@@ -32698,28 +33257,7 @@ function switchHarness(count: number, scope: Record<string, unknown> = {}, extra
     undefined,
     false,
     [
-      'outcomesFor',
-      'glanceAt',
-      'railStatuses',
-      'runningSessions',
-      'runningSince',
-      'liveBackgroundCommands',
-      'liveOpenChildren',
-      'waitingSessions',
-      'railInputFor',
-      'railRows',
-      'newestTurns',
-      'activityFor',
-      'metaFor',
-      'unreadCounts',
-      'observeStoredEntry',
-      'observeStoredName',
-      'sessionLabel',
-      'claudeName',
-      'titleFor',
-      'fullTitleFor',
-      'agentRunFor',
-      'postRail',
+      ...SESSION_LIST_METHODS,
       'evictCache',
       'evictOverBudget',
       'protectedHistorySessions',
@@ -32728,29 +33266,9 @@ function switchHarness(count: number, scope: Record<string, unknown> = {}, extra
     ],
     {
       retainedPayloads: true,
-      sessionDirectoryOwners,
-      sessionRunningSince,
-      liveBackgroundCommands,
-      runningSessions,
-      runningSessionsSince,
-      timelineRailState,
-      liveTimelineChildren,
-      railCachesOf,
-      unsentBySession,
-      stableRailOrder,
-      newestTurnStarts,
-      isCompressedRollout,
-      transcriptIdentity,
-      codexTitleFor,
-      withSessionName,
-      agentRunScanUnread,
+      ...sessionListScope,
       needsAgentRunScan: () => false,
       agentRunScanPending: () => false,
-      shownTurnStarts,
-      agentRunAnswer,
-      newCounts,
-      projectAgentRead,
-      turnKey,
       historyBytes,
       historyEvictions,
       realStoredSessionName: storedSessionName,
@@ -39546,6 +40064,7 @@ test('a failed metadata read records the file and does not keep the loading line
       onlyGrew,
       carryDerivedTitleFacts,
       sameSessionRevision,
+      ...startProofScope,
     });
     const { provider, first, poll } = harness;
     const stream = loadingStream(provider);
@@ -42191,6 +42710,7 @@ for (const {
           shownTitleFacts,
           shownTurnStarts,
           withoutHeldStarts,
+          ...startProofScope,
           // A small allowance stands in for 64 MiB of reads ahead of the grown session.
           ...(allowance === 'turn-start' ? { INITIAL_RAIL_READ_BYTES: 20 } : {}),
           ...(allowance === 'metadata' ? { INITIAL_RAIL_READ_BYTES: 30 } : {}),

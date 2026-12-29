@@ -57,6 +57,7 @@ import {
   claudeRepeatedMap,
   createClaudeRepeatedFilter,
   onClaudeRepeatedCoverage,
+  requestClaudeRepeatedCoverage,
   type ClaudeRepeatedHeldMap,
 } from './clauderepeated';
 import { historyPageBytes } from './historypages';
@@ -87,6 +88,7 @@ import {
   refreshRetainedClaudeAgentFacts,
   scanForAgentRun,
   scanForPerson,
+  supportedFileIdentity,
   tailOf,
   withClaudeRepeated,
   revisionOf as fileRevisionOf,
@@ -105,6 +107,7 @@ import {
   needsAgentRunScan,
   onlyGrew,
   scanKeptThroughGrowth,
+  withStartProof,
   type ClaudeChildReferenceCacheEntry,
   type DispatchActivityRead,
   type SavedDispatchFacts,
@@ -241,6 +244,10 @@ function seededDispatch(file: string): HeldDispatchFacts | undefined {
   seededDispatchFacts.add(key);
   const saved = claudeChildReferences.get(key)?.dispatch;
   if (saved?.version !== DISPATCH_FACTS_VERSION) return undefined;
+  const uncovered = saved.activity?.covered === false;
+  const coveredSince = uncovered && claudeRepeatedMap(file, Number.MAX_SAFE_INTEGER, 0)?.covered === true;
+  // The coverage event marks the activity stale. A start that reuses the metadata of the file does not request it.
+  if (uncovered && !coveredSince) requestClaudeRepeatedCoverage(file);
   const held: HeldDispatchFacts = {
     revision: saved.revision,
     tree: saved.tree,
@@ -251,8 +258,7 @@ function seededDispatch(file: string): HeldDispatchFacts | undefined {
     settled: true,
     activity: saved.activity,
     // A map that covered the file before this first visit sent its notice to no held facts.
-    activityStale:
-      saved.activity?.covered === false && claudeRepeatedMap(file, Number.MAX_SAFE_INTEGER, 0)?.covered === true,
+    activityStale: coveredSince,
     saved,
   };
   dispatchFacts.set(file, held);
@@ -985,6 +991,8 @@ let metadataRecovery: {
   sessionId: string;
   work: ForwardReadOptions & { recovery: ForwardRecoveryControl };
   scan: Generator<void, IncrementalSessionResult<unknown>>;
+  // Set when the reducer skipped a record that the repeated-record map did not reach.
+  incomplete?: true;
 } | null = null;
 
 function dispatchActivity(
@@ -1489,7 +1497,7 @@ async function execute(
         fragmentBytes: 0,
       };
       const work = { recovery: control, signal, chunkBytes: 256 * 1024 };
-      metadataRecovery = {
+      const started: NonNullable<typeof metadataRecovery> = {
         file: session.file,
         sessionId: session.sessionId,
         work,
@@ -1502,11 +1510,14 @@ async function execute(
               ? createCodexSessionReducer(session.sessionId, { maxTurns: 40 }, request.opening ?? null)
               : createClaudeSessionReducer(
                   session.sessionId,
-                  withClaudeRepeated(session.file, { maxTurns: 40, childTranscript: session.childTranscript }),
+                  withClaudeRepeated(session.file, { maxTurns: 40, childTranscript: session.childTranscript }, () => {
+                    started.incomplete = true;
+                  }),
                 ),
           work,
         ),
       };
+      metadataRecovery = started;
     }
     const active = metadataRecovery;
     active.work.signal = signal;
@@ -1525,6 +1536,7 @@ async function execute(
                 read: next.value.read,
                 readBytes: next.value.readBytes - before,
                 through: active.work.recovery.through,
+                ...(request.session.agent === 'claude' && !active.incomplete ? { complete: true as const } : {}),
               }
             : { kind: 'stale' };
         }
@@ -2626,22 +2638,30 @@ async function execute(
     return { kind: 'stale', unread: true };
   }
   if (request.kind === 'starts') {
+    const { size, mtimeMs, dev, ino } = request.session;
+    let complete = request.session.agent === 'claude';
     const starts =
       request.session.agent === 'claude'
-        ? readSessionTurnStarts(request.session.file, undefined, request.session.childTranscript === true)
+        ? readSessionTurnStarts(request.session.file, undefined, request.session.childTranscript === true, () => {
+            complete = false;
+          })
         : readCodexTurnStarts(request.session.file);
-    return needsAgentRunScan(request.session)
-      ? {
-          kind: 'starts',
-          starts,
-          agentRunScan: scanForAgentRun(request.session.file, request.session.size, request.agentRunScan),
-        }
-      : { kind: 'starts', starts };
+    const reply = { kind: 'starts' as const, starts, ...(complete ? { complete: true as const } : {}) };
+    if (!needsAgentRunScan(request.session)) return reply;
+    const source =
+      dev !== undefined && ino !== undefined && supportedFileIdentity({ dev, ino })
+        ? { size, mtimeMs, dev, ino }
+        : undefined;
+    return {
+      ...reply,
+      agentRunScan: scanForAgentRun(request.session.file, size, request.agentRunScan, source),
+    };
   }
   if (request.kind === 'metadata') {
     const session = request.session;
     const tailBytes = request.tailBytes ?? 256 * 1024;
     let heldToEnd = false;
+    let complete = session.agent === 'claude';
     const meta =
       session.agent === 'claude'
         ? readSessionMeta(
@@ -2652,6 +2672,9 @@ async function execute(
             true,
             (held) => {
               heldToEnd = held;
+            },
+            () => {
+              complete = false;
             },
           )
         : readCodexSessionActivity(session.file, tailBytes, {
@@ -2669,23 +2692,30 @@ async function execute(
       ...(claude ? { repeatedMap: heldToEnd ? 'map' : 'noMap' } : {}),
       ...(claude?.fullHead ? { fullHead: true } : {}),
       ...(claude?.headReadOnBytes ? { headReadOnBytes: claude.headReadOnBytes } : {}),
-      entry: {
-        sourceIdentity: { dev: session.dev ?? -1, ino: session.ino ?? -1 },
-        mtimeMs: session.mtimeMs,
-        size: session.size,
-        label,
-        fullLabel: title?.full || claude?.fullTitle || '',
-        activityMs: meta.activityMs,
-        agentRun: session.agentRun === true ? true : claude ? claude.agentRun : false,
-        outcome: meta.outcome,
-        stats: meta.stats ?? null,
-        ...(claude?.backgroundCommands ? { backgroundCommands: claude.backgroundCommands } : {}),
-        foldedLabel: label.toLocaleLowerCase(),
-        ...(claude?.title && claude.titleSource ? { nameSource: claude.titleSource } : {}),
-        ...(claude?.title && claude.titleSource && claude.titleAt !== undefined ? { nameAt: claude.titleAt } : {}),
-        ...(claude?.headKey ? { headKey: claude.headKey } : {}),
-        ...(claude?.withdrawnPrompt ? { withdrawnPrompt: true } : {}),
-      },
+      entry: withStartProof(
+        {
+          sourceIdentity: { dev: session.dev ?? -1, ino: session.ino ?? -1 },
+          mtimeMs: session.mtimeMs,
+          size: session.size,
+          label,
+          fullLabel: title?.full || claude?.fullTitle || '',
+          activityMs: meta.activityMs,
+          agentRun: session.agentRun === true ? true : claude ? claude.agentRun : false,
+          outcome: meta.outcome,
+          stats: meta.stats ?? null,
+          ...(claude?.backgroundCommands ? { backgroundCommands: claude.backgroundCommands } : {}),
+          foldedLabel: label.toLocaleLowerCase(),
+          ...(claude?.title && claude.titleSource ? { nameSource: claude.titleSource } : {}),
+          ...(claude?.title && claude.titleSource && claude.titleAt !== undefined ? { nameAt: claude.titleAt } : {}),
+          ...(claude?.headKey ? { headKey: claude.headKey } : {}),
+          ...(claude?.withdrawnPrompt ? { withdrawnPrompt: true } : {}),
+        },
+        // A session that needs no scan takes its agent-run answer from this whole-file read.
+        {
+          metadata: complete,
+          verdict: complete && !needsAgentRunScan(session) && claude?.agentRun === false,
+        },
+      ),
     };
   }
   const {

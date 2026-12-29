@@ -16203,6 +16203,121 @@ test('a review run larger than the metadata tail files under Run by agents', asy
   }
 });
 
+// Each case reads one session twice in one worker. The second read meets one failure of its file. `fail` tests the
+// arguments of an openSync or readSync call.
+const headRead = 'args[3] === 131072 && args[4] === 0';
+test.each([
+  { name: 'a short title head', kind: 'metadata', call: 'readSync', fail: headRead, short: true },
+  { name: 'a failed title head', kind: 'metadata', call: 'readSync', fail: headRead },
+  {
+    name: 'a short read past the title head',
+    kind: 'metadata',
+    call: 'readSync',
+    fail: 'args[3] === 131072 && args[4] === 131072',
+    short: true,
+    head: true,
+  },
+  {
+    name: 'a failed read past the title head',
+    kind: 'metadata',
+    call: 'readSync',
+    fail: 'args[3] === 131072 && args[4] === 131072',
+    head: true,
+  },
+  { name: 'a failed turn-start read', kind: 'starts', call: 'openSync', fail: 'args[0] === file' },
+  {
+    name: 'a repeated-record map that cannot be read',
+    kind: 'recovery',
+    call: 'openSync',
+    fail: "args[0] === file && new Error().stack.includes('claudeRepeatedMap')",
+  },
+])('a $kind read with $name proves nothing', async ({ kind, call, fail, short, head }) => {
+  const directory = tempDir('worker-start-proof-');
+  const file = path.join(directory, 'session.jsonl');
+  const armed = path.join(directory, 'armed');
+  const filler = { type: 'ignored', text: 'x'.repeat(1000) };
+  const rows = [...(head ? Array.from({ length: 200 }, () => filler) : []), ...reviewRun()];
+  fs.writeFileSync(file, jsonLines(rows.map((row, index) => ({ uuid: `record-${index}`, ...row }))));
+  const covered: string[] = [];
+  const worker = new ProgressiveWorker(
+    `{ const failFs = require('node:fs'), original = failFs.${call}, file = ${JSON.stringify(file)};
+      failFs.${call} = function (...args) {
+        if (!(${fail}) || !failFs.existsSync(${JSON.stringify(armed)})) return original.apply(this, args);
+        failFs.unlinkSync(${JSON.stringify(armed)});
+        if (!${short === true}) throw new Error('refused read');
+        args[3] = 1000;
+        return original.apply(this, args);
+      }; }` + source,
+    undefined,
+    (name) => covered.push(name),
+  );
+  const session = {
+    file,
+    sessionId: 'session',
+    agent: 'claude' as const,
+    ...revisionOf(fs.statSync(file, { bigint: true })),
+  };
+  const proved = async () => {
+    const request: Parameters<ProgressiveWorker['run']>[0] =
+      kind === 'metadata'
+        ? { kind, session }
+        : kind === 'starts'
+          ? { kind, session }
+          : { kind: 'metadata-recovery', session, sliceBytes: 16 * 1024 * 1024, eligible: ['session'] };
+    const value = (await worker.run(request, 1, new AbortController().signal))?.value;
+    if (value?.kind === 'metadata') return value.entry.startProof?.metadata === true;
+    assert.ok(value?.kind === 'starts' || (value?.kind === 'metadata-recovery' && value.status === 'complete'));
+    return value.complete === true;
+  };
+  try {
+    if (kind === 'metadata') {
+      assert.equal(await proved(), false, 'a metadata read that skipped records was complete');
+      await vi.waitFor(() => assert.ok(covered.includes(file)), { timeout: 10_000 });
+    }
+    assert.equal(await proved(), true);
+    fs.writeFileSync(armed, '');
+    assert.equal(await proved(), false);
+    assert.equal(fs.existsSync(armed), false, 'the read never met the failure');
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { name: 'a person', size: 'small', first: { entrypoint: 'cli' }, verdict: true },
+  { name: 'a person', size: 'large', first: { entrypoint: 'cli' }, verdict: true },
+  { name: 'a malformed first line', size: 'small', malformed: true },
+  { name: 'a malformed first line', size: 'large', malformed: true },
+  { name: 'an agent run', size: 'small' },
+  { name: 'an agent run', size: 'large' },
+])('a $size transcript of $name proves a negative agent-run answer only for a person', async (row) => {
+  const directory = tempDir('worker-start-verdict-');
+  const file = path.join(directory, 'session.jsonl');
+  const rows = reviewRun({ prompt: row.first });
+  const kept = row.size === 'small' ? [rows[0], rows.at(-1)!] : rows;
+  fs.writeFileSync(file, (row.malformed ? '{"type":\n' : '') + jsonLines(kept));
+  const worker = new ProgressiveWorker(source);
+  const session = {
+    file,
+    sessionId: 'session',
+    agent: 'claude' as const,
+    ...revisionOf(fs.statSync(file, { bigint: true })),
+  };
+  try {
+    const metadata = await worker.run({ kind: 'metadata', session }, 1, new AbortController().signal);
+    const starts = await worker.run({ kind: 'starts', session }, 1, new AbortController().signal);
+    assert.ok(metadata?.value.kind === 'metadata' && starts?.value.kind === 'starts' && starts.value.complete);
+    const { entry } = metadata.value;
+    const next = withRailEnrichment(entry, starts.value.starts, starts.value.agentRunScan, starts.revision);
+    assert.equal(next.startProof?.starts, true);
+    assert.equal(next.startProof?.verdict, row.verdict);
+  } finally {
+    await stopWorker(worker);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('an agent-run scan whose transcript grew while it ran keeps its cursor', async () => {
   const directory = tempDir('panel-progressive-agent-run-grown-');
   const worker = new ProgressiveWorker(source);
@@ -18501,8 +18616,9 @@ test('an unchanged finished Claude dispatched session with subagents reads its s
   type Spend = { visits: number; rereads: number; bytes: number };
   // Each activation starts a new worker from the saved store and saves its rows when `steps` end. A step runs
   // one complete discovery pass, or reads the root's metadata as the session list does and waits until the
-  // worker's repeated-record map covers the root. The worker clock moves a minute forward on every read of it.
-  const activate = async (generation: number, steps: Array<'pass' | 'covered'>) => {
+  // worker's repeated-record map covers the root. An `event` step waits for that coverage without a metadata read. The
+  // worker clock moves a minute forward on every read of it.
+  const activate = async (generation: number, steps: Array<'pass' | 'covered' | 'event'>) => {
     const covered: string[] = [];
     const worker = new ProgressiveWorker(
       'performance.now = () => 0; { let at = Date.UTC(2026, 0, 2); Date.now = () => (at += 60_000); }' + source,
@@ -18515,6 +18631,12 @@ test('an unchanged finished Claude dispatched session with subagents reads its s
       let entries = [...restored.claudeChildReferences];
       let discovery = restored.discovery;
       for (const step of steps) {
+        if (step === 'event') {
+          await vi.waitFor(() => assert.ok(covered.includes(rootFile), 'the pass requested no coverage'), {
+            timeout: 10_000,
+          });
+          continue;
+        }
         if (step === 'covered') {
           const seen = covered.length;
           await worker.run(
@@ -18576,6 +18698,13 @@ test('an unchanged finished Claude dispatched session with subagents reads its s
     assert.equal(seeded.rereads, 0, 'uncovered saved facts read their spend again');
     assert.ok(seeded.bytes <= activityWindow, `uncovered saved facts read ${seeded.bytes} bytes`);
     assert.deepEqual(seeded.facts, truth.facts, 'uncovered saved facts kept the hidden outcome');
+    fs.rmSync(cache);
+    // The session list of a start can reuse the metadata of the root without a read, so the discovery pass itself
+    // requests the coverage of uncovered saved facts.
+    await activate(8, ['pass']);
+    const [, resumed] = await activate(9, ['pass', 'event', 'pass']);
+    assert.equal(resumed.rereads, 0);
+    assert.deepEqual(resumed.facts, truth.facts, 'uncovered saved facts waited for a metadata read');
     fs.rmSync(cache);
     // A cold worker reads the tree once. Its map does not cover the root yet, so the tail's outcome stays hidden.
     // Coverage of the map then reads only the activity window again, and the facts take the true outcome.

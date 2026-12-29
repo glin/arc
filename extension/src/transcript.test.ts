@@ -15720,6 +15720,47 @@ test('the agent-run scan never answers run while the final line has no newline',
   assert.equal(agentRunOfScan(scan, size), false, 'a scan that has not read the final line answered run');
 });
 
+test.each([
+  { name: 'the same revision', resumed: true },
+  { name: 'a smaller size with another write time', held: { size: 200, mtimeMs: 5 }, bytes: 200, resumed: true },
+  { name: 'numbers for the device and inode', held: { dev: 1, ino: 2 }, resumed: true },
+  { name: 'the same size with another write time', held: { mtimeMs: 5 } },
+  { name: 'another inode', held: { ino: '3' } },
+  { name: 'another device', held: { dev: '3' } },
+  { name: 'a larger size', held: { size: 10_000_000 } },
+  { name: 'no known revision', held: null },
+])('an agent-run scan of $name decides where the next scan starts', ({ held, bytes, resumed = false }) => {
+  const file = writeTranscript(sdkRunLines('x'.repeat(1000)));
+  const size = fs.statSync(file).size;
+  const source = { size, mtimeMs: 10, dev: '1', ino: '2' };
+  const earlier = scanForAgentRun(file, size, undefined, source);
+  assert.deepEqual(earlier.source, source);
+  // The new first record is a sign of a person, so only a scan from byte zero finds it.
+  const text = fs.readFileSync(file, 'utf8');
+  const first = JSON.stringify(userPrompt('review', 0, { entrypoint: 'cli' }));
+  fs.writeFileSync(file, first + ' '.repeat(text.indexOf('\n') - first.length) + text.slice(text.indexOf('\n')));
+  const { source: _source, ...unnamed } = earlier;
+  const previous = held === null ? unnamed : { ...earlier, bytes: bytes ?? size, source: { ...source, ...held } };
+  if (bytes !== undefined) previous.bytes = Buffer.byteLength(text.slice(0, text.indexOf('\n') + 1));
+  const next = scanForAgentRun(file, size, previous, source);
+  assert.equal(next.person, !resumed);
+  assert.deepEqual(next.source, source);
+  // An earlier sign of a person stays only where the scan resumes.
+  fs.writeFileSync(file, text);
+  assert.equal(scanForAgentRun(file, size, { ...previous, person: true }, source).person, resumed);
+});
+
+test('an agent-run scan names a malformed line that ended it', () => {
+  const file = writeTranscript(sdkRunLines(''));
+  const source = { size: 0, mtimeMs: 10, dev: '1', ino: '2' };
+  fs.writeFileSync(file, '{"type":\n' + fs.readFileSync(file, 'utf8'));
+  const { size } = fs.statSync(file);
+  const scan = scanForAgentRun(file, size, undefined, { ...source, size });
+  assert.deepEqual([scan.person, scan.malformed], [true, true]);
+  const person = writeTranscript([userPrompt('review', 0, { entrypoint: 'cli' })]);
+  assert.equal(scanForAgentRun(person, fs.statSync(person).size).malformed, undefined);
+});
+
 test('the agent-run scan reads a character split across two read chunks', () => {
   const chunk = 256 * 1024;
   const build = (lead: string) => {

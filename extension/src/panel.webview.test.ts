@@ -3698,6 +3698,7 @@ function metadataEnrichmentFixture(sessions: any[], source = getProgressiveWorke
     progressiveWorker: worker,
     titles: new Map(),
     savedMetadataRevisions: new Map(),
+    provedTitles: new Set(),
     metadataExpiredByCoverage: new Set(),
     loadedLedgerMaps: new Set(),
     metadataRevision: 0,
@@ -16336,7 +16337,7 @@ test('verified Claude child titles remain in derived metadata cleanup', () => {
 test('Claude child mode reaches metadata, enrichment, selection, and search readers', () => {
   const workerEntry = fs.readFileSync(path.join(__dirname, 'progressiveworker-entry.ts'), 'utf8');
   sourceMatch(workerEntry, /readSessionMeta\([^;]*session\.childTranscript === true,\s*true,\s*\(held\) =>/);
-  sourceMatch(workerEntry, /readSessionTurnStarts\([^;]*session\.childTranscript === true\)/);
+  sourceMatch(workerEntry, /readSessionTurnStarts\([^;]*session\.childTranscript === true, \(\) =>/);
   sourceMatch(
     workerEntry,
     /agentRun: session\.agentRun === true \? true : claude \? claude\.agentRun : false/,
@@ -31050,7 +31051,7 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
   const starts = workerEntry.slice(startsAt, metadataAt);
   sourceMatch(
     starts,
-    /readSessionTurnStarts\(request\.session\.file(?:, undefined, request\.session\.childTranscript === true)?\)/,
+    /readSessionTurnStarts\(request\.session\.file(?:, undefined, request\.session\.childTranscript === true)?(?:, \(\) => \{ complete = false; \})?\)/,
     'Claude turn starts no longer use their deferred worker request',
   );
   sourceMatch(
@@ -31081,8 +31082,9 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
     /if \(!acceptsProgressiveResult\([\s\S]*result\.value\.kind === 'stale' && result\.value\.agentRunScan[\s\S]*onlyGrew\(result\.revision, this\.revisionOf\(session\)\)[\s\S]*withAgentRunScanProgress\(current, result\.value\.agentRunScan\)[\s\S]*this\.storeTitleEntry\(session\.file, kept\)/,
     'a stale turn-start result drops the agent-run scan progress of a transcript that only grew',
   );
-  const acceptedStartsAt = enrichment.indexOf(
-    'next = withRailEnrichment(next, result.value.starts, result.value.agentRunScan);',
+  const acceptedStartsAt = layoutIndexOf(
+    enrichment,
+    'next = withRailEnrichment( next, result.value.starts, result.value.agentRunScan,',
   );
   const expandedMetadataAt = layoutIndexOf(
     enrichment,
@@ -31131,10 +31133,16 @@ test('initial session listing admits metadata reads against a 64 MiB budget befo
   );
   assert.equal(
     reader
-      .replace(/sessionTitleOf\(\s*file,\s*read,\s*childTranscript,\s*fullHead,\s*readOnForName,\s*\)/, '')
+      .replace(
+        /sessionTitleOf\(\s*file,\s*read,\s*childTranscript,\s*fullHead,\s*readOnForName,\s*onIncomplete,\s*\)/,
+        '',
+      )
       .replace('headOf(file, SESSION_HEAD_BYTES)', '')
       // The repeated-record map extends by at most the window's own bytes.
-      .replace('blankClaudeRepeated(file, read.lines, read.offset ?? 0, Number.MAX_SAFE_INTEGER, bytes, onHeldMap)', '')
+      .replace(
+        /blankClaudeRepeated\(\s*file,\s*read\.lines,\s*read\.offset \?\? 0,\s*Number\.MAX_SAFE_INTEGER,\s*bytes,\s*onHeldMap,\s*onIncomplete,\s*\)/,
+        '',
+      )
       .match(/\bfile\b/g)?.length ?? 0,
     1,
     'Claude metadata passes the transcript file beyond its bounded tail read, which can scan history synchronously',

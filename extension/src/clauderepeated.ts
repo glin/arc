@@ -1594,12 +1594,14 @@ const BOUNDED_MILLISECONDS = 50;
 // until the map reaches it, and the classifier requests background completion for it. A reader with
 // an `allowance` extends the map and confirms lines with at most that many bytes. Lines past a covering
 // map are the unfinished tail of the file. Such a line is skipped only when it is not newer than every
-// record before it and a lookup does not confirm that it is a first record.
+// record before it and a lookup does not confirm that it is a first record. `onRequest` runs once when the classifier
+// requests background completion, also in a process without a coverage listener.
 export function claudeRepeatedClassifier(
   file: string,
   end: number,
   allowance = Infinity,
   onHeldMap?: (heldToEnd: boolean) => void,
+  onRequest?: () => void,
 ): (start: number, text: string) => boolean {
   const deadline = allowance === Infinity ? Infinity : performance.now() + BOUNDED_MILLISECONDS;
   let map = claudeRepeatedMap(file, end, allowance, deadline);
@@ -1613,6 +1615,7 @@ export function claudeRepeatedClassifier(
   const request = () => {
     if (requested) return;
     requested = true;
+    onRequest?.();
     requestClaudeRepeatedCoverage(file);
   };
   if (!map?.covered) request();
@@ -1652,8 +1655,9 @@ export function blankClaudeRepeated(
   end: number,
   allowance = Infinity,
   onHeldMap?: (heldToEnd: boolean) => void,
+  onRequest?: () => void,
 ): string[] {
-  const skip = claudeRepeatedClassifier(file, end, allowance, onHeldMap);
+  const skip = claudeRepeatedClassifier(file, end, allowance, onHeldMap, onRequest);
   let start = offset;
   return lines.map((line) => {
     const length = Buffer.byteLength(line);

@@ -1000,6 +1000,29 @@ describe('bounded readers before the repeated-record map covers their window', (
     });
   }
 
+  test('a turn-start read whose first window skips records is incomplete, also when the map reaches a wider window', () => {
+    const file = path.join(path.dirname(repeatedTranscript(false).file), 'starts.jsonl');
+    const at = (index: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+    const records = Array.from({ length: 12 }, (_, index) => ({
+      type: index ? 'assistant' : 'user',
+      uuid: `record-${index}`,
+      timestamp: at(index),
+      message: { role: index ? 'assistant' : 'user', content: [{ type: 'text', text: 'Review' }] },
+    }));
+    fs.writeFileSync(file, records.map((record) => JSON.stringify(record) + '\n').join(''));
+    let incomplete = 0;
+    const read = (from: string) => readSessionTurnStarts(from, 200, false, () => incomplete++);
+    const starts = read(file);
+    assert.deepEqual(starts, { starts: [Date.UTC(2026, 0, 1)], whole: true });
+    assert.ok(incomplete > 0, 'the first window skipped a record without a report');
+    mapped(file);
+    incomplete = 0;
+    assert.deepEqual(read(file), starts);
+    assert.equal(incomplete, 0, 'a window inside a covering map reported a skipped record');
+    read(file + '.missing');
+    assert.equal(incomplete, 1, 'a failed read reported a complete result');
+  });
+
   test('activity and work never take a repeated record time and show the clean value once the map completes', async () => {
     const repeating = repeatedTranscript(true, true, [0, 10], { ending: 'none' });
     const clean = repeatedTranscript(false, true, [0, 10], { ending: 'none' });

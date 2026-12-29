@@ -23,6 +23,7 @@ import {
   normalizeFsPath,
   sameSessionRevision,
   fileIdentityValue,
+  supportedFileIdentity,
   isInside,
   projectsRoot,
   validRelationshipEvidence,
@@ -79,6 +80,21 @@ export interface DerivedTitleEntry {
   nameAt?: number;
   // First-record fingerprint used to detect transcript replacement.
   headKey?: string;
+  startProof?: StartProof;
+}
+
+// What the reads behind an entry prove about its revision. A start reuses an entry only with all three members.
+// Raise the rules for a changed meaning of a member. The loader drops a proof of other rules.
+export const START_PROOF_RULES = 1;
+export interface StartProof {
+  rules: number;
+  // The metadata read ended, and the repeated-record map reached each record that it judged.
+  metadata?: true;
+  // The same for the turn-start read.
+  starts?: true;
+  // `agentRun: false` is an answer of the transcript. It is not an unknown answer and does not rest on a malformed
+  // line.
+  verdict?: true;
 }
 
 // Claude metadata tail budget. Agent-run classification needs the file start.
@@ -91,14 +107,17 @@ export function needsAgentRunScan(session: { agent: string; size: number; childT
   return session.agent === 'claude' && session.size > CLAUDE_METADATA_TAIL_BYTES && session.childTranscript !== true;
 }
 
-// Returns unread agent-run bytes. A person classification needs no further reads.
-// Shrinkage restarts the scan at byte zero.
+// Returns unread agent-run bytes. A person classification of a known revision needs no further reads.
+// A person classification without one is read again. Shrinkage restarts the scan at byte zero.
 export function agentRunScanUnread(
   session: { agent: string; size: number; childTranscript?: boolean },
   scan: AgentRunScan | undefined,
 ): number {
-  if (!needsAgentRunScan(session) || scan?.person) {
+  if (!needsAgentRunScan(session)) {
     return 0;
+  }
+  if (scan?.person) {
+    return scan.source ? 0 : Math.min(scan.bytes, session.size);
   }
   return session.size - (scan && scan.bytes <= session.size ? scan.bytes : 0);
 }
@@ -108,7 +127,9 @@ export function agentRunScanPending(
   session: { agent: string; size: number; childTranscript?: boolean },
   scan: AgentRunScan | undefined,
 ): boolean {
-  return needsAgentRunScan(session) && agentRunScanUnread(session, scan) > 0 && scan?.end !== session.size;
+  return (
+    needsAgentRunScan(session) && !scan?.person && agentRunScanUnread(session, scan) > 0 && scan?.end !== session.size
+  );
 }
 
 // Carries the scan cursor into a changed revision.
@@ -255,11 +276,18 @@ export function shownTurnStarts(entry: DerivedTitleEntry): TurnStarts | undefine
   return entry.starts ?? entry.heldStarts;
 }
 
-// `metadataWindow` and `expandedStatsRead` reach no card, figure, loading mark or search entry that a render draws. A session
-// page reads `metadataWindow` when a client asks for the page, so a render does not carry it. The other fields of the list
-// count only through what their readers draw: `starts` and `heldStarts` through `shownTurnStarts`, and `agentRunScan`
-// through `agentRunScanPending`. Every other field counts as drawn.
-const UNDRAWN_TITLE_FIELDS = ['metadataWindow', 'expandedStatsRead', 'starts', 'heldStarts', 'agentRunScan'] as const;
+// `metadataWindow`, `expandedStatsRead` and `startProof` reach no card, figure, loading mark or search entry that a
+// render draws. A session page reads `metadataWindow` when a client asks for the page, so a render does not carry it.
+// The other fields of the list count only through what their readers draw: `starts` and `heldStarts` through
+// `shownTurnStarts`, and `agentRunScan` through `agentRunScanPending`. Every other field counts as drawn.
+const UNDRAWN_TITLE_FIELDS = [
+  'metadataWindow',
+  'expandedStatsRead',
+  'starts',
+  'heldStarts',
+  'agentRunScan',
+  'startProof',
+] as const;
 
 // The facts of an entry that the session list draws, as text. Two entries with equal text draw the same session list.
 export function shownTitleFacts(
@@ -458,20 +486,101 @@ export class SessionFactFigures<F, V> {
   }
 }
 
-// Stores session list enrichment and uses scan results to set `agentRun`.
+// Reports whether a stat has the size, write time, device and inode of an entry. Device and inode compare as text,
+// because a saved entry and a listing can hold them as different types.
+export function sameEntryRevision(
+  entry: DerivedTitleEntry,
+  stat: Pick<SessionFile, 'size' | 'mtimeMs' | 'dev' | 'ino'> | null | undefined,
+): boolean {
+  const held = entry.sourceIdentity;
+  return (
+    !!stat &&
+    !!held &&
+    sameSessionRevision(entry, stat) &&
+    String(held.dev) === String(stat.dev) &&
+    String(held.ino) === String(stat.ino)
+  );
+}
+
+// Sets or removes the named members of the start proof. The other members stay.
+export function withStartProof(
+  entry: DerivedTitleEntry,
+  members: Partial<Record<'metadata' | 'starts' | 'verdict', boolean>>,
+): DerivedTitleEntry {
+  const { startProof, ...rest } = entry;
+  const proof: StartProof = { ...startProof, rules: START_PROOF_RULES };
+  for (const member of ['metadata', 'starts', 'verdict'] as const) {
+    if (members[member] === true) proof[member] = true;
+    else if (members[member] === false) delete proof[member];
+  }
+  return proof.metadata || proof.starts || proof.verdict ? { ...rest, startProof: proof } : rest;
+}
+
+// Reports whether a scan answers from the transcript that the entry is not an agent run. The scan must have read the
+// revision of the entry, up to a sign of a person or to the end of the file. A malformed line is not an answer.
+function scanAnswersPerson(entry: DerivedTitleEntry, scan: AgentRunScan): boolean {
+  return (
+    sameEntryRevision(entry, scan.source) &&
+    !scan.malformed &&
+    !agentRunOfScan(scan, entry.size) &&
+    (scan.person || scan.bytes === entry.size || scan.end === entry.size)
+  );
+}
+
+// Reports whether a start can reuse a saved negative agent-run answer and the other facts of its entry without a read.
+export function provedAtStart(entry: DerivedTitleEntry): boolean {
+  const proof = entry.startProof;
+  return (
+    entry.agentRun === false &&
+    !!proof?.metadata &&
+    !!proof.starts &&
+    !!proof.verdict &&
+    entry.foldedLabel !== undefined &&
+    railEnrichmentNeeds(entry, entry) === null &&
+    !metadataRecoveryExhausted(entry) &&
+    !!entry.sourceIdentity &&
+    supportedFileIdentity(entry.sourceIdentity)
+  );
+}
+
+// Reports whether a proved entry answers for the session that a start lists. A child transcript and a listed agent run
+// take their answer from the listing, so they are read.
+export function provedForListing(entry: DerivedTitleEntry, session: SessionFile): boolean {
+  return session.childTranscript !== true && session.agentRun !== true && sameEntryRevision(entry, session);
+}
+
+// Clears a saved negative agent-run answer without a proof, because the saved value also stands for an unknown answer.
+// The missing folded label makes the next metadata pass read the file.
+export function withoutAgentRunAnswer(entry: DerivedTitleEntry): DerivedTitleEntry {
+  return { ...entry, agentRun: null, foldedLabel: undefined };
+}
+
+// Stores session list enrichment and uses scan results to set `agentRun`. `startsRevision` is the revision that a
+// complete turn-start read took. It proves the turn starts of an entry of the same revision.
 // Without a scan, it keeps the metadata answer. `agentRunAnswer` in turnrail.ts independently identifies child transcripts as agent runs.
 export function withRailEnrichment(
   entry: DerivedTitleEntry,
   starts: TurnStarts,
   scan: AgentRunScan | undefined,
+  startsRevision?: Pick<SessionFile, 'size' | 'mtimeMs' | 'dev' | 'ino'> | null,
 ): DerivedTitleEntry {
-  const own = withoutHeldStarts(entry);
+  const own = withStartProof(withoutHeldStarts(entry), {
+    starts: sameEntryRevision(entry, startsRevision),
+    ...(scan ? { verdict: scanAnswersPerson(entry, scan) } : {}),
+  });
   if (scan) {
     return { ...own, starts, agentRunScan: scan, agentRun: agentRunOfScan(scan, entry.size) };
   }
   const next: DerivedTitleEntry = { ...own, starts };
   delete next.agentRunScan;
   return next;
+}
+
+// The revision whose turn starts an entry proves, or null.
+export function provedStartsRevision(
+  entry: DerivedTitleEntry,
+): Pick<SessionFile, 'size' | 'mtimeMs' | 'dev' | 'ino'> | null {
+  return entry.startProof?.starts ? { size: entry.size, mtimeMs: entry.mtimeMs, ...entry.sourceIdentity } : null;
 }
 
 // Drops scans for sessions that no longer need them.
@@ -498,12 +607,14 @@ export function scanKeptThroughGrowth(
 }
 
 // Advances a stale scan cursor without replacing newer starts or metadata classification.
-// Oversized, older, and already settled person scans leave the entry unchanged.
+// Oversized, older, and already settled person scans leave the entry unchanged. A scan of a known revision always
+// replaces one without it.
 // A new person classification also clears `agentRun` so a carried run answer cannot survive it.
 // Returns null when the entry keeps its current cursor.
 export function withAgentRunScanProgress(entry: DerivedTitleEntry, scan: AgentRunScan): DerivedTitleEntry | null {
   const held = entry.agentRunScan;
-  if (scan.bytes > entry.size || (held && (held.person || held.bytes >= scan.bytes))) {
+  const kept = held && !(scan.source && !held.source) && (held.person || held.bytes >= scan.bytes);
+  if (scan.bytes > entry.size || kept) {
     return null;
   }
   return { ...entry, agentRunScan: scan, ...(scan.person ? { agentRun: false } : {}) };
@@ -1033,6 +1144,9 @@ export type MetadataGenerations = Readonly<Record<AgentKind, number>>;
 
 // Versions stored metadata for each agent. A mismatch drops that agent's entries and carries their names until metadata replaces them.
 // Bump an agent's generation for stored field changes or changed derivation rules of its sessions, including agent-run classification in transcript.ts and codex.ts.
+// Bump the Claude generation for each change of its title, status, context, turn-start, agent-run and repeated-record
+// rules. A restart does not repair a missed bump, because a start reuses the proved entries of unchanged files without
+// a read.
 // Bump both generations for a change that alters both agents' facts.
 // Unchanged files otherwise retain valid-looking stale facts indefinitely.
 // The initial metadata budget, `INITIAL_RAIL_READ_BYTES`, spreads large workspace rebuilds across refreshes.
@@ -1493,6 +1607,14 @@ function titleEntry(value: unknown): value is DerivedTitleEntry {
   );
 }
 
+function startProof(value: unknown): value is StartProof {
+  return (
+    record(value) &&
+    value.rules === START_PROOF_RULES &&
+    [value.metadata, value.starts, value.verdict].every((member) => member === undefined || member === true)
+  );
+}
+
 function agentRunScan(value: unknown): value is AgentRunScan {
   return (
     record(value) &&
@@ -1509,6 +1631,12 @@ function agentRunScan(value: unknown): value is AgentRunScan {
     typeof value.bridgeSession === 'boolean' &&
     typeof value.bg === 'boolean' &&
     (value.end === undefined || (nonNegative(value.end) && Number.isInteger(value.end))) &&
+    (value.source === undefined ||
+      (record(value.source) &&
+        nonNegative(value.source.size) &&
+        finite(value.source.mtimeMs) &&
+        supportedFileIdentity(value.source))) &&
+    (value.malformed === undefined || value.malformed === true) &&
     (value.entrypoint === undefined || value.entrypoint === 'sdk' || value.entrypoint === 'other')
   );
 }
@@ -1983,6 +2111,7 @@ export function loadDerivedCache(
           rejected++;
           carryNames(loaded.carriedNames, [row], (title) => title.entry);
         } else if (titleEntry(row.entry)) {
+          if (!startProof(row.entry.startProof)) delete row.entry.startProof;
           loaded.titles.set(row.file, row.entry);
           loaded.carriedNames.delete(row.file);
         }
