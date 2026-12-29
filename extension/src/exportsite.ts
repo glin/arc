@@ -17,6 +17,7 @@ import {
   type TurnUsage,
   type Compaction,
   type TurnUsagePart,
+  type UsageInferenceClass,
   normalizeFsPath,
 } from './transcript';
 import {
@@ -301,6 +302,7 @@ function sessionCostUsage(part: ExportCostPart): SessionCostUsage & TurnUsagePar
     contextWindow: part.contextWindow,
     contextBand: part.contextBand,
     inferenceClass: part.inferenceClass ?? null,
+    ...(part.bedrockProfile === undefined ? {} : { bedrockProfile: part.bedrockProfile }),
     serviceTier: part.serviceTier,
     recordedCost: part.recordedCost ?? undefined,
     costBasis: part.costBasis ?? undefined,
@@ -518,6 +520,9 @@ interface SessionAgentFacts {
   newest: number | null;
   state: 'done' | 'failed' | 'interrupted' | 'open';
   dispatchOwners: Map<string, string>;
+  // The Bedrock region that all the session's own usage of a price class names, or undefined without one.
+  regions: Map<UsageInferenceClass, string | undefined>;
+  parts: ReturnType<typeof sessionCostUsage>[];
 }
 
 // Read one spooled page at a time and retain child-row figures without message or command bodies.
@@ -537,10 +542,17 @@ async function sessionAgentFacts(
     const timedTurns: Parameters<typeof summedTurnRate>[0][number][] = [];
     const failedTools: Record<string, number> = Object.create(null);
     const launches = new Map<string, { turn: string; at: number; index: number }>();
+    const regions: SessionAgentFacts['regions'] = new Map();
     for (const spool of session.pages) {
       checkExportCancellation(writer.signal);
       const page = await writer.readSpool<ExportPage>(spool);
       for (const value of page.turns) {
+        for (const part of value.usageParts) {
+          if (part.estimated) continue;
+          const priceClass = part.inferenceClass ?? null;
+          const same = !regions.has(priceClass) || regions.get(priceClass) === part.bedrockProfile;
+          regions.set(priceClass, same ? part.bedrockProfile : undefined);
+        }
         for (const key of value.relationships) {
           const receipt = edges.get(key);
           if (!receipt || receipt.edge.kind !== 'dispatched' || !receipt.edge.to) continue;
@@ -602,16 +614,14 @@ async function sessionAgentFacts(
     }
     if (count > 1) artifacts.turnCount = count;
     else delete artifacts.turnCount;
-    const models = session.numbers.parts
-      .filter((part) => part.origin !== 'claude-cost-state')
-      .map((part) => ({
-        ...sessionCostUsage(part),
-        usageParts: [sessionCostUsage(part)],
-      }));
+    const parts = session.numbers.parts.filter((part) => part.origin !== 'claude-cost-state').map(sessionCostUsage);
+    const models = parts.map((part) => ({ ...part, usageParts: [part] }));
     facts.set(session.key, {
       newest,
       state,
       dispatchOwners: new Map([...launches].map(([key, value]) => [key, value.turn])),
+      regions,
+      parts,
       spend: {
         models,
         ...(session.ownModelTiers ? { ownModelTiers: session.ownModelTiers.map((part) => ({ ...part })) } : {}),
@@ -625,6 +635,14 @@ async function sessionAgentFacts(
       },
     });
   }
+  // Session totals hold no region, so each part takes it from the turns of the session that it ran in. A compaction
+  // estimate has none in a turn either.
+  for (const [key, { parts }] of facts)
+    for (const part of parts) {
+      const source = part.scopeId ?? (part.role === 'main' ? key : null);
+      const region = source && facts.get(source)?.regions.get(part.inferenceClass ?? null);
+      if (region && !part.compactionEstimate) part.bedrockProfile = region;
+    }
   const combined = new Map<string, SessionAgentFacts>();
   for (const [key, own] of facts) {
     const visited = new Set([key]);

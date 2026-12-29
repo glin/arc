@@ -724,6 +724,16 @@ const GOVCLOUD_CLAUDE =
 
 const CLAUDE_BEDROCK_CLASSES: ReadonlySet<UsageInferenceClass> = new Set(['bedrock-regional', 'bedrock-govcloud']);
 
+// The multiple of list price in the price of Claude usage on a Bedrock profile, or 1 for any other usage.
+export function claudeBedrockMultiplier(
+  model: string | null,
+  provider: string | null,
+  inferenceClass: UsageInferenceClass = null,
+): number {
+  if (!CLAUDE_BEDROCK_CLASSES.has(inferenceClass)) return 1;
+  return resolveModelPricing(model, provider, inferenceClass)?.regionalMultiplier ?? 1;
+}
+
 // The multiple of list price that a modern Claude model costs in one region or on a profile other than `global.`.
 function regionalClaudeMultiplier(model: string | null, govcloud: boolean): number {
   return govcloud && model !== null && GOVCLOUD_CLAUDE.test(model) ? 1.2 : 1.1;

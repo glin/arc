@@ -28,6 +28,7 @@ import {
   CompactionEstimate,
   UsagePriceContext,
   cacheHitPercent,
+  claudeBedrockMultiplier,
   contextBandForRequest,
   contextWindowFor,
   compactionEstimate,
@@ -164,6 +165,8 @@ export interface StatDetailEntry {
   warning?: boolean;
   // Draws the label as a muted group heading with no bullet, such as "Included above".
   group?: true;
+  // Keeps the entry out of the breakdown text that names a closed figure.
+  unnamed?: true;
   // A meter under the head that fills to the entry's share of its whole, then aligned rows with
   // no bars. Rows past `more.shown` wait behind the View more expander. The lines follow the rows.
   breakdown?: ShareBreakdown;
@@ -3426,10 +3429,6 @@ function costDetailList(
   const compactions = mainCosts
     .filter((cost) => cost.part.compactionEstimate || cost.part.compactionUsage)
     .reduce((sum, cost) => sum + (cost.part.usage.requests ?? 0), 0);
-  const included = includedAboveEntries(
-    compactions > 0 ? { count: compactions, cost: compactionOverheadCost(compactions, mainCosts) } : null,
-    null,
-  );
   const mainEstimated =
     compactions > 0 && mainCosts.some((cost) => cost.part.compactionEstimate && cost.dollars !== null);
   const hasPublicAutoReview =
@@ -3530,6 +3529,11 @@ function costDetailList(
   };
   const delegatedOf = delegatedPartial ? 'priced delegated work' : 'delegated work';
   const delegatedCosts = delegates ? turnDelegatedCosts(turn, shares, agentCosts) : [];
+  const included = includedAboveEntries(
+    compactions > 0 ? { count: compactions, cost: compactionOverheadCost(compactions, mainCosts) } : null,
+    null,
+    turn.agent === 'claude' ? bedrockSurchargeEntry([...mainPriced, ...delegatedCosts]) : null,
+  );
   const delegatedTools = delegates ? costToolRows(delegatedCosts, delegatedOf) : [];
   const delegatedUsage = delegatedModelPart(children, delegatedDollars, labels, delegatedPartial);
   if (!delegatedUsage.rows.length && !delegatedPartial) delegatedUsage.empty = 'No billed usage';
@@ -3755,12 +3759,15 @@ function flatCostView(cost: CostDetailView): string[] {
   });
 }
 
-function flatDetailList(list: StatDetailList, headLines: string[] = []): string[] {
+// `closed` gives the text that names a closed figure, which leaves out the `unnamed` entries.
+function flatDetailList(list: StatDetailList, headLines: string[] = [], closed = false): string[] {
   // A list that holds only the cost form takes its text from that form.
   const body =
     !list.entries.length && list.cost
       ? flatCostView(list.cost)
-      : list.entries.flatMap((entry) => [...(entry.separateBefore ? [''] : []), ...flatDetailEntry(entry)]);
+      : list.entries.flatMap((entry) =>
+          closed && entry.unnamed ? [] : [...(entry.separateBefore ? [''] : []), ...flatDetailEntry(entry)],
+        );
   return [
     ...(list.heading ? flatDetailEntry(list.heading) : []),
     ...(list.heading && body.length ? [''] : []),
@@ -4759,18 +4766,17 @@ function chipsOf(
         : []),
       ...writeWarnings,
     ];
-    const detail = flatDetailList(detailList).join('\n');
     chips.push({
       kind: 'plain',
       metric: 'cost',
       label: cost + (total.partial ? '+' : ''),
-      detail,
+      detail: flatDetailList(detailList).join('\n'),
       detailList,
-      ...(warnings.length
-        ? { warnings, name: detail, headDetail: true as const }
-        : turn.agents.length || dispatched.length
-          ? { name: detail, headDetail: true as const }
-          : {}),
+      ...(warnings.length ? { warnings } : {}),
+      // The name reaches the figure itself only beside a warning. The turn head's label always reads it.
+      ...(warnings.length || turn.agents.length || dispatched.length
+        ? { name: flatDetailList(detailList, [], true).join('\n'), headDetail: true as const }
+        : {}),
     });
   }
   const ctxChip = contextChip(
@@ -6341,6 +6347,8 @@ export interface SessionCostUsage {
   contextWindow: number | null;
   contextBand?: 'short' | 'long' | null;
   inferenceClass?: UsageInferenceClass;
+  // As on `UsageEvent`. Usage from the Project cost ledger has none.
+  bedrockProfile?: string;
   serviceTier?: string | null;
   recordedCost?: number;
   costBasis?: string;
@@ -7059,10 +7067,51 @@ function compactionOverheadCost(count: number, costs: readonly PricedSessionCost
   return { dollars, status: priced < count ? 'atLeast' : 'exact' };
 }
 
-// The "Included above" group: overheads a total already counts, each with its count in the label.
+// The regions that a surcharge row names, in the order that two of them read.
+const BEDROCK_REGION_NAMES: ReadonlyMap<string | undefined, string> = new Map([
+  ['us', 'US'],
+  ['eu', 'EU'],
+  ['jp', 'Japan'],
+  ['au', 'Australia'],
+  ['in', 'India'],
+  ['us-gov', 'GovCloud'],
+]);
+
+// What Claude usage on regional Bedrock profiles cost above list price, such as "Bedrock US +10%" with "$0.14", or
+// null without a surcharge. `costs` are the priced parts of the displayed total. A recorded total adds nothing.
+function bedrockSurchargeEntry(costs: readonly PricedSessionCost[]): StatDetailEntry | null {
+  let dollars = 0;
+  const multipliers = new Set<number>();
+  // Undefined stands for a region that the usage does not name. Project cost ledger usage names none.
+  const regions = new Set<string | undefined>();
+  let unnamedEstimate = false;
+  for (const { part, dollars: price, publiclyPriced } of costs) {
+    if (!price || !publiclyPriced) continue;
+    const multiplier = claudeBedrockMultiplier(part.model, part.provider, part.inferenceClass);
+    if (multiplier === 1) continue;
+    dollars += price - price / multiplier;
+    multipliers.add(multiplier);
+    const region = BEDROCK_REGION_NAMES.get(part.bedrockProfile);
+    if (part.compactionEstimate && region === undefined) unnamedEstimate = true;
+    else regions.add(region);
+  }
+  // Twelve digits drop the floating-point noise that would show an exact cent as less.
+  const value = formatCost(Number(dollars.toPrecision(12)));
+  if (!value) return null;
+  // A compaction estimate names no region, so it takes the one that all the other usage names.
+  if (unnamedEstimate && regions.size !== 1) regions.add(undefined);
+  const names = [...BEDROCK_REGION_NAMES.values()].filter((name) => regions.has(name));
+  const where = regions.has(undefined) || names.length > 2 ? 'regions' : names.join(' and ');
+  const [multiplier] = multipliers;
+  const percent = multipliers.size === 1 ? ` +${Math.round((multiplier - 1) * 100)}%` : '';
+  return { label: `Bedrock ${where}${percent}`, value, unnamed: true };
+}
+
+// The "Included above" group: amounts a total already counts. Compactions and cache expiries lead with their count.
 function includedAboveEntries(
   compactions: { count: number; cost: CacheExpiryCost } | null,
   expiries: { count: number; cost: CacheExpiryCost } | null,
+  surcharge: StatDetailEntry | null,
 ): StatDetailEntry[] {
   const rows: StatDetailEntry[] = [
     ...(compactions && compactions.count > 0
@@ -7082,8 +7131,11 @@ function includedAboveEntries(
           },
         ]
       : []),
+    ...(surcharge ? [surcharge] : []),
   ];
-  return rows.length ? [{ label: 'Included above', group: true, separateBefore: true }, ...rows] : [];
+  if (!rows.length) return [];
+  const unnamed = rows.every((row) => row.unnamed) ? { unnamed: true as const } : {};
+  return [{ label: 'Included above', group: true, separateBefore: true, ...unnamed }, ...rows];
 }
 
 // Figures for the tabbed cost popover.
@@ -7855,6 +7907,7 @@ export function sessionCostProjection(
   const included = includedAboveEntries(
     compactionCount > 0 ? { count: compactionCount, cost: compactionOverheadCost(compactionCount, main) } : null,
     expiryCost && !expiryLead ? { count: expiryCount, cost: expiryCost } : null,
+    main.some((cost) => cost.part.agent?.toLowerCase() === 'claude') ? bedrockSurchargeEntry(costs) : null,
   );
   // Beside a compactions row, the main session's note drops the count and dollars the row shows.
   // The row prices main compactions only, so delegated estimates keep their counted note.
@@ -8067,7 +8120,7 @@ export function sessionCostProjection(
         ...warnings.map(cacheWriteWarningCondition),
       ]),
     ];
-    chip.name = chip.detail;
+    chip.name = flatDetailList(detailList, [], true).join('\n');
     chip.headDetail = true;
   }
   return { stats: [chip], total };

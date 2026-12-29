@@ -419,6 +419,7 @@ export function costPartOf(part: SessionCostUsage, scope: string | null = null):
     contextWindow: part.contextWindow,
     contextBand: part.contextBand ?? null,
     inferenceClass: part.inferenceClass ?? null,
+    ...(part.bedrockProfile === undefined ? {} : { bedrockProfile: part.bedrockProfile }),
     serviceTier: part.serviceTier ?? null,
     recordedCost: part.recordedCost ?? null,
     costBasis: part.costBasis ?? null,

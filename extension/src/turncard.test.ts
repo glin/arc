@@ -2250,6 +2250,212 @@ test('a turn that holds a compaction names it under Included above', () => {
   assert.ok(!none.chips.find((chip) => chip.metric === 'cost')?.detailList?.entries.some((entry) => entry.group));
 });
 
+// Input at $2 per million tokens list price, from a Claude request on a Bedrock profile.
+const bedrockPart = (profile: string | undefined, millions: number, over: Partial<TurnUsagePart> = {}) => ({
+  ...sonnetPart,
+  inferenceClass:
+    profile === 'us-gov'
+      ? ('bedrock-govcloud' as const)
+      : profile === 'global' || profile === 'unknown'
+        ? null
+        : ('bedrock-regional' as const),
+  ...(profile === undefined ? {} : { bedrockProfile: profile }),
+  usage: tokenUsage({ requests: 1, input: millions * 1_000_000 }),
+  ...over,
+});
+const estimatedPart = (inferenceClass: TurnUsagePart['inferenceClass'], millions: number) =>
+  bedrockPart(undefined, millions, { inferenceClass, compactionEstimate: true });
+const partsTurn = (parts: TurnUsagePart[], over: Partial<Turn> = {}) =>
+  turn({ model: 'claude-sonnet-5', usage: tokenUsage({ requests: parts.length }), usageParts: parts, ...over });
+const shownIncluded = (chip: { detailList?: StatDetailList }) =>
+  chip.detailList!.cost!.included.map((row) => `${row.label} ${row.value}`);
+
+test.each<[string, TurnUsagePart[], string[]]>([
+  ['US', [bedrockPart('us', 0.7)], ['Bedrock US +10% $0.14']],
+  ['EU', [bedrockPart('eu', 0.7)], ['Bedrock EU +10% $0.14']],
+  ['Japan', [bedrockPart('jp', 0.7)], ['Bedrock Japan +10% $0.14']],
+  ['Australia', [bedrockPart('au', 0.7)], ['Bedrock Australia +10% $0.14']],
+  ['India', [bedrockPart('in', 0.7)], ['Bedrock India +10% $0.14']],
+  ['GovCloud', [bedrockPart('us-gov', 0.5)], ['Bedrock GovCloud +20% $0.20']],
+  ['EU and US', [bedrockPart('eu', 0.5), bedrockPart('us', 0.5)], ['Bedrock US and EU +10% $0.20']],
+  ['GovCloud and US', [bedrockPart('us-gov', 2.5), bedrockPart('us', 5)], ['Bedrock US and GovCloud $2.00']],
+  [
+    'three regions',
+    [bedrockPart('us', 0.5), bedrockPart('eu', 0.5), bedrockPart('jp', 0.5)],
+    ['Bedrock regions +10% $0.30'],
+  ],
+  [
+    'three regions with two percents',
+    [bedrockPart('us', 0.5), bedrockPart('eu', 0.5), bedrockPart('us-gov', 0.5)],
+    ['Bedrock regions $0.40'],
+  ],
+  [
+    'US and usage without a region',
+    [bedrockPart('us', 0.5), bedrockPart(undefined, 0.5)],
+    ['Bedrock regions +10% $0.20'],
+  ],
+  ['US beside Global', [bedrockPart('us', 0.7), bedrockPart('global', 5)], ['Bedrock US +10% $0.14']],
+  ['less than a cent', [bedrockPart('us', 0.01)], ['Bedrock US +10% <$0.01']],
+  ['exactly one cent', [bedrockPart('us-gov', 0.025)], ['Bedrock GovCloud +20% $0.01']],
+  ['Global', [bedrockPart('global', 0.7)], []],
+  ['an unknown profile', [bedrockPart('unknown', 0.7)], []],
+  ['the direct API', [{ ...sonnetPart, usage: tokenUsage({ requests: 1, input: 700_000 }) }], []],
+  ['a direct in-region request', [bedrockPart(undefined, 0.7, { inferenceClass: 'in-region' })], []],
+  [
+    'US with a compaction',
+    [bedrockPart('us', 0.5), estimatedPart('bedrock-regional', 0.5)],
+    ['1 compaction $1.10', 'Bedrock US +10% $0.20'],
+  ],
+  [
+    'US with a compaction at list price',
+    [bedrockPart('us', 0.5), estimatedPart(null, 0.5)],
+    ['1 compaction $1.00', 'Bedrock US +10% $0.10'],
+  ],
+  [
+    'two regions with a compaction',
+    [bedrockPart('us', 0.5), bedrockPart('eu', 0.5), estimatedPart('bedrock-regional', 0.5)],
+    ['1 compaction $1.10', 'Bedrock regions +10% $0.30'],
+  ],
+  [
+    'Global with a compaction from a regional request',
+    [bedrockPart('global', 0.5), estimatedPart('bedrock-regional', 0.5)],
+    ['1 compaction $1.10', 'Bedrock regions +10% $0.10'],
+  ],
+])('the turn cost popover names the Bedrock surcharge last under Included above: %s', (_, parts, shown) => {
+  const figure = costFigure(toCard(partsTurn(parts), false, NOW));
+  assert.deepEqual(shownIncluded(figure), shown);
+  const entries = figure.detailList!.entries;
+  assert.deepEqual(
+    entries.slice(entries.findIndex((entry) => entry.group)).map((entry) => entry.label),
+    shown.length
+      ? ['Included above', ...shown.map((row) => row.replace(/ \S+$/, ''))]
+      : entries.map((entry) => entry.label).slice(-1),
+  );
+  assert.equal(
+    /Bedrock/.test(figure.detail),
+    shown.some((row) => row.includes('Bedrock')),
+  );
+  // The closed figure has the total alone, and no name of its own.
+  assert.equal(figure.label, formatCost(turnCost(partsTurn(parts)).dollars));
+  assert.equal(figure.name, undefined);
+});
+
+test('a Bedrock turn read from a transcript shows the surcharge of its recorded profile', () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'test', 'fixtures', 'bedrock-tool-calls.jsonl'),
+    'utf8',
+  );
+  const read = (profile: string) => {
+    const file = path.join(tempDir('arc-bedrock-row-'), 'session.jsonl');
+    fs.writeFileSync(file, source.replace('us.anthropic.', `${profile}.anthropic.`));
+    return costFigure(toCard(readSession(file, 'sess').turns[0], false, NOW));
+  };
+  assert.deepEqual(shownIncluded(read('us')), ['Bedrock US +10% $0.02']);
+  assert.deepEqual(shownIncluded(read('us-gov')), ['Bedrock GovCloud +20% $0.03']);
+  assert.deepEqual(shownIncluded(read('global')), []);
+});
+
+test('a turn counts the Bedrock surcharge of its delegated work once, and a subagent popover has no row', () => {
+  const child = bedrockPart('us', 1);
+  const row = agent({
+    id: 'child',
+    agentType: 'claude-cli',
+    model: 'claude-sonnet-5',
+    spendFound: true,
+    spend: [{ model: child.model, provider: null, usage: child.usage, usageParts: [child] }],
+  });
+  const main = bedrockPart('us', 0.5);
+  const card = toCard(partsTurn([main], { agents: [row] }), false, NOW);
+  assert.deepEqual(shownIncluded(costFigure(card)), ['Bedrock US +10% $0.30']);
+  assert.doesNotMatch(JSON.stringify(card.agents), /Bedrock/);
+  // The closed figure's name holds the breakdown of delegated work, and not the surcharge.
+  const listed = toCard(
+    partsTurn([{ ...main, bedrockProfile: 'global', inferenceClass: null }], { agents: [row] }),
+    false,
+    NOW,
+  );
+  for (const { name, detail } of [costFigure(card), costFigure(listed)]) {
+    assert.doesNotMatch(name!, /Bedrock|Included above/);
+    assert.equal(name, detail.replace(/\n\nIncluded above\n.*Bedrock US.*/, ''));
+  }
+  // The dispatched session holds the row's printed usage, and its ledger usage names no region.
+  const dispatched = dispatchedCost({
+    parts: [{ ...sonnetPart, own: true, inferenceClass: 'bedrock-regional', usage: child.usage }],
+    ownSettledAt: NOW,
+  });
+  const covered = toCard(partsTurn([main], { agents: [row] }), false, NOW, [], null, false, new Set(), [dispatched]);
+  assert.deepEqual(shownIncluded(costFigure(covered)), ['Bedrock regions +10% $0.30']);
+});
+
+test('a Codex turn or session and a recorded Claude total show no Bedrock surcharge', () => {
+  const main = bedrockPart(undefined, 1, {
+    model: 'us.openai.gpt-6-sol',
+    provider: 'amazon-bedrock',
+    inferenceClass: 'geo',
+  });
+  const codex = partsTurn([main], { agent: 'codex', model: main.model, provider: main.provider });
+  const own = turnCost(codex).dollars!;
+  assert.ok(own > 0);
+  assert.deepEqual(shownIncluded(costFigure(toCard(codex, false, NOW))), []);
+  // The Claude session that it dispatched costs $2.20 with its surcharge, which the totals keep.
+  const claude = bedrockPart(undefined, 1);
+  const dispatched = dispatchedCost({ parts: [{ ...claude, own: true }], ownSettledAt: NOW });
+  const session = sessionCostProjection([
+    { ...main, agent: 'codex', role: 'main' },
+    { ...claude, agent: 'claude', role: 'delegated', scopeId: 'child' },
+  ]).stats[0];
+  for (const figure of [costFigure(toCard(codex, false, NOW, [], null, false, new Set(), [dispatched])), session]) {
+    assert.equal(figure.label, formatCost(own + 2.2));
+    assert.deepEqual(shownIncluded(figure), []);
+    assert.doesNotMatch(figure.detail, /Included above|Bedrock regions/);
+  }
+  const recorded = sessionCostProjection([
+    { ...bedrockPart(undefined, 1), agent: 'claude', recordedCost: 2.2, costBasis: 'bedrock-list-1.1' },
+  ]).stats[0];
+  assert.equal(recorded.label, '$2.20');
+  assert.doesNotMatch(recorded.detail, /Bedrock US|Bedrock regions|Included above/);
+});
+
+test('the session cost popover names the Bedrock surcharge without a region after its other rows', () => {
+  const parts = [
+    {
+      ...sonnetPart,
+      agent: 'claude',
+      inferenceClass: 'bedrock-regional' as const,
+      usage: tokenUsage({ requests: 20, input: 30_000_000 }),
+    },
+    {
+      ...sonnetPart,
+      role: 'delegated' as const,
+      scopeId: 'child',
+      inferenceClass: 'bedrock-regional' as const,
+      usage: tokenUsage({ requests: 2, input: 2_950_000 }),
+    },
+    { ...sonnetPart, agent: 'claude', usage: tokenUsage({ requests: 4, input: 1_000_000 }) },
+  ];
+  const bare = sessionCostProjection(parts).stats[0];
+  assert.equal(bare.label, formatCost(74.49));
+  assert.deepEqual(shownIncluded(bare), ['Bedrock regions +10% $6.59']);
+  assert.deepEqual(
+    bare.detailList!.entries.slice(-2).map((entry) => [entry.label, entry.value]),
+    [
+      ['Included above', undefined],
+      ['Bedrock regions +10%', '$6.59'],
+    ],
+  );
+  const overheads = { expiry: oneExpiry(), quotedAt: NOW, costForm: 'onRead' as const };
+  const full = sessionCostProjection(parts, false, overheads).stats[0];
+  assert.deepEqual(
+    shownIncluded(full).map((row) => row.replace(/ \S+$/, '')),
+    ['1 cache expiry added', 'Bedrock regions +10%'],
+  );
+  // A warning gives the closed figure a name, which leaves the surcharge out.
+  const warned = sessionCostProjection(parts, false, { ...overheads, expiry: sidedExpiry(2_000_000) }).stats[0];
+  assert.match(warned.detail, /Included above\nBedrock regions \+10%/);
+  assert.match(warned.name!, /1 cache expiry added/);
+  assert.doesNotMatch(warned.name!, /Included above|Bedrock/);
+});
+
 // Cache-expiry counts are lower bounds when any adjacent pair remains unavailable.
 
 test('a cache-expiry count with unavailable pairs is marked as a floor', () => {

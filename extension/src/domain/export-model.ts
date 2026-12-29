@@ -59,6 +59,8 @@ export interface ExportCostPart {
   contextWindow: number | null;
   contextBand: 'short' | 'long' | null;
   inferenceClass: ExportInferenceClass | undefined;
+  // The region of a Claude request on Bedrock, as `bedrockRegionOf` names it.
+  bedrockProfile?: string;
   serviceTier: string | null;
   recordedCost: number | null;
   costBasis: string | null;

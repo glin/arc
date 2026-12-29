@@ -1452,6 +1452,54 @@ test('export site projection retains advisor origins in child cost and cache det
   assert.doesNotMatch(restoredCost.detail, /of input|avg input|Average input per request/);
 });
 
+test('a saved turn names the Bedrock regions of its own usage and of its linked subagent', async () => {
+  const part = (bedrockProfile?: string) =>
+    costPartOf({
+      model: 'claude-sonnet-5',
+      provider: null,
+      contextWindow: null,
+      inferenceClass: 'bedrock-regional',
+      ...(bedrockProfile ? { bedrockProfile } : {}),
+      usage: { requests: 1, input: 500_000, cacheRead: 0, cacheWrite1h: 0, cacheWrite5m: 0, output: 0, thinking: 0 },
+    });
+  for (const [profiles, label] of [
+    [['us', 'us'], 'Bedrock US +10%'],
+    [['eu', 'eu'], 'Bedrock US and EU +10%'],
+    [['us', 'eu'], 'Bedrock regions +10%'],
+  ] as const) {
+    const writer = await ExportTransaction.create(tempDir('arc-site-bedrock-regions-'));
+    try {
+      const model = await sessionSiteFixture(writer);
+      const [root, child] = model.sessions;
+      child.agent = 'claude';
+      // The child's session total names no region. Its turns do.
+      child.numbers.parts = [part(), part()];
+      const childPage = await writer.readSpool<import('./exportdata').ExportPage>(child.pages[0]);
+      childPage.turns[0].usageParts = profiles.map(part);
+      child.pages = [await writer.spool(childPage)];
+      const page = await writer.readSpool<import('./exportdata').ExportPage>(root.pages[0]);
+      const { agents } = projectTurn(turn({ agents: [subagent({})] }), 'turn', {}, [], 'root', new Map());
+      Object.assign(page.turns[0], {
+        usageParts: [part('us')],
+        agents: [{ ...agents[0], relationships: ['reader-link'] }],
+      });
+      root.pages[0] = await writer.spool(page);
+      Object.assign(model.relationships[0], { kind: 'subagent', ownership: 'delegated' });
+      await projectSessionSite(model, writer, { script: '', stylesheet: '' });
+      const { manifest, data } = exportedSiteData((await writer.publish(async () => {})).directory);
+      const card = (data.get(manifest.sessions[0].pages[0].cards![0].id) as { card: CardView }).card;
+      const cost = card.chips!.find((chip) => chip.metric === 'cost') as unknown as {
+        label: string;
+        detailList: { cost: { included: unknown[] } };
+      };
+      assert.equal(cost.label, '$3.30');
+      assert.deepEqual(cost.detailList.cost.included, [{ label, value: '$0.30' }]);
+    } finally {
+      await writer.dispose();
+    }
+  }
+});
+
 test('exported turn cost parts retain recorded compactions across request bands', () => {
   const usage = { requests: 1, input: 1000, cacheRead: 0, cacheWrite1h: 0, cacheWrite5m: 0, output: 0, thinking: 0 };
   const original = turn({
