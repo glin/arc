@@ -7221,7 +7221,8 @@ button.railfilterlabel:focus-visible {
   padding: 0;
 }
 .context-actions .railfilterlabel {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 /* An action reads in the foreground ink. The muted ink belongs to a choice that is off. */
 .context-actions .context-now {

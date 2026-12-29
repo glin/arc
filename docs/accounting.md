@@ -60,7 +60,7 @@ Child shares use all used context. Children remain included in Messages. Missing
 
 Codex Context estimates retained plaintext at four UTF-8 bytes per token. Ordinary tool outputs remain unattributed because their saved text precedes live-context truncation. Complete compaction replacement histories supply retained tool text. Unattributed context also includes hidden input, media, opaque summaries, and estimation differences. Use the newest request's input plus output, or a post-compaction retained-context estimate. Cached input is already input. Lifetime usage supplies no category.
 
-[`inspectCodexContext`](../extension/src/codexcontext.ts) owns category admission and measurement freshness. Repeated usage notifications cannot measure later input. Aggregate Context and Compact remain available when categories are unavailable. Codex supplies no compaction reserve. Saved inspection starts no agent and uses bounded worker reads.
+[`inspectCodexContext`](../extension/src/codexcontext.ts) owns category admission and measurement freshness. Repeated usage notifications cannot measure later input. Aggregate Context and Compact now remain available when categories are unavailable. Codex supplies no compaction reserve. Saved inspection starts no agent and uses bounded worker reads.
 
 Saved Codex inspection reads at most 512 KiB for the opening and admits complete backward records up to 2 MiB. The 16 MiB scan budget charges the opening, final-newline byte, and every backward read, including overlap. Reads use chunks up to 256 KiB and yield between chunks. Oversized records, discarded fragments, incomplete required histories, or changed revisions leave categories unavailable.
 
