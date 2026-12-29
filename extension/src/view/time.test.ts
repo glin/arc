@@ -7,6 +7,7 @@ import {
   formatRelativeShort,
   relativeChangeAt,
   RELATIVE_STEPS,
+  sessionMenuTimes,
 } from './time.ts';
 
 test('compact relative ages use the shared time ladder without verbose units', () => {
@@ -129,4 +130,11 @@ test('a duration keeps its tiers, its rounding and the space between hours and m
   for (const [ms, words] of said) {
     assert.equal(formatDuration(ms), words, `the duration is wrong ${ms} ms in`);
   }
+});
+
+test("the export's session menu shows seconds only where two options would read the same", () => {
+  const at = new Date(2026, 8, 29, 6, 58, 41).getTime();
+  const row = (label: string, offset: number) => ({ label, agent: 'Codex', at: at + offset });
+  const rows = [row('Fix', 0), row('Fix', 8_000), row('Other', 0), row('Fix', 60_000)];
+  assert.deepEqual(sessionMenuTimes(rows, at), ['6:58:41 AM', '6:58:49 AM', '6:58 AM', '6:59 AM']);
 });

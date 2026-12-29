@@ -4851,7 +4851,7 @@ test('next-turn cost chip opens cold detail after a closed cache crosses its bou
     await page.locator('.cnextturnface:not(.is-off) .cnextturnprice').click();
     const detail = (await page.locator('#chippop').textContent()) || '';
     assert.match(detail, /uncached/, `the closed cost chip retained warm detail: ${detail}`);
-    assert.match(detail, /Cost if cache were warm/, `the cold cost chip kept the warm comparison: ${detail}`);
+    assert.match(detail, /With a warm cache/, `the cold cost chip kept the warm comparison: ${detail}`);
   } finally {
     await browser.close();
   }

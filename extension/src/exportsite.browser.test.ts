@@ -8,7 +8,6 @@ import { tempDir } from './temproot';
 import { ExportTransaction } from './exportwriter';
 import { exportedSiteData, openCodexTurn, sessionSiteFixture, turn, subagent } from './turnfixtures';
 import { captureSessionExport, projectTurn, type ExportPage } from './exportdata';
-import { themed } from './panelfixture';
 import { projectSessionSite } from './exportsite';
 import { exportBrowserAssets } from './panelbundle';
 import { EXPORT_LIMITS } from './exportlimits';
@@ -425,13 +424,8 @@ describe('portable saved-session site', () => {
       const childTurn = (await writer.readSpool<ExportPage>(model.sessions[1].pages[0])).turns[0].key;
       await projectSessionSite(model, writer, exportBrowserAssets());
       const captured = await writer.publish(capture.recheck);
-      const html = themed(fs.readFileSync(captured.index, 'utf8'), 'dark').replace(
-        'data-theme="onedark"',
-        'data-theme="dark"',
-      );
-      const file = path.join(captured.directory, 'clock.html');
-      fs.writeFileSync(file, html);
       const page = await browser!.newPage();
+      await page.emulateMedia({ colorScheme: 'light' });
       await page.clock.install();
       await page.addInitScript(() => {
         (window as unknown as { framesSeen: string[][] }).framesSeen = [];
@@ -440,9 +434,11 @@ describe('portable saved-session site', () => {
             (window as unknown as { framesSeen: string[][] }).framesSeen.push(event.data.hidden);
         });
       });
-      await page.goto(pathToFileURL(file).href);
+      await page.goto(pathToFileURL(captured.index).href);
       const card = page.locator(`[data-key="${empty.key}"]`);
       await card.waitFor();
+      expect(await page.locator('html').getAttribute('data-theme')).toBe('light');
+      expect(await page.locator('#demo-theme').inputValue()).toBe('light');
       await card.locator('[data-at]').evaluate((node) => {
         node.textContent = '';
       });

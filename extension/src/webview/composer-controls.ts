@@ -180,7 +180,7 @@ function PickRow(props: {
         ? 'menuitemcheckbox'
         : 'menuitemradio';
   const attributes = {
-    class: `pickrow${status ? ' status' : ''}${item.caution ? ' caution' : ''}`,
+    class: `pickrow${status ? ' status' : ''}${action ? ' pickaction' : ''}${item.caution ? ' caution' : ''}`,
     role,
     'aria-label': item.name,
     'aria-checked': action || status ? undefined : String(item.checked),

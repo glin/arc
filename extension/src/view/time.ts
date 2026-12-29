@@ -108,3 +108,42 @@ export function formatRelativeShort(at: number, now: number = Date.now()): strin
   const { count, unit } = compactRelativeStep(seconds);
   return `${count}${unit}`;
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatClock(at: number, seconds = false): string {
+  const d = new Date(at);
+  const h = d.getHours();
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  const second = seconds ? `:${String(d.getSeconds()).padStart(2, '0')}` : '';
+  return `${hour12}:${String(d.getMinutes()).padStart(2, '0')}${second} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+// The day, or null when the turn is from today and the clock alone is enough.
+export function formatDay(at: number, now: number = Date.now()): string | null {
+  const d = new Date(at);
+  if (d.toDateString() === new Date(now).toDateString()) {
+    return null;
+  }
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+
+// When a session was last active, for the picker. A clock alone reads as today, so
+// anything older names its day, and anything from another year names that too.
+export function formatWhen(at: number, now: number = Date.now(), seconds = false): string {
+  const day = formatDay(at, now);
+  if (!day) {
+    return formatClock(at, seconds);
+  }
+  const year = new Date(at).getFullYear();
+  const suffix = year === new Date(now).getFullYear() ? '' : ` ${year}`;
+  return `${day}${suffix} ${formatClock(at, seconds)}`;
+}
+
+// The times in the exported page's session menu. Options that would read the same show the seconds too.
+export function sessionMenuTimes(rows: readonly { label: string; agent: string; at: number }[], now: number): string[] {
+  const options = rows.map((row) => JSON.stringify([row.label, row.agent, formatWhen(row.at, now)]));
+  const counts = new Map<string, number>();
+  for (const option of options) counts.set(option, (counts.get(option) ?? 0) + 1);
+  return rows.map((row, index) => formatWhen(row.at, now, counts.get(options[index])! > 1));
+}

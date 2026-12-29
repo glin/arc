@@ -271,7 +271,7 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
     if (!(price.coldAt > CAPTURE_TIME)) throw new Error('The next-turn cache boundary must follow capture time.');
     await figure.locator('.cnextturnprice').click();
     await page.locator('#chippop').waitFor({ state: 'visible' });
-    if (!(await page.locator('#chippop').innerText()).includes('Cost if cache were cold')) {
+    if (!(await page.locator('#chippop').innerText()).includes('With a cold cache')) {
       throw new Error('The next-turn detail did not show the cold price.');
     }
     await page.waitForFunction(() => {

@@ -11572,7 +11572,7 @@ test('setup rows keep every visible fact in their accessible name', () => {
   );
   sourceMatch(chromeSource, /role: 'dialog'/);
   sourceMatch(chromeSource, /view\.words\.menuName/);
-  sourceMatch(chromeSource, /name: `\$\{name\}: \$\{label\}`/);
+  sourceMatch(chromeSource, /name: label \? `\$\{name\}: \$\{label\}` : name/);
   sourceMatch(chromeSource, /const profile = view\.primary\?\.profile/);
   sourceDoesNotMatch(
     chromeSource,

@@ -2,9 +2,12 @@
 // `turnview.ts` re-exports these helpers for existing callers.
 
 export {
+  formatClock,
   formatCompactRelative,
+  formatDay,
   formatDuration,
   formatRelative,
+  formatWhen,
   RELATIVE_STEPS,
   RELATIVE_UNDER_A_MINUTE,
 } from './view/time.ts';
@@ -24,24 +27,6 @@ export { friendlyModel, modelDisplayKey, modelFullKey } from './domain/model-ide
 export type { ModelLabels } from './domain/model-identity.ts';
 import type { ListedModel } from './domain/model-catalog.ts';
 import { canonicalPriceTier, BEDROCK_PROVIDERS } from './pricing';
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-export function formatClock(at: number): string {
-  const d = new Date(at);
-  const h = d.getHours();
-  const hour12 = h % 12 === 0 ? 12 : h % 12;
-  return `${hour12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
-}
-
-// The day, or null when the turn is from today and the clock alone is enough.
-export function formatDay(at: number, now: number = Date.now()): string | null {
-  const d = new Date(at);
-  if (d.toDateString() === new Date(now).toDateString()) {
-    return null;
-  }
-  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
-}
 
 // Removes the Claude model prefix and trailing snapshot date. The CLI status line reads this form.
 export function shortModel(model: string | null): string | null {
@@ -198,16 +183,4 @@ export function formatMegabytes(bytes: number): string {
     return `${Number(mb.toPrecision(1))} MB`;
   }
   return `${tenths} MB`;
-}
-
-// When a session was last active, for the picker. A clock alone reads as today, so
-// anything older names its day, and anything from another year names that too.
-export function formatWhen(at: number, now: number = Date.now()): string {
-  const day = formatDay(at, now);
-  if (!day) {
-    return formatClock(at);
-  }
-  const year = new Date(at).getFullYear();
-  const suffix = year === new Date(now).getFullYear() ? '' : ` ${year}`;
-  return `${day}${suffix} ${formatClock(at)}`;
 }

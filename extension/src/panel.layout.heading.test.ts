@@ -916,7 +916,7 @@ test('pressing the next-turn price opens its working inside the panel', { timeou
       );
       assert.deepEqual(
         pop.labels.slice(1),
-        ['Cost if cache were warm'],
+        ['With a warm cache'],
         `the working does not keep the alternate cache estimate at ${width}px`,
       );
       assert.equal(pop.stacked, true, `the next-turn working keeps its values in a second column at ${width}px`);

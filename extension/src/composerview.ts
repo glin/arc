@@ -2722,7 +2722,7 @@ function nextTurnFaces(
       trail: ', uncached',
       statusTitle,
       layout: 'stacked',
-      entries: [...(warmMoney === coldMoney ? [] : [{ label: 'Cost if cache were warm', value: warmMoney }])],
+      entries: [...(warmMoney === coldMoney ? [] : [{ label: 'With a warm cache', value: warmMoney }])],
       notes: NEXT_TURN_NOTES,
     };
     return { warm: null, cold: compacted };
@@ -2737,7 +2737,7 @@ function nextTurnFaces(
         trail: ', uncached',
         statusTitle,
         layout: 'stacked',
-        entries: [...(warmMoney === coldMoney ? [] : [{ label: 'Cost if cache were warm', value: warmMoney }])],
+        entries: [...(warmMoney === coldMoney ? [] : [{ label: 'With a warm cache', value: warmMoney }])],
         notes: NEXT_TURN_NOTES,
       },
     };
@@ -2757,7 +2757,7 @@ function nextTurnFaces(
       trail: '',
     },
     layout: 'stacked',
-    entries: [...(warmMoney === coldMoney ? [] : [{ label: 'Cost if cache were cold', value: coldMoney }])],
+    entries: [...(warmMoney === coldMoney ? [] : [{ label: 'With a cold cache', value: coldMoney }])],
     notes: NEXT_TURN_NOTES,
   };
   const cold: NextTurnFace = {
@@ -2767,7 +2767,7 @@ function nextTurnFaces(
     trail: ', uncached',
     statusTitle,
     layout: 'stacked',
-    entries: [...(warmMoney === coldMoney ? [] : [{ label: 'Cost if cache were warm', value: warmMoney }])],
+    entries: [...(warmMoney === coldMoney ? [] : [{ label: 'With a warm cache', value: warmMoney }])],
     notes: NEXT_TURN_NOTES,
   };
   return { warm, cold };

@@ -67,7 +67,7 @@
   "extension/src/exportsite.browser.test.ts": {
     "reason": "An offline exported session must retain interactive navigation and safe local browser behavior.",
     "cases": 7,
-    "matricesSha256": "655ea817cb375bf4a634bac8dde91f187ac1b4866abb3eb600c6c1166b82f39f"
+    "matricesSha256": "2312ed92747ffd492c1cdbf65922d0ff83c327d391ebbfe10a8bf0ed081d8fe7"
   },
   "extension/src/exportsite.test.ts": {
     "reason": "The production export bundle must retain complete responses and remove host-only actions from portable output. Preparatory compaction pagination uses the existing export bundle. Static cost figures must preserve captured model names and speed identities. Dispatched cost notes use the source's own tiers and retain unknown own evidence across models. A subagent row's warning sign must survive export. Linked Claude usage priced from each current model must keep its exported dollars. Amazon Bedrock price classes read their label in process. A compaction that finished inside a Claude turn must export below that turn. A saved Codex edit beside a counted call must export as a recorded popover row. The response and replies of a saved page must equal those of an ordinary read, in process. A saved page of an open Codex turn must draw its replies and keep the headline of an error or a stop, in process.",

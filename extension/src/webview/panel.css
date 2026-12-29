@@ -1092,20 +1092,47 @@ button.railtermmore:hover {
 .controls[hidden] {
   display: none;
 }
-.controls select {
+.pickerwrap {
+  position: relative;
+  display: flex;
   flex: 1 1 auto;
   width: 0;
   min-width: 0;
+}
+/* The panel draws the arrow of the system's list. */
+.controls select {
+  width: 100%;
+  appearance: none;
+  text-overflow: ellipsis;
   font: inherit;
   font-size: 0.92em;
-  /* The end padding holds the native caret, so the name ends before it. The border is the panel's own
+  /* The end padding holds the caret, so the name ends before it. The border is the panel's own
      hairline: a theme can paint its dropdown border in the bar's colour, and the box then
      vanishes. */
-  padding: 3px 1.4em 3px 4px;
+  padding: 3px 1.7em 3px 4px;
   color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
   background: var(--vscode-dropdown-background, transparent);
   border: 1px solid var(--edge);
   border-radius: 3px;
+}
+.pickercaret {
+  position: absolute;
+  inset-block: 0;
+  right: 0.45em;
+  display: flex;
+  align-items: center;
+  font-size: var(--t-small);
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .controls select {
+    appearance: auto;
+    padding-right: 4px;
+  }
+  .pickercaret {
+    display: none;
+  }
 }
 /* The frame holds the two buttons below. Those read at the small step, not at the panel's
    size, so the frame states their height through the same token they take it from. The two
@@ -4148,6 +4175,14 @@ details[open] > summary > .foldmark > .shut {
   font-size: var(--t-small);
   overflow-wrap: anywhere;
 }
+/* A failed prompt's reason starts under the first word of the status line, past that line's mark, and the mark
+   takes the failure tone. */
+.clive.failed .clivereason {
+  margin-left: calc(2em + 12px);
+}
+.clive.failed .doing .actglyph {
+  color: var(--bad);
+}
 .clive .cfiles {
   margin: 6px 0 0 calc(1em + 6px);
 }
@@ -4449,6 +4484,30 @@ summary:hover code:not(a code) {
   line-height: 1.45;
   overflow-wrap: anywhere;
   user-select: text;
+}
+/* The Context popover's width. */
+.chippop.chippop-nextturn {
+  width: 24.62em;
+  max-width: calc(100vw - 12px);
+}
+/* A short breakdown is as wide as its longest row, so each figure stays near its label. Its prose wraps inside that. */
+.chippop.chippop-short {
+  width: max-content;
+  min-width: min(16em, calc(100vw - 12px));
+  max-width: min(520px, calc(100vw - 12px));
+}
+.chippop-short .chippopitemhead {
+  gap: 24px;
+}
+.chippop-short .chippopnotes,
+.chippop-short .chippopfoot {
+  contain: inline-size;
+}
+.chippop-short > .chippoplist:first-child {
+  margin-top: 0;
+}
+.chippop-short > .chippoplist:last-child {
+  margin-bottom: 0;
 }
 .chippop.chippop-rows,
 .chippop:has(> .popmainhead):not(.covers-anchor),
@@ -5101,6 +5160,10 @@ button.sbread:hover {
   color: var(--idle);
   border-bottom: 1px solid var(--edge);
 }
+/* A line parts an action from the choices above it. */
+.pickrow.pickaction {
+  border-top: 1px solid var(--edge);
+}
 .pickempty {
   padding: 9px 11px;
   font-size: var(--t-body);
@@ -5216,9 +5279,17 @@ button.sbread:hover {
 }
 /* The line that names why a row cannot start wraps rather than cutting the reason off. */
 #launcher .launchentry.is-unavailable .launchdetail {
-  color: var(--warn);
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* The gap stands for the separator, and a line that wraps before the reason starts at the left edge. */
+#launcher .launchentry.is-unavailable .launchgap {
+  word-spacing: 0.6em;
+}
+/* The reason moves to a new line as a whole, and wraps inside itself only when it is wider than the row. */
+#launcher .launchentry.is-unavailable .launchreason {
+  display: inline-block;
+  color: var(--warn);
 }
 #launcher .launchnote {
   padding: 2px 10px 7px;
@@ -5308,6 +5379,10 @@ button.sbread:hover {
   white-space: nowrap;
   min-width: 0;
 }
+/* An empty field keeps the height of a filled one. */
+.choice-label:empty::before {
+  content: '\00a0';
+}
 .choice-trigger:focus-visible,
 #launcher .launchactions > .launchpin:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
@@ -5338,10 +5413,18 @@ button.sbread:hover {
   min-height: 0;
   overflow-y: auto;
 }
+/* Model and Effort are peers, so their headings match. */
+.modelpop .railfiltersectionname {
+  padding: 8px 11px 6px;
+  font-size: var(--t-body);
+  font-weight: 400;
+  line-height: 1.35;
+}
 /* In a window this short the padding gives the heading its room, so the five Permissions rows still fit. */
 @media (max-height: 348px) {
   .choicepop .pickhead,
-  .modelpop .pickhead {
+  .modelpop .pickhead,
+  .modelpop .railfiltersectionname {
     padding-block: 6px 5px;
   }
   .choicepop.has-head .choiceoption,
@@ -5425,6 +5508,9 @@ button.sbread:hover {
 #sessionrenamepop {
   width: min(20.75em, calc(100vw - 12px));
   padding-bottom: 0.333em;
+}
+#sessionrenamepop .launchfield {
+  padding-top: 10px;
 }
 /* The name a reader typed, on the row that offers to make it. A checkbox row cuts a long name
    because the count beside it has to stay readable; this row has a whole line, so the name
@@ -6490,7 +6576,7 @@ body {
   flex: none;
   position: static;
 }
-.controls select + .projectspendcompacthost {
+.pickerwrap + .projectspendcompacthost {
   margin-left: 2px;
   padding-left: 6px;
   border-left: 1px solid var(--edge);
@@ -7626,7 +7712,7 @@ button.railfilterlabel:focus-visible {
 }
 /* A narrow popover keeps the split labels on one line and drops the bar under them. The rows
    keep their fields on one line and each bar spans the full width under its row. The popover is
-   min(520px, 100vw - 12px) wide, so the viewport width selects this layout. */
+   at most min(520px, 100vw - 12px) wide, so the viewport width selects this layout. */
 @media (max-width: 420px) {
   /* A row with dollars, commits and files holds no room for the output speed at this width. */
   .chippop

@@ -16,6 +16,8 @@ Arc creates an `arc-session-<random ID>/site` directory inside the chosen folder
 
 The page embeds scripts and captured data but loads an adjacent stylesheet. Publish the whole `site` directory. Local files, HTTP roots, and nested HTTP directories use the same relative assets.
 
+The page has no editor window frame. It opens light or dark as the reader's system asks, and **Theme** changes it. The session heading's hover and screen reader text, and the session menu in a narrow page, format each session's last activity in the reader's time zone, as the panel does: a session from the day of the capture shows the time alone, and an older one also names its day. Sessions whose menu options would otherwise read the same also show the seconds, in both the heading and the menu. The other times on the page use the time zone of the computer that made the export.
+
 Arc calculates relative ages at capture time. They do not show whether a process is still active. Cost details and rows under **Subagents** and **Dispatched** name models by the [card naming rules](turn-cards.md#card-sources), with the [display names](data-sources.md#source-catalog) from the model lists the window held when the export started. Missing or ambiguous linked evidence leaves relationship coverage partial.
 
 The export starts no agent. [`webview/export-model.ts`](../extension/src/webview/export-model.ts)'s `EXPORT_HOST_POLICY` admits only local read-only actions. Markdown links and images remain inert. Recorded text can still contain private paths, addresses, or secrets. Review the complete directory before sharing it.

@@ -797,6 +797,19 @@ async function* orderedExportEntries(
   yield* pending;
 }
 
+// Runs ahead of the session data, which a large export takes a while to read. It keeps the fixed header off the
+// loading line, and opens the page light or dark as the reader's system asks.
+const OPENING_SCRIPT = `document.body.style.setProperty(
+  '--demo-header-height',
+  document.querySelector('.demo-header').getBoundingClientRect().height + 'px',
+);
+if (matchMedia('(prefers-color-scheme: light)').matches) {
+  document.documentElement.dataset.theme = 'light';
+  document.body.dataset.theme = 'light';
+  document.body.className = 'vscode-light';
+  document.getElementById('demo-theme').value = 'light';
+}`;
+
 export async function projectSessionSite(
   model: SessionExport,
   writer: ExportTransaction,
@@ -805,7 +818,9 @@ export async function projectSessionSite(
   labels: ModelLabels = new Map(Object.entries(model.modelLabels ?? {})),
 ): Promise<void> {
   const script = assets.script.replace(/<\/script/gi, '<\\/script');
-  const scriptHash = createHash('sha256').update(script).digest('base64');
+  const scriptHashes = [OPENING_SCRIPT, script]
+    .map((source) => `'sha256-${createHash('sha256').update(source).digest('base64')}'`)
+    .join(' ');
   const stylesheet = await writer.writeAsset('css', assets.stylesheet);
   let sequence = 0;
   const sessions: SiteManifest['sessions'] = [];
@@ -817,7 +832,7 @@ export async function projectSessionSite(
   const encode = (id: string, json: string) =>
     `<script type="application/octet-stream" id="arc-data-${id}">${Buffer.from(json).toString('base64')}</script>\n`;
   async function* documentChunks(): AsyncGenerator<string> {
-    yield `<!DOCTYPE html><html lang="en" data-theme="onedark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'self' 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'"><title>Arc session</title><link rel="stylesheet" href="./${stylesheet}"></head>${staticPageBody('Arc session', '', 'Loading sessions...')}`;
+    yield `<!DOCTYPE html><html lang="en" data-theme="onedark" data-export><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${scriptHashes}; style-src 'self' 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'"><title>Arc session</title><link rel="stylesheet" href="./${stylesheet}"></head>${staticPageBody('Arc session', '', 'Loading sessions...', false)}<script>${OPENING_SCRIPT}</script>`;
     for (const session of model.sessions) {
       const title = normalizeSessionTitle(session.title) ?? session.title;
       const pages: SitePage[] = [];

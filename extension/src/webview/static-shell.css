@@ -7,6 +7,12 @@
   --demo-shell-background: var(--vscode-sideBar-background);
   --demo-shell-border: var(--vscode-widget-border);
 }
+/* The exported page has no window frame, so the panel takes its room. */
+:root[data-export] {
+  --demo-activity-width: 0px;
+  --demo-title-height: 0px;
+  --demo-tab-height: 0px;
+}
 :root[data-theme='onedark'] {
   --demo-shell-background: #23272e;
   --demo-shell-border: #343941;

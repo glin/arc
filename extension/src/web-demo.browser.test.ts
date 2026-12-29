@@ -369,9 +369,13 @@ describe('read-only web demo', () => {
         const page = await browser!.newPage();
         page.setDefaultTimeout(5_000);
         await page.setViewportSize({ width, height: 850 });
+        // The demo keeps its own theme and window whatever the system asks. An export follows the system.
+        await page.emulateMedia({ colorScheme: 'light' });
         await page.goto(`${base}/`);
-        await page.locator('#demo-theme').selectOption(theme);
         await page.locator('#composer .cctx').waitFor();
+        expect(await page.locator('html').getAttribute('data-theme')).toBe('onedark');
+        expect(await page.locator('.shell-tabs').isVisible()).toBe(true);
+        await page.locator('#demo-theme').selectOption(theme);
         expect(await page.locator('.demo-shell').getAttribute('aria-hidden')).toBe('true');
         expect(
           await page

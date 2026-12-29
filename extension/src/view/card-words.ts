@@ -318,7 +318,7 @@ export const CARD_ACTIONS = {
   // The editor Rename session opens on a saved rail row. The empty note matches the answer
   // the extension gives an empty name, so the reader reads one sentence for one problem.
   sessionRename: 'Rename session',
-  sessionRenameField: 'Name',
+  sessionRenameField: 'Session name',
   sessionRenameCancel: 'Cancel',
   sessionRenameClear: 'Clear the name',
   sessionRenameSave: 'Save name',

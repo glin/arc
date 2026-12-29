@@ -285,6 +285,9 @@ export function walkOutOf(
   return at < 0 ? null : (walk[at + 1] ?? null);
 }
 
+// The figures whose popover is a few short rows.
+const SHORT_BREAKDOWNS = new Set(['turns', 'context', 'tokens', 'rate', 'cache-expiry']);
+
 export function createStatDetailRenderer(options: StatDetailRendererOptions): StatDetailRenderer {
   const document = options.document;
   const view = document.defaultView as Window;
@@ -856,6 +859,9 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     // Other drawings become focus targets when keyboard navigation needs the box itself.
     pop.removeAttribute('tabindex');
     pop.classList.toggle('chippop-stacked', listValue?.layout === 'stacked');
+    // The Next turn popover takes the Context popover's width. Short breakdowns take the width of their rows.
+    pop.classList.toggle('chippop-nextturn', !!anchor?.closest('.cnextturn'));
+    pop.classList.toggle('chippop-short', SHORT_BREAKDOWNS.has(anchor?.dataset.metric ?? ''));
     pop.classList.toggle('chippop-tools', listValue?.layout === 'tool-breakdown');
     pop.classList.toggle('chippop-skills', listValue?.layout === 'skills');
     pop.classList.toggle('chippop-economics', listValue?.layout === 'economics');

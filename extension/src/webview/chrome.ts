@@ -220,7 +220,7 @@ function CompactPicker(props: CompactPickerProps): ComponentChildren {
     }
   }, [props.sessions, props.showing]);
 
-  return h(
+  const picker = h(
     'select',
     {
       ref: select,
@@ -245,6 +245,10 @@ function CompactPicker(props: CompactPickerProps): ComponentChildren {
       ),
     ),
   );
+  return h('span', { class: 'pickerwrap' }, [
+    picker,
+    h('span', { class: 'pickercaret', 'aria-hidden': 'true' }, menuCaretIcon()),
+  ]);
 }
 
 // The picker holds one option for each session, so a draw of the controls reaches it only with a changed prop.
@@ -755,6 +759,17 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
         const apply = `launch:${row.key}`;
         const edit = `launchedit:${row.key}`;
         const pin = `launchpin:${row.key}`;
+        // An unavailable setup draws its reason apart, after a gap. The hover keeps the separator.
+        const reason = pinned?.missingValue ? view.words.missingReasons[pinned.missingValue] : '';
+        const tail = ` \u00b7 ${reason}`;
+        const detail =
+          reason && row.detail.endsWith(tail)
+            ? [
+                row.detail.slice(0, -tail.length),
+                h('span', { class: 'launchgap' }, ' '),
+                h('span', { class: 'launchreason' }, reason),
+              ]
+            : row.detail;
         return h('div', { class: usable ? 'launchentry' : 'launchentry is-unavailable', key: `row:${row.key}` }, [
           h(
             'button',
@@ -770,7 +785,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
             },
             [
               h('span', { class: 'launchname', title: row.detail }, row.label),
-              h('span', { class: 'launchdetail', title: row.detail }, row.detail),
+              h('span', { class: 'launchdetail', title: row.detail }, detail),
             ],
           ),
           h(
@@ -867,7 +882,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
                 : key === 'effort'
                   ? defaultsForModel(agent?.catalog ?? [], shown.model, agent?.defaults)?.reason
                   : undefined,
-            name: `${name}: ${label}`,
+            name: label ? `${name}: ${label}` : name,
             options: values,
             selected: values.some((item) => item.value === value) ? value : null,
             storedValue:
@@ -905,7 +920,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           view.words.modelLabel,
           agent?.models ?? [],
           model?.value ?? null,
-          agent ? modelLabel(agent.catalog ?? [], shown.model, agent.defaults) : 'Choose an agent',
+          agent ? modelLabel(agent.catalog ?? [], shown.model, agent.defaults) : '',
           (value) => {
             const next = modelAfterPick(agent?.catalog ?? [], shown.model, shown.effort, value, agent?.defaults);
             if (!next) return;
@@ -935,7 +950,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           view.words.effortLabel,
           efforts,
           currentEffort ?? null,
-          agent ? effortLabel(agent.catalog ?? [], shown.model, shown.effort, agent.defaults) : 'Choose an agent',
+          agent ? effortLabel(agent.catalog ?? [], shown.model, shown.effort, agent.defaults) : '',
           (value) => {
             const effort = effortAfterPick(agent?.catalog ?? [], shown.model, shown.effort, value, agent?.defaults);
             if (effort !== null) updateChoice({ ...shown, effort });
@@ -951,7 +966,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           agent
             ? (agent.permissions.find((one) => one.value === shown.permissionMode)?.label ??
                 `${shown.permissionMode} (unavailable)`)
-            : 'Choose an agent',
+            : '',
           (value) => updateChoice({ ...shown, permissionMode: value }),
         ),
       );

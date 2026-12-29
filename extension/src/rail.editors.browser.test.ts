@@ -798,13 +798,13 @@ test(
       const editor = async () =>
         (await page.evaluate(`(() => {
       const pop = document.getElementById('sessionrenamepop');
-      const box = pop.querySelector('[data-control="session-rename-name"]');
+      const box = pop.querySelector('input[aria-label="Session name"]');
       const save = pop.querySelector('[data-control="session-rename-save"]');
       const active = document.activeElement;
       return {
         hidden: pop.hidden, name: box ? box.value : null, readOnly: !!box?.readOnly,
         saveDisabled: !!save?.disabled, note: pop.querySelector('#sessionrenamenote')?.textContent ?? '',
-        label: box ? box.labels[0]?.textContent ?? null : null,
+        label: box?.getAttribute('aria-label') ?? null,
         active: active?.dataset.control ?? null,
         activeSection: active?.closest('.railrow')?.dataset.railBucket ?? null,
       };
@@ -856,7 +856,7 @@ test(
         readOnly: false,
         saveDisabled: false,
         note: '',
-        label: CARD_ACTIONS.sessionRenameField,
+        label: 'Session name',
         active: 'session-rename-name',
         activeSection: null,
       });
@@ -891,7 +891,7 @@ test(
         readOnly: true,
         saveDisabled: true,
         note: CARD_ACTIONS.sessionRenamePending,
-        label: CARD_ACTIONS.sessionRenameField,
+        label: 'Session name',
         active: 'session-rename-name',
         activeSection: null,
       });
@@ -915,7 +915,7 @@ test(
         readOnly: false,
         saveDisabled: false,
         note: 'Claude Code did not save the new session name.',
-        label: CARD_ACTIONS.sessionRenameField,
+        label: 'Session name',
         active: 'session-rename-name',
         activeSection: null,
       });

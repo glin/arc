@@ -183,9 +183,9 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/export-host.ts` | Local host for captured pages, bounded decoding, navigation and read-only capabilities | no |
 | `webview/static-menu.ts` | Static editor-menu stand-in shared by the demo and captured pages | no |
 | `webview/static-page.css` | Shared static-page header and theme picker styles | no |
-| `webview/static-shell.css` | Shared decorative editor frame and viewport placement | no |
+| `webview/static-shell.css` | Viewport placement shared by the web demo and the exported page, and the look of the web demo's decorative editor frame | no |
 | `webview/static-menu.css` | Shared static editor-menu styles | no |
-| `view/static-shell.ts` | Shared decorative editor frame markup | no |
+| `view/static-shell.ts` | The web demo's decorative editor frame markup | no |
 | `view/static-page.ts` | Shared static-page body, header and session-list width | no |
 | `webview/export-model.ts` | Static viewer contracts and exhaustive capability policy | no |
 | `view/static-themes.ts` | Dark Modern, Light Modern and One Dark Pro Darker colors shared by static pages, browser fixtures and panel mockups | no |
@@ -259,7 +259,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/export-facts.ts` | Browser-safe readable labels and exact captured values with shared figure formatting | no |
 | `view/idle-compaction.ts` | Browser-safe idle compaction setting values, defaults, sizes, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
 | `view/timeline-layout.ts` | Browser-safe Timeline layout values, defaults, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
-| `view/time.ts` | Browser-safe relative-time ladder with compact and verbose recency formatters, including `formatRelativeShort` for a compact session list row and the instant at which a relative age changes its wording, the cache-span figure, and the duration formatter | no |
+| `view/time.ts` | Browser-safe relative-time ladder with compact and verbose recency formatters, including `formatRelativeShort` for a compact session list row and the instant at which a relative age changes its wording, the cache-span figure, the duration formatter, and the clock and day wording of a time, including the times in the exported page's session menu | no |
 | `view/tokens.ts` | Browser-safe compact token-count formatter shared by host and panel renderers | no |
 | `view/usage.ts` | Browser-safe display contracts for collapsed and expanded usage figures | no |
 | `usageview.ts` | Normalizes reported account limits, admits local readings and shared figures, owns snapshot restore and account exclusion, and prepares usage-bar rows | no |

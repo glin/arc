@@ -8237,11 +8237,11 @@ test('the next-turn popover keeps the current status and alternate cache estimat
   assert.equal(figure?.warm?.layout, 'stacked');
   assert.deepEqual(
     figure?.warm?.entries.map((entry) => entry.label),
-    ['Cost if cache were cold'],
+    ['With a cold cache'],
   );
   assert.deepEqual(
     figure?.cold?.entries.map((entry) => entry.label),
-    ['Cost if cache were warm'],
+    ['With a warm cache'],
   );
   const codex = nextTurnOf({ model: 'gpt-5.6-sol', provider: 'openai', tier: '30m' });
   for (const nextTurn of [figure, codex]) {

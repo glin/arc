@@ -5,6 +5,7 @@ import { DEFAULT_AUTO_COMPACT } from '../view/idle-compaction.ts';
 import { DEFAULT_TIMELINE_LAYOUT } from '../view/timeline-layout.ts';
 import { STATIC_PAGE_RAIL_WIDTH } from '../view/static-page.ts';
 import { installMenu, type MenuEntry } from './static-menu.ts';
+import { sessionMenuTimes } from '../view/time.ts';
 import { navigationShortcut } from './navigation.ts';
 
 declare global {
@@ -22,6 +23,9 @@ const decode = (id: string): unknown => {
   return JSON.parse(new TextDecoder().decode(bytes));
 };
 const catalog = decode('manifest') as SiteManifest;
+// The session menu shows each time in the reader's time zone, against the day of the export.
+const menuTimes = sessionMenuTimes(catalog.rows, catalog.capturedAt);
+catalog.rows.forEach((row, index) => (row.when = menuTimes[index]));
 const targetBytes = 32 * 1024 * 1024;
 let selected = catalog.root;
 let pageIndex = 0;

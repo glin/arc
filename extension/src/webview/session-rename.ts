@@ -76,14 +76,12 @@ export function SessionRenameEditor({
   const empty = !open.title.trim();
   const note = waiting ? words.sessionRenamePending : open.error || (empty ? words.sessionRenameEmpty : '');
   return h(Fragment, null, [
-    h('div', { class: 'launchhead', key: 'head' }, words.sessionRename),
     h('div', { class: 'launchfield', key: 'name' }, [
-      h('label', { class: 'launchfieldname', for: 'sessionrenamename' }, words.sessionRenameField),
       textField({
         type: 'text',
-        id: 'sessionrenamename',
         class: 'labelfind',
         value: open.title,
+        'aria-label': words.sessionRenameField,
         'data-control': 'session-rename-name',
         text: open.title,
         cross,
