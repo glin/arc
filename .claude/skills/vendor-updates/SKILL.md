@@ -1,6 +1,6 @@
 ---
 name: vendor-updates
-description: Audit new Claude Code and Codex releases for changes that break, silently change, or extend what Arc reads, launches, and installs. Reads the audit ledger first and covers only the versions after the last audit. Use when: check for Claude Code or Codex updates, audit the changelogs, a new CLI version is installed, what changed upstream, did a CLI update break Arc.
+description: "Audit new Claude Code and Codex releases for changes that break, silently change, or extend what Arc reads, launches, and installs. Reads the audit ledger first and covers only the versions after the last audit. Use when: check for Claude Code or Codex updates, audit the changelogs, a new CLI version is installed, what changed upstream, did a CLI update break Arc."
 ---
 
 # Vendor updates
@@ -78,4 +78,4 @@ Edit `audited.md`:
 
 Commit the ledger by itself: `chore(skills): record vendor audit through <claude version> and <codex version>`.
 
-Report breakages first, then adoptions ranked by the requirement or reader job each serves in `docs/design-goals.md`. The author chooses which findings become plans. Write a plan file for each one chosen, and link it from its finding.
+Report breakages first, then adoptions ranked by the requirement or reader job each serves in `docs/design-goals.md`. If a proposal depends on an internal or undocumented vendor feature, say so in the first sentence. The author chooses which findings become plans. Write a plan file for each one chosen, and link it from its finding.
