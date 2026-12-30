@@ -1406,8 +1406,30 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
       usage: { ...emptyUsage(), requests: 7, input: 6_000, cacheRead: 90_000, output: 4_000 },
       contextTokens: 28_000,
       contextWindow: 475_000,
-      toolUses: 3,
-      toolCounts: { ...turn().toolCounts, reads: 2, commands: 1 },
+      toolUses: 5,
+      toolCounts: counts({ reads: 2, commands: 3 }),
+      agents: [
+        subagent({
+          id: 'arc-claude-review-read-state',
+          invocationId: 'claude-command:review-read-state-test',
+          description: 'Review the read-state test',
+          agentType: 'claude-cli',
+          model: null,
+          requested: { model: 'claude-haiku-5-5', effort: 'low' },
+          spend: [
+            {
+              model: 'claude-haiku-5-5',
+              contextWindow: 1_000_000,
+              usage: { ...emptyUsage(), requests: 1, input: 40_000, output: 2_000 },
+              recordedCost: 0.005,
+              costBasis: 'list',
+            },
+          ],
+          durationMs: null,
+          toolUses: null,
+          status: 'done',
+        }),
+      ],
       steps: [
         {
           ordinal: 1,
@@ -1425,14 +1447,32 @@ export function isUnread(session: Session, unread: ReadonlySet<string>) {
         },
         {
           ordinal: 3,
+          name: 'exec',
+          detail: 'git ls-remote origin HEAD',
+          rejected: 'caught',
+          rejectionReason: 'Network access is disabled for this session.',
+          at: start - 12 * 60_000,
+          status: 'failed',
+        },
+        {
+          ordinal: 4,
           name: 'exec_command',
           detail: 'node extension/test.mjs browser src/web-demo.browser.test.ts',
           at: start - 10 * 60_000,
           status: 'done',
         },
+        {
+          ordinal: 5,
+          name: 'exec',
+          detail:
+            'claude -p --name "Review the read-state test" --model claude-haiku-5-5 --effort low --output-format json "Review the read-state test without editing files."',
+          at: start - 7 * 60_000,
+          status: 'done',
+        },
       ],
-      stepCount: 3,
-      stepKinds: ['reads', 'reads', 'commands'],
+      stepCount: 5,
+      stepKinds: ['reads', 'reads', 'commands', 'commands', 'commands'],
+      failedOrdinals: [3],
     }),
   ],
   'c4d91f07-3b6a-4e25-b7a8-5f0c2d9e1b43': [
