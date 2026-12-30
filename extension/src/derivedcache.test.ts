@@ -1566,11 +1566,15 @@ test('derived cache drops saved dispatched facts of another facts version and ke
   const currentBytes = fs.readFileSync(file, 'utf8');
   // Version 7 saved a GovCloud child under the regional class. Versions 10 and 11 saved a Codex child's successful
   // `claude -p` run without its cost.
-  for (const version of [7, 10, 11]) {
-    const older = JSON.parse(currentBytes);
-    older.claudeChildReferences[0].entry.dispatch.version = version;
-    fs.writeFileSync(file, JSON.stringify(older));
-    assert.equal(loadClaudeCache(file).claudeChildReferences.get('/dispatched.jsonl')?.dispatch, undefined);
+  for (const version of [7, 10, 11, DISPATCH_FACTS_VERSION + 1]) {
+    const stored = JSON.parse(currentBytes);
+    stored.claudeChildReferences[0].entry.dispatch.version = version;
+    fs.writeFileSync(file, JSON.stringify(stored));
+    const loaded = loadClaudeCache(file);
+    const row = loaded.claudeChildReferences.get('/dispatched.jsonl');
+    assert.equal(loaded.reuse?.rejectedRelationships, 0, `version ${version}`);
+    assert.equal(row?.sessionId, 'dispatched', `version ${version}`);
+    assert.equal(row.dispatch, undefined, `version ${version}`);
   }
   const parentCache = JSON.parse(currentBytes);
   parentCache.metadataGenerations = { claude: 71, codex: 71 };
@@ -1595,16 +1599,8 @@ test('derived cache drops saved dispatched facts of another facts version and ke
     undefined,
     'dispatched facts that miss attachment-only prompts were loaded',
   );
-  saveClaudeCache(file, [['/parent.jsonl', title]], [['/dispatched.jsonl', entry('dispatched', 1)]]);
   assert.equal(fs.statSync(source).size, before.size);
   assert.equal(fs.statSync(source).mtimeMs, before.mtimeMs);
-  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
-  stored.claudeChildReferences[0].entry.dispatch.version = DISPATCH_FACTS_VERSION + 1;
-  fs.writeFileSync(file, JSON.stringify(stored));
-  const loaded = loadClaudeCache(file);
-  assert.equal(loaded.reuse?.rejectedRelationships, 0);
-  assert.equal(loaded.claudeChildReferences.get('/dispatched.jsonl')?.dispatch, undefined);
-  assert.equal(loaded.claudeChildReferences.get('/dispatched.jsonl')?.sessionId, 'dispatched');
   // The byte cap keeps the smaller saved facts and the row of the larger.
   const large = { ...entry('large', 1), dispatch: { ...dispatch('large', 1), tree: 'x'.repeat(9 * 1024 * 1024) } };
   const small = { ...entry('small', 1), dispatch: { ...dispatch('small', 1), tree: 'x'.repeat(9 * 1024 * 1024 - 1) } };

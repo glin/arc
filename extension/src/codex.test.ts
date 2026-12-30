@@ -2853,7 +2853,12 @@ test('the Claude result decides the status, and the exit code decides without on
   const failedExit = { status: 'failed', exit_code: 1 };
   const line = JSON.stringify(claudeCliResult());
   const error = JSON.stringify(claudeCliResult({ is_error: true }));
-  assert.deepEqual(claudeCliCost(claudeCliRow('Example report', undefined, failedExit)), ['failed', false, 0]);
+  const withoutResult = (exit: Record<string, unknown>) =>
+    claudeCliCost(claudeCliRow('Example report', undefined, exit));
+  assert.deepEqual(withoutResult({}), ['done', false, 0]);
+  assert.deepEqual(withoutResult({ exit_code: 1 }), ['failed', false, 0]);
+  assert.deepEqual(withoutResult({ status: 'failed' }), ['failed', false, 0]);
+  assert.deepEqual(withoutResult(failedExit), ['failed', false, 0]);
   assert.deepEqual(claudeCliCost(claudeCliRow(error)), ['failed', false, 0]);
   const later = 'claude -p review --output-format json; test -f missing';
   assert.deepEqual(claudeCliCost(claudeCliRow(line, later, failedExit)), ['done', true, 0.25]);
@@ -2862,6 +2867,7 @@ test('the Claude result decides the status, and the exit code decides without on
 test('a command that runs Claude twice has no price and names no session', () => {
   for (const output of [claudeCliResult(), claudeCliResult({ is_error: true })]) {
     const row = claudeCliRow(JSON.stringify(output), 'claude -p one --output-format json && claude -p two');
+    assert.deepEqual(row?.models, []);
     assert.deepEqual(
       [row?.status, row?.accepted, row?.sessionId, row?.durationMs],
       [output.is_error ? 'failed' : 'done', false, null, null],
@@ -2905,7 +2911,8 @@ test('a result that an earlier command printed prices no later command', () => {
   // One plain command that prints this many other results.
   const others = (count: number) =>
     run('others', 'cat *.json', Array.from({ length: count }, (_, n) => saved({ uuid: `other-${n}` })).join('\n'));
-  const limit = CODEX_USAGE_ASSOCIATION_LIMIT;
+  // Exercise the documented result history independently of the reducer's limit.
+  const limit = 64;
   for (const [name, records, rows, dollars] of [
     ['uuid', [run('a', first, withId), run('b', next, withId)], [priced, unpriced], 0.25],
     ['no uuid', [run('a', first, saved()), run('b', next, `${saved()}\nplain text`)], [priced, unpriced], 0.25],

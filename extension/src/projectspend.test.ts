@@ -8200,9 +8200,15 @@ test('a Claude run with only aggregated output adds its cost once, and a record 
   assert.deepEqual(linked(current.buckets), once);
   assert.deepEqual(linked(current.lifetimeBuckets!), once);
   const now = Date.UTC(2026, 11, 20, 11);
-  for (const window of prepareProjectSpendView([current], () => null, { now }).windows) {
-    assert.deepEqual([window.display, window.unpricedRequests], ['$0.25', 0]);
-  }
+  const { windows } = prepareProjectSpendView([current], () => null, { now });
+  assert.deepEqual(
+    windows.map((window) => [window.id, window.display, window.unpricedRequests]),
+    [
+      ['last24Hours', '$0.25', 0],
+      ['sevenDays', '$0.25', 0],
+      ['thirtyDays', '$0.25', 0],
+    ],
+  );
 
   // Codex generation 71 stored the run without a cost.
   const unpriced = current.buckets.map((bucket) => ({
