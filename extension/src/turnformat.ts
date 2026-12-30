@@ -16,6 +16,7 @@ export type { RelativeStep } from './view/time.ts';
 export { formatTokens } from './view/tokens.ts';
 import {
   BEDROCK_MODEL_PREFIX,
+  completedName,
   friendlyModel,
   modelDisplayKey,
   modelFullKey,
@@ -25,7 +26,7 @@ import {
 } from './domain/model-identity.ts';
 export { friendlyModel, modelDisplayKey, modelFullKey } from './domain/model-identity.ts';
 export type { ModelLabels } from './domain/model-identity.ts';
-import type { ListedModel } from './domain/model-catalog.ts';
+import { readingName, type ListedModel } from './domain/model-catalog.ts';
 import { canonicalPriceTier, BEDROCK_PROVIDERS } from './pricing';
 
 // Removes the Claude model prefix and trailing snapshot date. The CLI status line reads this form.
@@ -105,12 +106,13 @@ export function modelPhrase(identity: readonly (string | null | undefined)[], sp
   return [named, speed].filter(Boolean).join(speed === MIXED_SPEEDS ? ' · ' : ' ');
 }
 
-// Display names from the model lists the CLIs publish, earlier lists first. Each entry names its
+// Reading names from the model lists the CLIs publish, earlier lists first. Each entry names its
 // `value` and its `resolvedModel`. A `default` entry
 // names a choice, not a model. An entry whose label repeats its ID has no display name. An entry
 // whose value or resolved model carries a context window suffix can name the window in its label.
 // None of the three names anything. A Bedrock ID, with or without a routing prefix, keeps its label under
-// its full ID, and under the shared name. The first label for each key wins.
+// its full ID, and under the shared name. A value that names another version than the resolved model does not take that
+// model's version. The first label for each key wins.
 export function modelLabels(lists: readonly (readonly ListedModel[])[]): Map<string, string> {
   const labels = new Map<string, string>();
   for (const list of lists) {
@@ -131,12 +133,15 @@ export function modelLabels(lists: readonly (readonly ListedModel[])[]): Map<str
       ) {
         continue;
       }
+      const name = readingName(list, entry).trim();
       for (const id of ids) {
         const key = modelDisplayKey(id);
-        if (key && !labels.has(key)) labels.set(key, label);
+        const versioned = name !== label && friendlyModel(key) !== key;
+        const named = versioned ? completedName(label, key) : name;
+        if (key && !labels.has(key)) labels.set(key, named);
         // A Bedrock ID also keeps its label under its full ID, so each profile keeps its own label.
         const profile = BEDROCK_MODEL_PREFIX.test(id.trim()) ? modelFullKey(id) : '';
-        if (profile && !labels.has(profile)) labels.set(profile, label);
+        if (profile && !labels.has(profile)) labels.set(profile, named);
       }
     }
   }

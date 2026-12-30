@@ -7,6 +7,8 @@ import {
   resolvedChoice,
   effortPicks,
   modelLabel,
+  modelNames,
+  pickName,
   effortLabel,
   type AppliedDefaults,
   defaultsForModel,
@@ -21,6 +23,7 @@ import {
   type DefaultContext,
 } from './view/model-picks';
 export { chosenModel, fastModelChoice } from './view/model-picks';
+import { readingName } from './domain/model-catalog';
 import { CARD_ACTIONS } from './view/card-words';
 import { CODEX_COMMANDS } from './domain/codex-commands';
 // Prepares Prompt box state, permission requests, and answers without importing `vscode`.
@@ -72,6 +75,7 @@ import { mcpMenu, mcpPick } from './mcpview';
 import {
   WINDOW_SUFFIX,
   bedrockModelOf,
+  friendlyModel,
   fullClaudeId,
   modelWindowOf,
   namesDeploymentOf,
@@ -911,12 +915,13 @@ function claudeFastModelRefusal(state: SpeedState): string {
   if (!models.length) return 'Speed not changed. Claude has not reported which models offer fast mode.';
   const model = nextClaudeModel(state);
   if (!model) return 'Speed not changed. Arc does not know which model runs next. Pick a model, then send /fast again.';
-  const name = claudeModelRow(models, model)?.label ?? model;
+  const row = claudeModelRow(models, model);
+  const name = row ? rowReadingName(models, row) : model;
   const offered = [
     ...new Set(
       models
         .filter((row) => row.value !== 'default' && row.aliasOf === undefined && claudeFastModel([row], row.value))
-        .map((row) => row.label),
+        .map((row) => readingName(models, row)),
     ),
   ];
   return `Speed not changed. Fast mode is not available for ${name}. ${
@@ -1785,7 +1790,8 @@ export function effortRefusal(
   effort: string,
   defaults?: DefaultContext,
 ): string {
-  const name = selectedModelPick(models, model, defaults)?.readingLabel || model || 'The model';
+  const pick = selectedModelPick(models, model, defaults);
+  const name = (pick && pickName(models, pick)) || model || 'The model';
   const level = models.flatMap((item) => item.efforts).find((item) => item.value === effort)?.label ?? effort;
   return `Effort not changed. ${name} does not offer ${level}.`;
 }
@@ -1911,27 +1917,27 @@ function launcherProfileAvailable(profile: SessionProfile, agents: readonly Laun
 // Separator between setup facts.
 const PROFILE_FACT_SEPARATOR = ' · ';
 
-// Describe agent, model, effort, and permissions in the shared setup order.
+// Describe agent, model, effort, and permissions in the shared setup order. `picker` names the model as its menu row
+// does.
 function profileFacts(
   profile: SessionProfile,
   catalog: readonly ModelChoice[],
   defaults: DefaultContext = {},
-): string[] {
+): { facts: string[]; picker: string } {
   const permission = profileAskMode(profile.agent, profile.permissionMode);
   const agent = agentName(profile.agent);
-  const model = modelLabel(catalog, profile.model, defaults);
-  return [
-    agent,
-    profile.model
-      ? model
-      : defaults.base?.status === 'ready' && defaults.base.model
-        ? `${model}${DEFAULT_MARK}`
-        : `${agent} default`,
-    effortLabel(catalog, profile.model, profile.effort, defaults),
-    permission.label,
-  ];
+  const effort = effortLabel(catalog, profile.model, profile.effort, defaults);
+  if (!profile.model && !(defaults.base?.status === 'ready' && defaults.base.model)) {
+    const unnamed = `${agent} default`;
+    return { facts: [agent, unnamed, effort, permission.label], picker: unnamed };
+  }
+  const { picker, reading } = modelNames(catalog, profile.model, defaults);
+  const mark = profile.model ? '' : DEFAULT_MARK;
+  return { facts: [agent, `${reading}${mark}`, effort, permission.label], picker: `${picker}${mark}` };
 }
 
+// The label of a pinned or recent row names the model as its menu row does. Its detail and accessible name have the
+// reading name.
 // An inherited row includes its source in the detail. Pinned and recent rows include their section in the accessible name. Preserve a missing value's stored text instead of its catalog fallback.
 function launchProfileRow(
   key: string,
@@ -1950,9 +1956,8 @@ function launchProfileRow(
     !!profile.model &&
     !defaultsForModel(catalog, profile.model, defaults);
   const known = unread ? { ...defaults, models: { ...defaults.models, [profile.model]: LOADING_DEFAULTS } } : defaults;
-  const facts = profileFacts(profile, catalog, known).map((fact, index) =>
-    stored && SETUP_FACT_FIELDS[index] === missing ? stored : fact,
-  );
+  const named = profileFacts(profile, catalog, known);
+  const facts = named.facts.map((fact, index) => (stored && SETUP_FACT_FIELDS[index] === missing ? stored : fact));
   const reason = missing ? MISSING_SETUP_REASONS[missing] : '';
   if (section === 'inherited') {
     const label = 'Same setup as current';
@@ -1960,7 +1965,7 @@ function launchProfileRow(
     return { key, label, detail, name: `${label}. ${detail}`, profile: { ...profile } };
   }
   const heading = section === 'pinned' ? PINNED_HEADING : RECENT_HEADING;
-  const label = facts.slice(0, 2).join(PROFILE_FACT_SEPARATOR);
+  const label = [facts[0], stored && missing === 'model' ? stored : named.picker].join(PROFILE_FACT_SEPARATOR);
   const detail = [...facts, ...(reason ? [reason] : [])].join(PROFILE_FACT_SEPARATOR);
   const name = `${heading}: ${facts.join(PROFILE_FACT_SEPARATOR)}${reason ? `. ${reason}` : ''}`;
   return { key, label, detail, name, profile: { ...profile } };
@@ -2079,7 +2084,7 @@ export function sessionLauncherView(
             primary.profile,
             (inherited ? models : forRecents.models)[primary.profile.agent] ?? [],
             inherited ? current?.defaults : defaults[primary.profile.agent],
-          ).join(PROFILE_FACT_SEPARATOR)
+          ).facts.join(PROFILE_FACT_SEPARATOR)
         : 'Agent, model, effort, and permissions',
       menuName: 'Choose a setup for a new session',
       menuHeading: 'New session',
@@ -2981,16 +2986,19 @@ function modelEmpty(name: string): string {
   return `${name} has not said yet which models it runs.`;
 }
 
-// A default row's own label names a choice, so the Effort section names the model that it resolves to.
-function namedRow(models: readonly ModelChoice[], row: ModelChoice): ModelChoice {
-  return row.value === 'default' && row.resolvedModel ? { ...row, label: modelLabel(models, row.value) } : row;
+// A default row's own label names a choice, so the Effort section and the Fast mode refusal name the model that it
+// resolves to.
+function rowReadingName(models: readonly ModelChoice[], row: ModelChoice): string {
+  return (row.aliasOf ?? row.value) === 'default' && row.resolvedModel
+    ? modelLabel(models, row.value)
+    : readingName(models, row);
 }
 
-// Distinguish an unresolved model from a model without effort settings. `unlisted` names a model that no
-// catalog row matches.
-function effortEmpty(model: ModelChoice | null, unlisted = ''): string {
-  return model
-    ? `Effort is not available for ${model.label}.`
+// Distinguish an unresolved model from a model without effort settings. `model` is the name of a listed model, or null.
+// `unlisted` names a model that no catalog row matches.
+function effortEmpty(model: string | null, unlisted = ''): string {
+  return model !== null
+    ? `Effort is not available for ${model}.`
     : unlisted
       ? `Arc can’t confirm effort choices for ${unlisted}.`
       : 'Effort choices are unavailable until Arc knows the model.';
@@ -3117,7 +3125,8 @@ function effortMenu(held: ComposerState): Menu {
     model: model?.value ?? '',
     head: 'Effort',
     items: efforts.map((effort) => menuItem(effort, effort === chosen)),
-    empty: efforts.length === 0 ? effortEmpty(model && namedRow(state.models, model), unlistedModelName(state)) : '',
+    empty:
+      efforts.length === 0 ? effortEmpty(model && rowReadingName(state.models, model), unlistedModelName(state)) : '',
   };
 }
 
@@ -3291,7 +3300,7 @@ function draftModelMenu(state: ComposerState, profile: SessionProfile, name: str
 
 // The draft control names the picked model, else the applied default.
 function draftEffortEmpty(state: ComposerState, picked: string, model: ModelPick | null | undefined): string {
-  if (model && !model.unlisted) return effortEmpty({ ...model, label: model.readingLabel });
+  if (model && !model.unlisted) return effortEmpty(pickName(state.models, model));
   const id = picked === 'default' ? '' : picked;
   return effortEmpty(null, model?.readingLabel ?? (id ? modelLabel(state.models, id, state.defaults) : ''));
 }
@@ -3372,6 +3381,17 @@ function recordedModelName(state: ComposerState, labels: ModelLabels): string {
   return (severalWindows ? shortModel(reply) : compactModel(reply, labels)) ?? '';
 }
 
+// The ID that names the version of the row that answers for a recorded model. The record gives the version. The window of
+// the row's ID stays only when the record reports it. A row without a resolved model gets no version.
+function recordedRowId(state: ComposerState, row: ModelChoice): string | undefined {
+  const { confirmedModelAttachment, confirmedModel } = state.settings;
+  const ran = confirmedModelAttachment || confirmedModel || '';
+  const listed = row.resolvedModel;
+  if (!listed) return undefined;
+  const id = friendlyModel(ran) === ran ? listed : ran;
+  return modelWindowOf(listed) === modelWindowOf(ran) ? id : id.replace(WINDOW_SUFFIX, '');
+}
+
 // Standard is the unmarked speed.
 function speedBesideModel(speed: string | null): string | null {
   return speed === 'Standard' ? null : speed;
@@ -3410,17 +3430,21 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels, menu
   const readConfirmed = child !== null || !selected || (!pending && state.settings.pendingModel !== null);
   const running = readConfirmed ? confirmedChoice : null;
   const recorded = readConfirmed ? recordedModelName(evidence, labels) : '';
-  // An unconfirmed selection keeps its own label, including a stored value absent from the catalog.
-  const baseLabel =
-    (readConfirmed ? running?.label || recorded : chosen?.label) || modelLabel(state.models, selected, state.defaults);
+  // An unconfirmed selection keeps its own name, including a stored value absent from the catalog.
+  const row = readConfirmed ? running : chosen;
+  // The record names the row of a running child, and the row that ran with nothing picked. A picked row keeps its own ID.
+  const ran = running && (child || !selected) ? running : null;
+  const rowName = row && readingName(state.models, row, row.label, ran ? recordedRowId(evidence, ran) : undefined);
+  const baseLabel = rowName || recorded || modelLabel(state.models, selected, state.defaults);
   const projected = modelPicks(state.models, state.defaults, true).find(
     (item) =>
       (!child && item.aliases.includes(selected)) || item.identity === (running?.resolvedModel || running?.value),
   );
-  // While the field shows the saved selection, a `default` value reads as its menu row. That row names the combined model, the resolved model's name, or keeps the `default` label.
+  // While the field shows the saved selection, a `default` value takes the reading name of its menu row. That row names the combined model, the resolved model's name, or keeps the `default` label.
   const foldedDefault =
     !readConfirmed && (chosen?.aliasOf ?? chosen?.value) === 'default' && projected?.aliases.includes(selected);
-  const label = projected && (projected.configuredDefault || foldedDefault) ? projected.readingLabel : baseLabel;
+  const label =
+    !ran && projected && (projected.configuredDefault || foldedDefault) ? pickName(state.models, projected) : baseLabel;
   const [menu, efforts, speeds] = [menuOf('model'), menuOf('effort'), menuOf('speed')];
   // A model that the list hides can still offer efforts and speeds.
   const waiting = !menu.items.length && !efforts.items.length && !speeds.items.length;
@@ -5015,9 +5039,16 @@ export function sentSettings(
     !identity && kind === 'prompt' && applied?.status === 'ready'
       ? applied.model && (chosenModel(state.models, applied.model)?.resolvedModel ?? applied.model)
       : undefined;
+  // On Claude, a selected row's resolved model names the card when the map has no name for the selected alias, and when the
+  // selected value is a full ID, which can resolve to another version.
+  const known =
+    state.agent === 'claude' && !kept && !child && identity === state.settings.selectedModel
+      ? chosen?.resolvedModel
+      : undefined;
+  const named = known && fullClaudeId(identity) ? known : identity;
   const model =
-    (identity && labels.get(normalizeModelIdentity(identity))) ||
-    (compactModel(identity || fallback?.replace(WINDOW_SUFFIX, ''), labels) ?? '');
+    (named && labels.get(normalizeModelIdentity(named))) ||
+    (compactModel(known?.replace(WINDOW_SUFFIX, '') || identity || fallback?.replace(WINDOW_SUFFIX, ''), labels) ?? '');
   const row = kept
     ? recordedModel(state)
     : child
@@ -5306,7 +5337,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
   const modes = menuOf('askmode');
   // Use shared profile labels so draft controls and setup summaries use the same fallbacks.
   const expected = expectedDefaults(state, resolvedChoice(state.models, profile.model, state.defaults), profile.model);
-  const [, modelFact, effortLabel] = profileFacts(profile, state.models, expected);
+  const [, modelFact, effortLabel] = profileFacts(profile, state.models, expected).facts;
   // The menu marks the default. The control names the model alone, as it does in a session.
   const modelLabel = modelFact.endsWith(DEFAULT_MARK) ? modelFact.slice(0, -DEFAULT_MARK.length) : modelFact;
   // Disable empty menus and all setup controls while the draft starts.
@@ -5401,7 +5432,7 @@ const DRAFT_TAG_WORD = 'New draft';
 function draftTag(state: ComposerState, profile: SessionProfile): ComposerDraftTag {
   return {
     word: DRAFT_TAG_WORD,
-    detail: profileFacts(profile, state.models, state.defaults).join(PROFILE_FACT_SEPARATOR),
+    detail: profileFacts(profile, state.models, state.defaults).facts.join(PROFILE_FACT_SEPARATOR),
   };
 }
 

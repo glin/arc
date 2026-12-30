@@ -21,6 +21,7 @@ import {
   modelWithSpeed,
   speedName,
 } from './turnformat.ts';
+import { readingName } from './domain/model-catalog.ts';
 import { MB, NOW } from './turnfixtures.ts';
 
 test('durations and token counts read at a glance', () => {
@@ -271,6 +272,62 @@ test('a model reads the display name its CLI lists for it', () => {
     ['claude-sonnet-5-5', 'Sonnet 5.5'],
   ] as const) {
     assert.equal(friendlyModel(model, labels), name, model);
+  }
+});
+
+test('a bare family name takes the version that the resolved ID names, and any other name stays as reported', () => {
+  const bedrock = 'us.anthropic.claude-sonnet-5-6';
+  for (const [label, resolvedModel, name] of [
+    ['Sonnet', bedrock, 'Sonnet 5.6'],
+    ['Opus', 'claude-opus-5-6', 'Opus 5.6'],
+    [' opus ', 'claude-opus-5-6', 'Opus 5.6'],
+    ['Haiku', 'us.anthropic.claude-haiku-4-5-20251001-v1:0', 'Haiku 4.5'],
+    ['Opus (1M context)', 'claude-opus-4-6[1m]', 'Opus 4.6 (1M context)'],
+    ['Opus', 'us.anthropic.claude-opus-4-6-v1[1m]', 'Opus 4.6 (1M context)'],
+    ['Opus', 'claude-opus-4-6[wide]', 'Opus'],
+    ['Sonnet', undefined, 'Sonnet'],
+    ['Sonnet', 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc', 'Sonnet'],
+    ['Sonnet', 'claude-opus-5-6', 'Sonnet'],
+    ['Sonnet', 'Sonnet 5.6', 'Sonnet'],
+    ['Sonnet (preview)', bedrock, 'Sonnet (preview)'],
+    ['Default', 'us.anthropic.claude-opus-5-6', 'Default'],
+    ['Team Sonnet', 'claude-sonnet-5-6', 'Team Sonnet'],
+  ] as const) {
+    const row = { value: 'claude-sonnet-5-5', resolvedModel, label };
+    assert.equal(readingName([row], row), name, `${label} with ${resolvedModel}`);
+  }
+  // A copied row has a resolved model also when the row that it copies reports none.
+  const unresolved = { value: bedrock, label: 'Sonnet' };
+  const copy = { value: 'sonnet', resolvedModel: bedrock, label: 'Sonnet', aliasOf: bedrock };
+  assert.equal(readingName([unresolved, copy], copy), 'Sonnet');
+  // Two rows of one ID name one model, so the first does not keep the family name.
+  const alias = { value: 'sonnet', resolvedModel: bedrock, label: 'Sonnet' };
+  assert.equal(readingName([alias, { value: bedrock, label: 'Sonnet 5.6' }], alias), 'Sonnet 5.6');
+});
+
+test('the names of a model list complete a family name from its resolved model', () => {
+  const id = 'us.anthropic.claude-sonnet-5-6';
+  assert.deepEqual(
+    [...modelLabels([[{ value: 'sonnet', resolvedModel: id, label: 'Sonnet' }]])],
+    [
+      ['sonnet', 'Sonnet 5.6'],
+      ['claude-sonnet-5-6', 'Sonnet 5.6'],
+      [id, 'Sonnet 5.6'],
+    ],
+  );
+  const labels = modelLabels([[{ value: id, resolvedModel: id, label: 'Sonnet' }]]);
+  for (const model of ['claude-sonnet-5-6', id]) assert.equal(friendlyModel(model, labels), 'Sonnet 5.6');
+  // A value that names another version, or another family, does not take the version of the resolved model.
+  for (const [value, name] of [
+    ['claude-sonnet-5-5', 'Sonnet 5.5'],
+    ['us.anthropic.claude-sonnet-5-5', 'Sonnet 5.5'],
+    ['claude-opus-5-5', 'Sonnet'],
+  ]) {
+    const moved = modelLabels([[{ value, resolvedModel: id, label: 'Sonnet' }]]);
+    assert.deepEqual(
+      [value, id].map((model) => friendlyModel(model, moved)),
+      [name, 'Sonnet 5.6'],
+    );
   }
 });
 

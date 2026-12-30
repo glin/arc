@@ -179,3 +179,22 @@ export function friendlyModel(model: string | null | undefined, labels?: ModelLa
   }
   return gptModelName(bare) ?? model;
 }
+
+// A name of one word, alone or before a parenthesis about the context window.
+const BARE_NAME = /^\s*([a-z]+)\s*(\([^()]*\bcontext\b[^()]*\))?\s*$/i;
+
+// The reported name with the version that the resolved ID gives, so `Sonnet` with `claude-sonnet-5-6` reads `Sonnet 5.6`.
+// A window that only the ID names goes into the name, as in `Opus 4.6 (1M context)`. A name without a parenthesis stays as
+// reported when that window has no size. Any other name stays as reported, and so does one whose ID names another family or
+// no version.
+export function completedName(label: string, resolvedModel: string | undefined): string {
+  const bare = resolvedModel ? BARE_NAME.exec(label) : null;
+  if (!bare || !resolvedModel) return label;
+  const name = friendlyModel(resolvedModel);
+  // An ID that already looks like a name comes back unchanged and gives no version.
+  if (name === resolvedModel || !name.toLowerCase().startsWith(`${bare[1].toLowerCase()} `)) return label;
+  const window = modelWindowOf(resolvedModel);
+  if (bare[2] || !window) return bare[2] ? `${name} ${bare[2]}` : name;
+  const size = /^\[(\d+[km])\]$/.exec(window)?.[1];
+  return size ? `${name} (${size.toUpperCase()} context)` : label;
+}

@@ -19274,7 +19274,7 @@ function savedDefaultsDraftHost(cwd: string, folder = cwd) {
   const labels = () =>
     [
       ...JSON.stringify(posts.filter((message) => message.type === 'usage').at(-1)?.usage.composer ?? {}).matchAll(
-        /"(?:Model|Effort): [^".]*/g,
+        /"(?:Model|Effort): (?:[^".]|\.\d)*/g,
       ),
     ].map(([text]) => text.slice(1));
   return { provider, session, reads, order, posts, labels };
@@ -19290,7 +19290,7 @@ test('a draft switched to Claude names the saved model and effort before discove
   fixture.provider.savedDefaults = saved;
   fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
   assert.equal(fixture.order[0], 'usage', 'the new agent waited behind session discovery');
-  assert.deepEqual(fixture.labels(), ['Model: Haiku, effort medium, for this draft']);
+  assert.deepEqual(fixture.labels(), ['Model: Haiku 5.5, effort medium, for this draft']);
   assert.deepEqual(
     fixture.reads.filter(([agent]) => agent === 'claude'),
     [['claude', cwd, '']],
@@ -19304,7 +19304,7 @@ test('a host activated in one folder draws the saved reading of a draft in anoth
   await saved.save('claude', draftFolder, '', SAVED_HAIKU);
   fixture.provider.savedDefaults = saved;
   fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
-  assert.deepEqual(fixture.labels(), ['Model: Haiku, effort medium, for this draft']);
+  assert.deepEqual(fixture.labels(), ['Model: Haiku 5.5, effort medium, for this draft']);
 });
 
 test('a launcher lookup posts a saved reading once, before the fresh read answers', async () => {
@@ -19657,11 +19657,11 @@ test('fresh defaults replace carried ones, and a watched settings change keeps t
   });
   try {
     fixture.provider.pickOnDraft(fixture.session, 'agent', 'claude');
-    assert.deepEqual(fixture.labels(), ['Model: Haiku, effort medium, for this draft']);
+    assert.deepEqual(fixture.labels(), ['Model: Haiku 5.5, effort medium, for this draft']);
     await vi.waitFor(() => assert.ok(asks.some(({ plan }) => plan.agent === 'claude')));
     const sonnet = { status: 'ready', model: 'claude-sonnet-5', effort: 'high', reason: '' } as const;
     asks.find(({ plan }) => plan.agent === 'claude')!.resolve(sonnet);
-    await vi.waitFor(() => assert.deepEqual(fixture.labels(), ['Model: Sonnet, effort high, for this draft']));
+    await vi.waitFor(() => assert.deepEqual(fixture.labels(), ['Model: Sonnet 5, effort high, for this draft']));
     assert.deepEqual(new SavedDefaults(globalState, path).get('claude', cwd, ''), sonnet);
     const before = asks.length;
     configuration({ affectsConfiguration: (key: string) => key === 'workbench.colorTheme' });
@@ -19671,7 +19671,7 @@ test('fresh defaults replace carried ones, and a watched settings change keeps t
     // Another window evicted the saved reading. The held value still draws until the fresh answer arrives.
     globalState.values.clear();
     watchers.find(({ pattern }) => pattern.pattern === 'settings*.json').change({});
-    assert.deepEqual(fixture.labels(), ['Model: Sonnet, effort high, for this draft']);
+    assert.deepEqual(fixture.labels(), ['Model: Sonnet 5, effort high, for this draft']);
     await vi.waitFor(() => assert.equal(asks.length, before + held.length));
     assert.deepEqual(
       asks

@@ -1,6 +1,6 @@
 import { keyText } from '../domain/keys.ts';
 import type { ModelChoice } from '../domain/model-catalog';
-import { effortLabel, modelLabel, type DefaultContext } from './model-picks';
+import { effortLabel, pickerLabel, type DefaultContext } from './model-picks';
 import { missingSetupValue, type CompleteSetupValues, type SetupValueName } from '../domain/session-setups';
 
 export const UNREADY_LAUNCHER_WORDS = {
@@ -202,7 +202,7 @@ export function launcherCustomRequest(
   };
 }
 
-// Name each setup field and value for Create and the field pin.
+// Name each setup field and value for Create and the field pin. The model has the name that its field shows.
 // Return empty text when the agent or permission is missing. Use fallback labels for missing model and effort values.
 export function customValuesName(
   view: SessionLauncherView,
@@ -210,7 +210,7 @@ export function customValuesName(
 ): string {
   const agent = view.agents.find((one) => one.value === request.agent);
   const model = agent?.catalog
-    ? modelLabel(agent.catalog, request.model, agent.defaults)
+    ? pickerLabel(agent.catalog, request.model, agent.defaults)
     : agent?.models.find((one) => one.value === request.model)?.label;
   const effort = agent?.catalog
     ? effortLabel(agent.catalog, request.model, request.effort, agent.defaults)

@@ -1,4 +1,4 @@
-import { windowedChoice, type ModelChoice } from '../domain/model-catalog';
+import { readingName, windowedChoice, type ModelChoice } from '../domain/model-catalog';
 import type { CodexAutoCompact } from '../domain/context-detail';
 import {
   friendlyModel,
@@ -186,6 +186,7 @@ function idName(id: string): string {
 }
 
 export interface ModelPick extends ModelChoice {
+  // The name that the row shows, without the default mark. `pickName` gives the name to read elsewhere.
   readingLabel: string;
   identity: string;
   // The row added for an applied default that the list lacks.
@@ -290,11 +291,35 @@ export function effortPicks(models: readonly ModelChoice[], model: string, conte
   }));
 }
 
+// The name of a picked row where the reader reads it.
+export function pickName(models: readonly ModelChoice[], pick: ModelPick): string {
+  return readingName(models, pick, pick.readingLabel);
+}
+
+// The name of a saved value that no Model menu row answers for.
+function rowlessName(model: string, context: DefaultContext): string {
+  return model ? idName(model) : context.base?.status === 'loading' ? 'Loading model' : 'Model not reported';
+}
+
+// The name of a saved value in the place where the reader picks, as its Model menu row shows it.
+export function pickerLabel(models: readonly ModelChoice[], model: string, context: DefaultContext = {}): string {
+  return selectedModelPick(models, model, context)?.readingLabel ?? rowlessName(model, context);
+}
+
+// The two names of a saved value. `picker` is the name of its Model menu row, and `reading` is the name elsewhere.
+export function modelNames(
+  models: readonly ModelChoice[],
+  model: string,
+  context: DefaultContext = {},
+): { picker: string; reading: string } {
+  const pick = selectedModelPick(models, model, context);
+  if (pick) return { picker: pick.readingLabel, reading: pickName(models, pick) };
+  const name = rowlessName(model, context);
+  return { picker: name, reading: name };
+}
+
 export function modelLabel(models: readonly ModelChoice[], model: string, context: DefaultContext = {}): string {
-  return (
-    selectedModelPick(models, model, context)?.readingLabel ??
-    (model ? idName(model) : context.base?.status === 'loading' ? 'Loading model' : 'Model not reported')
-  );
+  return modelNames(models, model, context).reading;
 }
 export function effortLabel(
   models: readonly ModelChoice[],

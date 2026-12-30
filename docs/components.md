@@ -248,7 +248,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/composer-editing.ts` | Browser-safe prompt-history announcements | no |
 | `view/composer-size.ts` | Browser-safe prompt floor clamping, keyboard movement, and line counts | no |
 | `view/cost.ts` | Browser-safe money wording for a cost estimate | no |
-| `domain/model-catalog.ts` | Browser-safe model and effort catalog types | no |
+| `domain/model-catalog.ts` | Browser-safe model and effort catalog types, and the reading name of a listed model | no |
 | `domain/codex-commands.ts` | Browser-safe Codex built-in command definitions shared by discovery, attachment precedence, and prompt completion | no |
 | `view/model-picks.ts` | Model and effort reading labels, open-option default annotations, the order of the model menu, the rows for saved names that the list lacks, and saved-value transitions | no |
 | `view/fileicons.ts` | Browser-safe fallback file-type badge, and the icon choice of a linked file | no |

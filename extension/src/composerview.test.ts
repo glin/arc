@@ -177,6 +177,7 @@ import {
   sentSettings,
   launcherProfile,
   customProfileName,
+  effortRefusal,
   draftProfileAfterPick,
   sessionSettingsForProfile,
   draftStarted,
@@ -8535,7 +8536,7 @@ test('a labeled 1M Opus session with no picks starts a new session with its setu
   assert.equal(row?.label, 'Same setup as current');
   assert.deepEqual(
     row?.detail.split(' · ').slice(1, 3),
-    ['Opus', 'High'],
+    ['Opus 5.5', 'High'],
     'an inherited value with an added window did not read as its catalog row',
   );
   const duplicated = [...catalog, choice('claude-opus-5-5[1m]', 'claude-opus-5-5[1m]', 'Opus 5.5 (1M)')];
@@ -8568,6 +8569,28 @@ const FULL_ID_MODELS: ModelChoice[] = readModels(
       supportsEffort: true,
       supportedEffortLevels,
       supportsFastMode: displayName === 'Opus 5.6',
+    })),
+  },
+  0,
+)!.models;
+
+// The same IDs with the family names that Claude gives its current models when no alias model is configured.
+const FAMILY_NAMED_MODELS: ModelChoice[] = readModels(
+  {
+    models: [
+      ['default', 'us.anthropic.claude-opus-5-6', 'Default', 'Opus 5.6 · Best for everyday tasks'],
+      ['us.anthropic.claude-sonnet-5-6', undefined, 'Sonnet', 'Sonnet 5.6 · Most efficient for simpler tasks'],
+      ['us.anthropic.claude-sonnet-5-5', undefined, 'Sonnet 5.5', 'Sonnet 5.5 · Legacy'],
+      ['us.anthropic.claude-opus-5-6', undefined, 'Opus', 'Opus 5.6 · Best for everyday tasks'],
+      ['haiku', 'us.anthropic.claude-haiku-4-5-20251001-v1:0', 'Haiku', 'Haiku 4.5 · Fastest for quick answers'],
+    ].map(([value, resolvedModel = value, displayName, description]) => ({
+      value,
+      resolvedModel,
+      displayName,
+      description,
+      supportsEffort: value !== 'haiku',
+      supportedEffortLevels: ['medium', 'high'],
+      supportsFastMode: displayName === 'Opus',
     })),
   },
   0,
@@ -8697,6 +8720,157 @@ test('a live card names the model of a resolved alias and never the alias', () =
     assert.equal(card(copied, ran, ran), card(FULL_ID_MODELS, ran, ran), 'a running child reads another name');
   assert.equal(card(copied, 'claude-sonnet-5-6', 'claude-sonnet-5-6'), 'Sonnet 5.6');
   assert.equal(card(copied, 'claude-opus-5-6', null), 'Sonnet 5.6');
+});
+
+test('a live card names the model of a selected row whose value the names of the list do not cover', () => {
+  const row = (value: string, resolvedModel: string, label: string) => ({
+    value,
+    resolvedModel,
+    label,
+    description: '',
+    efforts: [],
+  });
+  const opus = 'claude-opus-4-6';
+  for (const [listed, name] of [
+    [row('opus', `${opus}[1m]`, 'Opus'), 'Opus 4.6'],
+    [row('opus[1m]', `${opus}[1m]`, 'Opus (1M context)'), 'Opus 4.6'],
+    [row('opus', opus, 'opus'), 'Opus 4.6'],
+    [row('default', opus, 'Default'), 'Opus 4.6'],
+    [row('claude-sonnet-5-5', 'claude-sonnet-5-6', 'Sonnet'), 'Sonnet 5.6'],
+    [row('sonnet', 'claude-sonnet-5-6', 'Team Sonnet'), 'Team Sonnet'],
+  ] as const) {
+    const state = composerState({ models: [listed], model: listed.value });
+    assert.equal(sentSettings(state, 'prompt').model, name, `${listed.value} named ${listed.label}`);
+    for (const [model, ran] of [
+      ['claude-haiku-4-5', 'Haiku 4.5'],
+      ['claude-sonnet-5-5', 'Sonnet 5.5'],
+    ]) {
+      const running = { ...state, settings: { ...state.settings, childModel: { model, attachment: null } } };
+      assert.equal(sentSettings(running, 'prompt').model, ran, 'the running child comes first');
+    }
+  }
+});
+
+const FAMILY_NAMED_DEFAULTS = {
+  base: { ...aliasReading('us.anthropic.claude-opus-5-6'), effort: 'high' },
+  models: ALIAS_READINGS,
+};
+const modelControl = (state: ComposerState) => composerView(state)!.picks.find((item) => item.control === 'model')!;
+
+test('the Model control names the version of a model that Claude lists by family name, and the menu keeps the list', () => {
+  const sonnet = 'us.anthropic.claude-sonnet-5-6';
+  const defaults = FAMILY_NAMED_DEFAULTS;
+  const models = withResolvedAliases(FAMILY_NAMED_MODELS, defaults);
+  const draft = (model: string) => composerState({ models, defaults, profile: draftProfile({ model, effort: '' }) });
+  const session = (model: string, ran: string | null = null) =>
+    composerState({ models, defaults, model, effort: '', ran: ran ? { model: ran, effort: 'high' } : null });
+  for (const state of [
+    draft(sonnet),
+    draft('sonnet'),
+    session(sonnet),
+    session('sonnet'),
+    session('', 'claude-sonnet-5-6'),
+  ]) {
+    const control = modelControl(state);
+    assert.equal(control.label, 'Sonnet 5.6');
+    assert.match(control.name, /^Model: Sonnet 5\.6, /);
+  }
+  for (const state of [draft(''), session('us.anthropic.claude-opus-5-6')])
+    assert.equal(modelControl(state).label, 'Opus 5.6', 'the applied default');
+  assert.match(composerView(draft(sonnet))!.draftTag!.detail, /^Claude · Sonnet 5\.6 · /);
+  assert.equal(pickMenu('effort', draft('haiku'))!.empty, 'Effort is not available for Haiku 4.5.');
+  assert.equal(pickMenu('effort', session('haiku'))!.empty, 'Effort is not available for Haiku 4.5.');
+  assert.equal(effortRefusal(models, 'sonnet', 'max'), 'Effort not changed. Sonnet 5.6 does not offer max.');
+
+  const [, listedSonnet, olderSonnet, opus, haiku] = FAMILY_NAMED_MODELS;
+  for (const state of [draft(sonnet), session(sonnet)])
+    assert.deepEqual(
+      pickMenu('model', state)!.items.map((item) => [item.label, item.description, item.value, item.older]),
+      [
+        ['Opus (default)', opus.description, opus.value, false],
+        ['Sonnet', listedSonnet.description, sonnet, false],
+        ['Sonnet 5.5', olderSonnet.description, olderSonnet.value, false],
+        ['Haiku', haiku.description, 'haiku', false],
+      ],
+    );
+  const picked = draftProfileAfterPick(draftProfile({ model: '' }), 'model', sonnet, { claude: models }, defaults);
+  assert.equal(picked?.model, sonnet);
+});
+
+test('a setup row keeps the reported model name on its first line and reads the version on its second', () => {
+  const claude = withResolvedAliases(FAMILY_NAMED_MODELS, FAMILY_NAMED_DEFAULTS);
+  const view = sessionLauncherView(
+    null,
+    [{ ...aliasSetup('us.anthropic.claude-opus-5-6', 'high'), source: 'recent' }],
+    { claude },
+    [
+      { id: 'pin', ...aliasSetup('sonnet', 'medium') },
+      { id: 'gone', ...aliasSetup('retired', 'high') },
+    ],
+    { claude: FAMILY_NAMED_DEFAULTS },
+  );
+  const lines = (row: { label: string; detail: string; name: string }) => [
+    row.label,
+    row.detail.split(' · ').slice(0, 3).join(' · '),
+    row.name.split(' · ').slice(0, 3).join(' · '),
+  ];
+  assert.deepEqual(lines(view.recent[0]), [
+    'Claude · Opus',
+    'Claude · Opus 5.6 · high',
+    'Recent setups: Claude · Opus 5.6 · high',
+  ]);
+  assert.deepEqual(lines(view.pinned[0]), [
+    'Claude · Sonnet',
+    'Claude · Sonnet 5.6 · medium',
+    'Pinned setups: Claude · Sonnet 5.6 · medium',
+  ]);
+  assert.equal(view.pinned[1].label, 'Claude · retired');
+  assert.match(view.words.primaryDetail, /^Claude · Opus 5\.6 · high/);
+  // The Create button repeats the value that the Model field shows.
+  const choice = { kind: 'custom', agent: 'claude', model: 'sonnet', effort: 'high', permissionMode: 'auto' } as const;
+  assert.match(customProfileName(view, choice), /Model: Sonnet\. /);
+});
+
+test('the Model control names a recorded model by its own version and window, and a picked row by its own', () => {
+  const opus = 'claude-opus-4-6';
+  const windowed = { value: 'opus', resolvedModel: `${opus}[1m]`, label: 'Opus', description: '', efforts: [] };
+  const named = { ...windowed, label: 'Opus (1M context)' };
+  const moved = { ...windowed, value: 'claude-sonnet-5-5', resolvedModel: 'claude-sonnet-5-6', label: 'Sonnet' };
+  const plain = 'Opus 4.6';
+  const long = 'Opus 4.6 (1M context)';
+  for (const [row, model, ran, attachment, name] of [
+    [windowed, '', opus, null, plain],
+    [windowed, '', opus, opus, plain],
+    [windowed, '', opus, `${opus}[1m]`, long],
+    [windowed, 'opus', opus, null, long],
+    [named, '', opus, null, long],
+    [moved, '', 'claude-sonnet-5-5', null, 'Sonnet 5.5'],
+  ] as const)
+    for (const base of [undefined, aliasReading(row.resolvedModel)]) {
+      const state = composerState({
+        models: [row],
+        model,
+        ran: { model: ran, effort: 'high' },
+        ...(base && { defaults: { base } }),
+      });
+      // A pick that a turn confirmed stays pending in the settings.
+      const settings = { ...state.settings, confirmedModelAttachment: attachment, pendingModel: model || null };
+      assert.equal(modelControl({ ...state, settings }).label, name, `${row.label} after ${attachment ?? ran}`);
+    }
+});
+
+test('two routes that Claude gives one family name read one versioned name and keep their launch values', () => {
+  const route = (profile: string, label: string) => {
+    const id = `${profile}.anthropic.claude-sonnet-5-6`;
+    return { value: id, resolvedModel: id, label, description: '', efforts: [] };
+  };
+  const names = (models: ModelChoice[]) =>
+    models.map((row) => modelControl(composerState({ models, model: row.value })).label);
+  const same = [route('us', 'Sonnet'), route('global', 'Sonnet')];
+  assert.deepEqual(names(same), ['Sonnet 5.6', 'Sonnet 5.6']);
+  for (const { value } of same)
+    assert.equal(draftProfileAfterPick(draftProfile({ model: '' }), 'model', value, { claude: same })?.model, value);
+  assert.deepEqual(names([route('us', 'Sonnet'), route('global', 'Sonnet 5.6')]), ['Sonnet', 'Sonnet 5.6']);
 });
 
 // The model and effort control labels after one finished turn, with nothing picked.
@@ -10440,8 +10614,14 @@ test('a Claude /fast checks the account, saves, then applies, and Off needs no c
 
 test('a Claude /fast refuses each model that does not qualify, and saves nothing', async () => {
   for (const [model, over, text] of [
-    ['opus', {}, /Fast mode is not available for opus\. Listed models that have it: claude-opus-5\.$/],
+    ['opus', {}, /Fast mode is not available for Opus 5\.6\. Listed models that have it: claude-opus-5\.$/],
     ['claude-opus-4-8', {}, /Fast mode is not available for claude-opus-4-8/],
+    ['haiku', { models: FAMILY_NAMED_MODELS }, /for Haiku 4\.5\. Listed models that have it: Opus 5\.6\.$/],
+    [
+      'default',
+      { models: FAMILY_NAMED_MODELS.slice(0, 1) },
+      /not available for Opus 5\.6\. No listed model offers it\.$/,
+    ],
     ['claude-unlisted', {}, /does not know which model runs next/],
     ['claude-opus-5', { models: [] }, /has not reported which models/],
   ] as const) {
@@ -11344,20 +11524,20 @@ test('the control, the Effort section and the check of a press use one model', (
   ];
   const windowed = `${opus}[1m]`;
   const states: State[] = [
-    ['idle, exact', opus, opus, 'Opus', 'opus'],
+    ['idle, exact', opus, opus, 'Opus 5.6', 'opus'],
     ['idle, windowed', windowed, opus, 'Opus 5.6 with 1M context', 'opus', { attachment: windowed }],
     ['idle, only the window differs', windowed, opus, 'Opus 5.6 with 1M context', 'opus'],
     ['idle, Bedrock prefix', bedrock, bedrock, 'Opus 5.6', 'opus'],
     ['idle, deployment suffix', `${bedrock}-v1:0`, opus, 'Opus 5.6', 'opus'],
     ['idle, unlisted', unlisted, unlisted, 'Opus 5.5', ''],
-    ['child with a row', 'opus', opus, 'Haiku', 'haiku', { child: 'claude-haiku-5-5' }],
+    ['child with a row', 'opus', opus, 'Haiku 5.5', 'haiku', { child: 'claude-haiku-5-5' }],
     ['child without a row', 'opus', opus, 'Opus 5.5', '', { child: unlisted }],
     ['child on the default row', 'default', '', 'Sonnet 5.5', 'default', { child: 'claude-sonnet-5-5' }],
     ['idle, default row only', '', 'claude-sonnet-5-5', 'Sonnet 5.5', 'default'],
     ['idle, default row only, after a pick ran', 'claude-sonnet-5-5', 'claude-sonnet-5-5', 'Sonnet 5.5', 'default'],
     ['idle, default row of another version', '', 'claude-sonnet-5-4', 'Sonnet 5.4', ''],
     ['child, only the default row', 'opus', opus, 'Sonnet 5.5', 'default', { child: 'claude-sonnet-5-5' }],
-    ['pending, listed', 'haiku', opus, 'Haiku', 'haiku', { pendingModel: 'haiku' }],
+    ['pending, listed', 'haiku', opus, 'Haiku 5.5', 'haiku', { pendingModel: 'haiku' }],
     ['pending, unlisted', unlisted, opus, 'Opus 5.5', '', { pendingModel: unlisted }],
     // A running Claude child takes a pick at once, which leaves no pending model.
     ['picked on a running child, unlisted', unlisted, opus, 'Opus 5.5', ''],

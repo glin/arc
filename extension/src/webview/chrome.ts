@@ -3,7 +3,7 @@ import {
   modelAfterPick,
   effortAfterPick,
   selectedModelPick,
-  modelLabel,
+  pickerLabel,
   effortLabel,
   effortPicks,
   defaultsForModel,
@@ -948,7 +948,7 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           view.words.modelLabel,
           agent?.models ?? [],
           model?.value ?? null,
-          agent ? modelLabel(agent.catalog ?? [], shown.model, agent.defaults) : '',
+          agent ? pickerLabel(agent.catalog ?? [], shown.model, agent.defaults) : '',
           (value) => {
             const next = modelAfterPick(agent?.catalog ?? [], shown.model, shown.effort, value, agent?.defaults);
             if (!next) return;
