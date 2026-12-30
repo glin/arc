@@ -7407,16 +7407,26 @@ test(
       assert.deepEqual(
         await menu.evaluate((node) => {
           const list = node.querySelector('.modellist')!;
-          const pills = [...node.querySelectorAll('.railfiltermatch')].map((row) => row.getBoundingClientRect().bottom);
           const box = node.getBoundingClientRect();
           const control = document.querySelector('#composer-model')!.getBoundingClientRect();
+          // Hidden copies reserve space for other models. Measure the buttons the reader can actually use.
+          const visible = [...node.querySelectorAll('.modelslot button')].filter((pill) => {
+            const { top, right, bottom, left } = pill.getBoundingClientRect();
+            return (
+              top >= box.top &&
+              right <= box.right &&
+              bottom <= box.bottom &&
+              left >= box.left &&
+              pill.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
+            );
+          });
           return [
             list.scrollHeight > list.clientHeight,
-            pills.every((bottom) => bottom <= box.bottom),
+            visible.map((pill) => pill.getAttribute('data-control')),
             box.top >= 0 && box.bottom <= control.top,
           ];
         }),
-        [true, true, true],
+        [true, ['effort:low', 'effort:high', 'speed:standard', 'speed:fast'], true],
       );
       await page.keyboard.press('ArrowDown');
       assert.equal(await focused(), 'model:Sol 6.2');
