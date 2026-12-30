@@ -3955,6 +3955,7 @@ async function handleMessage(message: {
     // A plain page stays when the final stat equals the revision that its reader held. It also stays when the final stat
     // keeps that device and inode and is larger. This gate compares stats and reads no bytes.
     const held = pageHeldRevisions.get(controller.signal) ?? null;
+    // Different bytes at a stable anchor or different hashes of the same rollout prove a mismatch.
     const pageContentChanged = value.kind === 'page' && value.page.kind === 'stale' && value.page.reason === 'content';
     const pageThroughGrowth =
       value.kind === 'page' &&

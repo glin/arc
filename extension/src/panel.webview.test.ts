@@ -3410,33 +3410,34 @@ test('a failed retained refresh keeps the loaded older cards drawn', { tags: ['s
     provider.collect([session]);
     await press();
     await settled();
-    const loaded: string[] = provider.history.get('0').pages.flatMap((page: any) => page.turns.map(turnKey));
-    assert.ok(loaded.length);
+    assert.ok(provider.history.get('0').pages.some((page: any) => page.turns.length));
 
+    const cardKeys = (): string[] =>
+      provider
+        .collect([session])
+        .filter((card: any) => card.kind === 'turn')
+        .map((card: any) => card.key)
+        .sort();
+    const previousCards = cardKeys();
     const publications: string[][] = [];
+    let admitted = false;
     let newCard: string | undefined;
     provider.refreshFrom = (...args: any[]) => {
       const drawn = provider.cache.get(file);
-      if (drawn?.revision.size === session.size) {
+      if (!admitted && drawn?.revision.size === session.size) {
+        admitted = true;
         const added = drawn.read.turns.find((turn: Turn) => turn.prompt === 'turn 60');
-        if (added) {
-          newCard = turnKey(added);
-          drawn.agentKey = 'stale-child-facts';
-          publications.push(
-            provider
-              .collect([session])
-              .filter((card: any) => card.kind === 'turn')
-              .map((card: any) => card.key),
-          );
-        }
+        newCard = added && turnKey(added);
+        drawn.agentKey = 'stale-child-facts';
       }
+      if (admitted) publications.push(cardKeys());
       return refreshFrom.apply(provider, args);
     };
     const worker = workers[0];
     const run = worker.run.bind(worker);
     let retained = 0;
     worker.run = (request, generation, signal) => {
-      if (request.kind === 'retained' && newCard !== undefined) {
+      if (request.kind === 'retained' && admitted) {
         retained++;
         return Promise.resolve(null);
       }
@@ -3448,11 +3449,9 @@ test('a failed retained refresh keeps the loaded older cards drawn', { tags: ['s
     void provider.completeSelectedWindow('0', provider.selectionGeneration);
     await settled();
     assert.ok(newCard);
-    assert.ok(publications.length);
-    for (const cards of publications) {
-      for (const key of [newCard, ...loaded]) assert.equal(cards.filter((card) => card === key).length, 1);
-    }
-    assert.equal(publications.length, 1);
+    const expected = [...previousCards, newCard].sort();
+    assert.deepEqual(publications, [expected]);
+    assert.deepEqual(cardKeys(), expected);
     assert.equal(retained, 1);
   } finally {
     await growth.cleanup(() => {
@@ -16410,7 +16409,7 @@ test('Claude relationships refresh current and retained parent rows without a pa
   // Retained page refreshes read the current window too, and a new window refreshes the pages with it.
   const twice = (line: string) => panelHostSource.split(line).length - 1 === 2;
   assert.ok(
-    twice('const window = this.jointSplitWindow(session, windowVersions, historyNow);') &&
+    twice('this.jointSplitWindow(session, windowVersions, historyNow)') &&
       twice(
         'pages: window ? [...history.pages, { turns: window.read.turns, compactions: [], bytes: 0 }] : history.pages,',
       ) &&

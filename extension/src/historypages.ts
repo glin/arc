@@ -10,6 +10,7 @@ import { settingDefault } from './settings';
 // Target number of complete turns per older-history page.
 export const HISTORY_PAGE_TURNS = 20;
 
+// A failed stat keeps the pages. A missing drawn window counts as a replacement.
 export function loadedHistoryRevision(
   history: { file?: string; size: number; mtimeMs: number },
   file: string,
@@ -91,7 +92,7 @@ export interface SessionHistory<Cursor> {
   emptyRuns: number;
   // Lowest byte owned by any accepted page of this source.
   oldestPageStart?: number;
-  // A stuck cursor dropped the pages before the scan reached a lower byte.
+  // A cursor reset discards the pages before the scan reaches a lower byte.
   pagesDropped?: true;
   failed: boolean;
   // Last viewing time used to order unprotected sessions for eviction.
@@ -511,8 +512,8 @@ export function historyRequestContinues<Cursor>(
   return outcome.kind === 'page' && applied.added === 0 && !applied.history.atBeginning;
 }
 
-// An earlier byte resets the count and clears the drop marker. Page admission resets the count, readmission after a
-// stuck cursor drops the pages preserves it, and other requests increment it.
+// An earlier byte resets the count and clears the drop marker. Page admission resets the count.
+// After a cursor reset discards pages, readmission preserves the count. Other requests increment it.
 export function afterHistoryRequest<Cursor>(
   held: SessionHistory<Cursor>,
   before: SessionHistory<Cursor>,

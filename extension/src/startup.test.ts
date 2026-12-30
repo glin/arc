@@ -13974,8 +13974,11 @@ test('loading older turns repaints the selected panel while a catalog refresh is
   assert.equal(queued, 0, 'the older-turn status waited behind the busy catalog refresh');
 });
 
-function olderFooterFixture() {
-  const provider = selectedWindowHarness(async () => null, ['loadOlderHistory', 'readOlderHistoryPage']);
+function olderFooterFixture(refreshWindow = false) {
+  const provider = selectedWindowHarness(
+    async () => null,
+    ['loadOlderHistory', 'readOlderHistoryPage', ...(refreshWindow ? ['progressiveCurrent'] : [])],
+  );
   const session = { ...provider.session, agent: 'codex', size: 1000 } as {
     sessionId: string;
     file: string;
@@ -13989,22 +13992,36 @@ function olderFooterFixture() {
   provider.allSessions = () => [session];
   provider.historyGeneration = 0;
   provider.refreshFrom = () => {};
-  provider.completeSelectedWindow = async () => {};
+  let completion: Promise<void> | undefined;
+  const completeSelectedWindow = provider.completeSelectedWindow.bind(provider);
+  provider.completeSelectedWindow = async (sessionId: string, generation: number) => {
+    if (refreshWindow) completion = completeSelectedWindow(sessionId, generation);
+  };
   provider.readWindows = new Map([[session.sessionId, { loadedTurns: 1 }]]);
   const revision = provider.revisionOf(session) as Pick<typeof session, 'size' | 'mtimeMs' | 'dev' | 'ino'>;
   type Cursor = { revision: typeof revision; pageEnd: number };
   const history: Map<string, SessionHistory<Cursor>> = provider.history;
   const overlap = turn({ agent: 'codex', sessionId: session.sessionId, startedAt: 100, finished: true });
   const tail = { turns: [overlap], compactions: [] };
-  const drawn = { revision, read: tail };
+  const drawn = {
+    revision,
+    read: tail,
+    key: transcriptReadCacheKey(session, 40, 1024, []),
+    structuralKey: '',
+    agentKey: '',
+  };
   provider.cache.set(session.file, drawn);
   const current = () => history.get(session.sessionId) ?? startSessionHistory<Cursor>(session, 100);
   const keep = (state: SessionHistory<Cursor>) => history.set(session.sessionId, state);
-  const page = (start: number, end: number, turns = tail.turns): HistoryPageOutcome<Cursor> => ({
+  const page = (
+    start: number,
+    end: number,
+    turns = tail.turns,
+  ): Extract<HistoryPageOutcome<Cursor>, { kind: 'page' }> => ({
     kind: 'page',
     turns,
     compactions: [],
-    cursor: { revision, pageEnd: start },
+    cursor: { revision: provider.revisionOf(session), pageEnd: start },
     ownedRange: { start, end },
     openRange: null,
   });
@@ -14087,6 +14104,7 @@ function olderFooterFixture() {
     if (posts.length === before) return false;
     assert.equal(posts.length, before + 1);
     await provider.loadOlderHistory(session.sessionId);
+    await completion;
     return true;
   };
   return {
@@ -14143,12 +14161,7 @@ test('the older footer stops after replaying the visited range during a coverage
   let reads = 0;
   f.provider.readOlderHistoryPage = async (_session: unknown, cursor: { pageEnd: number } | null) => {
     assert.equal(cursor?.pageEnd ?? null, reads % 2 ? 600 : null);
-    if (reads++ === 0) {
-      const grown = { ...f.revision, size: 1100, mtimeMs: f.revision.mtimeMs + 1 };
-      Object.assign(f.session, grown);
-      f.provider.cache.set(f.session.file, { revision: grown, read: f.tail });
-      f.keep(retainDisplacedWindow(f.current(), previous, f.tail, 300));
-    }
+    if (reads++ === 0) f.append();
     return reads % 2 ? f.page(600, 700) : f.page(500, 600);
   };
   for (let request = 0; request < 3; request++) {
@@ -14180,7 +14193,7 @@ test('the older footer keeps the page and cursor after a lost reply', async () =
     [earlier],
   );
   assert.equal(await f.request(), true);
-  assert.equal(f.cursors[1], cursor);
+  assert.deepEqual(f.cursors[1], cursor);
   assert.equal(f.current().emptyRuns, 0);
   assert.deepEqual(
     f.current().pages.flatMap((page) => page.turns),
@@ -14293,9 +14306,92 @@ test('a page of a replacement file does not join the drawn older pages', async (
   assert.equal(f.provider.history.has(f.session.sessionId), false);
 });
 
+test.each(['an unavailable stat', 'a missing drawn window'])('older page admission handles %s', async (condition) => {
+  const f = olderFooterFixture();
+  const earlier = f.loadPage();
+  const cursor = f.current().cursor;
+  const older = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 25, finished: true });
+  const page = f.page(400, 500, [older]);
+  let replied = false;
+  f.reply(() => {
+    replied = true;
+    return page;
+  });
+  if (condition === 'an unavailable stat') {
+    const revisionOf = f.provider.revisionOf.bind(f.provider);
+    let statsAfterReply = 0;
+    f.provider.revisionOf = (session: SessionFile) =>
+      replied && ++statsAfterReply === 2 ? { size: -1, mtimeMs: -1, dev: -1, ino: -1 } : revisionOf(session);
+  } else {
+    f.provider.cache.delete(f.session.file);
+  }
+  assert.equal(await f.request(), true);
+  assert.equal(f.current().requests, 2);
+  assert.equal(f.current().emptyRuns, condition === 'an unavailable stat' ? 1 : 0);
+  assert.deepEqual(f.current().cursor, condition === 'an unavailable stat' ? cursor : page.cursor);
+  assert.deepEqual(
+    f.current().pages.flatMap((page) => page.turns),
+    condition === 'an unavailable stat' ? [earlier] : [earlier, older],
+  );
+});
+
+test.each(['page admission', 'a stuck cursor'])(
+  'the older footer keeps pages after a same-size replacement found at %s',
+  async (detectedAt) => {
+    const f = olderFooterFixture(true);
+    f.loadPage();
+    if (detectedAt === 'page admission') f.keep(restartHistoryCoverage(f.current(), f.session, 200));
+    f.session.ino++;
+    assert.equal(f.provider.progressiveCurrent(f.session), true);
+    const newest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 110, finished: true });
+    const older = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 30, finished: true });
+    const oldest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 10, finished: true });
+    f.reply(() => {
+      if (f.cursors.length === 1 && detectedAt === 'a stuck cursor') return { kind: 'stale', reason: 'cursor' };
+      return f.cursors.length < 3 ? f.page(400, 500, [older]) : f.page(300, 400, [oldest]);
+    });
+    const readPage = f.provider.progressiveWorker.run;
+    const replacedWindows: unknown[] = [];
+    f.provider.progressiveWorker.run = async (request: ProgressiveRequest, generation: number) => {
+      if (request.kind === 'page') return readPage(request, generation);
+      const revision = f.provider.revisionOf(f.session);
+      if (request.kind === 'retained') {
+        return { generation, revision, value: { kind: 'retained', pages: request.pages } };
+      }
+      assert.equal(request.kind, 'window');
+      replacedWindows.push(f.provider.cache.get(f.session.file)?.read);
+      const result = windowResult(generation, revision);
+      assert.ok(result.value.kind === 'window');
+      result.value.read.turns = [newest];
+      return result;
+    };
+    assert.equal(await f.request(), true);
+    assert.deepEqual(replacedWindows, [f.tail]);
+    assert.deepEqual(f.provider.cache.get(f.session.file)?.read.turns, [newest]);
+    assert.equal(f.current().pages.length, 0);
+    assert.equal(await f.request(), true);
+    assert.equal(await f.request(), true);
+    assert.deepEqual(
+      f.current().pages.flatMap((page) => page.turns),
+      [older, oldest],
+    );
+    assert.equal(f.provider.dropped, 1);
+    assert.equal(replacedWindows.length, 1);
+  },
+);
+
 test.each([
   { name: 'a retained finished turn', finished: true, shares: true, shown: true, explicit: true, keeps: true },
   { name: 'an unfinished turn', finished: false, shares: true, shown: true, explicit: true, keeps: false },
+  {
+    name: 'an unfinished turn that arrives after the scan reads a page',
+    finished: false,
+    shares: true,
+    shown: true,
+    explicit: true,
+    keeps: false,
+    later: true,
+  },
   { name: 'a gap in the tail', finished: true, shares: false, shown: true, explicit: true, keeps: false },
   { name: 'a session without an open panel', finished: true, shares: true, shown: false, explicit: true, keeps: false },
   {
@@ -14308,13 +14404,14 @@ test.each([
   },
 ])(
   'an append preserves the older scan only with coverage, given $name',
-  async ({ finished, shares, shown, explicit, keeps }) => {
+  async ({ finished, shares, shown, explicit, keeps, later }) => {
     const f = olderFooterFixture();
     const displaced = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 80, finished });
     const next = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 120, finished: true });
-    f.drawn.read = { turns: [displaced, f.overlap], compactions: [] };
+    if (!later) f.drawn.read = { turns: [displaced, f.overlap], compactions: [] };
     if (explicit) f.loadPage();
-    f.keep(afterHistoryPage(f.current(), f.page(100, 500, [displaced]), f.drawn.read, 100).history);
+    f.keep(afterHistoryPage(f.current(), f.page(100, 500, [later ? f.overlap : displaced]), f.drawn.read, 100).history);
+    if (later) f.append([displaced, f.overlap]);
     if (!shown) f.provider.hosts = [];
     const cursor = f.current().cursor;
     assert.ok(cursor);
@@ -14333,6 +14430,43 @@ test.each([
     }
   },
 );
+
+test('a gap after several appends restarts a scan with an empty tail turn list', async () => {
+  const f = olderFooterFixture();
+  const finished = (startedAt: number) =>
+    turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt, finished: true });
+  const earlier = f.loadPage();
+  f.keep(afterHistoryPage(f.current(), f.page(400, 500), f.tail, 100).history);
+  assert.deepEqual(f.current().scanTailTurnKeys, [turnKey(f.overlap)]);
+  const first = finished(110);
+  const second = finished(120);
+  f.append([f.overlap, first]);
+  f.append([first, second]);
+  const older = finished(30);
+  f.reply(() => f.page(300, 400, [older]));
+  assert.equal(await f.request(), true);
+  assert.deepEqual(f.current().scanTailTurnKeys, []);
+  assert.equal(f.current().cursor?.pageEnd, 300);
+
+  const missing = finished(130);
+  const newest = finished(140);
+  const oldest = finished(10);
+  f.reply(() => {
+    if (f.cursors.length === 2) {
+      f.append([newest]);
+      return { ...f.page(0, 300, [oldest]), cursor: null };
+    }
+    return f.page(1100, 1200, [missing]);
+  });
+  assert.equal(await f.request(), true);
+  assert.equal(f.current().atBeginning, false);
+  assert.deepEqual(
+    f.cursors.map((cursor) => cursor?.pageEnd ?? null),
+    [400, 300, null],
+  );
+  const cards = f.current().pages.flatMap((page) => page.turns);
+  assert.ok([earlier, older, f.overlap, first, second, missing].every((turn) => cards.includes(turn)));
+});
 
 test('a cold pass that ends hidden or before the repository scope hands on the triggers that waited', async () => {
   for (const ending of ['hidden', 'scope']) {
@@ -32595,6 +32729,44 @@ test('a retained refresh stops repeating an unchanged failure until a child chan
   assert.deepEqual(requests, ['retained', 'retained', 'retained']);
 });
 
+test('a retained refresh asks again after a child changes in the drawn window alone', async () => {
+  const requests: ProgressiveRequest[] = [];
+  const provider = selectedWindowHarness(async (request) => {
+    requests.push(request);
+    return null;
+  });
+  const { pages, entry } = holdSelectedOlderPage(provider);
+  const newest = turn({ sessionId: provider.session.sessionId, startedAt: 2 });
+  entry.read.turns = [newest];
+  let childRevision = 'child-before-write';
+  provider.agentSpendKey = (
+    _session: SessionFile,
+    read: { turns: readonly Turn[] },
+    _structuralKey?: string,
+    versions?: Map<string, string>,
+  ) => {
+    if (!read.turns.includes(newest)) return provider.structural;
+    const key = versions?.get('window-child') ?? childRevision;
+    versions?.set('window-child', key);
+    return key;
+  };
+  await provider.completeSelectedWindow('selected', 1);
+  childRevision = 'child-after-write';
+  await provider.completeSelectedWindow('selected', 1);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(
+    requests.map((request) => request.kind),
+    ['retained', 'retained', 'retained'],
+  );
+  for (const request of requests) {
+    assert.ok(request.kind === 'retained');
+    assert.deepEqual(request.pages.at(-1)?.turns, [newest]);
+  }
+  assert.equal(provider.history.get('selected')?.pages, pages);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.equal(requests.length, 3);
+});
+
 test('a failed retained refresh leaves a newer older page in place', async () => {
   let finish!: (reply: null) => void;
   const pending = new Promise<null>((resolve) => {
@@ -32629,6 +32801,33 @@ test('an unavailable stat after a retained reply leaves the older page in place'
   provider.revisionOf = (session: SessionFile) =>
     replied && ++statsAfterReply === 2 ? { size: -1, mtimeMs: -1, dev: -1, ino: -1 } : revisionOf(session);
   await provider.completeSelectedWindow('selected', 1);
+  assert.equal(provider.history.get('selected')?.pages, pages);
+});
+
+test('an unavailable stat before a window request keeps the older page for the next refresh', async () => {
+  const requests: ProgressiveRequest[] = [];
+  const provider = selectedWindowHarness(async (request, generation) => {
+    requests.push(request);
+    assert.equal(request.kind, 'window');
+    const result = windowResult(generation, provider.revisionOf(provider.session));
+    assert.ok(result.value.kind === 'window');
+    if (request.checkpoint) result.value.appendFrom = entry.revision;
+    return result;
+  });
+  provider.session.agent = 'codex';
+  const { pages, entry } = holdSelectedOlderPage(provider);
+  provider.historyStructuralKeys.set('selected', provider.structural);
+  Object.assign(provider.session, { size: 11, mtimeMs: 11 });
+  const revisionOf = provider.revisionOf.bind(provider);
+  let stats = 0;
+  provider.revisionOf = (session: SessionFile) =>
+    ++stats === 2 ? { size: -1, mtimeMs: -1, dev: -1, ino: -1 } : revisionOf(session);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.equal(requests.length, 0);
+  assert.equal(provider.history.get('selected')?.pages, pages);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.equal(requests.length, 1);
+  assert.equal(provider.cache.get(provider.session.file).revision.size, 11);
   assert.equal(provider.history.get('selected')?.pages, pages);
 });
 

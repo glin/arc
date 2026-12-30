@@ -2530,6 +2530,7 @@ export class PanelProvider implements vscode.Disposable {
   // Child-only changes leave the parent transcript revision untouched. This stamp decides
   // when retained Codex pages need their child rows and spend projected again.
   private historyStructuralKeys = new Map<string, string>();
+  // The last failed retained request for each session, including any child revisions from the drawn window.
   private retainedHistoryFailures?: Map<string, { key: string; revision: FileRevision }>;
   // The one page read allowed to be in flight, and the generation that discards a result
   // whose session, transcript or provider moved while it ran.
@@ -24143,11 +24144,14 @@ export class PanelProvider implements vscode.Disposable {
 
   // The current Claude window that a retained refresh reads after the pages, so the subagent split reads every turn
   // the cards show. The window's child revisions go into `versions` before the request.
-  private jointSplitWindow(session: SessionFile, versions: Map<string, string>, now: number): CacheEntry | undefined {
+  private jointSplitWindow(
+    session: SessionFile,
+    versions: Map<string, string>,
+    now: number,
+  ): { window: CacheEntry; key: string } | undefined {
     const entry =
       session.agent === 'claude' && this.progressiveCurrent(session) ? this.cache.get(session.file) : undefined;
-    if (entry) this.agentSpendKey(session, entry.read, undefined, versions, now);
-    return entry;
+    return entry && { window: entry, key: this.agentSpendKey(session, entry.read, undefined, versions, now) };
   }
 
   // Stores the window turns that a joint retained refresh returned, keyed by the revisions captured before the request.
@@ -24227,7 +24231,9 @@ export class PanelProvider implements vscode.Disposable {
         const retainedRevision = this.revisionOf(session);
         roundTrip = true;
         const windowVersions = new Map<string, string>();
-        const window = this.jointSplitWindow(session, windowVersions, historyNow);
+        const joint = this.jointSplitWindow(session, windowVersions, historyNow);
+        const window = joint?.window;
+        const requestKey = JSON.stringify([historyKey, joint?.key]);
         const updated = await this.progressiveWorker.run(
           {
             kind: 'retained',
@@ -24276,13 +24282,13 @@ export class PanelProvider implements vscode.Disposable {
             } else {
               const failures = (this.retainedHistoryFailures ??= new Map());
               const failed = failures.get(sessionId);
-              if (failed?.key === historyKey && sameProgressiveRevision(failed.revision, currentRevision)) {
+              if (failed?.key === requestKey && sameProgressiveRevision(failed.revision, currentRevision)) {
                 this.historyStructuralKeys.set(sessionId, historyKey);
-                if (window && this.cache.get(current.file) === window) {
-                  window.agentKey = this.agentSpendKey(current, window.read, undefined, windowVersions, historyNow);
+                if (joint && this.cache.get(current.file) === joint.window) {
+                  joint.window.agentKey = joint.key;
                 }
               }
-              failures.set(sessionId, { key: historyKey, revision: currentRevision });
+              failures.set(sessionId, { key: requestKey, revision: currentRevision });
             }
           }
         } else if (this.history.get(sessionId) === history) {
@@ -24365,6 +24371,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       const previous = this.cache.get(session.file);
       const requestedRevision = this.revisionOf(session);
+      if (requestedRevision.size < 0) return;
       const compressed = isCompressedRollout(session.file);
       if (!compressed) this.releaseUnselectedCompressedBody();
       if (
@@ -24561,7 +24568,7 @@ export class PanelProvider implements vscode.Disposable {
         : '';
       if (history?.pages.length && this.historyStructuralKeys.get(session.sessionId) !== historyKey) {
         const windowVersions = new Map<string, string>();
-        const window = this.jointSplitWindow(session, windowVersions, historyNow);
+        const window = this.jointSplitWindow(session, windowVersions, historyNow)?.window;
         const updated = await this.progressiveWorker.run(
           {
             kind: 'retained',
@@ -24728,7 +24735,7 @@ export class PanelProvider implements vscode.Disposable {
         if (held.atBeginning) {
           break;
         }
-        const outcome = await this.readOlderHistoryPage(session, held.cursor, controller.signal);
+        let outcome = await this.readOlderHistoryPage(session, held.cursor, controller.signal);
         if (this.historyRequest?.generation !== generation) {
           return;
         }
@@ -24742,19 +24749,20 @@ export class PanelProvider implements vscode.Disposable {
         // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
         const drawn = this.cache.get(session.file);
         const tail = drawn?.read ?? { turns: [], compactions: [] };
-        if (
-          outcome.kind === 'page' &&
-          current.pages.length &&
-          loadedHistoryRevision(
+        if (outcome.kind === 'page' && current.pages.length && drawn) {
+          const relation = loadedHistoryRevision(
             current,
             session.file,
-            drawn?.revision,
+            drawn.revision,
             this.revisionOf(session),
             isCompressedRollout(session.file),
-          ) === 'replaced'
-        ) {
-          this.dropOlderHistory(sessionId);
-          break;
+          );
+          if (relation === 'replaced') {
+            drawn.key = '';
+            this.dropOlderHistory(sessionId);
+            break;
+          }
+          if (relation === 'unknown') outcome = { kind: 'stale' };
         }
         // A first page binds the pages to the revision of the drawn window, which the next accepted window extends.
         const applied = afterHistoryPage(
@@ -24765,7 +24773,8 @@ export class PanelProvider implements vscode.Disposable {
         );
         // A page can hold a launch whose completion only the drawn window read.
         const pages = applyClaudeCompletionsToPages(applied.history.pages, drawn?.read.taskCompletions);
-        this.history.set(sessionId, { ...applied.history, pages, file: applied.history.file ?? session.file });
+        const kept = { ...applied.history, pages, file: applied.history.file ?? session.file };
+        this.history.set(sessionId, kept);
         // A child listing can move while the page reader is yielding. Reproject every
         // page after admission so a page parsed against the earlier listing cannot stay stale.
         if (outcome.kind === 'page') {
@@ -24780,18 +24789,13 @@ export class PanelProvider implements vscode.Disposable {
           const live = this.revisionOf(session);
           const stuck = !contentChanged && staleCursorIsStuck(applied.history, live);
           const cursor = current.cursor;
-          if (
-            contentChanged ||
-            (stuck &&
-              (loadedHistoryRevision(
-                current,
-                session.file,
-                drawn?.revision,
-                live,
-                isCompressedRollout(session.file),
-              ) === 'replaced' ||
-                (cursor && (cursor.revision.dev !== live.dev || cursor.revision.ino !== live.ino))))
-          ) {
+          const replaced =
+            stuck &&
+            (loadedHistoryRevision(current, session.file, drawn?.revision, live, isCompressedRollout(session.file)) ===
+              'replaced' ||
+              (cursor && (cursor.revision.dev !== live.dev || cursor.revision.ino !== live.ino)));
+          if (contentChanged || replaced) {
+            if (replaced && drawn) drawn.key = '';
             this.dropOlderHistory(sessionId);
             const restarted = restartHistoryAfterStuckCursor(applied.history, session.file, drawn?.revision, live);
             if (restarted) this.history.set(sessionId, restarted);
@@ -24803,7 +24807,6 @@ export class PanelProvider implements vscode.Disposable {
             held.cursor === cursor &&
             (outcome.reason === 'cursor' || before.emptyRuns >= HISTORY_EMPTY_RUN_LIMIT)
           ) {
-            const kept = { ...applied.history, pages, file: applied.history.file ?? session.file };
             this.history.set(sessionId, restartHistoryCoverage(kept, kept, kept.usedAt));
           }
         }
@@ -24882,6 +24885,7 @@ export class PanelProvider implements vscode.Disposable {
       !result ||
       signal.aborted ||
       !(
+        // Different bytes at a stable anchor or different hashes of the same rollout prove a mismatch.
         (result.generation === generation &&
           generation === this.historyGeneration &&
           result.value.kind === 'page' &&
@@ -25199,18 +25203,27 @@ export class PanelProvider implements vscode.Disposable {
     if (shown && result.revision.size > previous.revision.size) {
       retained = retainDisplacedWindow(retained, previous.read, read, now);
     }
-    let coverageTail: { turns: readonly Turn[] } = read;
-    if (retained.cursor && retained.pages.some((page) => !page.fromWindow)) {
+    const scanning = retained.cursor !== null && retained.pages.some((page) => !page.fromWindow);
+    let keepsCoverage = false;
+    if (scanning) {
       const tailKeys = new Set(read.turns.map(turnKey));
-      if (previous.read.turns.some((turn) => tailKeys.has(turnKey(turn)))) {
-        coverageTail = { turns: [...read.turns, ...retained.pages.flatMap((page) => page.turns)] };
+      const previousKeys = previous.read.turns.map(turnKey);
+      if (previousKeys.some((key) => tailKeys.has(key))) {
+        const missing = new Set(previousKeys.filter((key) => !tailKeys.has(key)));
+        for (const page of retained.pages) {
+          if (!missing.size) break;
+          for (const turn of page.turns) missing.delete(turnKey(turn));
+        }
+        keepsCoverage = missing.size === 0;
       }
     }
-    let updated = historyStateAfterRevision(retained, current, true, coverageTail, shown ? now : (held?.usedAt ?? now));
+    const usedAt = shown ? now : (held?.usedAt ?? now);
+    let updated = historyStateAfterRevision(retained, current, true, scanning ? undefined : read, usedAt);
     if (!updated) {
       this.dropOlderHistory(sessionId);
       return;
     }
+    if (scanning && !keepsCoverage) updated = restartHistoryCoverage(updated, current, usedAt);
     const pages = applyClaudeCompletionsToPages(updated.pages, result.value.read.taskCompletions);
     if (pages !== updated.pages) updated = { ...updated, pages };
     if (held || updated.pages.length) {
