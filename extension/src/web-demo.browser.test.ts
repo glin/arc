@@ -59,10 +59,10 @@ describe('read-only web demo', () => {
   });
 
   // The demo starts on the default Quick filters, which leave Unread off the head. These cases
-  // tick it through View, as a reader would, before they read the Unread count.
+  // add it with its pin in View, as a reader would, before they read the Unread count.
   const showUnread = async (page: Awaited<ReturnType<NonNullable<typeof browser>['newPage']>>) => {
     await page.locator('[data-control="railfilters"]').click();
-    await page.locator('[data-control="railheadlens:unread"]').check();
+    await page.locator('[data-control="railheadlens:unread"]').click();
     await page.keyboard.press('Escape');
   };
 

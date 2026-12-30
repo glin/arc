@@ -33,7 +33,6 @@ import {
   normalizeRailShowArchived,
   normalizeRailShowRuns,
   normalizeRailQuickFilters,
-  railHeadLensBoxes,
   withRailHeadLensToggled,
   railAgeFormat,
   railBuckets,
@@ -1120,8 +1119,8 @@ test('Active hides at a count of 0 only while unselected', () => {
 
 test('an unchecked positive-match lens stays hidden even when selected', () => {
   const counts = { running: 1, warm: 0, expiring: 2, active: 7, unread: 12, input: 3 };
-  const controls = (query: string, ticked: readonly RailLens[]) =>
-    railCountButtons(counts, { ...ALL_LENS, query }, HEAD_WORDS, ticked).map((count) => count.control);
+  const controls = (query: string, quick: readonly RailLens[]) =>
+    railCountButtons(counts, { ...ALL_LENS, query }, HEAD_WORDS, quick).map((count) => count.control);
   assert.deepEqual(controls('', ['unread', 'input']), ['railcount:unread', 'railcount:input']);
   assert.deepEqual(controls('', []), []);
   // A panel that never chose draws Running, Active and Needs input, and leaves Unread out.
@@ -1293,20 +1292,7 @@ test('combined quick filter figures count each lens within the other typed words
   assert.equal(railHeadCounts(cards, RAIL_SHOWN_BUCKETS, now, { query: extraWindow }).windows?.['3h'], 2);
 });
 
-test('the Quick filters boxes name each lens and tick the chosen lenses', () => {
-  assert.deepEqual(
-    railHeadLensBoxes(['input', 'active'], CARD_ACTIONS.railNarrowToValues).map((box) => [
-      box.control,
-      box.label,
-      box.checked,
-    ]),
-    [
-      ['railheadlens:running', 'Running', false],
-      ['railheadlens:active', 'Active', true],
-      ['railheadlens:unread', 'Unread', false],
-      ['railheadlens:input', 'Needs input', true],
-    ],
-  );
+test('toggling a quick filter keeps the lenses in their order', () => {
   assert.deepEqual(withRailHeadLensToggled(['input'], 'active'), ['active', 'input']);
   assert.deepEqual(withRailHeadLensToggled(['active', 'input'], 'active'), ['input']);
 });

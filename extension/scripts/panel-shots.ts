@@ -115,7 +115,7 @@ export interface Shot {
   railCount?: 'active'; // Session list header count to press.
   railLens?: 'unread' | 'input'; // Filter value to select before closing the View menu.
   headCounts?: boolean; // Load sessions that populate Running, Active, Unread, and Needs input counts.
-  railHeadUntick?: 'active' | 'unread' | 'input'; // Quick filters checkbox to clear in the View menu.
+  railHeadUnpin?: 'active' | 'unread' | 'input'; // Quick filter to remove with its pin in the View menu.
   clip?: string; // Element selector to crop to its first 140 pixels.
   clipWhole?: boolean; // Capture the entire selected element.
   focus?: string; // Control selector to focus before capture.
@@ -769,14 +769,14 @@ export const SHOTS: Shot[] = [
     click: '[data-control="railfilters"]',
     after: '[data-control="raillens:all"]',
   },
-  // Capture Quick filters with Needs input cleared. Select it again afterward.
+  // Capture the View menu without the Needs input quick filter. Add it again afterward.
   {
     name: 'rail-head-config-menu',
     width: 1350,
     escape: true,
     railWidth: RAIL_WIDTH_DEFAULT,
     headCounts: true,
-    railHeadUntick: 'input',
+    railHeadUnpin: 'input',
     after: '[data-control="railheadlens:input"]',
   },
   { name: 'rail-compact-minimum', width: 1350, escape: true, railWidth: RAIL_WIDTH_MIN, railDensity: 'compact' },
@@ -1627,14 +1627,14 @@ export async function shoot(
     await page.evaluate(`window.postMessage(${JSON.stringify(payload)}, '*')`);
     await page.evaluate(SETTLED);
   }
-  if (shot.railHeadUntick) {
+  if (shot.railHeadUnpin) {
     // Open the View menu only when it is closed.
     const funnel = page.locator('[data-control="railfilters"]');
     if ((await funnel.getAttribute('aria-expanded')) !== 'true') {
       await funnel.click();
     }
     await page.evaluate(SETTLED);
-    await page.locator(`[data-control="railheadlens:${shot.railHeadUntick}"]`).click();
+    await page.locator(`[data-control="railheadlens:${shot.railHeadUnpin}"]`).click();
     await page.evaluate(SETTLED);
   }
   if (shot.railLens) {

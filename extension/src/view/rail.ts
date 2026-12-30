@@ -1120,28 +1120,7 @@ export function railCountButtons(
   });
 }
 
-// One Quick filters checkbox selecting whether its lens count appears on the session list header.
-export interface RailHeadLensBox {
-  lens: RailLens;
-  control: string;
-  label: string;
-  checked: boolean;
-}
-
-// Quick filters checkbox names and checked states in RAIL_LENSES order.
-export function railHeadLensBoxes(
-  headLenses: readonly RailLens[],
-  labels: Readonly<Record<RailLens, string>>,
-): RailHeadLensBox[] {
-  return RAIL_LENSES.map((lens) => ({
-    lens,
-    control: `railheadlens:${lens}`,
-    label: labels[lens],
-    checked: headLenses.includes(lens),
-  }));
-}
-
-// The head lenses with one lens ticked or unticked, kept in `RAIL_LENSES` order.
+// The quick filter lenses with one lens added or removed, kept in `RAIL_LENSES` order.
 export function withRailHeadLensToggled(headLenses: readonly RailLens[], lens: RailLens): RailLens[] {
   const on = !headLenses.includes(lens);
   return RAIL_LENSES.filter((each) => (each === lens ? on : headLenses.includes(each)));
@@ -1587,8 +1566,8 @@ export function normalizeRailShowRuns(raw: unknown): boolean {
   return raw !== false;
 }
 
-// The lenses a panel draws on its head until the reader chooses in the View menu's Quick
-// filters line, and again after Forget State. Unread waits for the reader to tick it.
+// The lenses a panel draws on its head until the reader chooses with the View menu's pins,
+// and again after Forget State. Unread waits for the reader to add it.
 export const DEFAULT_RAIL_QUICK_FILTERS: readonly RailLens[] = ['running', 'active', 'input'];
 
 // Normalize the saved railQuickFilters list, preserving an explicit empty choice.

@@ -94,6 +94,8 @@ The menu is a dialog holding one radio group of native buttons. Each row's acces
 
 ### Quick filters
 
+In the View menu, the five `Filter` words are one radio group. An empty element owns them with `aria-owns`, because each pin sits beside its word on screen and a radio group owns radios only. A pin is a toggle button named `Quick filter.` and its lens, such as `Quick filter. Running`, and `aria-pressed` says whether that lens is a quick filter. Tab reaches each pin after its word. Up, Down, Home, and End pass over the pins, and from a focused pin they move as from its word. A press keeps focus on the pin.
+
 Shift+Enter and Shift+Space on a quick filter button perform the same action as Shift+click. Holding the key performs the action once. While another lens is held, an unpressed button's hint and accessible description say "Shift+click or Shift+Enter adds it to the current filter", or "Shift+click or ⇧Enter adds it to the current filter" on a Mac.
 
 ### Filter terms

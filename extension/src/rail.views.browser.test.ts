@@ -380,16 +380,15 @@ test(
   },
 );
 
-// The Quick filters boxes sit in the menu's arrow-key walk. A toggle by Space or by click keeps
-// the menu open with focus on the box, changes which counts the head draws, and leaves the query
-// and the selected saved filter as they were. The choice is saved, so a reloaded panel keeps it.
+// Each Filter pill's pin toggles its quick filter and keeps the menu open with focus on the pin. It leaves the query and
+// the selected saved filter as they were, and the choice is saved. The arrow keys pass over the pins.
 test(
-  'a Quick filters box toggles by key and click and keeps the menu, query and filter',
+  'a Filter pill pin toggles its quick filter and keeps the menu, query and filter',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
     if (!browser) {
-      t.skip('no installed Edge or Chrome, so the Quick filters keys were not measured');
+      t.skip('no installed Edge or Chrome, so the pin keys were not measured');
       return;
     }
     try {
@@ -409,10 +408,10 @@ test(
       };
       const state = `(() => ({
       open: !document.getElementById('railfilterpop').hidden,
-      boxes: [...document.querySelectorAll('[data-control^="railheadlens:"]')].map((box) => box.checked),
+      pins: [...document.querySelectorAll('.railfilterpin')].map((pin) => pin.getAttribute('aria-pressed') === 'true'),
       head: [...document.querySelectorAll('.railcount')].map((node) => node.dataset.control),
       filter: document.querySelector('[data-control="railfilters"]').getAttribute('aria-label'),
-      group: document.querySelector('[role="group"][aria-labelledby="railheadlensname"]')?.textContent ?? null,
+      chosen: document.querySelector('[data-control^="raillens:"][aria-checked="true"]')?.dataset.control ?? null,
     }))()`;
       await page.locator('[data-control="railfilters"]').click();
       await page.locator('[data-control="railfilterpick:f2"]').click();
@@ -421,20 +420,63 @@ test(
       assert.equal(filter, `View, ${MAX_RAIL_FILTER_NAME}, Latest update`, 'the saved filter was not selected');
       const before = (await page.evaluate(state)) as { head: string[] };
       assert.ok(before.head.includes('railcount:active'), `the head drew ${JSON.stringify(before.head)} and no Active`);
-      await page.keyboard.press('Home');
-      for (let step = 0; step < 12 && (await active()) !== 'railheadlens:active'; step++) {
+
+      // One group of five radios, and each pin a toggle outside it. This reads Chrome's accessibility tree,
+      // not what a screen reader says.
+      const group = page.locator('#railfilterpop [role="radiogroup"][aria-labelledby="railnarrowname"]');
+      const session = await page.context().newCDPSession(page);
+      const tree = (await session.send('Accessibility.getFullAXTree')) as {
+        nodes: {
+          nodeId: string;
+          ignored: boolean;
+          childIds?: string[];
+          role?: { value: string };
+          name?: { value: string };
+        }[];
+      };
+      const nodes = new Map(tree.nodes.map((node) => [node.nodeId, node]));
+      const owned = (id: string): string[] =>
+        (nodes.get(id)?.childIds ?? []).flatMap((child) => {
+          const node = nodes.get(child);
+          return node && !node.ignored && ['radio', 'button'].includes(node.role?.value ?? '')
+            ? [`${node.role?.value} ${node.name?.value}`]
+            : owned(child);
+        });
+      const radios = tree.nodes.find((node) => node.role?.value === 'radiogroup' && node.name?.value === 'Filter');
+      assert.deepEqual(owned(radios?.nodeId ?? ''), [
+        'radio All',
+        'radio Running',
+        'radio Active',
+        'radio Unread',
+        'radio Needs input',
+      ]);
+      assert.equal(await group.count(), 1);
+      assert.equal(
+        await page.getByRole('button', { name: 'Quick filter. Running', exact: true, pressed: true }).count(),
+        1,
+      );
+
+      await page.locator('[data-control="raillens:all"]').focus();
+      for (const lens of ['running', 'active', 'unread', 'input']) {
         await page.keyboard.press('ArrowDown');
+        assert.equal(await active(), `raillens:${lens}`, 'the arrow keys did not move from word to word');
       }
-      assert.equal(await active(), 'railheadlens:active', 'the arrow keys never reached the Quick filters boxes');
+      await page.locator('[data-control="raillens:running"]').focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await active(), 'railheadlens:running', 'Tab did not reach the pin after its word');
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await active(), 'raillens:active', 'ArrowDown from a pin did not move as from its word');
+      await page.keyboard.press('Tab');
+      assert.equal(await active(), 'railheadlens:active');
       await page.keyboard.press('Space');
       await page.evaluate(SETTLED);
-      assert.equal(await active(), 'railheadlens:active', 'Space moved focus off the box');
+      assert.equal(await active(), 'railheadlens:active', 'Space moved focus off the pin');
       assert.deepEqual(await page.evaluate(state), {
         open: true,
-        boxes: [true, false, false, true],
+        pins: [true, false, false, true],
         head: before.head.filter((control) => control !== 'railcount:active'),
         filter,
-        group: 'RunningActiveUnreadNeeds input',
+        chosen: 'raillens:all',
       });
       assert.deepEqual(
         await kept(),
@@ -447,16 +489,18 @@ test(
       assert.deepEqual(
         await restored.evaluate(`[...document.querySelectorAll('.railcount')].map((node) => node.dataset.control)`),
         before.head.filter((control) => control !== 'railcount:active'),
-        'a reloaded panel drew the Active count its reader unticked',
+        'a reloaded panel drew the Active count its reader removed',
       );
       await restored.close();
-      await page.keyboard.press('ArrowDown');
-      await page.keyboard.press('ArrowUp');
-      assert.equal(await active(), 'railheadlens:active', 'ArrowUp did not come back to the box');
-      await page.locator('[data-control="railheadlens:active"]').click();
+      await page.keyboard.press('Enter');
       await page.evaluate(SETTLED);
-      assert.equal(await active(), 'railheadlens:active', 'a click moved focus off the box');
-      assert.deepEqual(await page.evaluate(state), { ...before, open: true, boxes: [true, true, false, true] });
+      assert.equal(await active(), 'railheadlens:active', 'Enter moved focus off the pin');
+      assert.deepEqual(await page.evaluate(state), { ...before, open: true, pins: [true, true, false, true] });
+      await page.locator('[data-control="railheadlens:unread"]').click();
+      await page.evaluate(SETTLED);
+      assert.equal(await active(), 'railheadlens:unread', 'a click did not leave focus on the pin');
+      await page.locator('[data-control="railheadlens:unread"]').click();
+      await page.evaluate(SETTLED);
       assert.deepEqual(await kept(), {
         query: 'label:"release 0.4"',
         filterId: 'f2',

@@ -783,7 +783,7 @@ test(
         }))()`),
         {
           head: 'View',
-          sections: ['Filter', 'Quick filters', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
+          sections: ['Filter', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
           gone: 0,
           detail: 'is:unread label:costs',
         },
@@ -854,7 +854,7 @@ test(
       assert.deepEqual(
         await labelSection([], ''),
         {
-          sections: ['Filter', 'Quick filters', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
+          sections: ['Filter', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
           empty: "No labels yet. Choose Edit Labels... from a session's menu.",
           groups: 0,
         },
@@ -863,7 +863,7 @@ test(
       assert.deepEqual(
         await labelSection([{ name: 'solo', count: 1, countName: 'carried by one session' }], '-label:solo'),
         {
-          sections: ['Filter', 'Quick filters', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
+          sections: ['Filter', 'Group by', 'Sort by', 'Rows', 'Show', 'Labels', 'Saved filters'],
           empty: null,
           groups: 0,
         },
@@ -1509,10 +1509,10 @@ test('the Show rows take a bucket out of the rail and out of every figure', { ti
   }
 });
 
-// Quick filters choices persist. Forget State restores defaults. Legacy choices without Running enable it during normalization.
+// Quick filter choices persist. Forget State restores defaults. Legacy choices without Running enable it during normalization.
 
 test(
-  'a restored panel keeps its unticked head lenses and Forget State ticks them again',
+  'a restored panel keeps its removed quick filters and Forget State restores them',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -1525,7 +1525,7 @@ test(
       const failures: string[] = [];
       page.on('pageerror', (error) => failures.push(String(error)));
       await openPage(page, payload(), FIXTURE_CLOCK, { railFilter: '', railQuickFilters: [] });
-      assert.equal(await page.locator('.railcount').count(), 0, 'a panel loaded with no lens ticked drew a count');
+      assert.equal(await page.locator('.railcount').count(), 0, 'a panel loaded with no quick filter drew a count');
       await page.evaluate(`window.postMessage({ type: 'forgetState', since: 0 }, '*')`);
       await page.evaluate(SETTLED);
       assert.equal(
@@ -1537,9 +1537,9 @@ test(
       await page.evaluate(SETTLED);
       assert.deepEqual(
         await page.evaluate(
-          `[...document.querySelectorAll('[data-control^="railheadlens:"]')].map((box) => box.checked)`,
+          `[...document.querySelectorAll('[data-control^="railheadlens:"]')].map((pin) => pin.getAttribute('aria-pressed'))`,
         ),
-        [true, true, false, true],
+        ['true', 'true', 'false', 'true'],
         'the forgotten panel did not return to Running, Active and Needs input',
       );
       const legacy = await browser.newPage();
@@ -1551,7 +1551,7 @@ test(
       assert.deepEqual(
         await legacy.evaluate(`[...document.querySelectorAll('.railcount')].map((node) => node.dataset.control)`),
         ['railcount:running'],
-        'a panel stored with no lens ticked before the Running lens lost its running figure',
+        'a panel stored with no quick filter before the Running lens lost its running figure',
       );
       assert.deepEqual(failures, []);
     } finally {

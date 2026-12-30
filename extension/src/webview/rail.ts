@@ -68,7 +68,6 @@ import {
   railActiveWindowRows,
   railCountsMoved,
   railCountButtons,
-  railHeadLensBoxes,
   withRailHeadLensToggled,
   railNarrowToRow,
   railDrawnRows,
@@ -245,7 +244,11 @@ interface RailWords extends SessionRenameWords, RailHoverWords {
   railGroupByValues: Record<RailGroupBy, string>;
   railNarrowTo: string;
   railNarrowToValues: Record<'all' | RailLens, string>;
-  railHeadLensesName: string;
+  railQuickFilterName: string;
+  railQuickFilterAdd: string;
+  railQuickFilterRemove: string;
+  railQuickFilterShows: Record<RailLens, string>;
+  railQuickFilterHides: Record<RailLens, string>;
   railRowsName: string;
   railRowsComfortable: string;
   railRowsCompact: string;
@@ -1099,6 +1102,7 @@ function RailFilterPicker({
         query ? h('span', { class: 'launchdetail' }, query) : null,
       ]),
     );
+  const narrowRow = railNarrowToRow(lens.query, options.words.railNarrowToValues);
   return h(Fragment, null, [
     h('div', { class: 'launchhead', key: 'head' }, options.words.railFilters),
     h(
@@ -1120,56 +1124,67 @@ function RailFilterPicker({
         onInput: (event: Event) => menu.setRailFilterSearch((event.currentTarget as HTMLInputElement).value),
       }),
     ),
-    // The Filter row selects one status lens. Quick filters configures the rail-head buttons.
+    // The Filter pills select one status lens. The pin in a pill adds or removes that lens's quick filter.
     h('div', { class: 'railfiltersection', key: 'narrow' }, [
       h('div', { class: 'railfiltersectionname', id: 'railnarrowname' }, options.words.railNarrowTo),
+      // A radio group owns radios only. The pins sit beside the words on screen, so an empty element is the group
+      // and owns the words by id. The export has no pins, and there the row is the group.
+      !options.readOnly &&
+        h('span', {
+          role: 'radiogroup',
+          'aria-labelledby': 'railnarrowname',
+          'aria-owns': narrowRow.map((value) => `raillensradio-${value.value}`).join(' '),
+        }),
       h(
         'div',
-        { class: 'railfiltermatch', role: 'radiogroup', 'aria-labelledby': 'railnarrowname' },
-        railNarrowToRow(lens.query, options.words.railNarrowToValues).map((value) =>
-          h(
+        {
+          class: 'railfiltermatch',
+          ...(options.readOnly ? { role: 'radiogroup', 'aria-labelledby': 'railnarrowname' } : {}),
+        },
+        narrowRow.map((value) => {
+          const word = h(
             'button',
             {
               type: 'button',
               class: 'railfilterlabel',
               role: 'radio',
               key: value.value,
+              id: `raillensradio-${value.value}`,
               'aria-checked': String(value.checked),
               'data-control': value.control,
+              // The words reserve their semibold width, so the chosen pill moves no other.
+              // The export draws no pins and keeps its pills, so it reserves no width.
+              'data-words': options.readOnly ? undefined : value.label,
               onClick: () => menu.setRailLens(value.value),
             },
             value.label,
-          ),
-        ),
+          );
+          const quick = value.value;
+          if (options.readOnly || quick === 'all') {
+            return word;
+          }
+          const pinned = headLenses.includes(quick);
+          return h('span', { class: 'railfilterpair', role: 'none', key: quick }, [
+            word,
+            h(
+              'button',
+              {
+                type: 'button',
+                class: pinned ? 'railfilterpin is-pinned' : 'railfilterpin',
+                'aria-pressed': String(pinned),
+                'aria-label': `${options.words.railQuickFilterName}. ${value.label}`,
+                'data-control': `railheadlens:${quick}`,
+                'data-hint': pinned ? options.words.railQuickFilterRemove : options.words.railQuickFilterAdd,
+                'data-hint-detail': (pinned ? options.words.railQuickFilterHides : options.words.railQuickFilterShows)[
+                  quick
+                ],
+                onClick: () => menu.toggleRailHeadLens(quick),
+              },
+              pinIcon(),
+            ),
+          ]);
+        }),
       ),
-      !options.readOnly &&
-        h('div', { class: 'railfiltersectionname railheadlensname', id: 'railheadlensname' }, [
-          options.words.railHeadLensesName,
-        ]),
-      !options.readOnly &&
-        h(
-          'div',
-          { class: 'railheadlensline', role: 'group', 'aria-labelledby': 'railheadlensname' },
-          railHeadLensBoxes(headLenses, options.words.railNarrowToValues).map((box) =>
-            h('label', { class: 'labelrow', key: box.lens }, [
-              h('input', {
-                type: 'checkbox',
-                class: 'labelbox',
-                checked: box.checked,
-                'data-control': box.control,
-                onChange: () => menu.toggleRailHeadLens(box.lens),
-                onKeyDown: (event: KeyboardEvent) => {
-                  if (event.isComposing || event.keyCode === 229 || event.key !== 'Enter') {
-                    return;
-                  }
-                  event.preventDefault();
-                  menu.toggleRailHeadLens(box.lens);
-                },
-              }),
-              h('span', { class: 'labelname' }, box.label),
-            ]),
-          ),
-        ),
     ]),
     // Group by rearranges sessions without filtering them, so its values carry no counts.
     h('div', { class: 'railfiltersection', key: 'groupby' }, [
@@ -4249,7 +4264,7 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
       drawList();
       drawRailFilterPop(`railshow:${value}`);
     },
-    // A checkbox changes configured button visibility and saves the choice. Focus stays on the checkbox.
+    // A pin changes which quick filters show and saves the choice. Focus stays on the pin.
     toggleRailHeadLens(value) {
       if (options.readOnly) return;
       const lens = RAIL_LENSES.find((each) => each === value);
@@ -4833,13 +4848,16 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     ) {
       return;
     }
-    const stops = [...railFilterPop.querySelectorAll<HTMLElement>('input, button')].filter(
+    // The arrow keys pass over the pins, which Tab reaches. From a pin they move as from the word beside it.
+    const stops = [...railFilterPop.querySelectorAll<HTMLElement>('input, button:not(.railfilterpin)')].filter(
       (node) => !(node as HTMLButtonElement).disabled,
     );
     if (!stops.length) {
       return;
     }
-    let at = stops.indexOf(document.activeElement as HTMLElement);
+    const focused = document.activeElement as HTMLElement;
+    const from = focused.matches('.railfilterpin') ? (focused.previousElementSibling as HTMLElement) : focused;
+    let at = stops.indexOf(from);
     if (event.key === 'Home') {
       at = 0;
     } else if (event.key === 'End') {

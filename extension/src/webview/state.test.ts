@@ -224,7 +224,7 @@ test('a panel saved before the rail row shipped writes no rail-row words', () =>
   assert.equal('railShowArchived' in state, false);
   assert.equal('railShowRuns' in state, false);
   assert.equal('railQuickFilters' in state, false);
-  // A reader who unticked every Quick filters box saves an empty choice, not a missing one.
+  // A reader who removed every quick filter saves an empty choice, not a missing one.
   const empty = createSavedState(undefined, browserState, { send() {} }).save({ ...values(), railQuickFilters: [] });
   assert.deepEqual(empty.railQuickFilters, []);
   // Saving omits the legacy railHeadLenses field.

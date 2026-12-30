@@ -5922,21 +5922,116 @@ button.sbread:hover {
 .railfilterlabels .railfilterlabelsmore {
   border-style: dashed;
 }
-/* The Quick filters line under the Filter pills: its name on one line, then the three
-   checkboxes of the Show rows' shape laid out on one line of their own. */
-.railfiltersectionname.railheadlensname {
-  padding: 0.55em 0.9em 0;
+/* A Filter word holds its semibold width, so it sits centered in that room. */
+#railfilterpop button.railfilterlabel[data-words] {
+  text-align: center;
 }
-.railheadlensline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.15em 0.75em;
-  padding: 0.15em 0.75em;
+/* A Filter pill with a quick filter: one outline around two buttons side by side, the word and a pin. */
+.railfiltermatch .railfilterpair {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
 }
-.railheadlensline > .labelrow {
-  gap: 0.33em;
-  padding: 0.17em 0;
+.railfiltermatch .railfilterpair:hover {
+  border-color: var(--vscode-focusBorder);
+}
+.railfiltermatch .railfilterpair:has(> .railfilterlabel[aria-checked='true']) {
+  border-color: var(--vscode-focusBorder);
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground));
+}
+.railfiltermatch .railfilterpair > .railfilterlabel,
+.railfiltermatch .railfilterpair > .railfilterlabel[aria-checked='true'],
+.railfiltermatch .railfilterpair > .railfilterlabel[aria-checked='true']:hover:not(:disabled) {
+  padding-right: 0.3em;
+  border: 0;
+  border-radius: 9px 0 0 9px;
+  background: none;
+}
+.railfiltermatch .railfilterpair > .railfilterlabel:focus-visible {
+  outline-offset: -2px;
+}
+.railfiltermatch .railfilterpin {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.7em;
+  margin: 0;
+  padding: 0 0.25em 0 0;
+  border: 0;
+  border-left: 1px solid transparent;
+  border-radius: 0 9px 9px 0;
+  background: none;
+  color: var(--idle);
+  font: inherit;
+  font-size: var(--t-small);
+  cursor: pointer;
+}
+.railfiltermatch .railfilterpin svg {
+  width: 1.05em;
+  height: 1.05em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* A pin that is not set is dim at rest. */
+.railfiltermatch .railfilterpin:not(.is-pinned) svg {
+  opacity: 0.5;
+}
+.railfiltermatch .railfilterpair:hover > .railfilterpin svg,
+.railfiltermatch .railfilterpin:focus-visible svg {
+  opacity: 1;
+}
+/* Forced colors paints a transparent border, so the line at rest takes the page's own color there. */
+@media (forced-colors: active) {
+  .railfiltermatch .railfilterpin {
+    border-left-color: Canvas;
+  }
+}
+/* The line between the two halves shows while the pointer or the keyboard is in the pill. */
+.railfiltermatch .railfilterpair:hover > .railfilterpin,
+.railfiltermatch .railfilterpair:focus-within > .railfilterpin {
+  border-left-color: var(--edge);
+}
+.railfiltermatch .railfilterpair:has(> .railfilterlabel[aria-checked='true']):hover > .railfilterpin,
+.railfiltermatch .railfilterpair:has(> .railfilterlabel[aria-checked='true']):focus-within > .railfilterpin {
+  border-left-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+.railfiltermatch .railfilterpin:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+  box-shadow: inset 0 0 0 1px var(--vscode-contrastActiveBorder, transparent);
+}
+.railfiltermatch .railfilterpin.is-pinned,
+.railfiltermatch .railfilterpin.is-pinned:hover {
+  color: var(--notice);
+}
+/* On the chosen pill a pin takes the selection ink, which reads on the selection ground. */
+.railfiltermatch .railfilterpair:has(> .railfilterlabel[aria-checked='true']) > .railfilterpin,
+.railfiltermatch .railfilterpair:has(> .railfilterlabel[aria-checked='true']) > .railfilterpin:hover {
+  color: inherit;
+}
+.railfiltermatch .railfilterpin:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: -2px;
+}
+@media (hover: none) {
+  .railfiltermatch .railfilterpin:not(.is-pinned) svg {
+    opacity: 1;
+  }
+}
+/* On the chosen pill both pins take one ink, so strength alone says which is set: an unset pin stays dim. */
+.railfiltermatch .railfilterpair:has(> .railfilterlabel[aria-checked='true']) > .railfilterpin:not(.is-pinned) svg {
+  opacity: 0.5;
+}
+/* Forced colors gives every pin one ink, so an unset pin stays dim on every pill. */
+@media (forced-colors: active) {
+  .railfiltermatch .railfilterpair > .railfilterpin:not(.is-pinned) svg {
+    opacity: 0.5;
+  }
 }
 .railfilternamefield .labelnote {
   padding: 4px 0 0;
@@ -7411,13 +7506,14 @@ button.railfilterlabel:focus-visible {
   display: none;
 }
 /* The words hold the width of their semibold form, so the box keeps its width when the choice turns on. The pills of
-   the Model menu do the same, so a choice does not move the pills beside it. */
+   the Model menu and the View menu's Filter row do the same, so a choice does not move the pills beside it. */
 .context-idle-words {
   display: inline-block;
   vertical-align: top;
 }
 .context-idle-words::after,
-.modelpop button.railfilterlabel::after {
+.modelpop button.railfilterlabel::after,
+#railfilterpop button.railfilterlabel[data-words]::after {
   display: block;
   height: 0;
   overflow: hidden;

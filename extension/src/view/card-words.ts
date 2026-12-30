@@ -223,9 +223,22 @@ export const CARD_ACTIONS = {
   // with the same word while the query holds that lens and nothing else.
   railNarrowTo: 'Filter',
   railNarrowToValues: { all: 'All', running: 'Running', active: 'Active', unread: 'Unread', input: 'Needs input' },
-  // The line under the Filter row that chooses which lenses draw as quick filters, the counts
-  // above the list.
-  railHeadLensesName: 'Quick filters',
+  // The pin in a Filter pill, which adds or removes that lens's quick filter, its button above the session list.
+  railQuickFilterName: 'Quick filter',
+  railQuickFilterAdd: 'Add to quick filters',
+  railQuickFilterRemove: 'Remove from quick filters',
+  railQuickFilterShows: {
+    running: 'Shows a Running button above the session list',
+    active: 'Shows an Active button above the session list',
+    unread: 'Shows an Unread button above the session list',
+    input: 'Shows a Needs input button above the session list',
+  },
+  railQuickFilterHides: {
+    running: 'Hides the Running button above the session list',
+    active: 'Hides the Active button above the session list',
+    unread: 'Hides the Unread button above the session list',
+    input: 'Hides the Needs input button above the session list',
+  },
   railRowsName: 'Rows',
   railRowsComfortable: 'Full',
   railRowsCompact: 'Compact',

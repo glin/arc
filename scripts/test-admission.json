@@ -172,7 +172,7 @@
   "extension/src/rail.views.browser.test.ts": {
     "reason": "Saved views and filter menus must preserve browser interaction and keyboard focus.",
     "cases": 21,
-    "matricesSha256": "3842a8223b1b7d775f51cc3544796b61467e0a05712cda58ea567f98602b5abc"
+    "matricesSha256": "a99fefe3b77616e73022c1edbefb38a92228dfada5fd96a47157cd65c81359ee"
   },
   "extension/src/sessiondiscovery.test.ts": {
     "reason": "Real window listeners and registry discovery must preserve ownership, reachability, and partial listing across native IPC.",
