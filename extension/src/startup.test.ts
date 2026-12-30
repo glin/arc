@@ -32804,31 +32804,53 @@ test('an unavailable stat after a retained reply leaves the older page in place'
   assert.equal(provider.history.get('selected')?.pages, pages);
 });
 
-test('an unavailable stat before a window request keeps the older page for the next refresh', async () => {
+test('an unavailable stat before a window request keeps older pages and posts an earned redraw', async () => {
   const requests: ProgressiveRequest[] = [];
   const provider = selectedWindowHarness(async (request, generation) => {
     requests.push(request);
+    const revision = provider.revisionOf(provider.session);
+    if (request.kind === 'retained') {
+      return { generation, revision, value: { kind: 'retained', pages: refreshedPages } };
+    }
     assert.equal(request.kind, 'window');
-    const result = windowResult(generation, provider.revisionOf(provider.session));
+    const result = windowResult(generation, revision);
     assert.ok(result.value.kind === 'window');
     if (request.checkpoint) result.value.appendFrom = entry.revision;
     return result;
   });
   provider.session.agent = 'codex';
   const { pages, entry } = holdSelectedOlderPage(provider);
+  const earlier = pages[0].turns[0];
+  const child = subagent({ id: 'child', status: 'running' });
+  earlier.agents = [child];
+  const refreshedPages = [{ ...pages[0], turns: [{ ...earlier, agents: [{ ...child, status: 'completed' }] }] }];
   provider.historyStructuralKeys.set('selected', provider.structural);
   Object.assign(provider.session, { size: 11, mtimeMs: 11 });
   const revisionOf = provider.revisionOf.bind(provider);
-  let stats = 0;
+  let statsUntilFailure = 2;
   provider.revisionOf = (session: SessionFile) =>
-    ++stats === 2 ? { size: -1, mtimeMs: -1, dev: -1, ino: -1 } : revisionOf(session);
-  await provider.completeSelectedWindow('selected', 1);
-  assert.equal(requests.length, 0);
-  assert.equal(provider.history.get('selected')?.pages, pages);
+    --statsUntilFailure === 0 ? { size: -1, mtimeMs: -1, dev: -1, ino: -1 } : revisionOf(session);
   await provider.completeSelectedWindow('selected', 1);
   assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.ok(request.kind === 'window');
+  assert.equal(request.checkpoint, entry.checkpoint);
   assert.equal(provider.cache.get(provider.session.file).revision.size, 11);
   assert.equal(provider.history.get('selected')?.pages, pages);
+
+  provider.structural = 'completed-child';
+  provider.hydrateCommitRepositories = async () => {
+    statsUntilFailure = 2;
+    return false;
+  };
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(
+    requests.map((request) => request.kind),
+    ['window', 'retained'],
+  );
+  assert.deepEqual(provider.history.get('selected')?.pages, refreshedPages);
+  const revision = revisionOf(provider.session);
+  assert.deepEqual(provider.published, [revision, revision]);
 });
 
 test('growth before a retained request is sent keeps the older page through the next window', async () => {

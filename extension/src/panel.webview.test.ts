@@ -28392,7 +28392,7 @@ test('one older page is read at a time, for the session on screen alone', () => 
   );
   sourceMatch(
     body,
-    /this\.history\.set\(sessionId, \{ \.\.\.applied\.history, pages, file: applied\.history\.file \?\? session\.file \}\);[\s\S]*?if \(outcome\.kind === 'page'\) \{\s*this\.historyStructuralKeys\.delete\(sessionId\);/,
+    /const kept = \{ \.\.\.applied\.history, pages, file: applied\.history\.file \?\? session\.file \};\s*this\.history\.set\(sessionId, kept\);[\s\S]*?if \(outcome\.kind === 'page'\) \{\s*this\.historyStructuralKeys\.delete\(sessionId\);/,
     'a page parsed against an older child listing can remain stale after it is admitted, or an admitted page keeps no path',
   );
   // Accept worker page results only for the current history generation and source revision.

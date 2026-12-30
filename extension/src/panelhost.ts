@@ -24173,7 +24173,7 @@ export class PanelProvider implements vscode.Disposable {
     controller: AbortController;
     host?: PanelHost;
     scope?: string;
-  }): SessionFile | null {
+  }): (SessionFile & FileRevision) | null {
     if (
       work.controller.signal.aborted ||
       (this.selectionWorks?.get(work.sessionId) ?? this.selectionWork) !== work ||
@@ -24370,8 +24370,8 @@ export class PanelProvider implements vscode.Disposable {
         });
       }
       const previous = this.cache.get(session.file);
-      const requestedRevision = this.revisionOf(session);
-      if (requestedRevision.size < 0) return;
+      const liveRevision = this.revisionOf(session);
+      const requestedRevision = liveRevision.size < 0 ? session : liveRevision;
       const compressed = isCompressedRollout(session.file);
       if (!compressed) this.releaseUnselectedCompressedBody();
       if (

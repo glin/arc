@@ -15582,13 +15582,13 @@ test('a window that grows during its read returns stale at the current revision'
 
 type PageRevision = ReturnType<typeof revisionOf>;
 
-// A transcript of 60 large turns, the page input at its revision, and a record to append.
-function grownPageFixture(prefix: string) {
+// A transcript of large turns, the page input at its revision, and a record to append.
+function grownPageFixture(prefix: string, turns?: number) {
   const directory = tempDir(prefix);
   const file = path.join(directory, 'session.jsonl');
   fs.writeFileSync(
     file,
-    largeClaudeTurns()
+    largeClaudeTurns(turns)
       .map((record) => JSON.stringify(record) + '\n')
       .join(''),
   );
@@ -15686,7 +15686,8 @@ test.each([
       after.ino === before.ino && after.size > before.size && !text.includes('x'.repeat(64)),
   },
 ])('a page read answers stale when the transcript $name during the read', async ({ action, changed, continued }) => {
-  const fixture = grownPageFixture('panel-progressive-page-change-');
+  // The first page reads an 8 MiB lead. The continued request needs two chunks before that lead.
+  const fixture = grownPageFixture('panel-progressive-page-change-', continued ? 180 : undefined);
   let cursor = null;
   if (continued) {
     const page = await readClaudeHistoryPageAsync(fixture.file, 'session', null, {
@@ -15695,6 +15696,7 @@ test.each([
     });
     assert.ok(page.kind === 'page' && page.page.nextOlderCursor);
     cursor = page.page.nextOlderCursor;
+    assert.ok(cursor.end >= 2 * 1024 * 1024, 'the cursor leaves fewer than two chunks to read');
   }
   const worker = new ProgressiveWorker(
     afterChunkReadPrelude(
@@ -15703,23 +15705,20 @@ test.each([
     ) + source,
   );
   try {
+    const before = continued ? revisionOf(fs.statSync(fixture.file, { bigint: true })) : fixture.requested;
     const result = await within(
       worker.run({ kind: 'page', input: fixture.input, cursor }, 1, new AbortController().signal),
       'the page did not answer',
     );
     assert.ok(
-      changed(
-        fixture.requested,
-        revisionOf(fs.statSync(fixture.file, { bigint: true })),
-        fs.readFileSync(fixture.file, 'utf8'),
-      ),
+      changed(before, revisionOf(fs.statSync(fixture.file, { bigint: true })), fs.readFileSync(fixture.file, 'utf8')),
       'the action did not change the file',
     );
     assert.ok(['value stale', 'page stale'].includes(String(pagePrompts(result))), String(pagePrompts(result)));
     if (continued) {
       assert.ok(result?.value.kind === 'page');
       assert.deepEqual(result.value.page, { kind: 'stale', reason: 'content' });
-      assert.ok(result.revision && result.revision.size > fixture.requested.size);
+      assert.ok(result.revision && result.revision.size > before.size);
     }
   } finally {
     try {
