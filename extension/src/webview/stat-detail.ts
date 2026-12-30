@@ -844,6 +844,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     }
     pop.textContent = '';
     pop.classList.toggle('context-detail', !!listValue?.context);
+    pop.classList.toggle('chippop-contextreading', !listValue?.context && anchor?.dataset.metric === 'context');
     if (listValue?.context) {
       drawnPrint = value.print;
       drawnActions = true;
@@ -859,7 +860,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     // Other drawings become focus targets when keyboard navigation needs the box itself.
     pop.removeAttribute('tabindex');
     pop.classList.toggle('chippop-stacked', listValue?.layout === 'stacked');
-    // The Next turn popover takes the Context popover's width. Short breakdowns take the width of their rows.
+    // The Next turn popover takes the Context popover's width. Short breakdowns take the width of their rows, except Context, which has a minimum.
     pop.classList.toggle('chippop-nextturn', !!anchor?.closest('.cnextturn'));
     pop.classList.toggle('chippop-short', SHORT_BREAKDOWNS.has(anchor?.dataset.metric ?? ''));
     pop.classList.toggle('chippop-tools', listValue?.layout === 'tool-breakdown');

@@ -139,7 +139,7 @@ import {
   UsageResetTimer,
   UsageWriteQueue,
   USAGE_AGENT_ORDER,
-  USAGE_NOT_RETURNED,
+  USAGE_OTHER_LOGIN,
 } from './usageview';
 import { usageConfig, type AccountUsageRead, type UsageAccount } from './usageaccount';
 import { ClaudeProfileReader, gateUsageOnClaudeTier } from './claudeprofile';
@@ -1692,13 +1692,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const account = await session.usageIdentity();
         if (!currentLogin() || !canReadUsage(agent, account)) {
           const phase = usage.excluded(agent) ? 'excluded' : 'empty';
-          usageReads.result(
-            agent,
-            attempt,
-            phase,
-            phase === 'empty' ? 'No usage figures were found for this login.' : '',
-            operation,
-          );
+          usageReads.result(agent, attempt, phase, phase === 'empty' ? USAGE_OTHER_LOGIN : '', operation);
           return;
         }
         const liveSources = host
@@ -1729,12 +1723,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           } else if (usageReads.reading(agent, attempt, operation)) {
             const answer = await session.rateLimits(force);
             if (!currentLogin()) {
-              usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
+              usageReads.result(agent, attempt, 'empty', USAGE_OTHER_LOGIN, operation);
               return;
             }
             await finishUsageRead(agent, answer, source, attempt, operation, '', false);
           } else {
-            usageReads.result(agent, attempt, 'empty', USAGE_NOT_RETURNED, operation);
+            usageReads.result(agent, attempt, 'empty', '', operation);
           }
         } catch (error) {
           if (!currentLogin()) return;
@@ -2045,7 +2039,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             undefined,
             async (reading, failure, account) => {
               if (agent === 'codex' && revisionAtStart !== usageLogin.revision('codex')) {
-                usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
+                usageReads.result(agent, attempt, 'empty', USAGE_OTHER_LOGIN, operation);
                 return;
               }
               await finishUsageRead(agent, { account, reading }, source, attempt, operation, failure);
@@ -2058,7 +2052,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 (revisionAtStart !== usageLogin.revision('codex') ||
                   (!usage.matchesFolder(agent, account) && !usage.matchesAccount(agent, account)))
               ) {
-                usageReads.result(agent, attempt, 'empty', 'No usage figures were found for this login.', operation);
+                usageReads.result(agent, attempt, 'empty', USAGE_OTHER_LOGIN, operation);
                 return false;
               }
               if (supported === null) {
@@ -2087,7 +2081,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               }
               if (accountChanged) publishUsage();
               const reading = usageReads.reading(agent, attempt, operation);
-              if (!reading) usageReads.result(agent, attempt, 'empty', USAGE_NOT_RETURNED, operation);
+              if (!reading) usageReads.result(agent, attempt, 'empty', '', operation);
               return reading;
             },
             force,

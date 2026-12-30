@@ -2945,6 +2945,7 @@ import {
   UsageBook,
   UsageResetTimer,
   usageBar,
+  USAGE_OTHER_LOGIN,
   withClaudeProfile,
   limitReading,
 } from './usageview.ts';
@@ -20168,6 +20169,7 @@ function catalogRefreshFixture(
     originalResult(agent, id, phase, detail, operation);
   };
   const scope = {
+    USAGE_OTHER_LOGIN,
     models,
     modelReads: new ModelListReads(models, {
       file: () => null,
@@ -20442,7 +20444,7 @@ for (const live of [false, true]) {
       assert.deepEqual(book.usages(), original);
       fixture.control.failure = 'empty';
       const empty = await read();
-      assert.equal(empty.groups[0].status, 'No usage figures');
+      assert.equal(empty.groups[0].status, "No usage figures in Claude's answer");
       fixture.control.failure = 'refused';
       const failed = await read();
       assert.match(failed.groups[0].status, /Account reading refused/);

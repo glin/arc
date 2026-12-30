@@ -18,6 +18,7 @@ import {
   MAX_USAGE_RESET_DELAY_MS,
   USAGE_FRESH_MS,
   USAGE_NOT_RETURNED,
+  USAGE_OTHER_LOGIN,
   USAGE_AGENT_ORDER,
   agentsWithNewTurns,
   foldUsage,
@@ -153,26 +154,25 @@ test('failed and empty groups omit the provider prefix while accessible refresh 
     ['claude', 'Claude'],
     ['codex', 'Codex'],
   ]) {
-    for (const [phase, text] of [
-      ['failed', 'Usage reading failed'],
-      ['empty', 'No usable usage reading'],
+    for (const [phase, detail, text] of [
+      ['failed', 'refresh to retry.', 'Usage reading failed. refresh to retry.'],
+      ['empty', USAGE_NOT_RETURNED, `No usage figures in ${label}'s answer`],
+      ['empty', USAGE_OTHER_LOGIN, 'No usage figures for this login'],
+      ['empty', '', 'Usage reading ended before an answer came'],
     ] as const) {
-      const detail = 'refresh to retry.';
-      const bar = usageBar([], NOW, { id: 9, agents: { [agent]: { phase, detail } } })!;
-      assert.equal(bar.groups[0].status, `${text}. ${detail}`);
+      const refresh = { id: 9, agents: { [agent]: { phase, detail } } };
+      const bar = usageBar([], NOW, refresh)!;
+      assert.equal(bar.groups[0].status, text);
       assert.equal(bar.groups[0].age, '');
-      assert.ok(bar.name.includes(`${label}: ${text}. ${detail}`));
-      assert.ok(bar.refresh!.name.includes(`${label}: ${text}. ${detail}`));
-      assert.equal(bar.refresh!.announcement, `${label}: ${text}. ${detail}`);
+      assert.ok(bar.name.includes(`${label}: ${text}`));
+      assert.ok(bar.refresh!.name.includes(`${label}: ${text}`));
+      assert.equal(bar.refresh!.announcement, `${label}: ${text}`);
+      // A group that still draws saved figures gives the same reason.
+      const kept = usageBar([usage({ agent })], NOW, refresh)!;
+      assert.equal(kept.groups[0].status, text);
+      assert.equal(kept.refresh!.announcement, `${label}: ${text}`);
     }
   }
-  // An empty answer keeps the saved window, so the short status does not stand above its bar.
-  const kept = usageBar([usage({ agent: 'codex' })], NOW, {
-    id: 9,
-    agents: { codex: { phase: 'empty', detail: USAGE_NOT_RETURNED } },
-  })!;
-  assert.equal(kept.groups[0].status, `No usable usage reading. ${USAGE_NOT_RETURNED}`);
-  assert.equal(kept.refresh!.announcement, `Codex: ${kept.groups[0].status}`);
 });
 
 test('usage progress survives absent or expired figures and retains retry after mixed outcomes', () => {

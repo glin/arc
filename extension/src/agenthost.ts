@@ -27,7 +27,7 @@ import {
   type AccountUsageRead,
   type UsageAccount,
 } from './usageaccount';
-import { USAGE_FRESH_MS, USAGE_NOT_RETURNED, USAGE_TIMED_OUT } from './usageview';
+import { USAGE_FRESH_MS, USAGE_TIMED_OUT } from './usageview';
 import { defaultsKey } from './configwatch';
 import { commandConfiguration, commandScope } from './commandcatalog';
 import { parseEnv } from 'node:util';
@@ -3565,7 +3565,7 @@ export class UsageReadQueue {
       background,
     });
     const clear = () => {
-      this.result(agent, attempt, 'empty', USAGE_NOT_RETURNED, operation);
+      this.result(agent, attempt, 'empty', '', operation);
       release();
     };
     void promise.then(clear, (error: Error) => {

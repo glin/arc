@@ -69,11 +69,11 @@ Every turn shows its estimated cost. Open it to see the main agent and delegated
 
 Above the prompt box, Arc shows the next turn's starting price with a warm or cold cache, and the remaining cache time.
 
-<a href="docs/images/readme-next-turn.webp"><img src="docs/images/readme-next-turn.webp" alt="Cached and uncached next-turn prices with cache time above the prompt box" width="540"></a>
+<a href="docs/images/readme-next-turn.webp"><img src="docs/images/readme-next-turn.webp" alt="Cached and uncached next-turn prices with cache time above the prompt box" width="437"></a>
 
 When a cache expires between turns, the cache expiry detail shows how long the gap was and the cost it added.
 
-<a href="docs/images/readme-cache-expiry.webp"><img src="docs/images/readme-cache-expiry.webp" alt="Cache expiry detail with the affected requests, cache lifetimes, cost added, and longest qualifying gap" width="541"></a>
+<a href="docs/images/readme-cache-expiry.webp"><img src="docs/images/readme-cache-expiry.webp" alt="Cache expiry detail with the affected requests, cache lifetimes, cost added, and longest qualifying gap" width="272"></a>
 
 Arc warns when a session reuses little of its cache.
 

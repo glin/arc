@@ -932,7 +932,7 @@ button.railtermmore:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 0.2em 0.4em;
-  padding: 0 10px 8px calc(0.8em + 16px);
+  padding: 0 10px 8px;
   color: var(--idle);
   font-variant-numeric: tabular-nums;
 }
@@ -1180,9 +1180,7 @@ button.railtermmore:hover {
 }
 .compactnew:hover:not([disabled]),
 .compactnewmenu:hover:not([disabled]),
-.compactnewmenu[aria-expanded='true'],
-.first-project-new:hover,
-.first-project-new[aria-expanded='true'] {
+.compactnewmenu[aria-expanded='true'] {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
 }
 .compactnew:focus-visible,
@@ -1190,6 +1188,20 @@ button.railtermmore:hover {
 .first-project-new:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -2px;
+}
+/* A new project's one action is filled like the panel's other primary buttons. */
+.first-project-new {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+.first-project-new:hover,
+.first-project-new[aria-expanded='true'] {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+  border-color: var(--vscode-contrastActiveBorder, var(--edge));
+}
+/* Outside the fill, where the focus color can be told from it. */
+.first-project-new:focus-visible {
+  outline-offset: 1px;
 }
 .compactnew[disabled],
 .compactnewmenu[disabled] {
@@ -4490,11 +4502,17 @@ summary:hover code:not(a code) {
   width: 24.62em;
   max-width: calc(100vw - 12px);
 }
-/* A short breakdown is as wide as its longest row, so each figure stays near its label. Its prose wraps inside that. */
+/* A short breakdown is as wide as its longest row, so each figure stays near its label. Its prose wraps inside that.
+   Context is the exception: it also has a minimum width, below. */
 .chippop.chippop-short {
   width: max-content;
   min-width: min(16em, calc(100vw - 12px));
   max-width: min(520px, calc(100vw - 12px));
+}
+/* A turn's or the session's Context popover is at least as wide as the prompt box's. A minimum beats a maximum,
+   so this one carries the panel's edge and the cap itself. */
+.chippop.chippop-contextreading {
+  min-width: min(24.62em, 520px, calc(100vw - 12px));
 }
 .chippop-short .chippopitemhead {
   gap: 24px;
@@ -5723,6 +5741,8 @@ button.sbread:hover {
 }
 .modelpop > .railfiltersection {
   flex: none;
+  /* The heading's own padding sets the room above Effort and Speed, as above Model. */
+  padding-top: 0;
 }
 .modelpop > .railfiltersection:last-child {
   border-bottom: 0;
@@ -7213,21 +7233,21 @@ button.railfilterlabel:focus-visible {
    It wraps where the rail's own line refuses to. A card is only as wide as the reader
    dragged the rail, so its line folds what it cannot draw into a count. This line has the
    width of the panel, so it draws every label the session carries and takes a second
-   row where it needs one. Indented to the figures above it, so the heading reads as one
-   block down the same edge. */
+   row where it needs one. It starts at the edge of the title and figures above it, so the
+   heading reads as one block. */
 .sessionlabels {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px 6px;
-  padding: 0 10px 8px calc(0.8em + 16px);
+  padding: 0 10px 8px;
 }
 .sessionlower {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   min-width: 0;
-  padding: 0 10px 8px calc(0.8em + 16px);
+  padding: 0 10px 8px;
   gap: 3px 5px;
 }
 .sessionlower .sessionlabels {
@@ -7249,6 +7269,10 @@ button.railfilterlabel:focus-visible {
   font-size: var(--t-small);
   white-space: nowrap;
   cursor: pointer;
+}
+/* Without labels the press starts its row, at the title's edge. */
+.sessionlabelact:first-child {
+  margin-left: 0;
 }
 .sessionlabels .sessionlabel,
 .sessionlabelact {

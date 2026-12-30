@@ -497,14 +497,20 @@ function isModelBucketWindow(agent: string, limit: RateLimit): boolean {
   return (!limit.scope && limit.window === 'seven_day_overage_included') || (agent === 'codex' && Boolean(limit.scope));
 }
 
-// The reasons that make up the whole status, so the state's own words do not repeat them.
-// An empty answer keeps the longer status when its group still draws saved figures.
 export const USAGE_TIMED_OUT = 'Usage reading timed out.';
+// Why a reading is empty. An empty reading with neither reason ended before the agent answered, except where
+// UsageBook drops the answer of a replaced source, which gives neither reason too.
 export const USAGE_NOT_RETURNED = 'No usable usage reading was returned.';
-const WHOLE_STATUSES: Partial<Record<string, string>> = {
-  [`failed:${USAGE_TIMED_OUT}`]: 'Usage reading timed out',
-  [`empty:${USAGE_NOT_RETURNED}`]: 'No usage figures',
-};
+export const USAGE_OTHER_LOGIN = 'No usage figures were found for this login.';
+
+// The reasons that make up the whole status, so the state's own words do not repeat them.
+function wholeStatus(agent: string, phase: string, detail: string): string | undefined {
+  if (phase === 'failed' && detail === USAGE_TIMED_OUT) return 'Usage reading timed out';
+  if (phase !== 'empty') return undefined;
+  if (detail === USAGE_NOT_RETURNED) return `No usage figures in ${agentLabel(agent)}'s answer`;
+  if (detail === USAGE_OTHER_LOGIN) return 'No usage figures for this login';
+  return 'Usage reading ended before an answer came';
+}
 
 // Returns displayed windows whose reset has not passed, in reading order.
 function liveLimits(usage: AgentUsage, now: number): WindowReading[] {
@@ -563,13 +569,14 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
           waiting: 'Waiting for current work',
           reading: 'Reading usage',
           success: 'Usage read',
-          empty: 'No usable usage reading',
+          // Every empty reading takes a whole status below.
+          empty: '',
           failed: 'Usage reading failed',
         }[state.phase];
         groupStatuses[agent] =
-          WHOLE_STATUSES[`${state.phase}:${state.detail}`] ??
+          wholeStatus(agent, state.phase, state.detail) ??
           (text ? `${text}${state.detail ? `. ${state.detail}` : ''}` : '');
-        return [agent, text ? `${agentLabel(agent)}: ${groupStatuses[agent]}` : ''];
+        return [agent, groupStatuses[agent] ? `${agentLabel(agent)}: ${groupStatuses[agent]}` : ''];
       }),
   );
   for (const agent of agentOrder([...byAgent.keys(), ...Object.keys(statuses)])) {
@@ -650,11 +657,6 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
       });
       figures.push({ percent, unit: SPEND_LABEL.toLowerCase(), level });
       spoken.push(`${percent}% of ${SPEND_SPOKEN}`);
-    }
-    const state = refresh?.agents[agent];
-    if (lines.length && statuses[agent] && state?.phase === 'empty' && state.detail === USAGE_NOT_RETURNED) {
-      groupStatuses[agent] = `No usable usage reading. ${state.detail}`;
-      statuses[agent] = `${label}: ${groupStatuses[agent]}`;
     }
     // Keep agents with only model-scoped limits in their own group. Omit them from the collapsed line, which has no account-wide figure for them.
     if (figures.length) {
@@ -873,7 +875,7 @@ export class UsageBook {
     const { account, reading } = answer;
     if (!this.accepts(agent, source)) return { phase: this.excluded(agent) ? 'excluded' : 'empty', detail: '' };
     if (!this.matchesAccount(agent, account)) {
-      return { phase: 'empty', detail: 'No usage figures were found for this login.' };
+      return { phase: 'empty', detail: USAGE_OTHER_LOGIN };
     }
     if (reading && reading !== 'unavailable' && this.note(agent, reading, source, account)) {
       return { phase: 'success', detail: '' };
