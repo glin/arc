@@ -1,4 +1,5 @@
 import type { CacheLifetime, TurnUsage, UsageContextBand, UsageInferenceClass } from './transcript';
+import { bedrockModelOf, bedrockRegionOf, costModelIdentity } from './domain/model-identity';
 import { compareVersion, parseVersion } from './domain/version';
 import { CODEX_RATE_CARD_SOURCE } from './view/cost.ts';
 
@@ -734,7 +735,7 @@ export function claudeBedrockMultiplier(
   return resolveModelPricing(model, provider, inferenceClass)?.regionalMultiplier ?? 1;
 }
 
-// The multiple of list price that a modern Claude model costs in one region or on a profile other than `global.`.
+// The multiple of list price that a modern Claude model costs in one region or on a Bedrock profile with a known higher price.
 function regionalClaudeMultiplier(model: string | null, govcloud: boolean): number {
   return govcloud && model !== null && GOVCLOUD_CLAUDE.test(model) ? 1.2 : 1.1;
 }
@@ -750,18 +751,17 @@ export function bedrockPriceClass(
   return GOVCLOUD_CLAUDE.test(model) ? 'bedrock-govcloud' : null;
 }
 
-// Bedrock Claude IDs identify inference profiles, including bare anthropic IDs.
-const BEDROCK_CLAUDE_ID = /^(?:([^.]+)\.)?anthropic\.claude-/;
-
+// The multiple of list price that a completed Claude result costs. `modelId` is its model key, which can be a Bedrock ID.
+// The ID gives a route only when it names `model`.
 export function bedrockClaudeListMultiplier(modelId: string, model: string | null): number {
-  const match = BEDROCK_CLAUDE_ID.exec(modelId);
-  return match && match[1] !== 'global' && modernClaude(model)
-    ? regionalClaudeMultiplier(model, match[1] === 'us-gov')
-    : 1;
+  const named = bedrockModelOf(modelId);
+  const matches = named && model && named.model === costModelIdentity(model);
+  const priceClass = matches ? bedrockPriceClass(bedrockRegionOf(named.profile), model) : null;
+  return priceClass ? regionalClaudeMultiplier(model, priceClass === 'bedrock-govcloud') : 1;
 }
 
 // Claude CLI records list-price cost under the list basis.
-// Codex-launched Claude children on a Bedrock profile carry the multiplied cost under a Bedrock basis.
+// Codex-launched Claude children carry a cost that a Bedrock profile scales under a Bedrock basis.
 // That basis names its multiplier. Facts saved before it did so hold the bare name, which means 1.1.
 const RECORDED_LIST_MULTIPLIERS: ReadonlyMap<string, number> = new Map([
   ['list', 1],

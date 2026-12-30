@@ -4954,9 +4954,9 @@ export function claudeCommandResult(
       return incomplete();
     }
     recordedTotal += recordedCost;
-    // Claude Code records list price. The result's model key names the Bedrock inference
-    // profile, and `bedrockClaudeListMultiplier` holds what Bedrock bills on it. The basis of a
-    // scaled cost names the multiplier, so the text beside it can say what it holds.
+    // Claude Code records list price. The result's model key can name a Bedrock profile, and only a
+    // profile of the same model with a known higher price scales the cost. The basis of a scaled
+    // cost names the multiplier, so the text beside it can say what it holds.
     const multiplier = bedrockClaudeListMultiplier(key, model);
     parsedModels.push({
       model,

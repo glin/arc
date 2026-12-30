@@ -2668,7 +2668,7 @@ test('a Claude child on a Bedrock profile pays the profile multiple of the list 
         .payload,
     )?.models.map((part) => part.recordedCost);
   assert.deepEqual(recorded('us.anthropic.claude-opus-5-5[1m]'), [0.55]);
-  assert.deepEqual(recorded('apac.anthropic.claude-opus-5-5'), [0.55]);
+  assert.deepEqual(recorded('apac.anthropic.claude-opus-5-5'), [0.5]);
   assert.deepEqual(recorded('us-gov.anthropic.claude-opus-5-5'), [0.6]);
   assert.deepEqual(recorded('global.anthropic.claude-opus-5-5'), [0.5]);
   assert.deepEqual(recorded('claude-opus-5-5'), [0.5]);
@@ -2682,7 +2682,7 @@ test('a Claude child on a Bedrock profile pays the profile multiple of the list 
     return { dollars: turnCost(turn).dollars, detail: costDetail(turn).join('\n') };
   };
   for (const [profile, dollars, multiplier] of [
-    ['apac', 0.55, '1.1'],
+    ['us', 0.55, '1.1'],
     ['us-gov', 0.6, '1.2'],
   ] as const) {
     const bedrock = card(`${profile}.anthropic.claude-opus-5-5`);
@@ -2717,10 +2717,15 @@ test('a Claude child on a Bedrock profile pays the profile multiple of the list 
     assert.ok(Math.abs((bedrockSpend?.dollars ?? Number.NaN) - dollars) < 1e-9, `priced at ${bedrockSpend?.dollars}`);
     assert.equal(bedrockSpend?.source, `Claude CLI recorded list price, times ${multiplier} for Amazon Bedrock`);
   }
-  assert.deepEqual(
-    [spend('claude-opus-5-5')?.dollars, spend('claude-opus-5-5')?.source],
-    [0.5, 'Claude CLI recorded list price'],
-  );
+  // A key that names no profile with a surcharge costs list.
+  for (const key of [
+    'claude-opus-5-5',
+    'anthropic.claude-opus-5-5',
+    'arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-5-5',
+  ]) {
+    const listed = spend(key);
+    assert.deepEqual([listed?.dollars, listed?.source], [0.5, 'Claude CLI recorded list price'], key);
+  }
 });
 
 test('Claude command model aggregates do not claim an exact request count', () => {

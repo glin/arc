@@ -2995,11 +2995,12 @@ test('Claude rows price all five categories on global and regional Bedrock route
   }
 });
 
-test('a Bedrock model id pays list on global., 1.2 times list on a listed us-gov. profile, and 1.1 times list elsewhere', () => {
+test('a Bedrock model id costs more than list only when it names a route that does', () => {
+  const PROFILE_ARN = 'arn:aws:bedrock:us-east-1:1:inference-profile/';
   const cases: Array<[string, string | null, number]> = [
     ['us.anthropic.claude-fable-5-2', 'claude-fable-5-2', 1.1],
     ['us.anthropic.claude-fable-5-2[1m]', 'claude-fable-5-2', 1.1],
-    ['anthropic.claude-fable-5-2', 'claude-fable-5-2', 1.1],
+    ['anthropic.claude-fable-5-2', 'claude-fable-5-2', 1],
     ['global.anthropic.claude-fable-5-2', 'claude-fable-5-2', 1],
     ['global.anthropic.claude-fable-5-2[1m]', 'claude-fable-5-2', 1],
     ['us.anthropic.claude-mythos-5-2[1m]', 'claude-mythos-5-2', 1.1],
@@ -3008,29 +3009,53 @@ test('a Bedrock model id pays list on global., 1.2 times list on a listed us-gov
     ['us.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1.1],
     ['in.anthropic.claude-opus-5-6', 'claude-opus-5-6', 1.1],
     ['in.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1.1],
-    ['anthropic.claude-opus-5-6', 'claude-opus-5-6', 1.1],
-    ['anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1.1],
+    ['anthropic.claude-opus-5-6', 'claude-opus-5-6', 1],
+    ['anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1],
     ['global.anthropic.claude-opus-5-6', 'claude-opus-5-6', 1],
     ['global.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-6', 1],
     ['us.anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1.1],
     ['us.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1.1],
     ['in.anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1.1],
     ['in.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1.1],
-    ['anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1.1],
-    ['anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1.1],
+    ['anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1],
+    ['anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1],
     ['global.anthropic.claude-sonnet-5-6', 'claude-sonnet-5-6', 1],
     ['global.anthropic.claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 1],
     ['us.anthropic.claude-opus-5-5[1m]', 'claude-opus-5-5', 1.1],
-    ['apac.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
+    ['apac.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1],
+    ...['us', 'eu', 'jp', 'au', 'in'].flatMap((region): Array<[string, string, number]> => [
+      [`${region}.anthropic.claude-opus-5-5-v1`, 'claude-opus-5-5', 1.1],
+      [`${region}.anthropic.claude-opus-5-5-v1[1m]`, 'claude-opus-5-5', 1.1],
+      [`${PROFILE_ARN}${region}.anthropic.claude-opus-5-5-v1:0`, 'claude-opus-5-5', 1.1],
+      [`${region}.anthropic.claude-opus-4-1-20250805-v1:0`, 'claude-opus-4-1', 1],
+    ]),
+    [`${PROFILE_ARN}global.anthropic.claude-opus-5-5-v1:0`, 'claude-opus-5-5', 1],
+    [`${PROFILE_ARN}apac.anthropic.claude-opus-5-5-v1:0`, 'claude-opus-5-5', 1],
+    [
+      'arn:aws-us-gov:bedrock:us-gov-west-1:1:inference-profile/us-gov.anthropic.claude-opus-5-5',
+      'claude-opus-5-5',
+      1.2,
+    ],
+    ['arn:aws-us-gov:bedrock:us-gov-west-1:1:inference-profile/us-gov.anthropic.claude-opus-4-6', 'claude-opus-4-6', 1],
+    ['arn:aws:bedrock:us-east-1:1:application-inference-profile/abc123', 'claude-opus-5-5', 1],
+    ['arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5-v1:0', 'claude-opus-5-5', 1],
     ...GOVCLOUD_PRICED.flatMap((model): Array<[string, string, number]> => [
       [`us-gov.anthropic.${model}`, model, 1.2],
       [`us-gov.anthropic.${model}-20261221-v1:0`, `${model}-20261221`, 1.2],
     ]),
-    ...GOVCLOUD_UNLISTED.map((model): [string, string, number] => [`us-gov.anthropic.${model}`, model, 1.1]),
+    ...GOVCLOUD_UNLISTED.map((model): [string, string, number] => [`us-gov.anthropic.${model}`, model, 1]),
     ['us-gov.anthropic.claude-opus-5-5[1m]', 'claude-opus-5-5[1m]', 1.2],
-    ['anthropic.claude-opus-5-5', 'claude-opus-5-5', 1.1],
+    ['us-gov.anthropic.claude-opus-5-5-20261221-v1:0[1m]', 'claude-opus-5-5', 1.2],
+    ['us.anthropic.claude-opus-5-5', 'claude-opus-5-5-20261221', 1.1],
+    // A profile of another model than the one that answered names no route.
+    ['us-gov.anthropic.claude-opus-4-6', 'claude-opus-5-5', 1],
+    ['us.anthropic.claude-opus-5-6[1m]', 'claude-opus-5-5', 1],
+    ['us.anthropic.claude-opus-5-5', null, 1],
+    ['anthropic.claude-opus-5-5', 'claude-opus-5-5', 1],
     ['global.anthropic.claude-opus-5-5', 'claude-opus-5-5', 1],
     ['claude-opus-5-5', 'claude-opus-5-5', 1],
+    ['claude-opus-5-6', 'claude-opus-5-6', 1],
+    ['claude-opus-5-6[1m]', 'claude-opus-5-6', 1],
   ];
   for (const [modelId, model, multiplier] of cases) {
     assert.equal(bedrockClaudeListMultiplier(modelId, model), multiplier, modelId);
