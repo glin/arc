@@ -2327,12 +2327,16 @@ test.each<[string, TurnUsagePart[], string[]]>([
   const figure = costFigure(toCard(partsTurn(parts), false, NOW));
   assert.deepEqual(shownIncluded(figure), shown);
   const entries = figure.detailList!.entries;
-  assert.deepEqual(
-    entries.slice(entries.findIndex((entry) => entry.group)).map((entry) => entry.label),
-    shown.length
-      ? ['Included above', ...shown.map((row) => row.replace(/ \S+$/, ''))]
-      : entries.map((entry) => entry.label).slice(-1),
-  );
+  const heading = entries.findIndex((entry) => entry.group);
+  if (shown.length) {
+    assert.ok(heading >= 0);
+    assert.deepEqual(
+      entries.slice(heading).map((entry) => entry.label),
+      ['Included above', ...shown.map((row) => row.replace(/ \S+$/, ''))],
+    );
+  } else {
+    assert.equal(heading, -1, 'an empty group appeared below the cost');
+  }
   assert.equal(
     /Bedrock/.test(figure.detail),
     shown.some((row) => row.includes('Bedrock')),

@@ -1000,7 +1000,7 @@ test('lifetime figures held or filled per session equal a calculation from scrat
   let ops = 0;
   let recalculated = 0;
   let taken = 0;
-  let filled = new Set<string>();
+  const filled = new Set<unknown>();
   for (let step = 0; step < 1_000; step++) {
     const change = random(10);
     const file = paths[random(paths.length)];
@@ -1030,8 +1030,11 @@ test('lifetime figures held or filled per session equal a calculation from scrat
       const compared = cache.compare(files, sources, pending, projection.input, quotedAt);
       for (const session of compared?.changed ?? []) {
         if (random(3) === 0) continue;
-        cache.fill(compared!, session, calculate, projection.project);
-        filled.add(session.sessionId);
+        cache.fill(compared!, session, calculate, (facts) => {
+          const projected = projection.project(facts);
+          filled.add(projected);
+          return projected;
+        });
       }
       if (random(2) === 0) continue;
     }
@@ -1049,8 +1052,9 @@ test('lifetime figures held or filled per session equal a calculation from scrat
     assert.deepEqual(cache.last(), scratch);
     ops++;
     recalculated += calculated.length;
-    taken += [...filled].filter((session) => !calculated.includes(session)).length;
-    filled = new Set();
+    // A session can disappear or fall back to an older value without a calculation. Count only the objects a fill made.
+    taken += Object.values(figures).filter((value) => filled.has(value)).length;
+    filled.clear();
   }
   assert.ok(taken > 0, 'no read took a filled result');
   assert.ok(recalculated < ops * sessions.length, 'every change recalculated every session');

@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { afterEach, beforeEach, test, vi } from 'vitest';
+import { afterEach, beforeEach, onTestFinished, test, vi } from 'vitest';
 import { tempDir } from './temproot';
 import { createClaudeUsageLineReducer } from './transcript';
 import { sessionCostProjection, sessionCostUsageOf } from './turncard';
@@ -1851,6 +1851,24 @@ test('a repeated report of a dispatched tree opens no unchanged unrelated transc
 const RECEIPT_COMMAND = 'python dispatch.py --arc-dispatch';
 const receiptLine = (fields: string) => `ARC_DISPATCH_SESSION={"agent":"claude",${fields}}`;
 const CLAIM_CHUNK = 1024 * 1024;
+
+// A same-size rewrite can keep both timestamps on a coarse filesystem. Move only the change time by one nanosecond.
+function controlClaimChangeTime(file: string) {
+  let changed = BigInt(Date.now() - 5_000) * 1_000_000n;
+  const stat = fs.promises.stat;
+  const spy = vi.spyOn(fs.promises, 'stat').mockImplementation(async (target, options) => {
+    const found = await stat(target, options);
+    if (target === file && options?.bigint) {
+      Object.assign(found, { ctimeNs: changed, ctimeMs: changed / 1_000_000n });
+    }
+    return found;
+  });
+  onTestFinished(() => spy.mockRestore());
+  return () => {
+    changed += 1n;
+  };
+}
+
 const dispatchResult = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'dispatch-1', content: '' }] };
 // `cut` puts the end of the first 1 MiB read that many bytes after the start of `ID` or of the key.
 test.each<[string, string, (id: string) => string, { cut?: [from: string, bytes: number]; hidden?: true }?]>([
@@ -1934,14 +1952,21 @@ test.each<[string, string, (id: string) => string, { cut?: [from: string, bytes:
     fs.writeFileSync(file, opening + padding + claim(id.replaceAll('b', 'f')));
     const written = new Date('2026-01-01T00:00:00Z');
     fs.utimesSync(file, written, written);
+    const changeTime = controlClaimChangeTime(file);
     const before = fs.statSync(file);
     assert.deepEqual(await sameSources(fx.parent.file, roots), fx.ids.slice(0, 2));
-    assert.equal(savedClaims(fx.home).transcripts[file].tokens === null, options?.hidden === true);
+    const original = savedClaims(fx.home).transcripts[file];
+    assert.equal(original.tokens === null, options?.hidden === true);
     fs.writeFileSync(file, opening + padding + claim(id));
     fs.utimesSync(file, written, written);
+    changeTime();
     assert.deepEqual([fs.statSync(file).size, fs.statSync(file).mtimeMs], [before.size, before.mtimeMs]);
     for (let report = 0; report < 2; report++)
       assert.deepEqual(await sameSources(fx.parent.file, roots), [fx.parent.sessionId]);
+    // An escaped key or ID forces a full parse even if the index kept the old row.
+    const replaced = savedClaims(fx.home).transcripts[file];
+    assert.notEqual(replaced.revision, original.revision);
+    assert.equal(replaced.tokens === null, options?.hidden === true);
   },
 );
 
@@ -1950,7 +1975,7 @@ test('a report saves no row of a transcript whose change time is under two secon
   vi.stubEnv('ARC_HOME', fx.home);
   const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
   fx.launch();
-  const changed = Math.floor(fs.statSync(fx.grandchild.file).ctimeMs);
+  const changed = Number(fs.statSync(fx.grandchild.file, { bigint: true }).ctimeMs);
   for (const [age, rows] of [
     [1_999, []],
     [2_000, [fx.grandchild.file]],
@@ -1993,7 +2018,7 @@ test('an unreadable foreign transcript refuses a report that has no row for it',
   assert.deepEqual(await sameSources(fx.parent.file, roots), fx.ids.slice(0, 2));
 });
 
-test('a cancelled claim search closes its files', async () => {
+test.each(['on open', 'during a read'] as const)('a cancelled claim search closes its files %s', async (when) => {
   const fx = receiptDispatchFixture(directory(), 'claude', 'claude');
   vi.stubEnv('ARC_HOME', fx.home);
   const roots = { projects: fx.projects, codexSessions: fx.codexSessions };
@@ -2002,17 +2027,28 @@ test('a cancelled claim search closes its files', async () => {
     fx.write('claude', `${index.toString(16).padStart(8, '0')}-aaaa-bbbb-cccc-dddddddddddd`);
   const controller = new AbortController();
   const handles: fs.promises.FileHandle[] = [];
+  let bytes = 0;
   const originalOpen = fs.promises.open;
   const open = vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
     const handle = await originalOpen(file, ...args);
     handles.push(handle);
-    controller.abort();
+    if (when === 'on open') controller.abort();
+    const read = handle.read.bind(handle);
+    // Cancel during a short read. Only its first byte can arrive, even when the file has more to read.
+    handle.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      const pending = read(buffer, offset, controller.signal.aborted ? length : 1, position);
+      controller.abort();
+      const result = await pending;
+      bytes += result.bytesRead;
+      return result;
+    }) as typeof handle.read;
     return handle;
   });
   try {
     await assert.rejects(sessionSourcesAsync(fx.parent.file, roots, false, controller.signal), { name: 'AbortError' });
     // Each of the eight readers opens at most one file after the cancellation.
     assert.ok(handles.length > 0 && handles.length <= 8, String(handles.length));
+    assert.equal(bytes, when === 'on open' ? 0 : 1);
     assert.deepEqual(
       handles.filter((handle) => handle.fd !== -1),
       [],
