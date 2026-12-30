@@ -139,6 +139,7 @@ import {
   UsageResetTimer,
   UsageWriteQueue,
   USAGE_AGENT_ORDER,
+  USAGE_NOT_RETURNED,
   USAGE_OTHER_LOGIN,
 } from './usageview';
 import { usageConfig, type AccountUsageRead, type UsageAccount } from './usageaccount';
@@ -950,17 +951,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         try {
           recovery?.bindSource(entry.identity, source);
         } catch {
-          /* Unknown ownership leaves the question readable. */
+          /* The source is bound once this window owns the question. */
         }
       }
     }
     if (recovery) questionEvidence.reconcile(recovery, sourceFor);
-    const waiting = host.waiting(sourceFor);
+    const held = new Set<string>();
+    const waiting = host.waiting(sourceFor, held);
     panel.setAsks(
       waiting.flatMap((entry) => {
         const session = entry.session;
         return session ? [{ session, ask: entry.ask }] : [];
       }),
+      held,
     );
   };
   panel.onRecoveryOrigin = (origin) => {
@@ -1687,9 +1690,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const revisionAtStart = usageLogin.revision('codex');
       const currentLogin = () => agent !== 'codex' || revisionAtStart === usageLogin.revision('codex');
       let usageFailure = '';
-      // The check of the newest login change reads again, so this reading's attempt goes to it.
-      const passToCheck = () => {
+      // The check of the newest login change reads again, so this reading's attempt goes to it. Without one, it ends here.
+      const passToCheck = (failure = '') => {
         if (usageLogin.hasReader('codex')) usageReads.handOver(agent, operation);
+        else usageReads.result(agent, attempt, failure ? 'failed' : 'empty', failure, operation);
       };
       const readAccount = async () => {
         if (agent === 'claude') await usageGate.refresh();
@@ -1743,7 +1747,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
         } catch (error) {
           if (!currentLogin()) {
-            passToCheck();
+            passToCheck((error as Error).message);
             return;
           }
           if (!discovered) usage.resolveDiscovery(agent, source, revision, true);
@@ -1920,13 +1924,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       agent,
       force,
       async (force, operation) => {
-        if (loginRead !== undefined && loginRead !== usageLogin.revision('codex')) return;
         const revisionAtStart = usageLogin.revision('codex');
         const loginMoved = () => agent === 'codex' && revisionAtStart !== usageLogin.revision('codex');
-        const passToCheck = () => {
+        const passToCheck = (failure = '') => {
           if (usageLogin.hasReader('codex')) usageReads.handOver(agent, operation);
+          else usageReads.result(agent, attempt, failure ? 'failed' : 'empty', failure, operation);
         };
         if (loginRead !== undefined) usageReads.takeOver(agent, operation);
+        // An outdated check holds the attempts passed to it, so it passes them on before it returns.
+        if (loginRead !== undefined && loginRead !== usageLogin.revision('codex')) return passToCheck();
         const identifyCodex =
           agent === 'codex' && (loginRead !== undefined || (!usage.accountKey(agent) && !usage.excluded(agent)));
         const cwd = identifyCodex ? (workspaceCwd() ?? usageCwd) : (mcpCwd ?? workspaceCwd());
@@ -2059,12 +2065,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             undefined,
             async (reading, failure, account) => {
               if (loginMoved()) {
-                passToCheck();
+                passToCheck(failure);
                 return;
               }
-              // A check that could not read the account reports why. A null key is not another login.
-              if (loginRead !== undefined && account.key === null && usage.accountKey(agent)) {
-                usageReads.result(agent, attempt, 'failed', failure || 'Codex did not report its login.', operation);
+              // A check reports why it failed. Figures without a login are not those of another login.
+              if (
+                loginRead !== undefined &&
+                usage.accountKey(agent) &&
+                (account.key === null || (failure && !usage.matchesAccount(agent, account)))
+              ) {
+                const phase = failure ? 'failed' : 'empty';
+                const empty = account.refusal === 'other' ? USAGE_OTHER_LOGIN : USAGE_NOT_RETURNED;
+                usageReads.result(agent, attempt, phase, failure || empty, operation);
                 return;
               }
               await finishUsageRead(agent, { account, reading }, source, attempt, operation, failure);
@@ -2123,7 +2135,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             );
           }
         } catch (error) {
-          if (loginMoved()) passToCheck();
+          if (loginMoved()) passToCheck((error as Error).message);
           else usageReads.result(agent, attempt, 'failed', (error as Error).message, operation);
           // Mark failed control reads silent to avoid repeated automatic process starts. Explicit refresh requests clear usage and model silent marks.
           if (resolvedMcpOwner && initialMcpRevision !== null) {

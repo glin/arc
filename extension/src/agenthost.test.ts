@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { AskAnswer } from './agentwire';
 import { readClaudeAccountKey } from './claudeprofile';
 import { afterEach, onTestFinished, test, vi } from 'vitest';
 import assert from 'node:assert';
@@ -6,7 +7,7 @@ import { CONTEXT_FRAME_BYTES, contextFrameId } from './contextframe';
 import { launchSpeed, sessionSettingStore, type FastToggleResult, type SpeedState } from './composerview';
 import type { ServiceTier } from './launchpolicy';
 import type { ModelChoice } from './agentwire';
-import { UsageWriteQueue } from './usageview';
+import { UsageWriteQueue, USAGE_NOT_RETURNED, USAGE_OTHER_LOGIN } from './usageview';
 import * as fs from 'node:fs';
 import fsBuiltin from 'node:fs';
 import osBuiltin from 'node:os';
@@ -1272,6 +1273,127 @@ test('a native request with the exact original tool identity uses its fresh tran
   const response = after.children[0].sent().at(-1)?.response as any;
   assert.equal(response.request_id, 'fresh');
   assert.equal(response.response.updatedInput.answers['Which option?'], 'Use the third option');
+  after.host.dispose();
+});
+
+test.each([
+  { owner: true, decision: 'answer', saved: 'unknown' },
+  { owner: true, decision: 'deny', saved: undefined },
+  { owner: false, decision: 'answer', saved: 'unknown' },
+  { owner: false, decision: 'deny', saved: undefined },
+] as const)(
+  'a question asked again after an unconfirmed answer takes one $decision where the window owns saved questions = $owner',
+  async ({ owner, decision, saved }) => {
+    const root = tempDir('question-asked-again-');
+    const earlier = recoveryAt(root, '1', { dead: () => false });
+    const before = await recoveryHost(earlier);
+    before.children[0].say(questionRequest('old', 'same'));
+    earlier.begin(earlier.entries()[0].identity, null);
+    // A predecessor that has not closed still owns the saved questions.
+    if (owner) before.host.dispose();
+    const store = recoveryAt(root, '2', { dead: () => false });
+    const after = await recoveryHost(store);
+    after.children[0].say(questionRequest('fresh', 'same'));
+    const [asked] = after.host.waiting();
+    assert.equal(asked.ask.kind === 'question' && asked.ask.recovery, undefined);
+    const answer: AskAnswer =
+      decision === 'deny'
+        ? { decision, reason: 'No' }
+        : { decision, answers: { 'Which option?': { labels: ['One'], written: '' } } };
+    const written = after.children[0].sent().length;
+    assert.equal(after.host.answer('one', 'fresh', answer), true);
+    assert.equal(after.host.answer('one', 'fresh', answer), false);
+    assert.equal(after.children[0].sent().length, written + 1);
+    assert.deepEqual(after.host.waiting(), []);
+    if (!owner) {
+      before.host.dispose();
+      assert.deepEqual(after.host.waiting(), []);
+    }
+    assert.equal(store.entries()[0]?.disposition, saved);
+    after.host.dispose();
+  },
+);
+
+test.each([true, false])(
+  'a failed send of a question asked again keeps it unconfirmed where the window owns saved questions = %s',
+  async (owner) => {
+    const root = tempDir('question-asked-again-failed-');
+    const earlier = recoveryAt(root, '1', { dead: () => false });
+    const before = await recoveryHost(earlier);
+    before.children[0].say(questionRequest('old', 'same'));
+    earlier.begin(earlier.entries()[0].identity, null);
+    if (owner) before.host.dispose();
+    const after = await recoveryHost(recoveryAt(root, '2', { dead: () => false }));
+    after.children[0].say(questionRequest('fresh', 'same'));
+    after.children[0].stdin.write = () => {
+      throw new Error('closed');
+    };
+    const answer: AskAnswer = { decision: 'answer', answers: { 'Which option?': { labels: ['One'], written: '' } } };
+    assert.equal(after.host.answer('one', 'fresh', answer), false);
+    after.children[0].exit(1);
+    if (!owner) before.host.dispose();
+    const [card] = after.host.waiting();
+    assert.equal(card.recovered?.disposition, 'unknown');
+    assert.equal(card.ask.kind === 'question' && card.ask.recovery?.blocked, true);
+    after.host.dispose();
+  },
+);
+
+test('an answer that takes over the saved questions keeps what the earlier window saved last', async () => {
+  const root = tempDir('question-takeover-');
+  const before = await recoveryHost(recoveryAt(root, '1', { dead: () => false }));
+  before.children[0].say(questionRequest('old', 'same'));
+  const store = recoveryAt(root, '2', { dead: () => false });
+  const after = await recoveryHost(store);
+  after.children[0].say(questionRequest('fresh', 'same'));
+  before.children[0].say(questionRequest('later', 'later'));
+  const write = after.children[0].stdin.write.bind(after.children[0].stdin);
+  after.children[0].stdin.write = (line: string) => {
+    before.host.dispose();
+    return write(line);
+  };
+  assert.equal(after.host.answer('one', 'fresh', { decision: 'deny', reason: 'No' }), true);
+  assert.deepEqual(
+    store.entries().map((entry) => entry.ask.toolUseId),
+    ['later'],
+  );
+  after.host.dispose();
+});
+
+test.each(['settle', 'bindSource', 'closeSession'] as const)(
+  '%s reads the saved questions again when it takes ownership',
+  (change) => {
+    const root = tempDir('question-takeover-store-');
+    const first = recoveryAt(root, '1', { dead: () => false });
+    const capture = (session: string) =>
+      assert.equal(first.capture('claude', session, WS, { ...savedAsk(), toolUseId: session }), true);
+    capture('one');
+    const second = recoveryAt(root, '2', { dead: () => false });
+    capture('two');
+    first.release();
+    const [one] = second.entries();
+    if (change === 'settle') second.settle(one.identity, 'declined');
+    else if (change === 'bindSource') second.bindSource(one.identity, path.join(root, 'source.jsonl'));
+    else second.closeSession('one');
+    assert.equal(
+      second.entries().some((entry) => entry.session === 'two'),
+      true,
+    );
+  },
+);
+
+test('a saved question stays hidden until this window owns the saved questions', async () => {
+  const root = tempDir('question-hidden-');
+  const before = await recoveryHost(recoveryAt(root, '1', { dead: () => false }));
+  before.children[0].say(questionRequest());
+  const after = fakeHost(undefined, undefined, { recovery: recoveryAt(root, '2', { dead: () => false }) });
+  const held = new Set<string>();
+  assert.deepEqual(after.host.waiting(undefined, held), []);
+  assert.deepEqual([...held], ['session']);
+  before.host.dispose();
+  held.clear();
+  assert.equal(after.host.waiting(undefined, held).length, 1);
+  assert.deepEqual([...held], []);
   after.host.dispose();
 });
 
@@ -7173,6 +7295,7 @@ function agentMessagePanel(session: AgentSession, revision: () => string, contro
     'agentMessageUnavailable',
     'messageTargetRefusal',
     'agentMessageWaiting',
+    'questionHeld',
     'queueAgentMessage',
     'queueHandoffInProgress',
   ];
@@ -7393,17 +7516,14 @@ test('a named reader answer reaches the idle Codex child past an ordinary queued
     );
 });
 
-test('a named answer refuses a repeated live question with prior unknown recovery without changing the raw ask', async () => {
+test('a named answer refuses a repeated live question with prior unknown recovery, which the panel shows as live', async () => {
   const root = tempDir('named-question-recovery-');
   const store = recoveryAt(root, '1');
   const f = await pendingQuestionMessageHost({ recovery: store });
   store.begin(store.entries()[0].identity, null);
   f.host.setRecovery(recoveryAt(root, '2'));
   const published = f.host.waiting()[0].ask;
-  const raw = f.session.state().asks[0];
-  assert.equal(published.kind === 'question' && published.recovery?.blocked, true);
-  assert.equal(raw.kind === 'question' && raw.recovery, undefined);
-  assert.equal(f.host.answer('cx', 'call-ask', { decision: 'answer', answers: {} }), false);
+  assert.equal(published.kind === 'question' && published.recovery, undefined);
   const write = f.child.stdin.write.bind(f.child.stdin);
   f.child.stdin.write = (line: string) => {
     const result = write(line);
@@ -7432,7 +7552,7 @@ test('a named answer retains unknown native delivery across recovery replacement
   assert.equal((await sending).status, 'unknown');
   f.host.setRecovery(recoveryAt(root, '2'));
   const published = f.host.waiting()[0].ask;
-  assert.equal(published.kind === 'question' && published.recovery?.blocked, true);
+  assert.equal(published.kind === 'question' && published.recovery, undefined);
   f.host.dispose();
   const after = fakeHost(undefined, undefined, { recovery: recoveryAt(root, '3') });
   onTestFinished(() => after.host.dispose());
@@ -9576,7 +9696,10 @@ test.each(['identity', 'rate limit identity', 'another workspace'])(
       () => child,
       undefined,
       (reading, failure, account) => {
-        assert.equal(book.finishRead('codex', { account, reading }, 0, failure).phase, 'empty');
+        const result = book.finishRead('codex', { account, reading }, 0, failure);
+        assert.equal(result.phase, 'empty');
+        if (unverified !== 'identity')
+          assert.equal(result.detail, unverified === 'another workspace' ? USAGE_OTHER_LOGIN : USAGE_NOT_RETURNED);
       },
       undefined,
       (supported, _source, account) => {

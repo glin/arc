@@ -114,7 +114,12 @@ import {
 import { ARC_IDENTITY } from './identity';
 import { sessionHookEnvironment, sessionHookRuntime } from './bundledtools';
 import { sentence } from './sessionwrites';
-import { QuestionRecovery, questionIdentity, type RecoveredQuestion } from './questionrecovery';
+import {
+  QuestionRecovery,
+  questionIdentity,
+  type QuestionDisposition,
+  type RecoveredQuestion,
+} from './questionrecovery';
 import { buildQuestionReply, type QuestionReply } from './codexreply';
 import {
   admitClaudeSessionComponents,
@@ -328,13 +333,9 @@ function codexUsage(options: ConstructorParameters<typeof CodexWire>[0]) {
   let opening: ReturnType<typeof wire.usageAccount> | undefined;
   let reportedKey: string | null = null;
   const lookup = async (rediscover: boolean, refreshToken = false) => {
-    try {
-      const account = await wire.usageAccount(rediscover, refreshToken);
-      reportedKey = account.key;
-      return account;
-    } catch {
-      throw new Error('Codex did not report its login.');
-    }
+    const account = await wire.usageAccount(rediscover, refreshToken);
+    reportedKey = account.key;
+    return account;
   };
   const start = () => {
     opening ??= lookup(false).catch(() => ({ key: null, workspace: null, supported: true }));
@@ -357,14 +358,25 @@ function codexUsage(options: ConstructorParameters<typeof CodexWire>[0]) {
         const current = refreshAuthentication ? await lookup(true, true) : discovered;
         const initial = await start();
         if (!current.supported || !initial.key || initial.key !== current.key)
-          return { key: null, reading: null, identityRefused: true };
+          return {
+            key: null,
+            reading: null,
+            identityRefused: true,
+            ...(initial.key && current.key ? { refusal: 'other' as const } : {}),
+          };
         const answer = await wire.rateLimits();
+        const missing = typeof answer.accountId !== 'string';
         if (
           current.key !== reportedKey ||
           typeof answer.accountId !== 'string' ||
           current.workspace !== usageIdentityHash(answer.accountId)
         )
-          return { key: null, reading: null, identityRefused: true };
+          return {
+            key: null,
+            reading: null,
+            identityRefused: true,
+            refusal: missing ? ('missing' as const) : ('other' as const),
+          };
         return { key: current.key, reading: readRateLimits(answer, Date.now()), identityRefused: false };
       } catch {
         throw new Error('Codex did not return usage figures.');
@@ -497,9 +509,12 @@ export interface Driver {
   usageSupported?(rediscover?: boolean): Promise<boolean>;
   openingUsageKey?(): Promise<string | null>;
   discoveredUsageKey?(): string | null;
-  readCodexUsage?(
-    refreshAuthentication: boolean,
-  ): Promise<{ key: string | null; reading: UsageReadResult; identityRefused: boolean }>;
+  readCodexUsage?(refreshAuthentication: boolean): Promise<{
+    key: string | null;
+    reading: UsageReadResult;
+    identityRefused: boolean;
+    refusal?: UsageAccount['refusal'];
+  }>;
   // The provider's model catalog. The control read uses no model tokens.
   models?(): Promise<ModelList | null>;
   appliedDefaults?(): Promise<AppliedDefaults>;
@@ -2364,9 +2379,9 @@ export class AgentSession {
   async rateLimits(refreshAuthentication = false): Promise<AccountUsageRead> {
     const account = this.account ?? (await this.usageIdentity());
     if (this.driver.readCodexUsage) {
-      const { key, reading, identityRefused } = await this.driver.readCodexUsage(refreshAuthentication);
+      const { key, reading, identityRefused, refusal } = await this.driver.readCodexUsage(refreshAuthentication);
       if (identityRefused) this.usageIdentityRefused = true;
-      return { account: this.accountInFolder(key), reading };
+      return { account: { ...this.accountInFolder(key), ...(refusal ? { refusal } : {}) }, reading };
     }
     return { account, reading: this.driver.rateLimits ? await this.driver.rateLimits(refreshAuthentication) : null };
   }
@@ -4385,14 +4400,53 @@ export class AgentHost {
   private recovery?: QuestionRecovery;
   private readonly recoveryAsks = new Map<string, Ask>();
   private readonly completedLiveQuestions = new Set<string>();
+  // Questions that the reader answered or dismissed live in this window.
+  private readonly pressedQuestions = new Set<string>();
+  // Presses that saved an attempt, which only a failed send takes back.
+  private readonly attemptedQuestions = new Set<string>();
+  // Presses that already reported a failed save.
+  private readonly warnedQuestions = new Set<string>();
+  // Outcomes that wait until this window owns the saved questions.
+  private readonly unsavedOutcomes = new Map<string, QuestionDisposition>();
   // Saved questions that the agent closed and whose outcome is not known yet, by ask key.
   private readonly settlingQuestions = new Map<string, { identity: string; session: AgentSession }>();
 
   setRecovery(recovery: QuestionRecovery): void {
     this.recovery?.release();
     this.completedLiveQuestions.clear();
+    this.pressedQuestions.clear();
+    this.attemptedQuestions.clear();
+    this.warnedQuestions.clear();
+    this.unsavedOutcomes.clear();
     this.settlingQuestions.clear();
     this.recovery = recovery;
+  }
+  private recordOutcome(identity: string, outcome: Extract<WireEvent, { kind: 'askResolved' }>['outcome']): void {
+    if (!outcome) return;
+    if (outcome === 'failed') {
+      // The send definitely failed, so the question comes back.
+      this.pressedQuestions.delete(identity);
+      this.completedLiveQuestions.delete(identity);
+      if (!this.attemptedQuestions.delete(identity)) return;
+    } else if (!this.recovery!.owns(true)) {
+      this.unsavedOutcomes.set(identity, outcome);
+      return;
+    }
+    try {
+      this.recovery!.settle(identity, outcome === 'failed' ? 'unresolved' : outcome);
+    } catch {
+      if (!this.warnedQuestions.delete(identity)) this.options.onRecoveryFailure?.();
+    }
+  }
+  private saveOutcomes(): void {
+    for (const [identity, disposition] of this.unsavedOutcomes) {
+      this.unsavedOutcomes.delete(identity);
+      try {
+        this.recovery!.settle(identity, disposition);
+      } catch {
+        this.options.onRecoveryFailure?.();
+      }
+    }
   }
   // A process that ended can no longer report an outcome, so its saved question shows again.
   private forgetSettling(session: AgentSession): void {
@@ -4611,11 +4665,7 @@ export class AgentHost {
                 // A question that closed without a known answer comes back as a recovery card.
                 if (event.outcome && event.outcome !== 'failed' && !(settled && event.outcome === 'unknown'))
                   this.completedLiveQuestions.add(questionIdentity(state.agent, state.sessionId, state.cwd, ask));
-                try {
-                  this.recovery.resolved(state.agent, state.sessionId, state.cwd, ask, event);
-                } catch {
-                  this.options.onRecoveryFailure?.();
-                }
+                this.recordOutcome(questionIdentity(state.agent, state.sessionId, state.cwd, ask), event.outcome);
               }
               this.recoveryAsks.delete(askKey);
             }
@@ -5217,7 +5267,11 @@ export class AgentHost {
   }
 
   // Lists all asks waiting on the reader across this window's sessions.
-  waiting(sourceFor = this.options.recoverySource): {
+  // `held` receives the sessions of the saved questions that this window hides until it owns them.
+  waiting(
+    sourceFor = this.options.recoverySource,
+    held?: Set<string>,
+  ): {
     key: string;
     session: string | null;
     ask: Ask;
@@ -5226,57 +5280,47 @@ export class AgentHost {
     const out: { key: string; session: string | null; ask: Ask; recovered?: RecoveredQuestion }[] = [];
     const live = new Set<string>();
     let entries = this.recovery?.entries() ?? [];
-    const owned = entries.length ? this.recovery!.owns() : false;
-    if (owned) entries = this.recovery!.entries();
-    const savedByIdentity = new Map(entries.map((entry) => [entry.identity, entry]));
+    // Saved questions show only in the window that owns them.
+    const owned = (entries.length > 0 || this.unsavedOutcomes.size > 0) && this.recovery!.owns();
+    if (owned) {
+      this.saveOutcomes();
+      entries = this.recovery!.entries();
+    }
     for (const session of this.sessions.values()) {
       const state = session.state();
       for (const ask of state.asks) {
-        let published = ask;
-        if (ask.kind === 'question' && state.sessionId) {
-          const identity = questionIdentity(state.agent, state.sessionId, state.cwd, ask);
-          live.add(identity);
-          const saved = savedByIdentity.get(identity);
-          if (
-            saved &&
-            saved.activation !== this.recovery?.options.activation &&
-            (saved.disposition === 'unknown' || !owned)
-          )
-            published = {
-              ...ask,
-              recovery: {
-                blocked: true,
-                detail: ask.sendsNothing
-                  ? 'The earlier answer has no confirmed delivery.'
-                  : 'The earlier answer has no confirmed delivery. Decline dismisses this saved question.',
-              },
-            };
-        }
-        out.push({ key: session.key, session: state.sessionId, ask: published });
+        if (ask.kind === 'question' && state.sessionId)
+          live.add(questionIdentity(state.agent, state.sessionId, state.cwd, ask));
+        out.push({ key: session.key, session: state.sessionId, ask });
       }
     }
     const settling = new Set([...this.settlingQuestions.values()].map((entry) => entry.identity));
     for (const entry of entries) {
       if (live.has(entry.identity) || settling.has(entry.identity)) continue;
-      if (entry.activation === this.recovery?.options.activation && this.completedLiveQuestions.has(entry.identity))
+      if (
+        this.completedLiveQuestions.has(entry.identity) &&
+        (entry.activation === this.recovery?.options.activation || this.pressedQuestions.has(entry.identity))
+      )
         continue;
+      if (!owned) {
+        held?.add(entry.session);
+        continue;
+      }
       const waiting = out.some((open) => !open.recovered && open.session === entry.session);
       const secret = entry.ask.questions.some((q) => q.secret);
       const sourceUnavailable = Boolean(
         sourceFor && (!entry.source || sourceFor(entry.agent, entry.session) !== entry.source),
       );
-      const blocked = !owned || sourceUnavailable || entry.disposition === 'unknown' || waiting || secret;
-      const detail = !owned
-        ? 'Another window owns this saved question. Read it here or return to that window.'
-        : sourceUnavailable
-          ? 'The saved session cannot be identified yet. You can read this question or dismiss it.'
-          : entry.disposition === 'unknown'
-            ? 'The agent did not confirm this answer.'
-            : waiting
-              ? 'Answer the current agent request first, or dismiss this saved question.'
-              : secret
-                ? 'Ask the agent for a fresh question in the Prompt box. Enter the secret only in that new question.'
-                : '';
+      const blocked = sourceUnavailable || entry.disposition === 'unknown' || waiting || secret;
+      const detail = sourceUnavailable
+        ? 'The saved session cannot be identified yet. You can read this question or dismiss it.'
+        : entry.disposition === 'unknown'
+          ? 'The agent did not confirm this answer.'
+          : waiting
+            ? 'Answer the current agent request first, or dismiss this saved question.'
+            : secret
+              ? 'Ask the agent for a fresh question in the Prompt box. Enter the secret only in that new question.'
+              : '';
       out.push({
         key: entry.ask.id,
         session: entry.session,
@@ -5295,22 +5339,22 @@ export class AgentHost {
     if (this.recovery && state.sessionId && ask.kind === 'question') {
       const identity = questionIdentity(state.agent, state.sessionId, state.cwd, ask);
       const saved = this.recovery.entries().find((entry) => entry.identity === identity);
-      if (saved && saved.activation !== this.recovery.options.activation) {
-        if (answer.decision === 'deny') {
-          try {
-            this.recovery.settle(identity, 'declined');
-          } catch {
-            return false;
-          }
-          return session.answer(id, answer);
-        }
-        if (saved.disposition === 'unknown' || !this.recovery.owns()) return false;
-      }
-      if (saved)
+      const earlier = saved && saved.activation !== this.recovery.options.activation;
+      // A saved question card keeps its refusals.
+      if (earlier && recovered && (saved.disposition === 'unknown' || !this.recovery.owns())) return false;
+      this.pressedQuestions.add(identity);
+      this.attemptedQuestions.delete(identity);
+      this.warnedQuestions.delete(identity);
+      // The agent asks an earlier question again, so a live answer goes out whatever the saved entry holds.
+      // Only the window that owns the saved questions writes to the entry.
+      if (earlier && !this.recovery.owns()) return session.answer(id, answer);
+      if (saved && !(earlier && saved.disposition === 'unknown'))
         try {
           this.recovery.begin(identity, null);
+          this.attemptedQuestions.add(identity);
         } catch {
           if (recovered) return false;
+          this.warnedQuestions.add(identity);
           this.options.onRecoveryFailure?.();
         }
     }

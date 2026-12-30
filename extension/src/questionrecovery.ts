@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFileAtomically } from './atomicfile';
-import type { AskAnswer, GuardedReceipt, QuestionAsk, WireEvent } from './agentwire';
+import type { AskAnswer, GuardedReceipt, QuestionAsk } from './agentwire';
 import { asyncQuestionItem, buildQuestionReply, parseQuestionReply } from './codexreply';
 
 export type QuestionDisposition = 'unresolved' | 'unknown' | 'answered' | 'declined' | 'cancelled';
@@ -332,7 +332,12 @@ export class QuestionRecovery {
   entries(): RecoveredQuestion[] {
     return this.data.questions.filter(outstanding).map((entry) => structuredClone(entry));
   }
+  // A change takes ownership before it reads `data`, because a takeover reloads the file.
+  private takeOwnership(): void {
+    if (!this.acquired) this.owns(true);
+  }
   bindSource(identity: string, source: string): void {
+    this.takeOwnership();
     const entry = this.data.questions.find((q) => q.identity === identity);
     if (!entry || entry.source) return;
     this.save({
@@ -344,6 +349,7 @@ export class QuestionRecovery {
     return this.entries().find((entry) => entry.ask.id === id) ?? null;
   }
   settle(identity: string, disposition: QuestionDisposition, deliverySession?: string): void {
+    this.takeOwnership();
     const saved = this.data.questions.find((entry) => entry.identity === identity);
     if (!saved) return;
     const uncertain = outstanding({ disposition } as RecoveredQuestion);
@@ -365,6 +371,7 @@ export class QuestionRecovery {
     });
   }
   begin(identity: string, text: string | null, attemptId: string = randomUUID()): void {
+    this.takeOwnership();
     const entry = this.data.questions.find((q) => q.identity === identity);
     if (!entry || entry.disposition !== 'unresolved')
       throw new Error('This answer has already been sent. Its delivery is unknown.');
@@ -409,6 +416,7 @@ export class QuestionRecovery {
     });
   }
   closeSession(session: string): void {
+    this.takeOwnership();
     const identities = this.entries()
       .filter((entry) => entry.session === session)
       .map((entry) => entry.identity);
@@ -421,20 +429,10 @@ export class QuestionRecovery {
       ),
     });
   }
-  resolved(
-    agent: string,
-    session: string,
-    cwd: string,
-    ask: QuestionAsk,
-    event: Extract<WireEvent, { kind: 'askResolved' }>,
-  ): void {
-    const identity = questionIdentity(agent, session, cwd, ask);
-    if (!event.outcome) return;
-    this.settle(identity, event.outcome === 'failed' ? 'unresolved' : event.outcome);
-  }
   reconcile(session: string, source: string, text: string, identities?: ReadonlySet<string>): void {
     const replies = parseQuestionReply(text);
     if (!replies) return;
+    this.takeOwnership();
     for (const entry of this.data.questions.filter(outstanding)) {
       if (
         (identities && !identities.has(entry.identity)) ||

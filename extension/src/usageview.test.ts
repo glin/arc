@@ -156,7 +156,7 @@ test('failed and empty groups omit the provider prefix while accessible refresh 
   ]) {
     for (const [phase, detail, text] of [
       ['failed', 'refresh to retry.', 'Usage reading failed. refresh to retry.'],
-      ['empty', USAGE_NOT_RETURNED, `No usage figures in ${label}'s answer`],
+      ['empty', USAGE_NOT_RETURNED, `${label} did not report any usage`],
       ['empty', USAGE_OTHER_LOGIN, 'No usage figures for this login'],
       ['empty', '', 'Usage reading ended before an answer came'],
     ] as const) {
@@ -164,15 +164,32 @@ test('failed and empty groups omit the provider prefix while accessible refresh 
       const bar = usageBar([], NOW, refresh)!;
       assert.equal(bar.groups[0].status, text);
       assert.equal(bar.groups[0].age, '');
-      assert.ok(bar.name.includes(`${label}: ${text}`));
-      assert.ok(bar.refresh!.name.includes(`${label}: ${text}`));
-      assert.equal(bar.refresh!.announcement, `${label}: ${text}`);
+      // A status that starts with the agent's name is not named a second time.
+      const spoken = text.startsWith(label) ? text : `${label}: ${text}`;
+      assert.ok(bar.name.includes(spoken));
+      assert.ok(bar.refresh!.name.includes(spoken));
+      assert.equal(bar.refresh!.announcement, spoken);
       // A group that still draws saved figures gives the same reason.
       const kept = usageBar([usage({ agent })], NOW, refresh)!;
       assert.equal(kept.groups[0].status, text);
-      assert.equal(kept.refresh!.announcement, `${label}: ${text}`);
+      assert.equal(kept.refresh!.announcement, spoken);
     }
   }
+});
+
+test('a Claude answer without limits says that no usage was reported', () => {
+  const none = 'Claude did not report any usage';
+  const read = (phase: 'success' | 'unavailable', over: Parameters<typeof usage>[0]) =>
+    usageBar([usage(over)], NOW, { id: 1, agents: { claude: { phase, detail: '' } } })!.groups[0].none;
+  assert.equal(read('success', { windows: [] }), none);
+  // No answer yet, an account without limits, and limits whose reset passed keep the plain line.
+  const waiting = usageBar([{ ...usage({ windows: [] }), checkedAt: null }], NOW, {
+    id: 1,
+    agents: { claude: { phase: 'reading', detail: '' } },
+  })!;
+  assert.equal(waiting.groups[0].none, undefined);
+  assert.equal(read('unavailable', { windows: [] }), undefined);
+  assert.equal(read('success', { windows: [reading({ resetsAtSeconds: seconds(NOW - 1) })] }), undefined);
 });
 
 test('usage progress survives absent or expired figures and retains retry after mixed outcomes', () => {

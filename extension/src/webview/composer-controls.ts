@@ -93,7 +93,7 @@ export function UsageOpenView(props: { bar: UsageBar; sendToHost(message: PanelT
             ]),
           ),
           group.status ? h('div', { class: 'sbstatus' }, [h(WarningSign, {}), group.status]) : null,
-          !group.lines.length && !group.status ? h('div', { class: 'sbnone' }, 'No usage reading') : null,
+          !group.lines.length && !group.status ? h('div', { class: 'sbnone' }, group.none ?? 'No usage reading') : null,
           group.lines.length
             ? h(
                 'div',

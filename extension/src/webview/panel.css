@@ -3572,15 +3572,15 @@ textarea.caskwritten {
 /* The agent's own short label for a question, drawn the way a stat chip is. It sits inside
    the legend, so it is read out with the question rather than as a line of its own. */
 .caskkey {
-  display: inline-block;
-  margin-right: 7px;
+  display: block;
+  width: fit-content;
+  margin-bottom: 7px;
   padding: 0 6px;
   border-radius: 8px;
   background: var(--chipbg);
   font-size: var(--t-small);
   font-weight: 400;
   color: var(--idle);
-  vertical-align: 1px;
 }
 .caskhint {
   margin: 7px 0 5px;

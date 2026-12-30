@@ -51529,6 +51529,7 @@ function agentMessageHost(agent: 'claude' | 'codex') {
     'keepaliveEligibility',
     'agentMessageUnavailable',
     'agentMessageWaiting',
+    'questionHeld',
     'queueAgentMessage',
     'messageTargetRefusal',
     'openingRefusal',

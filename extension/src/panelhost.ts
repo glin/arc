@@ -2539,6 +2539,8 @@ export class PanelProvider implements vscode.Disposable {
   private claudeEffectiveModes: Record<string, string> = {};
   // Live agent requests by session. Composer payloads retain them until the host accepts an answer.
   private asks: { session: string; ask: Ask }[] = [];
+  // Sessions with a saved question that this window hides until it owns it.
+  private heldQuestions?: ReadonlySet<string>;
   // Model catalogs by agent and prompt settings by session.
   private models: Record<string, ModelChoice[]> = {};
   // Display names from every model list, built once per change of the lists. A card draw only looks them up.
@@ -4396,6 +4398,7 @@ export class PanelProvider implements vscode.Disposable {
   // Guarded facts that show pending work hold a continuation even while the session rows cannot confirm membership.
   // `passRecoveredMessages` has the meaning it has in `readerWork`.
   public continuationWork(session: string, passRecoveredMessages = false): 'none' | 'pending' | 'absent' | 'unknown' {
+    if (this.questionHeld(session)) return 'pending';
     const work = this.readerWork(session, passRecoveredMessages);
     if (work === 'pending' || work === 'absent') return work;
     const facts = this.guardedTargetFacts(session);
@@ -8652,14 +8655,21 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Update request forms and affected session-list statuses without reading transcripts.
-  public setAsks(asks: readonly { session: string; ask: Ask }[]): void {
+  public setAsks(asks: readonly { session: string; ask: Ask }[], held: ReadonlySet<string> = new Set()): void {
+    const released = [...(this.heldQuestions ?? [])].filter((session) => !held.has(session));
+    this.heldQuestions = held;
     const next = asks.map((entry) => ({ session: entry.session, ask: entry.ask }));
-    if (JSON.stringify(next) === JSON.stringify(this.asks)) {
-      return;
+    if (JSON.stringify(next) !== JSON.stringify(this.asks)) {
+      this.asks = next;
+      void this.post({ type: 'usage', usage: this.usagePayload() });
+      this.postRail(true, 'setAsks');
     }
-    this.asks = next;
-    void this.post({ type: 'usage', usage: this.usagePayload() });
-    this.postRail(true, 'setAsks');
+    for (const session of released) this.flushAgentQueue(session);
+  }
+
+  // Work that would go ahead of a hidden saved question waits for it.
+  private questionHeld(session: string): boolean {
+    return this.heldQuestions?.has(session) ?? false;
   }
 
   // Replace model catalogs and their pending state, then refresh the panel. Each agent's catalog
@@ -10765,7 +10775,10 @@ export class PanelProvider implements vscode.Disposable {
           : (waitsForTurn ?? (binding.liveReason ? binding.liveReason() : 'The session cannot receive live input.')));
       if (queueReason) {
         const queued = await this.queueAgentMessage(request, binding, live, true, undefined, sourceRefusal);
-        return queued.status === 'queued' ? { ...queued, reason: `${queueReason} ${queued.reason}` } : queued;
+        // A queued message needs no fresh request ID, so a hidden question adds no reason to it.
+        return queued.status === 'queued' && !this.questionHeld(session)
+          ? { ...queued, reason: `${queueReason} ${queued.reason}` }
+          : queued;
       }
       const liveInput = idle !== null;
       const beforeWrite = () => {
@@ -10928,6 +10941,7 @@ export class PanelProvider implements vscode.Disposable {
     if (state.queued.some((entry) => entry.origin !== 'agent' && !queueEntryAside(entry)))
       return "The reader's earlier message waits in this session. The reader can send, edit, or drop that message in Arc.";
     if (state.asks?.length) return "The session waits for the reader's answer.";
+    if (this.questionHeld(session)) return 'The session is changing. Use a fresh request ID after the change ends.';
     const recoveryOnly = !next && state.queued.length > 0 && this.pendingQueueDrains.has(session);
     if (next || facts.pendingSubmissions || state.assets?.length || facts.pendingControls > Number(recoveryOnly))
       return 'The session is changing. Use a fresh request ID after the change ends.';
@@ -11063,6 +11077,8 @@ export class PanelProvider implements vscode.Disposable {
     );
     if (!questionId && waitingEntries) return 'Earlier messages are waiting.';
     if (!questionId && state.asks?.length) return 'The session is waiting for an answer.';
+    if (!questionId && this.questionHeld(session))
+      return 'The session is changing. Use a fresh request ID after the change ends.';
     // Accepted running prompts remain visible until completion. They do not represent preparation.
     const activePrompts = (this.live[session] ?? []).filter(
       (press) => press.kind === 'prompt' && press.ran && press.started && !press.completed && !press.failed,
@@ -11392,6 +11408,7 @@ export class PanelProvider implements vscode.Disposable {
     if (
       binding.idle() !== null ||
       (this.stateFor(session)?.asks?.length ?? 0) > 0 ||
+      this.questionHeld(session) ||
       (facts?.pendingSubmissions ?? 0) > 0 ||
       (facts?.pendingControls ?? 0) > Number(this.pendingQueueDrains.has(session))
     ) {
@@ -11428,6 +11445,7 @@ export class PanelProvider implements vscode.Disposable {
         state.agent !== binding.agent ||
         state.clearing ||
         (state.asks?.length ?? 0) > 0 ||
+        this.questionHeld(session) ||
         this.clearSettlements.has(session) ||
         state.queued.find(queueEntryBlocksLater)?.id !== next.id ||
         !this.queueHandoffs.has(next.id) ||

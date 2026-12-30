@@ -53,6 +53,8 @@ export interface UsageAccount {
   folder: string;
   key: string | null;
   configPath?: string;
+  // Why a Codex read refused the figures: the answer named no account, or another login.
+  refusal?: 'missing' | 'other';
 }
 
 export interface AccountUsageRead {

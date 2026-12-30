@@ -138,13 +138,15 @@ test('usage headings place plans and ages separately and expose the exact readin
 
 test('usage warnings retain the shared decorative sign and replace the empty-reading line', async () => {
   const status = 'Usage reading failed. refresh to retry.';
-  const root = await usageView([group({ status }), group({ agent: 'codex', label: 'Codex' })]);
+  const none = 'Claude did not report any usage';
+  const root = await usageView([group({ status }), group({ agent: 'codex', label: 'Codex' }), group({ none })]);
   const warning = root.byClass('sbstatus')[0];
   assert.ok(warning.textContent.endsWith(status));
   assert.equal(warning.byClass('statwarningsign').length, 1);
   assert.equal(warning.byClass('statwarningsign')[0].attributes.get('aria-hidden'), 'true');
   assert.equal(root.byClass('sbgroup')[0].byClass('sbnone').length, 0);
   assert.equal(root.byClass('sbgroup')[1].byClass('sbnone')[0].textContent, 'No usage reading');
+  assert.equal(root.byClass('sbgroup')[2].byClass('sbnone')[0].textContent, none);
 });
 
 test('usage rows retain empty reset columns and identify credit caps', async () => {

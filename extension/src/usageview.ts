@@ -503,11 +503,15 @@ export const USAGE_TIMED_OUT = 'Usage reading timed out.';
 export const USAGE_NOT_RETURNED = 'No usable usage reading was returned.';
 export const USAGE_OTHER_LOGIN = 'No usage figures were found for this login.';
 
+function noUsageReported(agent: string): string {
+  return `${agentLabel(agent)} did not report any usage`;
+}
+
 // The reasons that make up the whole status, so the state's own words do not repeat them.
 function wholeStatus(agent: string, phase: string, detail: string): string | undefined {
   if (phase === 'failed' && detail === USAGE_TIMED_OUT) return 'Usage reading timed out';
   if (phase !== 'empty') return undefined;
-  if (detail === USAGE_NOT_RETURNED) return `No usage figures in ${agentLabel(agent)}'s answer`;
+  if (detail === USAGE_NOT_RETURNED) return noUsageReported(agent);
   if (detail === USAGE_OTHER_LOGIN) return 'No usage figures for this login';
   return 'Usage reading ended before an answer came';
 }
@@ -576,7 +580,9 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
         groupStatuses[agent] =
           wholeStatus(agent, state.phase, state.detail) ??
           (text ? `${text}${state.detail ? `. ${state.detail}` : ''}` : '');
-        return [agent, groupStatuses[agent] ? `${agentLabel(agent)}: ${groupStatuses[agent]}` : ''];
+        const status = groupStatuses[agent];
+        const named = status.startsWith(agentLabel(agent));
+        return [agent, status && !named ? `${agentLabel(agent)}: ${status}` : status];
       }),
   );
   for (const agent of agentOrder([...byAgent.keys(), ...Object.keys(statuses)])) {
@@ -662,9 +668,13 @@ export function usageBar(usages: AgentUsage[], now: number, refresh?: UsageRefre
     if (figures.length) {
       briefs.push({ agent, label, figures, name: [label, ...spoken].join(', ') });
     }
+    // The latest complete answer held no limits. An account without limits keeps the plain line.
+    const answeredWithout =
+      usage?.checkedAt != null && !usage.windows.length && !spend && refresh?.agents[agent]?.phase !== 'unavailable';
     groups.push({
       agent,
       label,
+      ...(answeredWithout ? { none: noUsageReported(agent) } : {}),
       plan: usage ? usagePlanLabel(usage) : '',
       age:
         Number.isFinite(agentReadAt) && now - agentReadAt > USAGE_FRESH_MS
@@ -875,7 +885,7 @@ export class UsageBook {
     const { account, reading } = answer;
     if (!this.accepts(agent, source)) return { phase: this.excluded(agent) ? 'excluded' : 'empty', detail: '' };
     if (!this.matchesAccount(agent, account)) {
-      return { phase: 'empty', detail: USAGE_OTHER_LOGIN };
+      return { phase: 'empty', detail: account.refusal === 'missing' ? USAGE_NOT_RETURNED : USAGE_OTHER_LOGIN };
     }
     if (reading && reading !== 'unavailable' && this.note(agent, reading, source, account)) {
       return { phase: 'success', detail: '' };

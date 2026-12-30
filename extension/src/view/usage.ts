@@ -33,6 +33,8 @@ export interface UsageGroup {
   lines: UsageLine[];
   exact: string;
   status: string;
+  // Replaces `No usage reading` in a group without lines or a status.
+  none?: string;
 }
 
 export type UsageRefreshPhase =

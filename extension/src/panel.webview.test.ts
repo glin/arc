@@ -2945,6 +2945,7 @@ import {
   UsageBook,
   UsageResetTimer,
   usageBar,
+  USAGE_NOT_RETURNED,
   USAGE_OTHER_LOGIN,
   withClaudeProfile,
   limitReading,
@@ -20169,6 +20170,7 @@ function catalogRefreshFixture(
     originalResult(agent, id, phase, detail, operation);
   };
   const scope = {
+    USAGE_NOT_RETURNED,
     USAGE_OTHER_LOGIN,
     models,
     modelReads: new ModelListReads(models, {
@@ -20444,7 +20446,7 @@ for (const live of [false, true]) {
       assert.deepEqual(book.usages(), original);
       fixture.control.failure = 'empty';
       const empty = await read();
-      assert.equal(empty.groups[0].status, "No usage figures in Claude's answer");
+      assert.equal(empty.groups[0].status, 'Claude did not report any usage');
       fixture.control.failure = 'refused';
       const failed = await read();
       assert.match(failed.groups[0].status, /Account reading refused/);
@@ -21076,11 +21078,14 @@ test('a Codex limits reply without an account id leaves the window key and figur
 test('a login file change during a Codex reading passes the attempt to the check of that change', async () => {
   const held = catalogUsageKeys.codex!;
   const other = usageAccountKey('fixture-other', 'fixture-person');
-  // Each entry is the account that one check reads. A null key is a failed account read.
+  // Each entry is the account that one check reads. A check with a failure did not confirm that account.
+  const refused = 'the agent did not answer';
   for (const { checks, phase, detail } of [
     { checks: [{ key: held }], phase: 'success', detail: '' },
     { checks: [{ key: other }], phase: 'success', detail: '' },
-    { checks: [{ key: null }], phase: 'failed', detail: 'Codex did not report its login.' },
+    { checks: [{ key: null, failure: refused }], phase: 'failed', detail: refused },
+    { checks: [{ key: other, failure: refused }], phase: 'failed', detail: refused },
+    { checks: [{ key: null }], phase: 'empty', detail: USAGE_NOT_RETURNED },
     { checks: [{ key: held, changes: true }, { key: other }], phase: 'success', detail: '' },
   ]) {
     let reads = 0;
@@ -21089,10 +21094,12 @@ test('a login file change during a Codex reading passes the attempt to the check
         const check = checks[reads++];
         const account = { folder: 'default', key: check.key };
         if ('changes' in check) fixture.watchers.change('/fixture/auth.json');
-        const failure = check.key ? '' : 'Codex did not report its login.';
+        const failure = 'failure' in check ? (check.failure ?? '') : '';
         const reading = { readAt: Date.now(), plan: '', complete: true, limits: [], spend: null };
-        if (onDiscovery!(null, 1000, account) && onDiscovery!(true, 1000, account, check.key !== null))
-          await publish?.(check.key ? reading : null, failure, account);
+        // An identity refusal confirms the account at discovery and then returns figures without it.
+        const found = check.key || failure ? account : { folder: 'default', key: held };
+        if (onDiscovery!(null, 1000, found) && onDiscovery!(true, 1000, found, !failure))
+          await publish?.(check.key && !failure ? reading : null, failure, account);
         return { usage: null, usageFailure: failure, models: null, commands: [], commandOutcome: 'unanswered' };
       },
     });
@@ -21114,11 +21121,63 @@ test('a login file change during a Codex reading passes the attempt to the check
       await read;
       await vi.waitFor(() => assert.deepEqual({ ...state() }, { phase, detail }));
       assert.equal(reads, checks.length);
-      assert.ok(fixture.refreshStates.every(({ agents }) => agents.codex.phase !== 'empty'));
+      assert.ok(phase === 'empty' || fixture.refreshStates.every(({ agents }) => agents.codex.phase !== 'empty'));
     } finally {
       release();
       fixture.usageReads.dispose();
     }
+  }
+});
+
+test('a login file change during a Codex reading ends the refresh where no check can finish it', async () => {
+  // A window without a Codex key or figures starts no check.
+  const bare = catalogRefreshFixture(new UsageBook([], undefined, { codex: 'default' }), undefined, {
+    realIdle: async () => {
+      bare.watchers.change('/fixture/auth.json');
+      throw new Error('the child did not open');
+    },
+  });
+  try {
+    const attempt = bare.usageReads.begin(['codex'])!;
+    await bare.ask('codex', true, undefined, undefined, attempt);
+    assert.deepEqual(
+      { ...bare.refreshStates.at(-1)!.agents.codex },
+      { phase: 'failed', detail: 'the child did not open' },
+    );
+  } finally {
+    bare.usageReads.dispose();
+  }
+
+  // The reader signs out and in again before the check that took the refresh starts.
+  const book = catalogUsageBook();
+  const fixture = catalogRefreshFixture(book);
+  let release = () => {};
+  Object.assign(fixture.control, {
+    live: true,
+    answer: { readAt: 42 },
+    holdUsage: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  });
+  const handOver = fixture.usageReads.handOver.bind(fixture.usageReads);
+  vi.spyOn(fixture.usageReads, 'handOver').mockImplementationOnce((agent, operation) => {
+    handOver(agent, operation);
+    book.setAccount('codex', null);
+    fixture.watchers.change('/fixture/auth.json');
+  });
+  try {
+    const attempt = fixture.usageReads.begin(['codex'])!;
+    const read = fixture.ask('codex', true, undefined, undefined, attempt);
+    await vi.waitFor(() => assert.deepEqual(fixture.calls, ['usage live']));
+    fixture.watchers.change('/fixture/auth.json');
+    release();
+    await read;
+    await vi.waitFor(() =>
+      assert.deepEqual({ ...fixture.refreshStates.at(-1)!.agents.codex }, { phase: 'empty', detail: '' }),
+    );
+  } finally {
+    release();
+    fixture.usageReads.dispose();
   }
 });
 
@@ -48540,59 +48599,72 @@ async function claudeBehindPanel(readerCompaction = false) {
   return { provider, say, type, sentTexts, host, written, session, hosted, reports };
 }
 
-test('a queued agent message reaches Claude when its turn ends while a background subagent still runs', async () => {
-  const { provider, type, sentTexts, session, reports } = await claudeBehindPanel();
-  Object.assign(provider, {
-    agentMessages: new Map(),
-    membershipOf: () => 'present',
-    guardedTargetFacts: () => ({
-      current: true,
-      archived: false,
-      scope: 'scope',
-      sourceRevision: 'revision',
-      latestTurn: null,
-      queued: provider.queues.source?.length ?? 0,
-      pendingSubmissions: 0,
-      pendingControls: Number(provider.pendingQueueDrains.has('source')),
-      background: true,
-      writerConflict: false,
-    }),
-  });
-  const binding = agentMessageBinding(
-    new GuardedSends<AgentSession>('window', () => session),
-    session,
-    {
-      find: () => session,
-      withActivity: async (_key, work) => work(session),
-      guardedQuestion: () => null,
-      guardedAnswer: () => assert.fail('no question is open'),
-    },
-    () => false,
-    () => 'message-uuid',
-  );
-  try {
-    await type('start a background subagent');
-    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start a background subagent']));
-    reports.running();
-    reports.list('local_agent');
-    const queued = await provider.queueAgentMessage(
+test.each([false, true])(
+  'a queued agent message reaches Claude when its turn ends while a background subagent still runs, hidden saved question = %s',
+  async (hidden) => {
+    const { provider, type, sentTexts, session, reports } = await claudeBehindPanel();
+    Object.assign(provider, {
+      agentMessages: new Map(),
+      membershipOf: () => 'present',
+      guardedTargetFacts: () => ({
+        current: true,
+        archived: false,
+        scope: 'scope',
+        sourceRevision: 'revision',
+        latestTurn: null,
+        queued: provider.queues.source?.length ?? 0,
+        pendingSubmissions: 0,
+        pendingControls: Number(provider.pendingQueueDrains.has('source')),
+        background: true,
+        writerConflict: false,
+      }),
+    });
+    const binding = agentMessageBinding(
+      new GuardedSends<AgentSession>('window', () => session),
+      session,
       {
-        id: 'window:message',
-        requester: 'coordinator',
-        requesterProvider: 'claude',
-        params: { sessionId: 'source', prompt: 'next order' },
+        find: () => session,
+        withActivity: async (_key, work) => work(session),
+        guardedQuestion: () => null,
+        guardedAnswer: () => assert.fail('no question is open'),
       },
-      binding,
+      () => false,
+      () => 'message-uuid',
     );
-    assert.equal(queued.status, 'queued');
-    assert.deepEqual(sentTexts(), ['start a background subagent'], 'the message joined the running turn');
-    reports.endTurn();
-    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start a background subagent', 'next order']));
-    assert.equal(session.state().backgroundAgents, true, 'the subagent ended before the message arrived');
-  } finally {
-    void session.dispose();
-  }
-});
+    try {
+      await type('start a background subagent');
+      await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start a background subagent']));
+      reports.running();
+      reports.list('local_agent');
+      const queued = await provider.queueAgentMessage(
+        {
+          id: 'window:message',
+          requester: 'coordinator',
+          requesterProvider: 'claude',
+          params: { sessionId: 'source', prompt: 'next order' },
+        },
+        binding,
+      );
+      assert.equal(queued.status, 'queued');
+      assert.deepEqual(sentTexts(), ['start a background subagent'], 'the message joined the running turn');
+      if (hidden) provider.setAsks([], new Set(['source']));
+      reports.endTurn();
+      if (hidden) {
+        await vi.waitFor(() => assert.equal(session.state().busy, false));
+        // A handoff marks its entry before its first await.
+        provider.flushAgentQueue('source');
+        assert.equal(provider.queues.source?.length, 1);
+        assert.equal(provider.queues.source[0].delivery?.phase, 'queued');
+        // The question goes without ever showing.
+        provider.setAsks([]);
+      }
+      await vi.waitFor(() => assert.deepEqual(sentTexts(), ['start a background subagent', 'next order']));
+      assert.equal(session.state().backgroundAgents, true, 'the subagent ended before the message arrived');
+    } finally {
+      void session.dispose();
+    }
+  },
+);
 
 test('Stop stays in the prompt box while only a background subagent runs, and ends it', async () => {
   const { provider, say, type, sentTexts, host, written, session, hosted, reports } = await claudeBehindPanel();
@@ -55585,7 +55657,12 @@ test('continuation work reports guarded pending work while session membership is
   const idle = { current: false, archived: false, queued: 0, pendingSubmissions: 0, pendingControls: 0 };
   const work = (facts: object | null, reader = 'unknown') =>
     PanelProvider.prototype.continuationWork.call(
-      { readerWork: () => reader, guardedTargetFacts: () => facts, stateFor: () => null } as any,
+      {
+        readerWork: () => reader,
+        guardedTargetFacts: () => facts,
+        stateFor: () => null,
+        questionHeld: () => false,
+      } as any,
       'worker',
     );
   for (const pending of [{ archived: true }, { queued: 1 }, { pendingSubmissions: 1 }, { pendingControls: 1 }])
@@ -59384,6 +59461,7 @@ test('automatic resume candidates are idle Claude main sessions of this workspac
     source('waiting'),
     source('queued'),
     source('failed-message'),
+    source('held'),
   ];
   const ids = sessions.map((session) => session.sessionId);
   const failed = { startedAt: now - 120_000, endedAt: now - 60_000, finished: true, error: true, interrupted: false };
@@ -59410,6 +59488,7 @@ test('automatic resume candidates are idle Claude main sessions of this workspac
     selectionStatusRows: [],
     sessionRows: [],
     asks: [{ session: 'waiting' }],
+    heldQuestions: new Set(['held']),
     queues: {
       queued: [{ id: 'q1' }],
       'failed-message': [{ id: 'q2', origin: 'agent', delivery: { phase: 'recovery', owner: 'failed-message' } }],
