@@ -6637,7 +6637,14 @@ test('agent disclosure keeps untinted and whole-line edits available through Edi
     assert.equal(await mark.count(), 0);
     assert.equal(await edit.isVisible(), false);
     assert.equal(await toggle.evaluate((node) => document.activeElement === node), true);
-    await offline.scrollIntoViewIfNeeded();
+    // A document scroll closes the comment list, and the page reports a scroll with a later frame.
+    await offline.evaluate(
+      (node) =>
+        new Promise<void>((resolve) => {
+          document.addEventListener('scroll', () => resolve(), { capture: true, once: true });
+          node.scrollIntoView({ block: 'center' });
+        }),
+    );
     await offline.press('Enter');
     await editButton.press('Enter');
     assert.equal(await edit.inputValue(), 'Unsaved words about the completed run.');
