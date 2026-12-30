@@ -15677,6 +15677,7 @@ test.each([
   },
   {
     name: 'is rewritten in place and grows',
+    continued: true,
     action: `const bytes = Buffer.from(fs.readFileSync(file, 'utf8').replace(/x{64,}/g, (run) => 'y'.repeat(run.length)));
       const descriptor = fs.openSync(file, 'r+');
       try { fs.writeSync(descriptor, bytes, 0, bytes.length, 0); } finally { fs.closeSync(descriptor); }
@@ -15684,8 +15685,17 @@ test.each([
     changed: (before: PageRevision, after: PageRevision, text: string) =>
       after.ino === before.ino && after.size > before.size && !text.includes('x'.repeat(64)),
   },
-])('a page read answers stale when the transcript $name during the read', async ({ action, changed }) => {
+])('a page read answers stale when the transcript $name during the read', async ({ action, changed, continued }) => {
   const fixture = grownPageFixture('panel-progressive-page-change-');
+  let cursor = null;
+  if (continued) {
+    const page = await readClaudeHistoryPageAsync(fixture.file, 'session', null, {
+      targetTurns: 1,
+      chunkBytes: 128 * 1024,
+    });
+    assert.ok(page.kind === 'page' && page.page.nextOlderCursor);
+    cursor = page.page.nextOlderCursor;
+  }
   const worker = new ProgressiveWorker(
     afterChunkReadPrelude(
       fixture.file,
@@ -15694,7 +15704,7 @@ test.each([
   );
   try {
     const result = await within(
-      worker.run({ kind: 'page', input: fixture.input, cursor: null }, 1, new AbortController().signal),
+      worker.run({ kind: 'page', input: fixture.input, cursor }, 1, new AbortController().signal),
       'the page did not answer',
     );
     assert.ok(
@@ -15706,6 +15716,11 @@ test.each([
       'the action did not change the file',
     );
     assert.ok(['value stale', 'page stale'].includes(String(pagePrompts(result))), String(pagePrompts(result)));
+    if (continued) {
+      assert.ok(result?.value.kind === 'page');
+      assert.deepEqual(result.value.page, { kind: 'stale', reason: 'content' });
+      assert.ok(result.revision && result.revision.size > fixture.requested.size);
+    }
   } finally {
     try {
       await stopWorker(worker);

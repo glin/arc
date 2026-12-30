@@ -28372,11 +28372,6 @@ test('one older page is read at a time, for the session on screen alone', () => 
   );
   sourceMatch(
     body,
-    /if \(outcome\.kind === 'stale' && staleCursorIsStuck\(applied\.history, this\.revisionOf\(session\)\)\) \{\s*this\.dropOlderHistory\(sessionId\);/,
-    'a cursor no rebase can repair is kept, so every later press answers with nothing',
-  );
-  sourceMatch(
-    body,
     /\} catch \{\s*const held = this\.history\.get\(sessionId\) \?\? before;/,
     'a page read that throws leaves the sentinel saying it is loading until the next poll',
   );

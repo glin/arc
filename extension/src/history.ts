@@ -233,9 +233,12 @@ export interface SemanticHistoryPage<State = unknown> {
   nextOlderCursor: SourceHistoryCursor<State> | null;
 }
 
+export type HistoryPageStaleReason = 'cursor' | 'content';
+
 export type SemanticHistoryResult<State = unknown> =
   | { kind: 'page'; page: SemanticHistoryPage<State>; openRange: { start: number; end: number } | null }
-  | { kind: 'missing' | 'stale' | 'cancelled'; page: null; openRange: null };
+  | { kind: 'stale'; page: null; openRange: null; reason?: HistoryPageStaleReason }
+  | { kind: 'missing' | 'cancelled'; page: null; openRange: null };
 
 export interface SemanticParse<State> {
   // `settledAt` is the end of the last record past the turn that an older page needs to read the turn as complete.
@@ -379,20 +382,23 @@ export function growingRangeReader(
   revisionOfFile: (file: string) => FileRevision | null,
 ): {
   read: BackwardRangeReader;
-  grown: (current: FileRevision) => boolean;
+  grown: (current: FileRevision) => 'grown' | 'cursor' | 'content' | 'unstable';
+  contentChanged: () => boolean;
   held: () => FileRevision;
   anchor: () => ContentAnchor | null;
 } {
   let held = revision;
   let heldAnchor = anchor;
-  const grown = (current: FileRevision): boolean => {
-    if (!heldAnchor || !sameIdentity(held, current) || current.size <= held.size) return false;
+  let contentChanged = false;
+  const grown = (current: FileRevision) => {
+    if (!heldAnchor || !sameIdentity(held, current) || current.size <= held.size) return 'cursor';
     if (heldAnchor.bytes.length) {
       const again = readStableRange(file, heldAnchor.start, heldAnchor.bytes.length, current);
-      if (!again?.equals(heldAnchor.bytes)) return false;
+      if (again === null) return 'unstable';
+      if (!again.equals(heldAnchor.bytes)) return 'content';
     }
     held = current;
-    return true;
+    return 'grown';
   };
   const read: BackwardRangeReader = (source, start, length) => {
     for (let attempt = 1; ; attempt++) {
@@ -403,10 +409,14 @@ export function growingRangeReader(
       }
       if (attempt >= GROWING_READ_ATTEMPTS) return null;
       const current = revisionOfFile(source);
-      if (!current || !grown(current)) return null;
+      const outcome = current && grown(current);
+      if (outcome !== 'grown') {
+        contentChanged = outcome === 'content';
+        return null;
+      }
     }
   };
-  return { read, grown, held: () => held, anchor: () => heldAnchor };
+  return { read, grown, contentChanged: () => contentChanged, held: () => held, anchor: () => heldAnchor };
 }
 
 function anchorFor(
@@ -886,8 +896,12 @@ function* scanSemanticHistoryPage<State>(
   if (!current) {
     return { kind: 'missing', page: null, openRange: null };
   }
-  if (!sameRevision(current, cursor.revision) && !growth?.grown(current)) {
-    return { kind: 'stale', page: null, openRange: null };
+  const stale = { kind: 'stale', page: null, openRange: null } as const;
+  if (!sameRevision(current, cursor.revision)) {
+    const outcome = growth?.grown(current) ?? 'cursor';
+    if (outcome !== 'grown') {
+      return continued && outcome !== 'unstable' ? { ...stale, reason: outcome } : stale;
+    }
   }
 
   const limits = options.exportLimits;
@@ -1002,7 +1016,7 @@ function* scanSemanticHistoryPage<State>(
     } else if (byteCursor.end > 0 && !leadStopped) {
       const batch = readPreviousLines(file, byteCursor, sliceBytes, readRange, limits?.recordBytes);
       if (!batch) {
-        return { kind: 'stale', page: null, openRange: null };
+        return continued && growth?.contentChanged() ? { ...stale, reason: 'content' } : stale;
       }
       if (limits && (batch.lines.some((line) => line.oversized) || batch.cursor.discardedFragment)) {
         throw new ExportLimitError('record', limits.recordBytes);
@@ -1095,7 +1109,7 @@ function* scanSemanticHistoryPage<State>(
           limits?.recordBytes ?? (adapter.acceptsEvidence ? EVIDENCE_RECORD_BYTES : undefined),
         );
         if (!batch) {
-          return { kind: 'stale', page: null, openRange: null };
+          return continued && growth?.contentChanged() ? { ...stale, reason: 'content' } : stale;
         }
         if (limits && (batch.lines.some((line) => line.oversized) || batch.cursor.discardedFragment)) {
           throw new ExportLimitError('record', limits.recordBytes);

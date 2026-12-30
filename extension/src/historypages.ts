@@ -2,7 +2,7 @@
 // Requests chain from source-adapter cursors. Retained pages share the selected-session history budget.
 
 import { Compaction, FileRevision, Turn } from './transcript';
-import { sameIdentity, sameRevision } from './history';
+import { sameIdentity, sameRevision, type HistoryPageStaleReason } from './history';
 import { onlyGrew } from './derivedcache';
 import { turnKey } from './turnread';
 import { settingDefault } from './settings';
@@ -427,7 +427,7 @@ export type HistoryPageOutcome<Cursor> =
       ownedRange: { start: number; end: number };
       openRange: { start: number; end: number } | null;
     }
-  | { kind: 'stale' }
+  | { kind: 'stale'; reason?: HistoryPageStaleReason }
   | { kind: 'failed' };
 
 // Advance the cursor and retain identities absent from the tail and older pages.

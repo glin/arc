@@ -820,6 +820,7 @@ import { resumeCommand } from './domain/resume';
 import {
   SessionHistory,
   HistoryPageOutcome,
+  HISTORY_EMPTY_RUN_LIMIT,
   afterHistoryPage,
   afterHistoryRequest,
   historyAtWindow,
@@ -837,6 +838,7 @@ import {
   olderHistoryPossible,
   historyStateAfterRevision,
   restartHistoryAfterStuckCursor,
+  restartHistoryCoverage,
   staleCursorIsStuck,
   startSessionHistory,
 } from './historypages';
@@ -24731,14 +24733,29 @@ export class PanelProvider implements vscode.Disposable {
           return;
         }
         const current = this.history.get(sessionId) ?? held;
+        const contentChanged = outcome.kind === 'stale' && outcome.reason === 'content';
         // A window accepted during a read from a cursor can restart coverage and clear the cursor. The reply then reads
         // below a turn that left the tail, so the next attempt reads again from the restarted history.
-        if (held.cursor !== null && current.cursor === null) {
+        if (!contentChanged && held.cursor !== null && current.cursor === null) {
           continue;
         }
         // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
         const drawn = this.cache.get(session.file);
         const tail = drawn?.read ?? { turns: [], compactions: [] };
+        if (
+          outcome.kind === 'page' &&
+          current.pages.length &&
+          loadedHistoryRevision(
+            current,
+            session.file,
+            drawn?.revision,
+            this.revisionOf(session),
+            isCompressedRollout(session.file),
+          ) === 'replaced'
+        ) {
+          this.dropOlderHistory(sessionId);
+          break;
+        }
         // A first page binds the pages to the revision of the drawn window, which the next accepted window extends.
         const applied = afterHistoryPage(
           this.history.get(sessionId) ? current : historyAtWindow(current, drawn?.revision),
@@ -24759,16 +24776,36 @@ export class PanelProvider implements vscode.Disposable {
             metadataReadAccepted = true;
           }
         }
-        if (outcome.kind === 'stale' && staleCursorIsStuck(applied.history, this.revisionOf(session))) {
-          this.dropOlderHistory(sessionId);
-          const restarted = restartHistoryAfterStuckCursor(
-            applied.history,
-            session.file,
-            drawn?.revision,
-            this.revisionOf(session),
-          );
-          if (restarted) this.history.set(sessionId, restarted);
-          break;
+        if (outcome.kind === 'stale') {
+          const live = this.revisionOf(session);
+          const stuck = !contentChanged && staleCursorIsStuck(applied.history, live);
+          const cursor = current.cursor;
+          if (
+            contentChanged ||
+            (stuck &&
+              (loadedHistoryRevision(
+                current,
+                session.file,
+                drawn?.revision,
+                live,
+                isCompressedRollout(session.file),
+              ) === 'replaced' ||
+                (cursor && (cursor.revision.dev !== live.dev || cursor.revision.ino !== live.ino))))
+          ) {
+            this.dropOlderHistory(sessionId);
+            const restarted = restartHistoryAfterStuckCursor(applied.history, session.file, drawn?.revision, live);
+            if (restarted) this.history.set(sessionId, restarted);
+            break;
+          }
+          if (
+            stuck &&
+            cursor &&
+            held.cursor === cursor &&
+            (outcome.reason === 'cursor' || before.emptyRuns >= HISTORY_EMPTY_RUN_LIMIT)
+          ) {
+            const kept = { ...applied.history, pages, file: applied.history.file ?? session.file };
+            this.history.set(sessionId, restartHistoryCoverage(kept, kept, kept.usedAt));
+          }
         }
         if (!historyRequestContinues(outcome, applied)) {
           break;
@@ -24845,6 +24882,11 @@ export class PanelProvider implements vscode.Disposable {
       !result ||
       signal.aborted ||
       !(
+        (result.generation === generation &&
+          generation === this.historyGeneration &&
+          result.value.kind === 'page' &&
+          result.value.page.kind === 'stale' &&
+          result.value.page.reason === 'content') ||
         acceptsProgressiveResult(result, this.historyGeneration, this.revisionOf(session)) ||
         (!isCompressedRollout(session.file) &&
           acceptsGrownPage(result, this.historyGeneration, this.revisionOf(session)))
@@ -25152,19 +25194,22 @@ export class PanelProvider implements vscode.Disposable {
     const shown = this.hosts.some((host) => (this.hostSessions?.get(host) ?? this.showing) === sessionId);
     const now = Date.now();
     const current = { sessionId, size: result.revision.size, mtimeMs: result.revision.mtimeMs };
-    let updated = historyStateAfterRevision(
-      held ?? startSessionHistory<HistoryCursor>(current, now),
-      current,
-      true,
-      result.value.read,
-      shown ? now : (held?.usedAt ?? now),
-    );
+    const read = result.value.read;
+    let retained = held ?? startSessionHistory<HistoryCursor>(current, now);
+    if (shown && result.revision.size > previous.revision.size) {
+      retained = retainDisplacedWindow(retained, previous.read, read, now);
+    }
+    let coverageTail: { turns: readonly Turn[] } = read;
+    if (retained.cursor && retained.pages.some((page) => !page.fromWindow)) {
+      const tailKeys = new Set(read.turns.map(turnKey));
+      if (previous.read.turns.some((turn) => tailKeys.has(turnKey(turn)))) {
+        coverageTail = { turns: [...read.turns, ...retained.pages.flatMap((page) => page.turns)] };
+      }
+    }
+    let updated = historyStateAfterRevision(retained, current, true, coverageTail, shown ? now : (held?.usedAt ?? now));
     if (!updated) {
       this.dropOlderHistory(sessionId);
       return;
-    }
-    if (shown && result.revision.size > previous.revision.size) {
-      updated = retainDisplacedWindow(updated, previous.read, result.value.read, now);
     }
     const pages = applyClaudeCompletionsToPages(updated.pages, result.value.read.taskCompletions);
     if (pages !== updated.pages) updated = { ...updated, pages };

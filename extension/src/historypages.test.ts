@@ -55,7 +55,12 @@ import { preservesLoadedHistory, type ProgressiveCheckpoint, type ProgressiveRes
 import { claudeCostState, compaction, turn } from './turnfixtures.ts';
 import { turnKey } from './turnread.ts';
 import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
-import { readSemanticHistoryPageAsync, type SemanticSourceAdapter, type SemanticHistoryResult } from './history.ts';
+import {
+  readSemanticHistoryPageAsync,
+  type SemanticSourceAdapter,
+  type SemanticHistoryResult,
+  type SourceHistoryCursor,
+} from './history.ts';
 
 type HistoryCursor = ClaudeHistoryCursor | CodexHistoryCursor;
 
@@ -84,6 +89,55 @@ test.each([
     ),
     expected,
   );
+});
+
+test.each([
+  { name: 'different stable anchor bytes', reason: 'content' },
+  { name: 'an unstable anchor range', reason: undefined },
+  { name: 'a refused cursor without anchor bytes', reason: 'cursor' },
+])('a continued page reports $name', async ({ name, reason }) => {
+  const file = path.join(tempDir('older-cursor-anchor-'), 'session.jsonl');
+  fs.writeFileSync(file, 'old\nanchor\n');
+  const cursor: SourceHistoryCursor<null> = {
+    source: 'claude',
+    sessionId: 'session',
+    revision: revisionOf(fs.statSync(file, { bigint: true })),
+    end: 4,
+    fragment: Buffer.from(reason === 'cursor' ? '' : 'anchor'),
+    pageEnd: 4,
+    heldRecords: [],
+    adapterState: null,
+  };
+  fs.writeFileSync(file, 'old\nchange\nappend\n');
+  const adapter: SemanticSourceAdapter<null> = {
+    source: 'claude',
+    initialState: () => null,
+    accepts: () => true,
+    parse: () => ({ turns: [], compactions: [], openRange: null, adapterState: null }),
+  };
+  const rawFs = createRequire(__filename)('node:fs') as typeof fs;
+  const read = rawFs.readSync;
+  let moved = false;
+  if (name === 'an unstable anchor range') {
+    rawFs.readSync = ((...args: unknown[]) => {
+      const count = Reflect.apply(read, rawFs, args);
+      if (args[4] === cursor.end) {
+        fs.appendFileSync(file, 'another append\n');
+        moved = true;
+      }
+      return count;
+    }) as typeof fs.readSync;
+    syncBuiltinESMExports();
+  }
+  try {
+    const result = await readSemanticHistoryPageAsync(file, 'session', adapter, cursor);
+    if (name === 'an unstable anchor range') assert.ok(moved);
+    assert.ok(result.kind === 'stale');
+    assert.equal(result.reason, reason);
+  } finally {
+    rawFs.readSync = read;
+    syncBuiltinESMExports();
+  }
 });
 
 // These captures catch lost recorded text and source admission before reducer accumulation.

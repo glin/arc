@@ -2858,13 +2858,17 @@ async function execute(
     const stale = { kind: 'page' as const, page: { kind: 'stale' as const }, recoveryBytes: 0 };
     if (opened && opened.kind !== 'source') return opened.kind === 'failed' ? failed : stale;
     const compressed = opened?.kind === 'source' ? opened : null;
-    if (
-      request.cursor &&
-      (compressed
-        ? request.cursor.bodyHash !== compressed.source.body.hash || request.cursor.bodyFile !== session.file
-        : request.cursor.bodyHash !== undefined)
-    )
-      return stale;
+    const cursor = request.cursor;
+    if (cursor && compressed) {
+      if (cursor.bodyFile !== session.file || !cursor.bodyHash || !compressed.source.body.hash) {
+        return { ...stale, page: { kind: 'stale', reason: 'cursor' } };
+      }
+      if (cursor.bodyHash !== compressed.source.body.hash) {
+        return { ...stale, page: { kind: 'stale', reason: 'content' } };
+      }
+    } else if (cursor?.bodyHash !== undefined) {
+      return { ...stale, page: { kind: 'stale', reason: 'cursor' } };
+    }
     const sourceStamp = commitSourceStamp(session.file);
     if (request.cursor) {
       request.cursor.fragment = Buffer.from(request.cursor.fragment);
@@ -2916,7 +2920,7 @@ async function execute(
               openRange: result.openRange,
             }
           : result.kind === 'stale'
-            ? { kind: 'stale' }
+            ? { kind: 'stale', ...(result.reason ? { reason: result.reason } : {}) }
             : { kind: 'failed' },
     };
   }
@@ -3951,6 +3955,7 @@ async function handleMessage(message: {
     // A plain page stays when the final stat equals the revision that its reader held. It also stays when the final stat
     // keeps that device and inode and is larger. This gate compares stats and reads no bytes.
     const held = pageHeldRevisions.get(controller.signal) ?? null;
+    const pageContentChanged = value.kind === 'page' && value.page.kind === 'stale' && value.page.reason === 'content';
     const pageThroughGrowth =
       value.kind === 'page' &&
       value.page.kind === 'page' &&
@@ -3964,7 +3969,7 @@ async function handleMessage(message: {
       generation: message.generation,
       revision: metadataPrefix ? before : after,
       value:
-        (stable && stableWindow) || metadataPrefix || pageThroughGrowth
+        (stable && stableWindow) || metadataPrefix || pageThroughGrowth || pageContentChanged
           ? value
           : kept
             ? {
