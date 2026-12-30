@@ -4,6 +4,8 @@ Paths in code spans and commands are relative to the repository root. Run comman
 
 ## Development workflow
 
+If any TypeScript files you changed under `extension/src/` still exist there, run `npm run lint:js -- --type-check <edited files>` on those files. Use their current paths and split long lists if needed. Keep all required project and handoff checks.
+
 The `panel.layout*.test.ts` files run the panel in bundled Chromium, Edge, or Chrome. Each skips when no browser exists. Read the skip result after changing `extension/src/webview/panel.css`.
 
 Build before viewing changes to `extension/src/webview/panel.css`, `extension/src/webview/panel.ts`, `extension/src/webview/main.ts`, or `extension/src/panelbundle.ts`:
