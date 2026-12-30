@@ -983,6 +983,7 @@ export async function projectSessionSite(
                         target.agent,
                         edge.kind === 'reader-started' ? 'session' : edge.kind,
                         labels,
+                        session.agent,
                       ),
                     ],
                   }).agents![0]

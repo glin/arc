@@ -262,6 +262,7 @@ import {
   nextTurnBasisOf,
   distinctNames,
   dispatchedAgentCard,
+  type AgentCard,
   dispatchedCostPrint,
   movedDispatchedCards,
   dispatchedState,
@@ -2361,7 +2362,7 @@ test('a Bedrock turn read from a transcript shows the surcharge of its recorded 
   assert.deepEqual(shownIncluded(read('global')), []);
 });
 
-test('a turn counts the Bedrock surcharge of its delegated work once, and a subagent popover has no row', () => {
+test('a turn counts the Bedrock surcharge of its delegated work once, and a subagent popover names its own', () => {
   const child = bedrockPart('us', 1);
   const row = agent({
     id: 'child',
@@ -2373,7 +2374,40 @@ test('a turn counts the Bedrock surcharge of its delegated work once, and a suba
   const main = bedrockPart('us', 0.5);
   const card = toCard(partsTurn([main], { agents: [row] }), false, NOW);
   assert.deepEqual(shownIncluded(costFigure(card)), ['Bedrock US +10% $0.30']);
-  assert.doesNotMatch(JSON.stringify(card.agents), /Bedrock/);
+  // The row names the surcharge of its own usage, in its popover and that popover's text alone.
+  const own = card.agents[0].figures.find((figure) => figure.metric === 'cost')!;
+  assert.deepEqual(shownIncluded({ detailList: own.record }), ['Bedrock US +10% $0.20']);
+  assert.match(own.detail!, /\n\nIncluded above\nBedrock US \+10%: \$0\.20/);
+  assert.doesNotMatch(own.name!, /Bedrock|Included above/);
+  const included = (held: AgentCard) =>
+    shownIncluded({ detailList: held.figures.find((figure) => figure.metric === 'cost')!.record });
+  const dispatchedRow = (part: TurnUsagePart, runner: 'claude' | 'codex', turnAgent: 'claude' | 'codex') =>
+    dispatchedAgentCard(
+      'child',
+      'Review the card',
+      {
+        found: true,
+        partial: false,
+        effort: null,
+        models: [{ model: part.model, provider: null, usage: part.usage, usageParts: [part] }],
+      },
+      'done',
+      1000,
+      65000,
+      2,
+      [],
+      NOW,
+      runner,
+      undefined,
+      undefined,
+      turnAgent,
+    );
+  assert.deepEqual(included(dispatchedRow(child, 'claude', 'claude')), ['Bedrock US +10% $0.20']);
+  assert.deepEqual(included(dispatchedRow(child, 'claude', 'codex')), []);
+  assert.deepEqual(included(dispatchedRow(child, 'codex', 'claude')), []);
+  assert.deepEqual(included(dispatchedRow(bedrockPart('global', 1), 'claude', 'claude')), []);
+  const inCodex = toCard(partsTurn([main], { agent: 'codex', agents: [row] }), false, NOW);
+  assert.deepEqual(included(inCodex.agents[0]), []);
   // The closed figure's name holds the breakdown of delegated work, and not the surcharge.
   const listed = toCard(
     partsTurn([{ ...main, bedrockProfile: 'global', inferenceClass: null }], { agents: [row] }),

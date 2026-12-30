@@ -1220,6 +1220,8 @@ function costRecordList(
   noEnding: boolean,
   row: TimedRow,
   running: boolean,
+  // The agent of the turn that holds the row.
+  turnAgent: AgentKind,
   labels?: ModelLabels,
   warnings: CostDetailView['warnings'] = [],
 ): Omit<StatDetailList, 'heading'> {
@@ -1331,9 +1333,15 @@ function costRecordList(
         : {}),
     });
   }
+  // A reader-started row, drawn as `session`, names no surcharge.
+  const included = includedAboveEntries(
+    null,
+    null,
+    turnAgent === 'claude' && runner === 'claude' && row !== 'session' ? bedrockSurchargeEntry(priced.costs) : null,
+  );
   return {
     entries: [],
-    cost: { warnings, sections, tabs: [{ name: 'Usage', parts }], included: [] },
+    cost: { warnings, sections, tabs: [{ name: 'Usage', parts }], included: costIncluded(included) },
     ...(footer.length ? { footer } : {}),
     ...(notes.length ? { notes } : {}),
   };
@@ -1561,6 +1569,7 @@ function agentFigures(
   now: number,
   runner: AgentKind,
   row: TimedRow,
+  turnAgent: AgentKind,
   labels?: ModelLabels,
   rowWarnings: AgentRowWarnings = { writes: [] },
 ): AgentFigure[] {
@@ -1580,7 +1589,7 @@ function agentFigures(
       ...(expiryLine ? [expiryLine] : []),
       ...rowWarnings.writes.map((warning) => ({ text: cacheWriteWarningText(warning) })),
     ];
-    const list = costRecordList(agent, priced, runner, noEnding, row, running, labels, lines);
+    const list = costRecordList(agent, priced, runner, noEnding, row, running, turnAgent, labels, lines);
     // The low share is the amber fact line the popover draws, so the sign cannot disagree with it.
     const lowShares =
       row === 'subagent'
@@ -1682,6 +1691,7 @@ function agentCard(
   row: TimedRow = 'subagent',
   labels?: ModelLabels,
   rowWarnings?: AgentRowWarnings,
+  turnAgent: AgentKind = runner,
 ): AgentCard {
   const display = agentDisplay(agent, turnRunning, sessionLive, labels);
   // Only a child with live-process evidence counts up. An open child draws no time.
@@ -1693,7 +1703,7 @@ function agentCard(
       ? { speed: modelSpeed(agentModel(agent), agent.ownModelTiers) }
       : {}),
     effort: agent.effort ?? agent.requested?.effort ?? null,
-    figures: agentFigures(agent, display.state, rowPaths, now, runner, row, labels, rowWarnings),
+    figures: agentFigures(agent, display.state, rowPaths, now, runner, row, turnAgent, labels, rowWarnings),
     state: display.state,
     stateWord: display.stateWord,
     since: display.state === 'running' ? agent.startedAt || launch?.step.at || null : null,
@@ -1755,6 +1765,7 @@ export function dispatchedAgentCard(
   runner: AgentKind = 'claude',
   row: TimedRow = 'dispatched',
   labels?: ModelLabels,
+  turnAgent: AgentKind = runner,
 ): AgentCard {
   const agent: TurnAgent = {
     id: sessionId,
@@ -1792,6 +1803,8 @@ export function dispatchedAgentCard(
     runner,
     row,
     labels,
+    undefined,
+    turnAgent,
   );
   return { ...card, kind: 'dispatch', files, commits, since: state === 'running' ? startedAt : null };
 }
@@ -3747,18 +3760,22 @@ function flatDetailEntry(entry: StatDetailEntry): string[] {
 }
 
 // The cost form's first tab as plain text: each section heading, its fact line, its rows, and its
-// quiet line.
+// quiet line, then the Included above group.
 function flatCostView(cost: CostDetailView): string[] {
-  return cost.sections.flatMap((section, at) => {
-    const part = cost.tabs[0]?.parts[at];
-    return [
-      ...(at ? [''] : []),
-      `${[section.label, section.detail].filter(Boolean).join(' · ')}${section.value ? `: ${section.value}` : ''}`,
-      ...(section.facts ? [`  ${section.facts.parts.join(' · ')}`] : []),
-      ...(part?.rows ?? []).map((row) => `  ${row.label}: ${row.value} (${row.percent})`),
-      ...(part?.empty ? [`  ${part.empty}`] : []),
-    ];
-  });
+  return cost.sections
+    .flatMap((section, at) => {
+      const part = cost.tabs[0]?.parts[at];
+      return [
+        ...(at ? [''] : []),
+        `${[section.label, section.detail].filter(Boolean).join(' · ')}${section.value ? `: ${section.value}` : ''}`,
+        ...(section.facts ? [`  ${section.facts.parts.join(' · ')}`] : []),
+        ...(part?.rows ?? []).map((row) => `  ${row.label}: ${row.value} (${row.percent})`),
+        ...(part?.empty ? [`  ${part.empty}`] : []),
+      ];
+    })
+    .concat(
+      cost.included.length ? ['', 'Included above', ...cost.included.map((row) => `${row.label}: ${row.value}`)] : [],
+    );
 }
 
 // `closed` gives the text that names a closed figure, which leaves out the `unnamed` entries.

@@ -1462,10 +1462,15 @@ test('a saved turn names the Bedrock regions of its own usage and of its linked 
       ...(bedrockProfile ? { bedrockProfile } : {}),
       usage: { requests: 1, input: 500_000, cacheRead: 0, cacheWrite1h: 0, cacheWrite5m: 0, output: 0, thinking: 0 },
     });
-  for (const [profiles, label] of [
-    [['us', 'us'], 'Bedrock US +10%'],
-    [['eu', 'eu'], 'Bedrock US and EU +10%'],
-    [['us', 'eu'], 'Bedrock regions +10%'],
+  // The last entry is the row of the linked subagent. A reader-started row and a Codex turn have none.
+  for (const [profiles, label, row, kind = 'subagent', turnAgent = 'claude'] of [
+    [['us', 'us'], 'Bedrock US +10%', 'Bedrock US +10%'],
+    [['eu', 'eu'], 'Bedrock US and EU +10%', 'Bedrock EU +10%'],
+    [['us', 'eu'], 'Bedrock regions +10%', 'Bedrock regions +10%'],
+    [['us', 'us'], 'Bedrock US +10%', undefined, 'reader-started'],
+    [['us', 'us'], undefined, undefined, 'subagent', 'codex'],
+    [['us', 'us'], 'Bedrock regions +10%', 'Bedrock US +10%', 'dispatched'],
+    [['us', 'us'], undefined, undefined, 'dispatched', 'codex'],
   ] as const) {
     const writer = await ExportTransaction.create(tempDir('arc-site-bedrock-regions-'));
     try {
@@ -1484,16 +1489,39 @@ test('a saved turn names the Bedrock regions of its own usage and of its linked 
         agents: [{ ...agents[0], relationships: ['reader-link'] }],
       });
       root.pages[0] = await writer.spool(page);
-      Object.assign(model.relationships[0], { kind: 'subagent', ownership: 'delegated' });
+      Object.assign(model.relationships[0], {
+        kind,
+        ownership: kind === 'reader-started' ? 'navigation' : 'delegated',
+      });
+      root.agent = turnAgent;
       await projectSessionSite(model, writer, { script: '', stylesheet: '' });
       const { manifest, data } = exportedSiteData((await writer.publish(async () => {})).directory);
       const card = (data.get(manifest.sessions[0].pages[0].cards![0].id) as { card: CardView }).card;
+      const linked = [...(card.agents ?? []), ...(card.dispatched ?? [])]
+        .flatMap((held) => held.figures)
+        .filter((figure) => figure.metric === 'cost')
+        .at(-1) as unknown as {
+        record: { cost: { included: { label: string }[] } };
+      };
+      assert.deepEqual(
+        linked.record.cost.included.map((held) => held.label),
+        row ? [row] : [],
+      );
       const cost = card.chips!.find((chip) => chip.metric === 'cost') as unknown as {
         label: string;
-        detailList: { cost: { included: unknown[] } };
+        detailList: { cost: { included: { label: string; value: string }[] } };
       };
+      const { included } = cost.detailList.cost;
+      assert.deepEqual(
+        included.map((held) => held.label),
+        label ? [label] : [],
+      );
+      if (kind !== 'subagent' || turnAgent !== 'claude') continue;
       assert.equal(cost.label, '$3.30');
-      assert.deepEqual(cost.detailList.cost.included, [{ label, value: '$0.30' }]);
+      assert.deepEqual(
+        included.map((held) => held.value),
+        ['$0.30'],
+      );
     } finally {
       await writer.dispose();
     }

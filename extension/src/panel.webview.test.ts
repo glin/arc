@@ -13094,6 +13094,46 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
   );
   assert.equal(sharedPath.files[0].added, 7);
   assert.equal(sharedPath.dispatched[0].files[0].added, 3);
+  // A Claude turn's dispatched row names its Bedrock surcharge, and a Codex turn's does not.
+  const usage = {
+    requests: 1,
+    input: 1_000_000,
+    cacheRead: 0,
+    cacheWrite1h: 0,
+    cacheWrite5m: 0,
+    output: 0,
+    thinking: 0,
+  };
+  const billedPart = {
+    model: 'claude-sonnet-5',
+    provider: null,
+    contextWindow: null,
+    contextBand: null,
+    inferenceClass: 'bedrock-regional' as const,
+    bedrockProfile: 'us',
+    serviceTier: null,
+    usage,
+  };
+  const billed = {
+    ...provider,
+    dispatchFacts: new Map([
+      [
+        childId,
+        {
+          spend: { ...spend, models: [{ model: billedPart.model, provider: null, usage, usageParts: [billedPart] }] },
+          startedAt: NOW - 1000,
+          endedAt: NOW,
+          toolUses: 2,
+        },
+      ],
+    ]),
+  };
+  const surcharges = (agent: 'claude' | 'codex') =>
+    renderTurnCard
+      .call(billed, turn({ ...parent, agent }), false, 'Parent', NOW, ['C:/repo'], new Set(), new Map(), statuses)
+      .dispatched[0].figures.find((value: { metric: string }) => value.metric === 'cost')
+      .record.cost.included.map((row: { label: string }) => row.label);
+  assert.deepEqual([surcharges('claude'), surcharges('codex')], [['Bedrock US +10%'], []]);
   let resolved = 0;
   const owner = {
     ...provider,

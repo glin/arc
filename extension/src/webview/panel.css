@@ -7780,6 +7780,10 @@ button.railfilterlabel:focus-visible {
   padding-top: 0.9em;
   border-top: 1px solid var(--edge);
 }
+/* The footnote lines take the column gap of the rows above, so their dollars end where those do. */
+.chippop .costgrid .includedrows li {
+  column-gap: 0.9em;
+}
 /* The dollars close every row and every footnote line in one column. */
 .chippop .dollars {
   min-width: 4.5ch;

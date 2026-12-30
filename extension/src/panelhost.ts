@@ -25533,6 +25533,7 @@ export class PanelProvider implements vscode.Disposable {
         reference.kind === 'dispatch' ? reference.agent : turn.agent,
         undefined,
         this.modelLabels,
+        turn.agent,
       );
     });
     if (dispatched.length) {
