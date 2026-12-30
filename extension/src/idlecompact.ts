@@ -79,6 +79,21 @@ export async function idleCompactRequest(
   };
 }
 
+// Why an attempt was dropped, for the panel usage metrics. A closed list, so no other text can reach a count.
+// - `context`: the context is under the minimum, or its size is unknown.
+// - `unsent`: the prompt box holds input that is not sent.
+// - `keepalive`: a keepalive loop runs or waits for the session.
+// - `work`: the busy check holds for the child that ran the turn, or the session has a question, waiting messages,
+//   background work, a scheduled wake, or a running command.
+// - `cache`: the cache is cold, or no usable cache facts of the turn exist.
+// - `failed`: the agent process refused the compaction or failed it.
+// - `other`: every other block, such as a busy check that holds while that child is not the session's one live child.
+export type IdleSkip = 'context' | 'unsent' | 'keepalive' | 'work' | 'cache' | 'failed' | 'other';
+
+// `ended` is the normal end of an attempt: the reader acted, another turn started, the process closed, or the choice is
+// off. It is not reported.
+type IdleRefusal = IdleSkip | 'ended';
+
 // The state of a child as the timer reads it.
 export interface IdleChildState {
   key: string;
@@ -88,20 +103,25 @@ export interface IdleChildState {
   exited: boolean;
 }
 
-export interface IdleCompactPorts extends Pick<KeepalivePorts, 'now' | 'schedule' | 'facts' | 'busy' | 'admit'> {
+export interface IdleCompactPorts extends Pick<KeepalivePorts, 'now' | 'schedule' | 'facts' | 'admit'> {
   // Whether the choice that applies to the session is on.
   on(session: string): boolean;
   // The smallest context that Arc compacts now.
   minimum(): number;
+  // The reason that the busy check holds the attempt, or null when the session is not busy.
+  busy(session: string, child: string): IdleSkip | null;
   // The reason that unsent input, other work, or the session's own kind holds the attempt, or null. The state of the
   // child's turn is not a reason here, because the attempt reads this again while its own command runs.
-  held(session: string, child: string): string | null;
+  held(session: string, child: string): IdleSkip | null;
   // Whether the transcript is still the one that gave the facts.
   unchanged(session: string, facts: KeepaliveFacts): boolean;
   // Whether no other process can write to the session.
   sole(session: string, child: string): Promise<boolean>;
-  // Compacts through the named child, unless `check` gives a reason at the provider write.
-  compact(session: string, child: string, check: () => string | null): Promise<void>;
+  // Compacts through the named child, unless `check` gives a reason at the provider write. Resolves to `failed` when the
+  // agent failed the compaction, `other` when another delivery holds the session, and null otherwise.
+  compact(session: string, child: string, check: () => string | null): Promise<IdleSkip | null>;
+  // Hears the first reason that dropped an attempt, once for each dropped attempt.
+  skipped(reason: IdleSkip): void;
 }
 
 interface Attempt {
@@ -223,25 +243,35 @@ export class IdleCompaction {
     if (!attempt.delivering) turn.attempt = null;
   }
 
+  private skip(turn: ChildTurn, reason: IdleRefusal): void {
+    this.drop(turn);
+    this.report(reason);
+  }
+
+  private report(reason: IdleRefusal | null): void {
+    if (reason !== null && reason !== 'ended') this.ports.skipped(reason);
+  }
+
   // Whether the due attempt can still start.
   private open(turn: ChildTurn, attempt: Attempt): boolean {
     if (attempt.canceled) return false;
-    if (!this.ports.busy(turn.session) && this.refusal(turn, attempt) === null) return true;
-    this.drop(turn);
+    const reason = this.ports.busy(turn.session, turn.child) ?? this.refusal(turn, attempt);
+    if (reason === null) return true;
+    this.skip(turn, reason);
     return false;
   }
 
-  private refusal(turn: ChildTurn, attempt: Attempt): string | null {
-    if (attempt.canceled || this.turns.get(turn.child) !== turn) return 'The attempt ended.';
-    if (!this.ports.on(turn.session)) return 'The choice is off.';
+  private refusal(turn: ChildTurn, attempt: Attempt): IdleRefusal | null {
+    if (attempt.canceled || this.turns.get(turn.child) !== turn || !this.ports.on(turn.session)) return 'ended';
     const { facts } = attempt;
-    if (!facts) return 'The cache is unknown.';
-    if ((facts.contextTokens ?? 0) < this.ports.minimum()) return 'The context is under the minimum.';
-    const reason = this.ports.admit(turn.session) ?? this.ports.held(turn.session, turn.child);
+    if (!facts) return 'cache';
+    if ((facts.contextTokens ?? 0) < this.ports.minimum()) return 'context';
+    if (this.ports.admit(turn.session) !== null) return 'other';
+    const reason = this.ports.held(turn.session, turn.child);
     if (reason !== null) return reason;
     // The checks above can read files while another process writes, so the transcript comes after them and the clock last.
-    if (!this.ports.unchanged(turn.session, facts)) return 'The session changed after the cache read.';
-    return this.ports.now() >= facts.coldAt ? 'The cache is cold.' : null;
+    if (!this.ports.unchanged(turn.session, facts)) return 'other';
+    return this.ports.now() >= facts.coldAt ? 'cache' : null;
   }
 
   private async run(turn: ChildTurn, attempt: Attempt): Promise<void> {
@@ -249,7 +279,7 @@ export class IdleCompaction {
     const facts = await readKeepaliveFacts(this.ports, turn.session, reading);
     attempt.reading = null;
     if (attempt.canceled) return;
-    if (!compactable(turn, facts)) return this.drop(turn);
+    if (!compactable(turn, facts)) return this.skip(turn, 'cache');
     attempt.facts = facts;
     // Work that runs before the due time does not block the attempt.
     const due = facts.lastRequestAt + facts.lifetimeMs - IDLE_COMPACT_LEAD_MS;
@@ -257,12 +287,19 @@ export class IdleCompaction {
     if (!this.open(turn, attempt)) return;
     const sole = await this.ports.sole(turn.session, turn.child).catch(() => false);
     if (attempt.canceled) return;
-    if (!sole) return this.drop(turn);
+    if (!sole) return this.skip(turn, 'other');
     if (!this.open(turn, attempt)) return;
     turn.spent = true;
     attempt.delivering = true;
-    await this.ports.compact(turn.session, turn.child, () => this.refusal(turn, attempt)).catch(() => {});
+    let refused: IdleRefusal | null = null;
+    const check = () => {
+      const reason = this.refusal(turn, attempt);
+      refused ??= reason;
+      return reason;
+    };
+    const result = await this.ports.compact(turn.session, turn.child, check).catch(() => null);
     if (turn.attempt === attempt) turn.attempt = null;
+    if (!attempt.canceled) this.report(refused ?? result);
   }
 }
 
@@ -297,6 +334,8 @@ export interface IdleCompactHost<C extends IdleChild> {
   waiting(session: string, child: C): string | null;
   // Whether a keepalive loop runs or waits for the session.
   keeping(session: string): boolean;
+  // Counts the reason that dropped an attempt.
+  skipped?(reason: IdleSkip): void;
   // Reserves the session against other writes, or null when another delivery holds it.
   reserve(session: string): (() => void) | null;
   withActivity<T>(key: string, work: (child: C) => Promise<T>): Promise<T | null>;
@@ -318,11 +357,13 @@ export interface IdleCompactHost<C extends IdleChild> {
 }
 
 // A failure reaches the card alone. The reader did not ask for this compaction, so no notification reports it.
-async function deliver(child: IdleChild, reader: ReaderCompaction): Promise<CompactionDelivery> {
+async function deliver(child: IdleChild, reader: ReaderCompaction, failed: () => void): Promise<CompactionDelivery> {
   try {
     const outcome = await child.compactForReader(reader);
     return { delivered: outcome === 'completed', reason: '', outcome };
   } catch (error) {
+    // A compaction that the reader stopped can also end in an error.
+    if (!reader.signal.aborted) failed();
     return failedCompactionDelivery(child.agent, error);
   }
 }
@@ -342,21 +383,28 @@ export function idleCompactHostPorts<C extends IdleChild>(
     schedule: keepalive.schedule,
     facts: keepalive.facts,
     admit: keepalive.admit,
-    busy: (session) => keepalive.busy(session) || host.panel.guardedTargetFacts(session)?.background === true,
+    busy: (session, key) => {
+      if (!keepalive.busy(session) && host.panel.guardedTargetFacts(session)?.background !== true) return null;
+      return armed(session, key) ? 'work' : 'other';
+    },
     // The VS Code setting is also on for a session that has no choice, and such a session starts no wait.
     on: (session) => host.on(session) && !host.panel.idleCompactBarred(session),
     minimum: () => host.minimum(),
     held: (session, key) => {
       const child = armed(session, key);
-      if (!child) return 'Another agent process holds the session.';
-      if (!host.panel.idleCompactOffered(session)) return 'Another agent runs the session.';
-      if (host.panel.hasUnsentInput(session)) return 'The session has unsent input.';
-      if (host.keeping(session)) return 'A keepalive loop keeps the session warm.';
+      if (!child || !host.panel.idleCompactOffered(session)) return 'other';
+      if (host.panel.hasUnsentInput(session)) return 'unsent';
+      if (host.keeping(session)) return 'keepalive';
       const { backgroundPending, backgroundAgents, scheduledWake, commandRunning } = child.state();
-      return backgroundPending || backgroundAgents || scheduledWake || commandRunning
-        ? 'The session has pending work.'
-        : host.waiting(session, child);
+      return backgroundPending ||
+        backgroundAgents ||
+        scheduledWake ||
+        commandRunning ||
+        host.waiting(session, child) !== null
+        ? 'work'
+        : null;
     },
+    skipped: (reason) => host.skipped?.(reason),
     unchanged: (session, facts) => !!facts.revision && host.panel.keepaliveFactsCurrent(session, facts.revision),
     sole: async (session, key) => {
       const child = armed(session, key);
@@ -364,11 +412,13 @@ export function idleCompactHostPorts<C extends IdleChild>(
     },
     compact: async (session, key, check) => {
       const release = host.reserve(session);
-      if (!release) return;
+      if (!release) return 'other';
+      let result: IdleSkip | null = null;
       try {
         await host.panel.compactWhenIdle(session, check, (reader) =>
-          host.withActivity(key, (child) => deliver(child, reader)),
+          host.withActivity(key, (child) => deliver(child, reader, () => (result = 'failed'))),
         );
+        return result;
       } finally {
         release();
         host.panel.flushAgentQueue(session);

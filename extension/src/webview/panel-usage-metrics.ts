@@ -10,13 +10,17 @@ import { USAGE_MESSAGE_ENTRIES, type PanelToHost } from './protocol.ts';
 import {
   USAGE_IDLE_MS,
   USAGE_SHOW_SOURCES,
+  usageCardAge,
   usageCategoryAccepted,
+  usagePopoverKind,
   type UsageFilter,
   type UsageFocusReport,
   type UsageSettings,
 } from '../view/panel-usage-keys.ts';
 
 export const USAGE_POST_MS = 5_000;
+// A popover of a turn card counts as held when it was open at least this long.
+const POPOVER_HELD_MS = 1_000;
 
 export interface PageUsageMetrics {
   count(key: string): void;
@@ -36,6 +40,11 @@ export interface PageUsageMetrics {
   state(change: Partial<UsageEligibility>): void;
   // The session list's category changed.
   filter(value: UsageFilter): void;
+  // The reader opened or closed one turn or compaction. An opened turn also counts its age, when its start is known.
+  card(open: boolean, startedAt?: number): void;
+  // The callbacks of one popover renderer. A popover that opens from a turn card counts once. It counts again as held
+  // when it closes, or another figure takes its place, after POPOVER_HELD_MS. A redraw reaches neither callback.
+  popover(): PopoverUsage;
   // Registers the reader of the settings that the host samples once a day.
   settingsFrom(read: () => UsageSettings): void;
   // A trusted key, pointer press, or wheel turn reached the page.
@@ -46,6 +55,11 @@ export interface PageUsageMetrics {
   outgoing(message: PanelToHost): void;
   // The page is closing. It reports that it no longer uses the session list.
   end(): void;
+}
+
+export interface PopoverUsage {
+  onOpen(figure: Pick<HTMLElement, 'closest' | 'dataset'>): void;
+  onClose(): void;
 }
 
 export interface UsageEligibility {
@@ -209,6 +223,33 @@ export function createPageUsageMetrics(
       currentFilter = value;
       focusChanged = true;
       if (eligible()) flush();
+    },
+    card(open, startedAt = 0) {
+      countKey(`view:card=${open ? 'expand' : 'collapse'}`);
+      if (open && startedAt > 0) countKey(`view:card-age=${usageCardAge(clock() - startedAt)}`);
+    },
+    popover() {
+      let shown: { kind: string; at: number } | null = null;
+      const end = (now: number) => {
+        if (shown && now - shown.at >= POPOVER_HELD_MS) countKey(`view:popover-held=${shown.kind}`);
+        shown = null;
+      };
+      return {
+        // A compaction card also has a key, and its popovers count nothing. A popover of a figure inside another popover
+        // has no turn card around its anchor, so it counts nothing either.
+        onOpen(figure) {
+          const counted = figure.closest('.turn[data-key]') !== null;
+          if (!counted && !shown) return;
+          const now = clock();
+          end(now);
+          if (!counted) return;
+          shown = { kind: usagePopoverKind(figure.dataset.metric), at: now };
+          countKey(`view:popover=${shown.kind}`);
+        },
+        onClose() {
+          if (shown) end(clock());
+        },
+      };
     },
     settingsFrom(read) {
       readSettings = read;

@@ -60,7 +60,6 @@ import { primaryModifier } from '../domain/keys.ts';
 import { openMenuFromKey } from './native-menu.ts';
 import type { SavedStateService } from './state.ts';
 import { startPageUsageMetrics } from './panel-usage-metrics.ts';
-import { usagePopoverKind } from '../view/panel-usage-keys.ts';
 import { createSelectionPaint } from './selection-paint.ts';
 import type { LauncherRequest } from '../view/launcher.ts';
 
@@ -555,13 +554,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     labeled: (session) => sessionLabeled(session),
   });
 
-  // A popover that opens from a turn card counts once. A redraw of an open popover reaches no opening.
-  // A popover of a figure inside another popover has no turn card around its anchor, so it counts nothing.
-  function countCardPopover(node: HTMLElement): void {
-    if (usageMetrics && node.closest('[data-key]'))
-      usageMetrics.count(`view:popover=${usagePopoverKind(node.dataset.metric)}`);
-  }
-
   // Nested figure details require the outer popover for pinning. Assign them after creating that outer instance.
   let figureDetails: StatDetailRenderer | undefined;
 
@@ -584,7 +576,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     selectionWithin(node) {
       return commentsRenderer.selectionWithin(node);
     },
-    onOpen: countCardPopover,
+    ...usageMetrics?.popover(),
     renderRows(host, rows) {
       renderDetailRows(
         host,
@@ -623,7 +615,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         kernel.readOnly,
       );
     },
-    onOpen: countCardPopover,
+    ...usageMetrics?.popover(),
     // Pin the containing popover with the nested record so its hover grace cannot close the child.
     // Figures in card bodies have no containing popover.
     onPin(figure) {
@@ -658,8 +650,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       if (source) usageMetrics?.showFrom(source);
       vscode.postMessage(message);
     },
-    onToggle(open) {
-      usageMetrics?.count(`view:card=${open ? 'expand' : 'collapse'}`);
+    onToggle(open, startedAt) {
+      usageMetrics?.card(open, startedAt);
     },
     read: readState,
     comments: commentsRenderer,
@@ -1107,6 +1099,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   history = createHistoryOwner({
     document,
     sendToHost: kernel.sendToHost,
+    onOlderRequest(source) {
+      usageMetrics?.count(`view:older=${source}`);
+    },
     hidden: sessionState.hidden,
     hiddenEmpty: ACTIONS.hiddenEmpty,
     startFirstProject() {

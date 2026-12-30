@@ -13996,6 +13996,7 @@ function olderFooterFixture() {
     setAttribute() {}
   }
   const posts: string[] = [];
+  const sources: string[] = [];
   let intersect: (() => void) | undefined;
   const footer = createHistoryOwner({
     document: { createElement: () => new Button() } as unknown as Document,
@@ -14003,6 +14004,7 @@ function olderFooterFixture() {
       assert.ok(message.type === 'loadOlder' && message.session === session.sessionId && message.token);
       posts.push(message.token);
     },
+    onOlderRequest: (source) => sources.push(source),
     hidden: new Set(),
     hiddenEmpty: '',
     startFirstProject: () => {},
@@ -14044,7 +14046,7 @@ function olderFooterFixture() {
     await provider.loadOlderHistory(session.sessionId);
     return true;
   };
-  return { provider, session, revision, overlap, tail, drawn, current, keep, page, posts, request };
+  return { provider, session, revision, overlap, tail, drawn, current, keep, page, posts, sources, request };
 }
 
 test('the older footer keeps asking while requests advance through overlapping turns', async () => {
@@ -14102,6 +14104,7 @@ test('the older footer stops after replaying the visited range during a coverage
   restart();
   assert.equal(await f.request(true), true);
   assert.equal(f.posts.length, 4);
+  assert.deepEqual(f.sources, ['auto', 'auto', 'auto', 'press']);
 });
 
 test('the older footer stops alternating readmissions and stuck cursor drops', async () => {

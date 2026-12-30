@@ -8,7 +8,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { PanelToHost } from './webview/protocol.ts';
-import { isSpeedChoice } from './composerview.ts';
 import { SETTING_KEYS, type SettingKey, type SettingType } from './settings.ts';
 import { CARD_LAYOUTS, PROMPT_POSITIONS, RESPONSE_TEXTS } from './view/timeline-layout.ts';
 import { USAGE_IDLE_MS, type UsageFocusReport } from './view/panel-usage-keys.ts';
@@ -252,10 +251,7 @@ export class PanelUsageMetrics {
     if (message.type === 'labelEditor' && message.refresh) return;
     if (MESSAGE_COUNTED[message.type]) this.count(`msg:${message.type}`);
     if (message.type === 'compactWhenIdle') this.count(`view:session-idle-compact=${message.on ? 'on' : 'off'}`);
-    if (message.type === 'pick' && PICK_CONTROLS.includes(message.control)) {
-      this.count(`view:pick=${message.control}`);
-      if (message.control === 'speed' && isSpeedChoice(message.value)) this.count(`view:pick-speed=${message.value}`);
-    }
+    if (message.type === 'pick' && PICK_CONTROLS.includes(message.control)) this.count(`view:pick=${message.control}`);
   }
 
   // Counts each Arc setting that a configuration change affected, at its new value. Every window hears the change, so

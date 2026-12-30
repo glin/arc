@@ -615,6 +615,7 @@ test('a page whose shell lacks the recording option installs no listener and pos
   const listeners: unknown[] = [];
   const posted: PanelToHost[] = [];
   const noDocument = { addEventListener() {}, removeEventListener() {} };
+  const now = vi.fn<() => number>(() => 0);
   const off = startPageUsageMetrics(
     false,
     (message) => posted.push(message),
@@ -623,8 +624,10 @@ test('a page whose shell lacks the recording option installs no listener and pos
       listeners.push(args);
     },
     noDocument,
+    { document: () => 'doc', now, visible: () => true, focused: () => true, onVisibility() {} },
   );
   assert.equal(off, undefined);
+  assert.equal(now.mock.calls.length, 0);
   assert.deepEqual(listeners, []);
   assert.deepEqual(posted, []);
   let keydown: ((event: unknown) => void) | undefined;
@@ -865,7 +868,6 @@ test('a session choice counts its direction, and a prompt box choice counts its 
     'view:session-idle-compact=off': 1,
     'msg:pick': 5,
     'view:pick=speed': 2,
-    'view:pick-speed=fast': 1,
     'view:pick=mcp': 1,
     'view:pick=agent': 1,
   });
@@ -937,6 +939,8 @@ test('the page counts session requests at their origin and refuses a key outside
   page.outgoing({ type: 'showSession', session: 's5' });
   page.outgoing({ type: 'goBack' });
   page.count('view:popover=/home/reader');
+  for (const name of ['popover-held=/home/reader', 'popover-held', 'card-age=1796000000000', 'older=s1'])
+    page.count(`view:${name}`);
   for (const name of ['filter-ms=all', 'start-claudePath=custom', 'set-claudePath=custom', 'pick=speed'])
     page.count(`view:${name}`);
   page.count('view:session-idle-compact=on');
@@ -948,6 +952,72 @@ test('the page counts session requests at their origin and refuses a key outside
     'view:show=other': 2,
     'view:show=response': 1,
     'view:card=expand': 1,
+  });
+  const skip = { type: 'panelUsageMetrics', counts: { 'idle-compact:skip=work': 1 }, queries: [] };
+  assert.equal(parsePanelToHost(skip), null, 'a page can post a count that only the host writes');
+});
+
+test('a popover of a turn card counts as held after one second, and an opened turn counts its age', () => {
+  const posted: PanelToHost[] = [];
+  const now = vi.fn<() => number>(Date.now);
+  const page = createPageUsageMetrics((message) => posted.push(message), pageTimers, { document: () => 'doc', now });
+  const counts = () => {
+    page.flush();
+    return (posted.splice(0)[0] as { counts: object }).counts;
+  };
+  const after = (ms: number) => vi.setSystemTime(Date.now() + ms);
+  // A turn card and a compaction card both have a key, and only the first has the turn class.
+  const figure = (metric: string, card: 'turn' | 'compaction' | null = 'turn') =>
+    ({
+      dataset: { metric },
+      closest: (selector: string) => (card && (card === 'turn' || !selector.includes('.turn')) ? {} : null),
+    }) as unknown as HTMLElement;
+  const outer = page.popover();
+  const nested = page.popover();
+  outer.onOpen(figure('cost'));
+  after(999);
+  outer.onClose();
+  // A close with nothing open, and a popover outside a turn card, read no clock.
+  outer.onClose();
+  outer.onOpen(figure('context', null));
+  outer.onClose();
+  outer.onOpen(figure('cost', 'compaction'));
+  outer.onClose();
+  assert.equal(now.mock.calls.length, 2);
+  // Another figure ends an opening, also a figure outside a turn card. Each renderer keeps its own opening.
+  outer.onOpen(figure('context'));
+  nested.onOpen(figure('rate'));
+  after(1_000);
+  outer.onOpen(figure('tools'));
+  after(999);
+  outer.onOpen(figure('files', null));
+  after(1_000);
+  outer.onClose();
+  nested.onClose();
+  outer.onOpen(figure('duration'));
+  after(1_000);
+  assert.deepEqual(counts(), {
+    'view:popover=cost': 1,
+    'view:popover=context': 1,
+    'view:popover=rate': 1,
+    'view:popover-held=context': 1,
+    'view:popover=tools': 1,
+    'view:popover-held=rate': 1,
+    'view:popover=duration': 1,
+  });
+  const hour = 3_600_000;
+  for (const age of [0, hour - 1, hour, 24 * hour - 1, 24 * hour, 168 * hour - 1, 168 * hour])
+    page.card(true, Date.now() - age);
+  page.card(true);
+  page.card(true, 0);
+  page.card(false, Date.now());
+  assert.deepEqual(counts(), {
+    'view:card=expand': 9,
+    'view:card-age=hour': 2,
+    'view:card-age=day': 2,
+    'view:card-age=week': 2,
+    'view:card-age=older': 1,
+    'view:card=collapse': 1,
   });
 });
 

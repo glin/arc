@@ -146,7 +146,8 @@ export interface CardRendererOptions {
   // The second argument names where a session request starts, for the panel usage metrics.
   post(message: PanelToHost, source?: string): void;
   // The reader opened or closed one turn. A redraw, a restored state, and a Shift press that changes every turn do not call it.
-  onToggle?(open: boolean): void;
+  // `startedAt` is absent for a compaction.
+  onToggle?(open: boolean, startedAt?: number): void;
   read: ReadStateOwner;
   comments: CommentRenderer;
   // Static pages supply a body that contains only local reading controls.
@@ -2267,7 +2268,7 @@ function Card({
   const toggle = () => {
     const next = !expanded;
     openState.setExpanded(next);
-    options.onToggle?.(next);
+    options.onToggle?.(next, compaction ? undefined : card.startedAt);
     if (!options.readonlyBody && next && options.read!.canMark(card)) {
       options.read!.mark(card.key);
     }

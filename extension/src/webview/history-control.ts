@@ -1,4 +1,5 @@
 import { actionable, element } from './dom.ts';
+import type { UsageOlderRequest } from '../view/panel-usage-keys.ts';
 import type { PanelDiagnosis, PanelOlderHistory, PanelSessionRow, PanelToHost } from './protocol.ts';
 
 type HistoryControl = NonNullable<PanelOlderHistory>;
@@ -6,6 +7,8 @@ type HistoryControl = NonNullable<PanelOlderHistory>;
 interface HistoryOptions {
   document: Document;
   sendToHost(message: PanelToHost): void;
+  // Hears what asked for older turns, once for each request sent.
+  onOlderRequest(source: UsageOlderRequest): void;
   hidden: ReadonlySet<string>;
   hiddenEmpty: string;
   startFirstProject(): void;
@@ -44,18 +47,19 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
   let olderNode: HTMLElement | null = null;
   const controls = new WeakMap<Node, HistoryControl>();
 
-  const sendOlderRequest = (control: HistoryControl) => {
+  const sendOlderRequest = (control: HistoryControl, source: UsageOlderRequest) => {
     if (!control.session || !control.token) {
       return;
     }
     olderSeen = control.token;
+    options.onOlderRequest(source);
     options.sendToHost({ type: 'loadOlder', session: control.session, token: control.token });
   };
   const askForOlder = (control: HistoryControl | null) => {
     if (!control?.auto || !control.token || !control.session || olderSeen === control.token) {
       return;
     }
-    sendOlderRequest(control);
+    sendOlderRequest(control, 'auto');
   };
   const forgetOlder = () => {
     olderControl = null;
@@ -95,7 +99,7 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
       return note;
     }
     const button = el('button', 'deeper', control.label);
-    actionable(button, name === control.label ? null : name, 'olderHistory', () => sendOlderRequest(control));
+    actionable(button, name === control.label ? null : name, 'olderHistory', () => sendOlderRequest(control, 'press'));
     controls.set(button, control);
     return button;
   };

@@ -3295,6 +3295,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         child: soleChild,
         waiting: (session, child) => panel.idleCompactWaiting(session, messageBinding(child)),
         keeping: (session) => ['running', 'waiting'].includes(loops.status(session).status),
+        skipped: (reason) => usageMetrics?.count(`idle-compact:skip=${reason}`),
         reserve: (session) => guardedSends.reserve(session),
         withActivity: (key, work) => host.withActivity(key, work),
         sole: async (child) => {

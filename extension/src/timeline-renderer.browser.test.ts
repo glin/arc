@@ -8220,6 +8220,10 @@ test('reader toggles and popover openings count once across redraws', { timeout:
     // The one-column layout lists the subagent rows in the card body.
     payload.timelineLayout = { cardLayout: 'one-column', promptPosition: 'above' };
     withActivity(payload.cards[0]);
+    // The page's clock stands one hour after the turn started, and only the test moves it.
+    const startedAt = Date.UTC(2026, 11, 30, 12);
+    payload.cards[0].startedAt = startedAt;
+    await page.evaluate(`window.__now = ${startedAt + 3_600_000}; Date.now = () => window.__now`);
     await post(page, payload);
     // Two presses of the turn head open and close the card once each.
     await page.locator('.turn .head').click();
@@ -8230,8 +8234,13 @@ test('reader toggles and popover openings count once across redraws', { timeout:
     await post(page, payload);
     await page.locator('article.turn button.statchip[data-metric="cost"]').first().hover();
     await page.waitForFunction(`!document.getElementById('chippop').hidden`);
+    // A redraw neither ends nor restarts the time that the popover is open, so half of the second passes on each side.
+    await page.evaluate(`window.__now += 500`);
     payload.cards[0].summaryHtml = '<p>The response changed again.</p>';
+    payload.cards[0].chips = JSON.parse(JSON.stringify(payload.cards[0].chips).replaceAll('Output', 'Changed output'));
     await post(page, payload);
+    await page.waitForFunction(`document.getElementById('chippop').textContent.includes('Changed output')`);
+    await page.evaluate(`window.__now += 500`);
     // Shift on the head opens the card through its bulk path, which is no press of the card's own toggle.
     await page.keyboard.press('Escape');
     await page.locator('.turn .head').click({ modifiers: ['Shift'] });
@@ -8240,6 +8249,7 @@ test('reader toggles and popover openings count once across redraws', { timeout:
     // The Activity tool count opens a popover of its own kind.
     await page.locator('.turn .acttool').first().click();
     await page.waitForFunction(`!document.getElementById('chippop').hidden`);
+    await page.evaluate(`window.__now += 1000`);
     await page.keyboard.press('Escape');
     // A figure of a subagent row in the open card opens a popover of its own metric.
     const figure = page.locator('.turn .recordagents .agentrow .railstatchip.has-detail').first();
@@ -8252,6 +8262,12 @@ test('reader toggles and popover openings count once across redraws', { timeout:
     assert.equal(counts['view:popover=tools'], 1, JSON.stringify(counts));
     assert.equal(counts[`view:popover=${metric}`], metric === 'cost' ? 2 : 1, JSON.stringify(counts));
     assert.equal(counts['view:popover=other'], undefined, JSON.stringify(counts));
+    const timed = Object.entries(counts).filter(([key]) => /^view:(?:popover-held|card-age)=/.test(key));
+    assert.deepEqual(Object.fromEntries(timed), {
+      'view:popover-held=cost': 1,
+      'view:popover-held=tools': 1,
+      'view:card-age=day': 1,
+    });
   } finally {
     await browser.close();
   }

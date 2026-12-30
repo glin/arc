@@ -46,6 +46,11 @@ export const USAGE_POPOVERS = [
   'skills',
   'other',
 ] as const;
+// How long ago an opened turn started: under 1 hour, under 24 hours, under 7 days, or longer.
+export const USAGE_CARD_AGES = ['hour', 'day', 'week', 'older'] as const;
+// What asked for older turns: a press on the control, or the control coming near the view.
+export const USAGE_OLDER_REQUESTS = ['press', 'auto'] as const;
+export type UsageOlderRequest = (typeof USAGE_OLDER_REQUESTS)[number];
 export const USAGE_LINKS = ['web', 'citation', 'path'] as const;
 export const USAGE_SHOW_SOURCES = [
   ...USAGE_FILTERS.map((filter) => `list-${filter}`),
@@ -95,7 +100,10 @@ export function usageSettingAccepted(setting: string, value: unknown): boolean {
 
 const FAMILIES: Record<string, readonly string[]> = {
   'view:card': USAGE_CARD_TOGGLES,
+  'view:card-age': USAGE_CARD_AGES,
   'view:popover': USAGE_POPOVERS,
+  'view:popover-held': USAGE_POPOVERS,
+  'view:older': USAGE_OLDER_REQUESTS,
   'view:link': USAGE_LINKS,
   'view:show': USAGE_SHOW_SOURCES,
 };
@@ -116,6 +124,15 @@ export function usageCategoryAccepted(name: string): boolean {
 // The popover kind of a turn card figure, from its metric name.
 export function usagePopoverKind(metric: string | undefined): string {
   return (USAGE_POPOVERS as readonly string[]).includes(metric ?? '') ? metric! : 'other';
+}
+
+const HOUR_MS = 3_600_000;
+
+// The age band of a turn that started this many milliseconds ago.
+export function usageCardAge(ms: number): (typeof USAGE_CARD_AGES)[number] {
+  if (ms < HOUR_MS) return 'hour';
+  if (ms < 24 * HOUR_MS) return 'day';
+  return ms < 7 * 24 * HOUR_MS ? 'week' : 'older';
 }
 
 // The usage category of a session list query. Runs when the query changes.

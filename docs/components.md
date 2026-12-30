@@ -41,7 +41,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/attachments.ts` | Preact owner for Prompt box attachment chips, browser file reads, staging tokens, paste and drop handling including editor URI drags posted to the host, attachment and submission-refusal notices, and both removable Prompt box chips and non-removable transient-card chips | no |
 | `webview/dom.ts` | Authoritative browser DOM lookups, shared editable-target checks, float placement, accessibility wiring, and selected DOM conversion to Markdown | no |
 | `webview/hints.ts` | Page-lifetime delayed and keyboard hint service, body tooltip placement, the prose form of session name, file path and web address hints, the icon column of a link hint, the drawn body an anchor names with `data-hint-body`, its accessible description, its placement beside a region and its redraw port, and hint cleanup when anchors leave | no |
-| `webview/history-control.ts` | Typed owner for empty and archived timeline presentation, semantic footer reuse, older-history requests, and viewport prefetch | no |
+| `webview/history-control.ts` | Typed owner for empty and archived timeline presentation, semantic footer reuse, older-history requests and what asked for each one, and viewport prefetch | no |
 | `webview/host.ts` | Private VS Code API closure, host posting, and browser state ports | no |
 | `webview/layout-dialog.ts` | Page-lifetime Settings dialog with the Timeline layout and idle compaction settings, its wording, gear anchoring, focus handling, and host setting requests | no |
 | `webview/radio-popover.ts` | Keyboard, Tab stops, and focus through a redraw for a popover of radio groups | no |
@@ -71,7 +71,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/session-rename.ts` | Session rename editor form, and the rule that lets only the answer to the waiting request change it | no |
 | `webview/text-field.ts` | Shared single-line text box with a clear button | no |
 | `webview/protocol.ts` | The message contract both sides read: one union and one parser for each direction, and a dispatcher that names every message | no |
-| `webview/panel-usage-metrics.ts` | The page's share of panel usage metrics: consumed key chords, View menu choices, committed queries, the origin of each session request, focus eligibility and activity age, the immediate posts of state changes, and the throttled post to the host | no |
+| `webview/panel-usage-metrics.ts` | The page's share of panel usage metrics: consumed key chords, View menu choices, committed queries, the origin of each session request, card toggles and the age of an opened turn, popover openings and which of them were held, focus eligibility and activity age, the immediate posts of state changes, and the throttled post to the host | no |
 | `webview/row-deltas.ts` | Session row deltas in render and session list messages: exact JSON text comparisons, immutable row text reuse and order edits for each panel on the host, held rows and revision checks in the panel | no |
 | `webview/retained-visibility.ts` | Retained-page opacity, revision and observation generations, viewport observation, resize invalidation, paint-boundary release, and retained focus | no |
 | `pagehealth.ts` | Decides when the page of the Arc tab is lost from its missing health answers, limits replacements, and keeps the page heap samples and the latest lost pages | no |
@@ -205,7 +205,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `stoppedturns.ts` | Shared stop records for busy agent children that Arc closed, with one file per stop token, exit confirmation in a second file, the transcript check of each record, and retention cleanup | no |
 | `launchpolicystore.ts` | Shared authoritative session restrictions, bounded per-session reads, atomic policy writes, and exclusive durable clear admission | no |
 | `keepalive.ts` | Keepalive loops for hosted sessions: cache fact pricing, the tick schedule, the spending limit, stop reasons, the window ports that admit and deliver a tick, and the reader input chain that ends a loop | no |
-| `idlecompact.ts` | The Compact when idle timer for both agents: the minimum context, the due time, what arms, cancels and blocks an attempt, the answers to `arc compact idle`, and the window ports that compact through the child that ran the turn | no |
+| `idlecompact.ts` | The Compact when idle timer for both agents: the minimum context, the due time, what arms, cancels and blocks an attempt, the reason that it reports for a dropped attempt, the answers to `arc compact idle`, and the window ports that compact through the child that ran the turn | no |
 | `apierrorresume.ts` | Claude API error classification, transcript tail reads, bounded resume plans with backoff, and the in-memory check that resumes the same session | no |
 | `launchpolicy.ts` | Immutable read-only launch policy, exact MCP read tools, Claude tool and git restrictions, model permission-mode eligibility, and standalone model aliases. Codex launch checks read the top-level `model_provider` and `model_catalog_json` in `CODEX_HOME/config.toml` or `~/.codex/config.toml`. The provider also selects the model name form. The effort check of `arc run codex` reads both keys to decide whether the saved model list applies | no |
 | `climodels.ts` | The CLI file identity of a launch, and the model reads that bind each agent's model list to that file | no |
@@ -253,7 +253,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/model-picks.ts` | Model and effort reading labels, open-option default annotations, the order of the model menu, and saved-value transitions | no |
 | `view/fileicons.ts` | Browser-safe fallback file-type badge, and the icon choice of a linked file | no |
 | `view/launcher.ts` | Browser-safe launcher contracts, compact CLI setup projection from exact supported launch choices, and accessible names for Create draft and the field pin | no |
-| `view/panel-usage-keys.ts` | Browser-safe closed lists of the panel usage category keys, and the usage category of a session list query | no |
+| `view/panel-usage-keys.ts` | Browser-safe closed lists of the panel usage category keys, the age band of an opened turn, and the usage category of a session list query | no |
 | `view/projectspend.ts` | Browser-safe Project cost display contracts, projections, ordering, and indexing timing | no |
 | `view/rail.ts` | Browser-safe session list preferred width, effective viewport bounds, keyboard resize decisions, group-list identities, bucket, section, grouping, sort, density, time-slot, count, label-chip count, cache-mark, figure, hover-box, drawn-row, row-id, and clock-tick projections, and the pin and archive glyphs the session list card and the session heading share, with the pencil glyph beside them | no |
 | `view/session-query.ts` | Browser-safe label suggestions, unknown search-area wording, identity resolution notes, and the cost and cache-expiry invalid-value notes | no |
