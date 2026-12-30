@@ -3055,7 +3055,9 @@ test('the more button unfolds the terms in place, and blur folds them', { timeou
     assert.match((await more.textContent()) ?? '', /^\+\d+$/);
     assert.equal(await more.getAttribute('aria-expanded'), 'false');
     const railTop = `parseFloat(document.getElementById('rail').style.getPropertyValue('--rail-top'))`;
-    await page.waitForFunction(`${railTop} > 0`);
+    await page.waitForFunction(
+      `${railTop} === document.querySelector('#rail .railtop').getBoundingClientRect().height`,
+    );
     const restingTop = (await page.evaluate(railTop)) as number;
     await more.click();
     await page.waitForFunction(`document.querySelector('.railterm.folded') === null`);
