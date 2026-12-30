@@ -1037,7 +1037,7 @@ fs.writeFileSync(process.argv.at(-1), 'fixture VSIX');`,
   );
   write(
     'npm',
-    'cat >/dev/null\necho "npm $*" >> "$ARC_TEST_LOG"\nif [ "$*" = "run build" ]; then echo "source revision ${ARC_SOURCE_COMMIT-unset}" >> "$ARC_TEST_LOG"; fi\nif [ "$1" = ci ] && [ "${ARC_TEST_LOCKED_DEPENDENCY:-0}" = 1 ]; then echo "EPERM: cannot unlink esbuild.exe" >&2; exit 1; fi\nexit "${ARC_TEST_NPM_FAILURE:-0}"',
+    'cat >/dev/null\necho "npm $*" >> "$ARC_TEST_LOG"\nif [ "$*" = install ]; then echo "browser download skip ${PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD-unset}" >> "$ARC_TEST_LOG"; fi\nif [ "$*" = "run build" ]; then echo "source revision ${ARC_SOURCE_COMMIT-unset}" >> "$ARC_TEST_LOG"; fi\nif [ "$1" = ci ] && [ "${ARC_TEST_LOCKED_DEPENDENCY:-0}" = 1 ]; then echo "EPERM: cannot unlink esbuild.exe" >&2; exit 1; fi\nexit "${ARC_TEST_NPM_FAILURE:-0}"',
   );
   for (const name of ['code', 'cursor'])
     write(
@@ -1467,6 +1467,7 @@ test.concurrent.each([false, true])(
       assert.match(result.stdout, /Built extension version: 0\.0\.9/);
       assert.ok(result.commands.includes('source revision ' + selected));
       assert.match(result.commands, /npm install[\s\S]*editor code --install-extension/);
+      assert.ok(result.commands.includes('browser download skip 1'));
       assert.doesNotMatch(result.commands, /curl |claude |legacy-migration/);
       assert.equal(git('rev-parse', 'HEAD'), head);
       assert.equal(git('status', '--porcelain'), status);

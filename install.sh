@@ -428,7 +428,8 @@ EOF
   fi
   echo '==> Building extension'
   cd "$REPO/extension"
-  run_child npm install || {
+  # Only the browser tests need the test browser, so a source install skips its download.
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 run_child npm install || {
     local dependency_status=$?
     if [ "$ARC_INSTALL_CANCEL" -ne 0 ]; then exit "$ARC_INSTALL_CANCEL"; fi
     echo 'error: extension dependency installation failed. Resolve the npm error, then rerun install.sh.' >&2

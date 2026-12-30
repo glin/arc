@@ -110,10 +110,9 @@ Install extension and CLI dependencies before building or testing:
 npm install
 npm --prefix extension install
 npm --prefix cli install
-npm --prefix extension exec -- playwright-core install chromium-headless-shell
 ```
 
-The browser install writes to the per-user Playwright cache outside the repository. [Browser selection](testing.md#browser-selection) explains the channel order.
+Installing the extension's dependencies with `npm install` or `npm ci` also downloads Playwright's headless Chromium shell, which the browser tests launch first. The download is about 100 MB. It happens on the first install and when a Playwright update needs a newer build. It writes to the per-user Playwright cache outside the repository. It also deletes browser builds in that cache that no Playwright installation on the machine uses. The install skips the download when `CI` or `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` is set, or when development dependencies are omitted. `install.sh` sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`. A failed download does not fail the install. To download the browser after a failure, run `npm --prefix extension exec -- playwright-core install chromium-headless-shell`. [Browser selection](testing.md#browser-selection) explains the channel order.
 
 The panel shots and their test write WebP files with the ImageMagick 7 `magick` command. Put `magick` on the `PATH` before running the full test suite:
 

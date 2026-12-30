@@ -310,9 +310,9 @@
     "matricesSha256": "ea2cd66a80c28188549a1739745fe17f06e01a44e6df40e026ccc4805249430b"
   },
   "scripts/extension-test-runner.test.js": {
-    "reason": "Real runner commands must classify files, reject invalid selection, and preserve browser readiness status.",
-    "cases": 77,
-    "matricesSha256": "26c7256a1b02699a1272dad39d8ff9f26ddb4d55850138199032958bffb936ad"
+    "reason": "Real runner commands must classify files, reject invalid selection, and preserve browser readiness status. The extension install must skip the test browser download on request and survive a failed one.",
+    "cases": 80,
+    "matricesSha256": "43d9dabaff89dc87358b04151ecbe1ffc2d8b9ed7a7bbc3930e1829ed6344d34"
   },
   "scripts/install-release.test.js": {
     "reason": "Release installation must extract actual archives and preserve isolated-home hooks, skills, and partial failures. Both installers must look for every macOS editor in the system and user Applications folders, read from the scripts without running them.",

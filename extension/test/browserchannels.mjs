@@ -12,7 +12,8 @@ import { createTestObservation } from './observations.mjs';
 // https://issues.chromium.org/issues/541310282
 // https://github.com/MicrosoftEdge/WebView2Feedback/issues/5722
 // Playwright's bundled headless shell, the undefined channel, leaves out the browser layer that makes
-// the call, so it comes first. Install it with `npx playwright-core install chromium-headless-shell`.
+// the call, so it comes first. Installing the extension's dependencies downloads it through
+// scripts/install-test-browser.mjs.
 // Edge and Chrome stay as fallbacks with the feature that makes the call turned off.
 // Restore the order Edge, Chrome, bundled and drop EDGE_SIGN_IN_WORKAROUND once a fixed Edge and Chrome ship.
 export const BROWSER_CHANNELS = [undefined, 'msedge', 'chrome'];

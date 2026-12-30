@@ -884,6 +884,7 @@
   "scripts": {
     "check:claude-context": "tsx scripts/claude-context-check.ts",
     "check:timeline": "tsx scripts/check-timeline.ts",
+    "prepare": "node scripts/install-test-browser.mjs",
     "build": "node esbuild.mjs",
     "typecheck": "node ../scripts/test-suite.mjs extension-typecheck",
     "watch": "node esbuild.mjs --watch",

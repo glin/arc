@@ -10,18 +10,20 @@ const SUBPROCESS = { tags: ['subprocess'] };
 
 let runner;
 let browserChannels;
+let testBrowser;
 let browserLock;
 let observations;
 let subprocessLane;
 let machineLoad;
 beforeAll(async () => {
-  [runner, browserChannels, browserLock, observations, subprocessLane, machineLoad] = await Promise.all([
+  [runner, browserChannels, browserLock, observations, subprocessLane, machineLoad, testBrowser] = await Promise.all([
     import('../extension/test.mjs'),
     import('../extension/test/browserchannels.mjs'),
     import('../extension/test/browserlock.mjs'),
     import('../extension/test/observations.mjs'),
     import('./test-subprocess.mjs'),
     import('../extension/test/machineload.mjs'),
+    import('../extension/scripts/install-test-browser.mjs'),
   ]);
 });
 
@@ -872,6 +874,34 @@ test('Edge and Chrome launches turn off the feature that fails Windows sign-in',
     { channel: 'msedge', args: ['--hide-scrollbars', workaround] },
     { channel: 'chrome', args: ['--hide-scrollbars', workaround] },
   ]);
+});
+
+test.each([{ CI: 'true' }, { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }])(
+  'the extension install skips the test browser download under %o',
+  (env) => {
+    const spawn = vi.fn();
+    testBrowser.installTestBrowser({ env, spawn, log: () => {} });
+    assert.strictEqual(spawn.mock.calls.length, 0);
+  },
+);
+
+test('the extension install skips the test browser download without playwright-core', () => {
+  const spawn = vi.fn();
+  const resolvePackage = () => {
+    throw new Error("Cannot find module 'playwright-core/package.json'");
+  };
+  testBrowser.installTestBrowser({ env: {}, resolvePackage, spawn, log: () => {} });
+  assert.strictEqual(spawn.mock.calls.length, 0);
+});
+
+test('a failed test browser download returns and names the command to run later', () => {
+  const messages = [];
+  const spawn = vi.fn(() => ({ status: 1, stderr: 'Error: connect ECONNREFUSED\n    at connect\n' }));
+  testBrowser.installTestBrowser({ env: {}, spawn, log: (text) => messages.push(text) });
+  assert.deepStrictEqual(spawn.mock.calls[0][1].slice(1), ['install', 'chromium-headless-shell']);
+  assert.strictEqual(messages.length, 1);
+  assert.match(messages[0], /npm --prefix extension exec -- playwright-core install chromium-headless-shell/);
+  assert.doesNotMatch(messages[0], /at connect/);
 });
 
 test('the Edge sign-in workaround repeats the installed Playwright disabled-feature list', () => {
