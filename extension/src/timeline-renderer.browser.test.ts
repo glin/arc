@@ -6337,8 +6337,10 @@ test('folding Commits keeps a draft and a saved comment on the second copy of a 
     await toggle.press('Enter');
     await mark.waitFor();
     assert.equal(await earlier.locator('.linemark').count(), 0);
+    const opened = () => page.evaluate(`window.__posted.filter(m => m.type === 'openCommit').map(m => m.sha)`);
+    assert.deepEqual(await opened(), []);
     await page.locator(late + ' button.sha').press('Enter');
-    assert.equal(await page.evaluate(`window.__posted.findLast(m => m.type === 'openCommit')?.sha`), '0000020');
+    assert.deepEqual(await opened(), ['0000020']);
   } finally {
     await browser.close();
   }
@@ -6464,11 +6466,10 @@ test(
       const dispatchToggle = page.locator('.recorddispatched .more');
       await dispatchToggle.press('Enter');
       assert.equal(await dispatchToggle.evaluate((node) => document.activeElement === node), true);
+      const opened = () => page.evaluate(`window.__posted.filter(message => message.type === 'showSession')`);
+      assert.deepEqual(await opened(), []);
       await child.press('Enter');
-      assert.deepEqual(await page.evaluate(`window.__posted.findLast(message => message.type === 'showSession')`), {
-        type: 'showSession',
-        session: 'dispatch-21',
-      });
+      assert.deepEqual(await opened(), [{ type: 'showSession', session: 'dispatch-21' }]);
 
       const cost = { metric: 'cost', compactLabel: '$5.20' };
       const repeated = { ...card.dispatched[20], model: 'Repeated dispatch model', figures: [cost] };
@@ -6598,7 +6599,8 @@ test('agent disclosure keeps untinted and whole-line edits available through Edi
     await page.locator(`${row} .model`).click({ button: 'right' });
     await post(page, { type: 'openComment', key: card.key });
     const quote = (await page.locator('.quoteslot .notesaid').textContent()) ?? '';
-    assert.match(quote, /Sonnet 5\.5.*\$0\.06.*finished/);
+    const wholeLine = /Sonnet 5\.5.*\$0\.06.*finished/;
+    assert.match(quote, wholeLine);
     assert.doesNotMatch(quote, /Fast/);
     await area.fill('Review this completed run.');
     await area.press('Enter');
@@ -6607,6 +6609,7 @@ test('agent disclosure keeps untinted and whole-line edits available through Edi
     );
     await mark.click();
     const wholeLineTint = await tint.allTextContents();
+    assert.match(wholeLineTint.join(''), wholeLine);
     await editButton.click();
     await edit.fill('Unsaved words about the completed run.');
     await toggle.press('Enter');

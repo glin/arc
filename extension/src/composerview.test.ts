@@ -11311,7 +11311,12 @@ test('the effort message never names a model that Arc does not know', () => {
   const empty = pickMenu('effort', { ...state, defaults: {} })!.empty;
   assert.equal(empty, 'Effort choices are unavailable until Arc knows the model.');
   // Without a model list or an effort, the section names no model.
-  const unloaded = composerState({ models: [], model: '', effort: '', ran: { model: 'claude-sonnet-5-5' } as never });
+  const unloaded = composerState({
+    models: [],
+    model: '',
+    effort: '',
+    ran: { model: 'claude-sonnet-5-5', effort: null },
+  });
   assert.equal(pickMenu('effort', unloaded)!.empty, empty);
 });
 

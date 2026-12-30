@@ -248,65 +248,55 @@ test('a host-accepted queued edit replaces the current draft once', async (t) =>
       revision: request.revision,
       value: waiting.id,
     };
-    await post(page, success);
-    assert.equal(await prompt.inputValue(), waiting.text);
-    assert.deepEqual(
-      await page.evaluate(`window.__posted.filter((message) => message.type === 'acceptQueuedEdit').at(-1)`),
-      {
+    const replies = `window.__posted.filter((message) => message.type === 'acceptQueuedEdit')`;
+    let requests = 0;
+    const answer = async (message: typeof success & { whenEmpty?: string }, accepted: boolean) => {
+      requests++;
+      await page.evaluate(`window.postMessage(${JSON.stringify(message)}, '*')`);
+      await page.waitForFunction(`${replies}.length >= ${requests}`, undefined, { timeout: 5_000 });
+      const results = (await page.evaluate(replies)) as { currentRevision: number }[];
+      assert.equal(results.length, requests, 'the browser answered one queued edit more than once');
+      const { currentRevision, ...reply } = results[requests - 1];
+      assert.deepEqual(reply, {
         type: 'acceptQueuedEdit',
-        value: waiting.id,
-        session: request.session,
-        revision: request.revision,
-        currentRevision: request.revision + 1,
-        accepted: true,
-      },
-    );
+        value: message.value,
+        session: message.session,
+        revision: message.revision,
+        accepted,
+      });
+      return currentRevision;
+    };
+    assert.equal(await answer(success, true), request.revision + 1);
+    assert.equal(await prompt.inputValue(), waiting.text);
 
     await prompt.fill('newer edit after success');
-    await post(page, success);
+    const edited = await answer(success, false);
+    assert.ok(edited > request.revision + 1);
     assert.equal(
       await prompt.inputValue(),
       'newer edit after success',
       'a repeated delayed success overwrote the draft after the first accepted swap',
     );
-    assert.equal(
-      await page.evaluate(
-        `window.__posted.filter((message) => message.type === 'acceptQueuedEdit' && message.accepted).length`,
-      ),
-      1,
-      'the browser accepted the same queued edit twice',
-    );
 
     // A prompt that Stop returns takes only an empty box, and changes nothing before the host confirms it.
     const ask = { ...success, revision: 0, whenEmpty: 'ask' };
-    const answered = () =>
-      page.evaluate(`window.__posted.filter((message) => message.type === 'acceptQueuedEdit').at(-1)`) as Promise<{
-        accepted: boolean;
-        currentRevision: number;
-      }>;
-    await post(page, ask);
+    assert.equal(await answer(ask, false), edited);
     assert.equal(await prompt.inputValue(), 'newer edit after success', 'a returned prompt replaced typed text');
-    assert.equal((await answered()).accepted, false);
     await prompt.fill('');
     await page.locator('#composer-collapse').focus();
-    await post(page, ask);
+    const free = await answer(ask, true);
+    assert.ok(free > edited);
     assert.equal(await prompt.inputValue(), '', 'the page took a prompt that the host had not confirmed');
-    const free = await answered();
-    assert.equal(free.accepted, true);
-    await post(page, { ...ask, session: 's2' });
-    assert.equal((await answered()).accepted, false, 'a session that is not on screen took a prompt');
+    await answer({ ...ask, session: 's2' }, false);
     await page.locator('#composer-collapse').click();
-    await post(page, ask);
-    assert.equal((await answered()).accepted, false, 'a collapsed box took a prompt out of view');
+    assert.equal(await answer(ask, false), free);
     await page.locator('#composer-restore').click();
     await page.locator('#composer-collapse').focus();
     const take = { ...ask, whenEmpty: 'take' };
-    await post(page, { ...take, revision: free.currentRevision - 1 });
+    assert.equal(await answer({ ...take, revision: free - 1 }, false), free);
     assert.equal(await prompt.inputValue(), '', 'a returned prompt replaced a newer edit');
-    assert.equal((await answered()).accepted, false);
-    await post(page, { ...take, revision: free.currentRevision });
+    assert.equal(await answer({ ...take, revision: free }, true), free + 1);
     assert.equal(await prompt.inputValue(), waiting.text);
-    assert.equal((await answered()).accepted, true);
     assert.equal(
       await page.evaluate('document.activeElement.id'),
       'composer-collapse',

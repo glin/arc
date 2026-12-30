@@ -537,17 +537,15 @@ test('the Commits heading keeps its branch fact and the merged word readable out
 });
 
 test('an open card puts agent work and commits before files', () => {
-  const card = {
-    key: 'card-order',
-    files: [{ name: 'src/a.ts' }],
-    agents: [{ description: 'Review the change' }],
-    commits: [{ kind: 'commit', key: 'commit:a1b2c3d', sha: 'a1b2c3d', subject: 'Write the change', branch: null }],
-  } as CardView;
-  const sections = recordSections(card, { post: () => {} } as never) as Array<{ props: { title: string } }>;
-  assert.deepEqual(
-    sections.map((section) => section.props.title),
-    ['Subagents', 'Commits', 'Files'],
-  );
+  const card = recordCard('');
+  card.files = [fileRowFixture(0)];
+  const titles = () => {
+    const sections = recordSections(card, { post: () => {} } as never) as Array<{ props: { title: string } }>;
+    return sections.map((section) => section.props.title);
+  };
+  assert.deepEqual(titles(), ['Subagents', 'Commits', 'Files']);
+  card.dispatched = card.agents;
+  assert.deepEqual(titles(), ['Subagents', 'Dispatched', 'Commits', 'Files']);
 });
 
 test('the Files section cap hides rows past its count and gives every row back once expanded', () => {
@@ -669,20 +667,6 @@ test("the Files section button's aria-controls is stable for one card, unique ac
   });
 });
 
-test('every record section on the interactive card passes the same limit to its list', () => {
-  const card = recordCard('');
-  card.files = [fileRowFixture(0)];
-  card.dispatched = card.agents;
-  const sections = recordSections(card, { post: () => {} } as never) as Array<{
-    props: { title: string; children: { props: { cap?: number } } };
-  }>;
-  assert.deepEqual(
-    sections.map(({ props }) => props.title),
-    ['Subagents', 'Dispatched', 'Commits', 'Files'],
-  );
-  for (const { props } of sections) assert.equal(props.children.props.cap, RECORD_ROWS_CAP, props.title);
-});
-
 test('Commits reveals one batch across repositories and branches without counting headings as rows', async () => {
   await withFakeDocument(async (doc) => {
     const sample = recordCard('4:06 PM').commits![0];
@@ -744,7 +728,9 @@ test('Commits reveals one batch across repositories and branches without countin
     await act(() => toggle.press());
     assert.equal(keys().length, 20);
     assert.equal(host.find(`commits-more:${card.key}`), toggle);
-    assert.equal(fakeText(host.find(`files-more:${card.key}`)!), 'Show 2 more files');
+    const files = host.find(`files-more:${card.key}`)!;
+    assert.equal(fakeText(files), 'Show 2 more files');
+    assert.equal(host.findById(files.getAttribute('aria-controls')!)?.countButtons(), RECORD_ROWS_CAP);
     const landings = Array.from({ length: 21 }, (_, index) => ({ ...standalone, key: 'landing:' + index }));
     await draw({ ...card, commits: landings });
     assert.equal(fakeText(toggle), 'Show 1 more merge');

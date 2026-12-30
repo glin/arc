@@ -614,16 +614,21 @@ test('every finished turn that leaves a full tail stays in the recent page', () 
 });
 
 test('displaced turns stay beside an explicit older page without a hole or a second copy', () => {
-  const loaded = page(minutes(1, 20));
+  const loaded = page(minutes(1, 20), [20]);
   const explicit = { ...loaded, bytes: historyPageBytes(loaded) };
+  // Both kinds of record at minute 20 already belong to the older page. Only minute 21 moves to the recent page.
   const retained = retainDisplacedWindow(
     held({ pages: [explicit] }),
-    page(minutes(21, 60)),
+    page(minutes(20, 60), [20, 21]),
     page(minutes(22, 61)),
     200,
   );
   assert.equal(retained.pages[0], explicit, 'an accepted window replaced an explicitly loaded page');
-  assert.deepEqual(startsOf(retained.pages.slice(1)), [[at(21)]], 'turn 21 is not on the timeline exactly once');
+  assert.deepEqual(startsOf(retained.pages.slice(1)), [[at(21)]]);
+  assert.deepEqual(
+    retained.pages[1].compactions.map((entry) => entry.at),
+    [at(21)],
+  );
 });
 
 test('the recent page keeps a displaced compaction and leaves out an unfinished turn', () => {
