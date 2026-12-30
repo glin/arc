@@ -20474,27 +20474,27 @@ test.skipIf(!zstdCompress)('a compressed checkpoint and cursor serve only their 
     } as ProgressiveCursor;
     const stale = async (file: string, cursor: ProgressiveCursor) => {
       const result = await run({ kind: 'page', input: pair.input(file), cursor });
-      return result?.value.kind === 'page' && result.value.page.kind === 'stale';
+      return result?.value.kind === 'page' && result.value.page.kind === 'stale' ? result.value.page.reason : false;
     };
     assert.equal(
       await stale(pair.compressed, { ...compressedCursor, bodyHash: 'other' }),
-      true,
-      'a cursor of another hash read a page',
+      'content',
+      'a cursor of another hash reports a content mismatch',
     );
     assert.equal(
       await stale(pair.compressed, { ...compressedCursor, bodyFile: pair.plain }),
-      true,
-      'a cursor of another path read a page',
+      'cursor',
+      'a cursor of another path reports a cursor mismatch',
     );
-    assert.equal(await stale(pair.plain, compressedCursor), true, 'a compressed cursor read the plain copy');
+    assert.equal(await stale(pair.plain, compressedCursor), 'cursor', 'the plain copy refuses a compressed cursor');
     const plainCursor = { ...compressedCursor, ...cursorOf(plainPage) };
     delete plainCursor.bodyFile;
     delete plainCursor.bodyHash;
-    assert.equal(await stale(pair.compressed, plainCursor), true, 'a plain cursor read the compressed body');
+    assert.equal(await stale(pair.compressed, plainCursor), 'cursor', 'the compressed body refuses a plain cursor');
     assert.equal(
       await stale(pair.compressed, compressedCursor),
       false,
-      'a cursor of the same path and hash went stale',
+      'a cursor of the same path and hash stays current',
     );
   } finally {
     worker.stop();

@@ -14337,7 +14337,7 @@ test.each(['an unavailable stat', 'a missing drawn window'])('older page admissi
   );
 });
 
-test.each(['page admission', 'a stuck cursor'])(
+test.each(['page admission', 'a stuck cursor', 'a content mismatch'])(
   'the older footer keeps pages after a same-size replacement found at %s',
   async (detectedAt) => {
     const f = olderFooterFixture(true);
@@ -14349,7 +14349,10 @@ test.each(['page admission', 'a stuck cursor'])(
     const older = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 30, finished: true });
     const oldest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 10, finished: true });
     f.reply(() => {
-      if (f.cursors.length === 1 && detectedAt === 'a stuck cursor') return { kind: 'stale', reason: 'cursor' };
+      if (f.cursors.length === 1) {
+        if (detectedAt === 'a stuck cursor') return { kind: 'stale', reason: 'cursor' };
+        if (detectedAt === 'a content mismatch') return { kind: 'stale', reason: 'content' };
+      }
       return f.cursors.length < 3 ? f.page(400, 500, [older]) : f.page(300, 400, [oldest]);
     });
     const readPage = f.provider.progressiveWorker.run;
@@ -32641,6 +32644,43 @@ test('a retained refresh stops repeating an unchanged failure until a child chan
   provider.structural = 'another-child-change';
   await provider.completeSelectedWindow('selected', 1);
   assert.deepEqual(requests, ['retained', 'retained', 'retained']);
+});
+
+test('a retained refresh resumes after an append that keeps the same Codex turns', async () => {
+  const requests: string[] = [];
+  const newest = turn({ agent: 'codex', sessionId: 'selected', startedAt: 2, finished: true });
+  const provider = selectedWindowHarness(async (request, generation) => {
+    requests.push(request.kind);
+    if (request.kind === 'retained') return null;
+    assert.equal(request.kind, 'window');
+    const revision = provider.revisionOf(provider.session);
+    const result = windowResult(generation, revision);
+    assert.ok(result.value.kind === 'window');
+    result.value.read.turns = [newest];
+    if (revision.size > entry.revision.size) result.value.appendFrom = entry.revision;
+    return result;
+  });
+  provider.session = { ...provider.session, agent: 'codex' };
+  openSelectedPanel(provider);
+  const { pages, entry } = holdSelectedOlderPage(provider);
+  entry.read.turns = [newest];
+  await provider.completeSelectedWindow('selected', 1);
+  await provider.completeSelectedWindow('selected', 1);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(requests, ['retained', 'retained']);
+
+  entry.key = '';
+  await provider.completeSelectedWindow('selected', 1);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(requests, ['retained', 'retained', 'window']);
+  assert.equal(provider.history.get('selected')?.pages, pages);
+
+  provider.session = { ...provider.session, size: 11, mtimeMs: 11 };
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(requests, ['retained', 'retained', 'window', 'window']);
+  assert.equal(provider.history.get('selected')?.pages, pages);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(requests, ['retained', 'retained', 'window', 'window', 'retained']);
 });
 
 test('a retained refresh asks again after a child changes in the drawn window alone', async () => {

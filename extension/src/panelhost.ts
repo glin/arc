@@ -24790,7 +24790,7 @@ export class PanelProvider implements vscode.Disposable {
           const stuck = !contentChanged && staleCursorIsStuck(applied.history, live);
           const cursor = current.cursor;
           const replaced =
-            stuck &&
+            (stuck || contentChanged) &&
             (loadedHistoryRevision(current, session.file, drawn?.revision, live, isCompressedRollout(session.file)) ===
               'replaced' ||
               (cursor && (cursor.revision.dev !== live.dev || cursor.revision.ino !== live.ino)));
@@ -25217,7 +25217,12 @@ export class PanelProvider implements vscode.Disposable {
     if (held || updated.pages.length) {
       this.history.set(sessionId, { ...updated, file });
       // A new Claude window changes the turns the subagent split reads with the retained pages.
-      if (updated.pages !== held?.pages || (updated.pages.length && result.value.read.turns[0]?.agent === 'claude')) {
+      const failed = this.retainedHistoryFailures?.get(sessionId);
+      if (
+        updated.pages !== held?.pages ||
+        (updated.pages.length && result.value.read.turns[0]?.agent === 'claude') ||
+        (failed !== undefined && !sameProgressiveRevision(failed.revision, result.revision))
+      ) {
         this.retainedHistoryFailures?.delete(sessionId);
         this.historyStructuralKeys.delete(sessionId);
       }
