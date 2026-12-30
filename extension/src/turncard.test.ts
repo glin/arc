@@ -13508,6 +13508,42 @@ test('a step is said in the panel own words, and in the tense the call is in', (
   assert.equal(said(step({ name: 'DesignSync', detail: '' })), 'DesignSync');
 });
 
+test('a command that Codex rejected before it ran says so in its row and gives the recorded reason below', () => {
+  const rejected = (over: Partial<TurnStep>): TurnStep => {
+    const { rejectionReason, rejectedCommand, ...fields } = over;
+    const made = step({ name: 'exec', status: 'failed', rejected: 'caught', detail: '', ...fields });
+    Object.defineProperty(made, 'rejectionReason', { value: rejectionReason });
+    Object.defineProperty(made, 'rejectedCommand', { value: rejectedCommand });
+    return made;
+  };
+  const row = (value: TurnStep) => {
+    const { line, code, figure, title, name, note, status } = logOf(turn({ steps: [value], stepCount: 1 })).rows[0];
+    return { line, code, figure, title, name, note, status };
+  };
+  assert.deepEqual(row(rejected({ detail: 'git push', rejectionReason: 'It leaves this computer.' })), {
+    line: 'Rejected',
+    code: 'git push',
+    figure: '',
+    title: 'git push',
+    name: 'Rejected git push',
+    note: 'Codex rejected this command before it ran. Reason: It leaves this computer.',
+    status: 'failed',
+  });
+  const long = `git push ${'a'.repeat(200)}`;
+  const quoted = row(rejected({ rejectedCommand: long }));
+  assert.deepEqual([quoted.line, quoted.title, quoted.name], ['Rejected', long, `Rejected ${long}`]);
+  assert.equal(quoted.code, `${long.slice(0, 117)}...`);
+  assert.deepEqual(row(rejected({})), {
+    line: 'Rejected command',
+    code: '',
+    figure: '',
+    title: '',
+    name: 'Rejected command',
+    note: 'Codex rejected this command before it ran.',
+    status: 'failed',
+  });
+});
+
 test('what the agent handed the tool is kept apart from the words about it', () => {
   // Commands, paths, patterns, and URLs remain separate from their step verbs.
 

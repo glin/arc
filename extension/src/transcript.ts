@@ -752,6 +752,14 @@ export interface TurnStep {
   // Exact detail for an on-demand disclosure. Parsers define this non-enumerably so it
   // never rides in the card payload or its JSON comparison string.
   fullDetail?: string;
+  // Codex rejected this command before it ran. The step has the failed status. `thrown` marks the row that also stands
+  // for the failure of its script. Every other rejected row is `caught`.
+  rejected?: 'thrown' | 'caught';
+  // The command that only the rejection names. Parsers define this non-enumerably, and an export leaves it out.
+  rejectedCommand?: string;
+  // The recorded reason of that rejection. Parsers define this non-enumerably, and an export leaves it out, because it
+  // can quote private text.
+  rejectionReason?: string;
   at: number;
   // Call outcome. Calls start running and settle when results or later activity establish an outcome.
   status: TurnStepStatus;

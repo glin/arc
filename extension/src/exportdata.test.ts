@@ -29,11 +29,11 @@ import {
 } from './exportdata.ts';
 import { ExportCancelled, ExportTransaction, withExportTransaction } from './exportwriter.ts';
 import { ExportLimitError } from './exportlimits.ts';
-import { projectSessionSite, exportTurn } from './exportsite.ts';
+import { exportCard, projectSessionSite, exportTurn } from './exportsite.ts';
 import type { SiteManifest } from './webview/export-model.ts';
 import type { SessionStatChip } from './turncard.ts';
 import { readCodexSession } from './codex.ts';
-import { repliesOf, toCard, turnCost, averageContextPerRequest } from './turncard.ts';
+import { averageContextPerRequest, logOf, repliesOf, toCard, turnCost } from './turncard.ts';
 import { formatCost } from './pricing.ts';
 import { readClaudeAgentSpend, readSessionMeta, scanForAgentRun, agentRunOfScan, readSession } from './transcript.ts';
 import { needsAgentRunScan } from './derivedcache.ts';
@@ -225,6 +225,80 @@ test('complete capture retains every command and its outcome beside interleaved 
     } finally {
       await writer.dispose();
     }
+  }
+});
+
+test('an export names a rejected command only from its script and leaves out what the rejection says', () => {
+  const f = fixture();
+  const rejection = JSON.stringify({
+    status: 'rejected',
+    reason: `exec_command failed: CreateProcess { message: ${JSON.stringify(
+      `Rejected(${JSON.stringify("`/bin/bash -lc 'git push PRIVATE'` rejected: PRIVATE reason")})`,
+    )} }`,
+  });
+  const computed = 'await Promise.allSettled(load().map((cmd) => tools.exec_command({cmd})))';
+  const literal = 'tools.exec_command({cmd:"git push PRIVATE"})';
+  const finished = record('event_msg', 1, {
+    payload: {
+      type: 'item_completed',
+      item: {
+        type: 'CommandExecution',
+        id: 'status',
+        command: ['/bin/bash', '-lc', 'git status'],
+        parsed_cmd: [{ type: 'unknown', cmd: 'git status' }],
+        status: 'completed',
+        exit_code: 0,
+      },
+    },
+  });
+  // The saved failed calls follow the live ones when the script catches the rejection and then fails for another reason.
+  const later = 'Script error:\nTypeError: result is undefined';
+  for (const [input, detail, failed, between, after] of [
+    [computed, '', 0, [], []],
+    [`await Promise.allSettled([${literal}])`, 'git push PRIVATE', 0, [], []],
+    [
+      `await Promise.allSettled([tools.exec_command({cmd:"git status"}), ${literal}])`,
+      'git push PRIVATE',
+      0,
+      [finished],
+      [],
+    ],
+    [computed, '', 1, [], [later]],
+    [computed, '', 1, [finished], [later]],
+  ] as Array<[string, string, number, object[], string[]]>) {
+    const records = codexTurn('parent');
+    records.splice(
+      records.length - 1,
+      0,
+      record('response_item', 1, { payload: { type: 'custom_tool_call', name: 'exec', call_id: 'script', input } }),
+      ...between,
+      record('response_item', 1, {
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'script',
+          output: [rejection, ...after].map((text) => ({ type: 'input_text', text })),
+        },
+      }),
+    );
+    const original = readCodexSession(f.codexSession(CODEX_ID, undefined, records), CODEX_ID).turns[0];
+    const [live] = logOf(original)
+      .rows.flatMap((row) => row.steps ?? [row])
+      .filter((row) => row.note);
+    assert.deepEqual([live.line, live.code], ['Rejected', 'git push PRIVATE']);
+    assert.match(live.note!, /PRIVATE reason/);
+    const saved = JSON.parse(JSON.stringify(projectTurn(original, 'turn', { cwd: '/project' }, [], 'root', new Map())));
+    const step = saved.activity.steps.find((one: { rejected?: string }) => one.rejected);
+    assert.equal(step.detail, detail);
+    assert.doesNotMatch(JSON.stringify(saved), detail ? /PRIVATE reason/ : /PRIVATE/);
+    // The Activity figure counts the rejection. A subagent row counts failed calls.
+    assert.deepEqual(saved.activity.failedOrdinals, original.failedOrdinals);
+    assert.equal(original.failedOrdinals.length, 1);
+    assert.equal(original.failures.length, failed);
+    assert.equal(saved.activity.failures, failed);
+    const card = exportCard(toCard(exportTurn(saved, 'codex', 'root'), false, 2));
+    const row = card.activity!.flatMap((one) => one.steps ?? [one]).find((one) => one.note)!;
+    assert.deepEqual([row.line, row.code, row.figure], [detail ? 'Rejected' : 'Rejected command', detail, '']);
+    assert.equal(row.note, 'Codex rejected this command before it ran.');
   }
 });
 

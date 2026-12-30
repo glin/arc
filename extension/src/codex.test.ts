@@ -1,6 +1,6 @@
 import { estimateCost } from './pricing';
 import { selectedWindowContainsRecordedTurn } from './composerview.ts';
-import { sessionCostProjection, sessionCostUsageOf } from './turncard';
+import { sessionCostProjection, sessionCostUsageOf, stepCode, stepLine } from './turncard';
 import { codexLeadingCompactionRecords, livePress } from './turnfixtures';
 
 test('a leading billed compaction keeps an unknown trigger after its delayed prompt', () => {
@@ -208,7 +208,7 @@ import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
 import { RepositoryCommits } from './gitcommits.ts';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tempDir } from './temproot.ts';
-import type { BackwardRangeReader, TurnAgent } from './transcript.ts';
+import type { BackwardRangeReader, Turn, TurnAgent } from './transcript.ts';
 import type { CodexSessionMeta, CodexSubagentFile, RolloutStat } from './codex.ts';
 import { PanelPerformanceCounters } from './performancediagnostics.ts';
 import { closeReadWindow, openReadWindow } from './readmeter.ts';
@@ -8827,6 +8827,446 @@ test('expanded commands use the same unit in the Activity head and grouped run',
   assert.equal(card.activityTools, '2 run');
   assert.equal(card.activity[0].mix, card.activityTools);
   assert.match(card.activityName, /2 steps, 2 run/);
+});
+
+const REJECTION_REASON = 'The upload leaves this computer, and the user did not ask for it.';
+const REVIEW_REJECTION = `This action was rejected due to unacceptable risk.\nReason: ${REJECTION_REASON}\nDo not bypass this rejection through a workaround.`;
+const ruleRejection = (argv: string, reason = 'uploads are not permitted. Use a local copy') =>
+  `\`${argv}\` rejected: ${reason}`;
+// Codex writes two nested Rust debug strings, which escape this text as JSON does.
+const launchError = (inner: string) =>
+  `exec_command failed: CreateProcess { message: ${JSON.stringify(`Rejected(${JSON.stringify(inner)})`)} }`;
+const caughtError = (inner: string) => JSON.stringify({ status: 'rejected', reason: launchError(inner) });
+const scriptOutput = (second: number, ...blocks: string[]) =>
+  item('custom_tool_call_output', second, {
+    call_id: 'script',
+    output: blocks.map((text) => ({ type: 'input_text', text })),
+  });
+const COMPLETED = 'Script completed\nWall time 3.6 seconds\nOutput:\n';
+const FAILED = 'Script failed\nWall time 0.0 seconds\nOutput:\n';
+const scriptOf = (...commands: string[]) =>
+  `const all = await Promise.allSettled([${commands.map((cmd) => `tools.exec_command({cmd:${JSON.stringify(cmd)}})`).join(', ')}]);`;
+const scriptCall = (input: string) => item('custom_tool_call', 4, { name: 'exec', call_id: 'script', input });
+const finishedCommand = (second: number, command: string, over: Record<string, unknown> = {}) =>
+  commandCompleted(second, command, 0, 'completed', `exec-${command}`, over);
+const rejectedTurn = (...records: object[]) => [
+  meta(),
+  event('task_started', 1, { turn_id: TURN, model_context_window: 258400 }),
+  turnContext(2, TURN, 'gpt-5.6-sol', 'high'),
+  event('user_message', 3, { message: 'check the files' }),
+  ...records,
+];
+const readTurn = (records: object[]) => readCodexSession(writeRollout(records), 'sess').turns[0];
+// One line for each Activity step: its row text, its status and the recorded reason of a rejection.
+const stepFacts = (turn: Pick<Turn, 'steps'>) =>
+  turn.steps.map((step) =>
+    [stepLine(step), stepCode(step), step.status, step.rejectionReason].filter(Boolean).join(' | '),
+  );
+
+test('a rejection that a script caught beside two finished commands gets its own failed row', () => {
+  const turn = readTurn(
+    rejectedTurn(
+      scriptCall(scriptOf('git status', 'git push', 'git log')),
+      finishedCommand(5, 'git status'),
+      finishedCommand(6, 'git log'),
+      scriptOutput(7, COMPLETED, `${caughtError(REVIEW_REJECTION)}\n1 {"exit_code":0}\n2 {"exit_code":0}`),
+    ),
+  );
+  assert.deepEqual(stepFacts(turn), [
+    'Ran | git status | done',
+    'Ran | git log | done',
+    `Rejected command | failed | ${REJECTION_REASON}`,
+  ]);
+  assert.deepEqual(turn.failedOrdinals, [3]);
+  assert.equal(turn.stepCount, 3);
+  assert.deepEqual(turn.agents, []);
+  assert.equal(turn.usage.requests, 0);
+  const card = toCard(turn, false, ms(40));
+  assert.equal(card.activityCount, 3);
+  assert.equal(card.activity[0].figure, '1 failed');
+  assert.deepEqual(
+    card.chips.filter((chip) => chip.metric === 'agents' || chip.metric === 'cost'),
+    [],
+  );
+});
+
+test('a rejection names the command that it quotes or the only command of its script', () => {
+  const push = `/bin/bash -lc 'claude -p "check the notes"'`;
+  const alone = scriptOf('git push');
+  const cases: Array<[script: string, blocks: string[], row: string]> = [
+    [alone, [FAILED, `Script error:\n${launchError(REVIEW_REJECTION)}`], `git push | failed | ${REJECTION_REASON}`],
+    [alone, [COMPLETED, caughtError(REVIEW_REJECTION)], `git push | failed | ${REJECTION_REASON}`],
+    [
+      'text(await tools.exec_command({workdir:"/repo", cmd:`git push`}))',
+      [COMPLETED, caughtError(REVIEW_REJECTION)],
+      `git push | failed | ${REJECTION_REASON}`,
+    ],
+    [
+      'await eval(load("run"))(`claude -p`)',
+      [FAILED, `Script error:\n${launchError(ruleRejection(push))}`],
+      'claude -p "check the notes" | failed | uploads are not permitted. Use a local copy',
+    ],
+    [
+      scriptOf('git status', 'claude -p'),
+      [COMPLETED, '{"status":"fulfilled"}', caughtError(ruleRejection(push))],
+      'claude -p "check the notes" | failed | uploads are not permitted. Use a local copy',
+    ],
+    [
+      alone,
+      [COMPLETED, caughtError(ruleRejection(`powershell.exe -Command "Remove-Item \\"a b\\" \\$HOME"`, 'no removal'))],
+      'Remove-Item "a b" $HOME | failed | no removal',
+    ],
+    [
+      alone,
+      [
+        COMPLETED,
+        caughtError(
+          ruleRejection(`'C:\\Program Files\\PowerShell\\7\\pwsh.exe' -NoProfile -Command 'npm publish'`, 'no'),
+        ),
+      ],
+      'npm publish | failed | no',
+    ],
+    // Only a shell takes a script after `-c`.
+    [
+      alone,
+      [COMPLETED, caughtError(ruleRejection(`python3 -c 'import os'`, 'no'))],
+      `python3 -c 'import os' | failed | no`,
+    ],
+  ];
+  for (const [script, blocks, row] of cases) {
+    const turn = readTurn(rejectedTurn(scriptCall(script), scriptOutput(7, ...blocks)));
+    assert.deepEqual(stepFacts(turn), [`Rejected | ${row}`], script);
+    assert.equal(turn.stepCount, 1);
+    assert.deepEqual(turn.failedOrdinals, [1]);
+    assert.deepEqual(turn.agents, []);
+  }
+});
+
+test('a rejection takes its name from the script only when one literal call can be the rejected one', () => {
+  const push = 'tools.exec_command({cmd:"git push"})';
+  const named = 'Rejected | git push | failed';
+  const unnamed = 'Rejected command | failed';
+  for (const [script, row] of [
+    [`const note = "call exec_command({cmd:'rm old'})"; await ${push}`, named],
+    [`// tools.exec_command({cmd:"rm old"})\nawait ${push}`, named],
+    [`const note = \`exec_command({cmd:"rm old"})\`; await ${push}`, named],
+    [`text(\`result: \${(await ${push}).output} exec_command({cmd:"rm old"})\`)`, named],
+    [`const {exec_command} = tools; await exec_command({workdir:'/repo', cmd:'git push'})`, named],
+    [`const note = "exec_command({cmd:'rm old'})"; await tools.exec_command({cmd:note})`, unnamed],
+    [`// tools.exec_command({cmd:"rm old"})\nawait tools.exec_command({cmd:next})`, unnamed],
+    ['await tools.exec_command({/* once, cmd:"rm old", */ cmd:next})', unnamed],
+    ['await tools.exec_command({cmd:"rm " + next})', unnamed],
+    ['await tools.exec_command({cmd:`rm ${next}`})', unnamed],
+    ['await tools.exec_command({cmd:`rm \\\\${next}`})', unnamed],
+    ['await tools.exec_command({cmd:`echo \\${HOME}`})', 'Rejected | echo ${HOME} | failed'],
+    [scriptOf('git push', 'git fetch'), unnamed],
+  ]) {
+    const turn = readTurn(
+      rejectedTurn(scriptCall(script), scriptOutput(7, COMPLETED, caughtError('An unknown sentence.'))),
+    );
+    assert.deepEqual(stepFacts(turn), [row], script);
+  }
+  // A helper made the rejected call after the one call that the script shows had finished.
+  const after = readTurn(
+    rejectedTurn(
+      scriptCall(`await ${push}; await helper()`),
+      finishedCommand(5, 'git push'),
+      scriptOutput(7, FAILED, `Script error:\n${launchError('An unknown sentence.')}`),
+    ),
+  );
+  assert.deepEqual(stepFacts(after), ['Ran | git push | done', unnamed]);
+});
+
+test('a rejection that hides its command or its reason states neither', () => {
+  const script = scriptOf('git push', 'git status');
+  for (const inner of [
+    'An unknown sentence.',
+    'An unknown sentence.\nReason: It is not a review.',
+    '`/bin/bash -lc x` was refused\nReason: It is not a review.',
+    ruleRejection('/bin/bash -lc x', 'the text `y` rejected: z'),
+  ]) {
+    const turn = readTurn(rejectedTurn(scriptCall(script), scriptOutput(7, COMPLETED, caughtError(inner))));
+    assert.deepEqual(stepFacts(turn), ['Rejected command | failed'], inner);
+  }
+  const long = REVIEW_REJECTION.replace(REJECTION_REASON, 'a'.repeat(5000));
+  const turn = readTurn(rejectedTurn(scriptCall(script), scriptOutput(7, COMPLETED, caughtError(long))));
+  assert.equal(turn.steps[0].rejectionReason, `${'a'.repeat(997)}...`);
+});
+
+test('text that only looks like a rejection changes nothing', () => {
+  const text = caughtError(REVIEW_REJECTION);
+  const error = launchError(REVIEW_REJECTION);
+  const script = scriptOf('git log', 'git status');
+  const caught = (reason: string) => JSON.stringify({ status: 'rejected', reason });
+  const cases: Array<[script: string, blocks: string[], status?: string]> = [
+    [script, [COMPLETED, `found ${text}`]],
+    [script, [COMPLETED, JSON.stringify({ ...JSON.parse(text), exit_code: 0 })]],
+    [script, [COMPLETED, JSON.stringify({ output: text })]],
+    [script, [COMPLETED, caught('exec_command failed: CreateProcess { message: "UnsupportedOperation(\\"x\\")" }')]],
+    // Broken forms of the error.
+    [script, [COMPLETED, caught(`${error} and more`)]],
+    [script, [COMPLETED, caught(error.slice(0, -2))]],
+    [script, [COMPLETED, caught(error.slice(0, -20))]],
+    [script, [COMPLETED, caught('exec_command failed: CreateProcess { message: "Rejected(plain words)" }')]],
+    [script, [COMPLETED, caught('exec_command failed: CreateProcess { message: "Rejected(\\"x\\") more" }')]],
+    [script, [FAILED, `Script error:\n${error}\n    at run`], 'failed'],
+    [script, [COMPLETED, `Script error:\n${error}`], 'failed'],
+    [script, [FAILED, `Script error:\n${error}`, 'Script error:\nExit code: 1'], 'failed'],
+    // Scripts that only name the tool.
+    ['const {exec_command} = tools; const said = "exec_command({})"; // exec_command({})', [COMPLETED, text]],
+  ];
+  for (const [input, blocks, status = 'done'] of cases) {
+    const turn = readTurn(rejectedTurn(scriptCall(input), scriptOutput(7, ...blocks)));
+    assert.deepEqual(stepFacts(turn), [input === script ? `Ran | git log | ${status}` : `Ran | ${status}`], blocks[1]);
+  }
+});
+
+test('a rejection line counts in a block that only starts and ends like one JSON object', () => {
+  const line = caughtError(REVIEW_REJECTION);
+  const row = `Rejected | git push | failed | ${REJECTION_REASON}`;
+  for (const [block, expected] of [
+    [`{\n${line}\n}`, row],
+    [`{ start\n${line}\nend }`, row],
+    // A line of a whole JSON object is a part of that object.
+    [`{"results":\n${line}\n}`, 'Ran | git push | done'],
+  ]) {
+    const turn = readTurn(rejectedTurn(scriptCall(scriptOf('git push')), scriptOutput(7, COMPLETED, block)));
+    assert.deepEqual(stepFacts(turn), [expected], block);
+  }
+});
+
+test('a script that maps one call over several commands shows the rejected one', () => {
+  const map = (...commands: string[]) =>
+    `const all = await Promise.allSettled(${JSON.stringify(commands)}.map((cmd) => tools.exec_command({cmd})));`;
+  const turn = readTurn(
+    rejectedTurn(
+      scriptCall(map('git status', 'git push', 'git log')),
+      finishedCommand(5, 'git status'),
+      finishedCommand(6, 'git log'),
+      scriptOutput(
+        7,
+        COMPLETED,
+        '{"status":"fulfilled"}',
+        JSON.stringify(JSON.parse(caughtError(REVIEW_REJECTION)), null, 2),
+      ),
+    ),
+  );
+  assert.deepEqual(stepFacts(turn), [
+    'Ran | git status | done',
+    'Ran | git log | done',
+    `Rejected command | failed | ${REJECTION_REASON}`,
+  ]);
+});
+
+test('a finished command that printed a rejection stops the caught ones of every script open at that moment', () => {
+  const text = caughtError(REVIEW_REJECTION);
+  const call = (id: string, second: number, command: string) =>
+    item('custom_tool_call', second, { name: 'exec', call_id: id, input: scriptOf(command) });
+  const output = (id: string, second: number, ...blocks: string[]) =>
+    item('custom_tool_call_output', second, {
+      call_id: id,
+      output: blocks.map((block) => ({ type: 'input_text', text: block })),
+    });
+  const printed = finishedCommand(6, 'cat log', { aggregated_output: `1 ${text}\n` });
+  const one = readTurn(rejectedTurn(call('a', 4, 'cat log'), printed, output('a', 7, COMPLETED, text)));
+  assert.deepEqual(stepFacts(one), ['Ran | cat log | done']);
+  assert.deepEqual(one.failedOrdinals, []);
+  const two = readTurn(
+    rejectedTurn(
+      call('a', 4, 'cat log'),
+      call('b', 5, 'git push'),
+      printed,
+      output('b', 7, COMPLETED, text),
+      call('c', 8, 'git fetch'),
+      output('a', 9, COMPLETED, text),
+      output('c', 10, COMPLETED, text),
+    ),
+  );
+  assert.deepEqual(stepFacts(two), [
+    'Ran | cat log | done',
+    'Ran | git push | done',
+    `Rejected | git fetch | failed | ${REJECTION_REASON}`,
+  ]);
+  // The error that ended a script is no printed text.
+  const thrown = readTurn(
+    rejectedTurn(
+      call('a', 4, 'cat log'),
+      printed,
+      output('a', 7, FAILED, `Script error:\n${launchError(REVIEW_REJECTION)}`),
+    ),
+  );
+  assert.deepEqual(stepFacts(thrown), ['Ran | cat log | done', `Rejected command | failed | ${REJECTION_REASON}`]);
+  // A command that finishes while two scripts are open belongs to neither, so the rejection takes the row of its script.
+  const plain = readTurn(
+    rejectedTurn(
+      call('a', 4, 'npm test'),
+      call('b', 5, 'git push'),
+      finishedCommand(6, 'npm test'),
+      output('b', 7, COMPLETED, text),
+      output('a', 8, COMPLETED, 'ok'),
+    ),
+  );
+  assert.deepEqual(stepFacts(plain), ['Ran | npm test | done', `Rejected command | failed | ${REJECTION_REASON}`]);
+});
+
+test('a script keeps the row of its finished command while a second script is open', () => {
+  const call = (id: string, second: number, ...commands: string[]) =>
+    item('custom_tool_call', second, { name: 'exec', call_id: id, input: scriptOf(...commands) });
+  const output = (id: string, second: number, text: string) =>
+    item('custom_tool_call_output', second, {
+      call_id: id,
+      output: [COMPLETED, text].map((block) => ({ type: 'input_text', text: block })),
+    });
+  const turnOf = (commands: string[], finished: string, text: string, over: Record<string, unknown> = {}) =>
+    readTurn(
+      rejectedTurn(
+        call('a', 4, ...commands),
+        call('b', 5, 'npm test'),
+        finishedCommand(6, finished, over),
+        output('a', 7, text),
+        output('b', 8, 'ok'),
+      ),
+    );
+  const rejection = caughtError(ruleRejection('git push', 'no'));
+  const rejected = 'Rejected | git push | failed | no';
+  const other = 'Ran | npm test | done';
+  const quoted = 'grep "a b" notes';
+  for (const [commands, finished, rows] of [
+    [['git status', 'git push'], 'git status', ['Ran | git status | done', other, rejected]],
+    [['git push', 'git status'], 'git status', ['Ran | git status | done', other, rejected]],
+    [['git push', quoted], quoted, [`Ran | ${quoted} | done`, other, rejected]],
+    // No script contains the text, so nothing tells which one ran it. The word `tools` does not contain the command `ls`.
+    [['git push', 'git status'], 'ls', [rejected, other]],
+    [['git push', 'git status'], 'npm test', [rejected, other]],
+  ] as Array<[string[], string, string[]]>) {
+    const turn = turnOf(commands, finished, rejection);
+    assert.deepEqual(stepFacts(turn), rows, `${commands.join()} ${finished}`);
+    assert.deepEqual(turn.failedOrdinals, [rows.indexOf(rejected) + 1]);
+    assert.deepEqual(stepFacts(turnOf(commands, finished, 'ok')), [`Ran | ${commands[0]} | done`, other]);
+  }
+  // The kept row has the status that the record of its command gives.
+  for (const [over, status, failed] of [
+    [{ exit_code: 1 }, 'failed', [1, 3]],
+    [{ status: 'failed', exit_code: null }, 'failed', [1, 3]],
+    [{ status: null, exit_code: null }, 'done', [3]],
+  ] as Array<[Record<string, unknown>, string, number[]]>) {
+    const turn = turnOf(['git push', 'git status'], 'git status', rejection, over);
+    assert.deepEqual(stepFacts(turn), [`Ran | git status | ${status}`, other, rejected]);
+    assert.deepEqual(turn.failedOrdinals, failed);
+  }
+});
+
+test('one script gets at most 20 rejected rows', () => {
+  const texts = Array.from({ length: 25 }, (_, index) => caughtError(ruleRejection(`git push ${index}`, 'no')));
+  for (const [blocks, last] of [
+    [[COMPLETED, texts.join('\n')], 'git push 19'],
+    [[FAILED, ...texts, `Script error:\n${launchError(ruleRejection('git fetch', 'no'))}`], 'git fetch'],
+  ] as const) {
+    const turn = readTurn(rejectedTurn(scriptCall(scriptOf('git push')), scriptOutput(7, ...blocks)));
+    assert.equal(turn.stepCount, 20);
+    assert.equal(turn.failedOrdinals.length, 20);
+    assert.equal(stepCode(turn.steps[19]), last);
+  }
+});
+
+test('a finished command without a parsed text keeps the row of its script', () => {
+  const turn = readTurn(
+    rejectedTurn(
+      scriptCall(scriptOf('git log | head', 'git push')),
+      finishedCommand(5, 'git log | head', { parsed_cmd: [{ cmd: 'git log' }, { cmd: 'head' }] }),
+      scriptOutput(7, FAILED, `Script error:\n${launchError(REVIEW_REJECTION)}`),
+    ),
+  );
+  assert.deepEqual(stepFacts(turn), ['Ran | git log | head | done', `Rejected command | failed | ${REJECTION_REASON}`]);
+  assert.deepEqual(turn.failedOrdinals, [2]);
+});
+
+test('a kept script row names the command that finished and never the rejected one', () => {
+  const pipeline = { parsed_cmd: [{ cmd: 'printf x' }, { cmd: 'wc -c' }] };
+  for (const [over, row] of [
+    [pipeline, 'Ran | printf x | wc -c | done'],
+    [{ ...pipeline, command: ['/bin/zsh', '-lc', 'printf x | wc -c'] }, 'Ran | printf x | wc -c | done'],
+    [{ ...pipeline, command: null }, 'Ran | done'],
+    [{ ...pipeline, exit_code: 1 }, 'Ran | printf x | wc -c | failed'],
+    [{ ...pipeline, command: null, exit_code: 1 }, 'Ran | failed'],
+  ] as const) {
+    const turnOf = (text: string) =>
+      readTurn(
+        rejectedTurn(
+          scriptCall(scriptOf('git push', 'printf x | wc -c')),
+          finishedCommand(5, 'printf x | wc -c', over),
+          scriptOutput(7, COMPLETED, text),
+        ),
+      );
+    const turn = turnOf(caughtError(REVIEW_REJECTION));
+    assert.deepEqual(stepFacts(turn), [row, `Rejected command | failed | ${REJECTION_REASON}`]);
+    assert.deepEqual(turn.failedOrdinals, row.endsWith('failed') ? [1, 2] : [2]);
+    assert.deepEqual(stepFacts(turnOf('ok')), ['Ran | git push | done']);
+  }
+  // A second command that finished changes neither the name nor the status of the row.
+  for (const [first, second, row] of [
+    [1, 0, 'Ran | git log | failed'],
+    [0, 1, 'Ran | git log | done'],
+  ] as const) {
+    const turn = readTurn(
+      rejectedTurn(
+        scriptCall(scriptOf('git push', 'git log', 'git status')),
+        item('custom_tool_call', 4, { name: 'exec', call_id: 'other', input: scriptOf('npm test') }),
+        finishedCommand(5, 'git log', { exit_code: first }),
+        finishedCommand(6, 'git status', { exit_code: second }),
+        scriptOutput(7, COMPLETED, caughtError(REVIEW_REJECTION)),
+      ),
+    );
+    assert.equal(stepFacts(turn)[0], row);
+  }
+});
+
+test('a command that finishes after its script returned changes nothing about the rejection', () => {
+  const call = scriptCall(scriptOf('git push', 'git status', 'git log'));
+  const next = item('custom_tool_call', 8, { name: 'exec', call_id: 'next', input: scriptOf('npm test') });
+  const rejection = caughtError(ruleRejection('git push', 'no'));
+  for (const late of [
+    [finishedCommand(9, 'git status')],
+    [finishedCommand(8, 'git status', { aggregated_output: rejection }), finishedCommand(9, 'git log')],
+    [next, finishedCommand(9, 'git status'), finishedCommand(10, 'git log')],
+  ]) {
+    const turnOf = (text: string) => readTurn(rejectedTurn(call, scriptOutput(7, COMPLETED, text), ...late));
+    const turn = turnOf(rejection);
+    const plain = turnOf('ok');
+    assert.equal(stepFacts(plain)[0], 'Ran | git push | done');
+    assert.deepEqual(stepFacts(turn), ['Rejected | git push | failed | no', ...stepFacts(plain).slice(1)]);
+    assert.equal(turn.stepCount, plain.stepCount);
+    assert.equal(turn.endedAt, plain.endedAt);
+    assert.deepEqual(turn.failedOrdinals, [1]);
+  }
+});
+
+test('a resumed read keeps rejected rows and a command that only the rejection names', () => {
+  const records = rejectedTurn(
+    scriptCall(scriptOf('git status', 'git log')),
+    finishedCommand(5, 'git status'),
+    scriptOutput(7, COMPLETED, caughtError(ruleRejection(`/bin/bash -lc 'git push'`, REJECTION_REASON))),
+    item('custom_tool_call', 8, { name: 'exec', call_id: 'next', input: scriptOf('cat log') }),
+    finishedCommand(9, 'cat log', { aggregated_output: caughtError(REVIEW_REJECTION) }),
+    item('custom_tool_call_output', 10, { call_id: 'next', output: `${COMPLETED}${caughtError(REVIEW_REJECTION)}` }),
+  );
+  const expected = [
+    'Ran | git status | done',
+    `Rejected | git push | failed | ${REJECTION_REASON}`,
+    'Ran | cat log | done',
+  ];
+  assert.deepEqual(stepFacts(readTurn(records)), expected);
+  // Each cut resumes from a snapshot that crossed a worker boundary.
+  for (let cut = 1; cut < records.length; cut++) {
+    const first = createCodexSessionReducer('sess');
+    for (const record of records.slice(0, cut)) first.pushLine(JSON.stringify(record));
+    const resumed = createCodexSessionReducer('sess', {}, null, structuredClone(first.snapshot()));
+    for (const record of records.slice(cut)) resumed.pushLine(JSON.stringify(record));
+    const [turn] = resumed.finish().turns;
+    assert.deepEqual(stepFacts(turn), expected, `cut ${cut}`);
+    assert.deepEqual([turn.steps[1].detail, turn.steps[1].fullDetail], ['', undefined]);
+    assert.doesNotMatch(JSON.stringify(turn.steps), /git push/);
+  }
 });
 
 test('only clear non-empty reasoning summaries become activity', () => {

@@ -510,6 +510,8 @@ export interface ActivityRow {
   // Full text for the native hover. Commands and narration can be longer than the bounded
   // line on the card, so the hover is the quiet path to the complete record.
   title: string;
+  // A sentence that the opened row draws in its own box, under `title` when the row has one.
+  note?: string;
   // Everything the focused row draws, with the exact subject in place of its preview.
   name?: string;
   // The grammar of the command in `title`, on a command row.
@@ -5453,6 +5455,9 @@ const STEP_PROSE: ReadonlySet<string> = new Set([
 
 // The words one step is drawn as, in front of whatever `stepCode` gives back.
 export function stepLine(step: TurnStep): string {
+  if (step.rejected) {
+    return stepCode(step) ? 'Rejected' : 'Rejected command';
+  }
   const pair = STEP_VERBS[step.name];
   const headline = step.headline
     ? shortenTo(step.headline.replace(/\s+/g, ' ').trim(), STEP_DETAIL_LIMIT, STEP_CUT)
@@ -5481,21 +5486,33 @@ export function stepLine(step: TurnStep): string {
 
 // Returns literal tool detail for code type. Prose details remain in the row's words.
 export function stepCode(step: TurnStep): string {
+  if (step.rejectedCommand) {
+    return shortenTo(step.rejectedCommand.replace(/\s+/g, ' ').trim(), STEP_DETAIL_LIMIT, STEP_CUT);
+  }
   return step.detail && !STEP_PROSE.has(step.name) ? step.detail : '';
 }
 
 // Trailing text for failed or interrupted steps without their own headline.
 export function stepFigure(step: TurnStep): string {
-  if (step.headline) {
+  if (step.headline || step.rejected) {
     return '';
   }
   return step.status === 'failed' ? 'failed' : step.status === 'interrupted' ? 'stopped' : '';
 }
 
+// What the opened row of a rejected command says. A rejection without a readable reason states none.
+function rejectionNote(step: TurnStep): string {
+  const rejected = 'Codex rejected this command before it ran.';
+  return step.rejectionReason ? `${rejected} Reason: ${step.rejectionReason}` : rejected;
+}
+
 function activityStepName(step: TurnStep): string {
-  const exact = step.fullDetail ? { ...step, detail: step.fullDetail } : step;
+  const full = step.rejectedCommand ?? step.fullDetail;
+  const exact = full ? { ...step, detail: full, rejectedCommand: undefined } : step;
   const status = step.status === 'done' ? 'done' : step.status === 'interrupted' ? 'stopped' : step.status;
-  return [stepLine(exact), stepCode(exact), step.headline ? '' : stepFigure(exact) || status].filter(Boolean).join(' ');
+  return [stepLine(exact), stepCode(exact), step.headline || step.rejected ? '' : stepFigure(exact) || status]
+    .filter(Boolean)
+    .join(' ');
 }
 
 // Pending mid-turn prompt absent from the transcript.
@@ -5554,7 +5571,7 @@ export function logOf(
 ): { rows: ActivityRow[]; messages: SaidCard[]; replies: TurnReply[]; counts: string[] } {
   const launches = agentLaunches(turn);
   const stepRow = (step: TurnStep): ActivityRow => {
-    const title = step.fullDetail ?? (stepCode(step) ? step.detail : '');
+    const title = step.rejectedCommand ?? step.fullDetail ?? (stepCode(step) ? step.detail : '');
     const shell = title ? commandShellOf(step.name) : undefined;
     return {
       id: `step:${step.ordinal}`,
@@ -5575,7 +5592,8 @@ export function logOf(
       since: running && step.status === 'running' ? step.at : null,
       title,
       ...(shell ? { shell } : {}),
-      ...(step.fullDetail || stepCode(step) ? { name: activityStepName(step) } : {}),
+      ...(step.rejected ? { note: rejectionNote(step) } : {}),
+      ...(step.fullDetail || step.rejected || stepCode(step) ? { name: activityStepName(step) } : {}),
     };
   };
   const askRow = (ask: TurnAsk): ActivityRow => ({

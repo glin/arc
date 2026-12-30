@@ -206,7 +206,7 @@ export interface HiddenTurnState extends HiddenTurnFields {
 }
 
 export interface HiddenTurnFields {
-  steps: Array<{ id?: string; fullDetail?: string }>;
+  steps: Array<{ id?: string; fullDetail?: string; rejectionReason?: string; rejectedCommand?: string }>;
   agents: Array<{ toolUseId?: string }>;
 }
 
@@ -224,7 +224,7 @@ export interface HiddenTurnSlots {
 }
 
 export interface HiddenTurnHolder {
-  steps: ReadonlyArray<{ id?: string; fullDetail?: string }>;
+  steps: ReadonlyArray<{ id?: string; fullDetail?: string; rejectionReason?: string; rejectedCommand?: string }>;
   agents: ReadonlyArray<{ toolUseId?: string }>;
 }
 
@@ -253,6 +253,8 @@ export function hiddenTurnFields(turn: HiddenTurnHolder): HiddenTurnFields {
     steps: turn.steps.map((step) => ({
       ...(step.id === undefined ? {} : { id: step.id }),
       ...(step.fullDetail === undefined ? {} : { fullDetail: step.fullDetail }),
+      ...(step.rejectionReason === undefined ? {} : { rejectionReason: step.rejectionReason }),
+      ...(step.rejectedCommand === undefined ? {} : { rejectedCommand: step.rejectedCommand }),
     })),
     agents: turn.agents.map((agent) => (agent.toolUseId === undefined ? {} : { toolUseId: agent.toolUseId })),
   };
@@ -305,6 +307,12 @@ export function applyHiddenTurnFields(
     }
     if (step.fullDetail === undefined) {
       hide(step, 'fullDetail', fields.fullDetail, redefinesDetail);
+    }
+    if (step.rejectionReason === undefined) {
+      hide(step, 'rejectionReason', fields.rejectionReason, redefinesDetail);
+    }
+    if (step.rejectedCommand === undefined) {
+      hide(step, 'rejectedCommand', fields.rejectedCommand, redefinesDetail);
     }
   });
   hidden.agents.forEach((fields, index) => {

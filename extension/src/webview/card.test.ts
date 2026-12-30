@@ -3351,6 +3351,63 @@ test('an open command row colors its exact text, and a closed or one-line row dr
   vi.unstubAllGlobals();
 });
 
+test('a step row with a note opens to its command and the note, or to the note alone', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  await withFakeDocument(async (doc) => {
+    const { draw } = drawHeads(doc, { value: false }, 'compact', true);
+    const step = {
+      kind: 'step' as const,
+      status: 'failed' as const,
+      figure: '',
+      since: null,
+      note: 'Codex rejected this command before it ran.',
+    };
+    const host = await draw(
+      headCard({
+        activity: [
+          { ...step, id: 'step:1', line: 'Rejected', code: 'git push', title: 'git push', name: 'Rejected git push' },
+          { ...step, id: 'step:2', line: 'Rejected command', code: '', title: '', name: 'Rejected command' },
+        ],
+      }),
+    );
+    await act(() =>
+      host
+        .querySelectorAll('button')
+        .find((button) => fakeText(button) === 'Show all activity')!
+        .press(),
+    );
+    const opened = () =>
+      host
+        .querySelectorAll('.actfull')
+        .filter((box) => box.attributes.get('hidden') === undefined)
+        .map(fakeText);
+    assert.deepEqual(opened(), []);
+    const rows = host.querySelectorAll('.actrow.step');
+    await act(() => rows[1].press());
+    assert.deepEqual(opened(), [step.note]);
+    await act(() => rows[0].press());
+    assert.deepEqual(opened(), ['git push', step.note, step.note]);
+    const ids = host.querySelectorAll('.actfull').map((box) => box.getAttribute('id'));
+    assert.deepEqual(
+      rows.flatMap((row) => row.getAttribute('aria-controls')!.split(' ')),
+      ids,
+    );
+    assert.equal(new Set(ids).size, 3);
+    assert.deepEqual(
+      rows.map((row) => row.getAttribute('aria-label')),
+      ['Rejected git push', 'Rejected command'],
+    );
+    render(null, host as unknown as Element);
+  });
+  vi.unstubAllGlobals();
+});
+
 test('command colors that do not fit the text draw it plain', () => {
   assert.deepEqual(commandPieces('ab cd', [3, 2, 0]), [{ text: 'ab ' }, { text: 'cd', name: 'keyword' }]);
   for (const colors of [

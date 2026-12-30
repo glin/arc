@@ -18,6 +18,7 @@ export interface ActivityRow {
   figure: string;
   since: number | null;
   title: string;
+  note?: string;
   name?: string;
   shell?: CommandShell;
   commandColors?: number[];

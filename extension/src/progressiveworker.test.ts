@@ -20196,6 +20196,47 @@ const windowOf = (result: ProgressiveResult | null) => {
   return result.value;
 };
 
+test.skipIf(!zstdCompress)('plain and compressed windows carry the recorded reason of a rejected command', async () => {
+  const reason = 'The upload leaves this computer.';
+  const rejection = `Rejected(${JSON.stringify(`This action was rejected.\nReason: ${reason}\nDo not retry.`)})`;
+  const error = `exec_command failed: CreateProcess { message: ${JSON.stringify(rejection)} }`;
+  const pair = compressedRolloutPair((turn) =>
+    turn === 2
+      ? [
+          {
+            type: 'custom_tool_call',
+            name: 'exec',
+            call_id: 'script',
+            input: 'await tools.exec_command({cmd:"git push"})',
+          },
+          {
+            type: 'custom_tool_call_output',
+            call_id: 'script',
+            output: [
+              { type: 'input_text', text: 'Script failed\nWall time 0.0 seconds\nOutput:\n' },
+              { type: 'input_text', text: `Script error:\n${error}` },
+            ],
+          },
+        ].map((payload) => ({ timestamp: timestamp(23), type: 'response_item', payload }))
+      : [],
+  );
+  const worker = new ProgressiveWorker(source);
+  try {
+    for (const file of [pair.plain, pair.compressed]) {
+      const window = windowOf(
+        await worker.run({ kind: 'window', input: pair.input(file) }, 1, new AbortController().signal),
+      );
+      const [step] = window.read.turns[1].steps;
+      assert.equal(step.rejected, 'thrown', file);
+      assert.equal(step.detail, 'git push');
+      assert.equal(step.rejectionReason, reason);
+      assert.doesNotMatch(JSON.stringify(window.read.turns[1].steps), /upload/);
+    }
+  } finally {
+    worker.stop();
+  }
+});
+
 test.skipIf(!zstdCompress)(
   'a compressed window equals its plain copy and skips an oversized record without usage',
   async () => {

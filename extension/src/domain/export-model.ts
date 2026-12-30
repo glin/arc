@@ -144,6 +144,7 @@ export interface ExportTurn {
       detail: string;
       fullDetail?: string;
       headline?: string;
+      rejected?: 'thrown' | 'caught';
       at: number;
       status: 'running' | 'done' | 'failed' | 'interrupted';
     }[];

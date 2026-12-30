@@ -655,6 +655,7 @@ export function projectTurn(
         detail: turn.stepKinds[step.ordinal - 1] === 'commands' ? step.detail : '',
         ...(turn.stepKinds[step.ordinal - 1] === 'commands' && step.fullDetail ? { fullDetail: step.fullDetail } : {}),
         ...(turn.stepKinds[step.ordinal - 1] === 'commands' && step.headline ? { headline: step.headline } : {}),
+        ...(step.rejected ? { rejected: step.rejected } : {}),
         at: step.at,
         status: step.status,
       })),
@@ -667,7 +668,8 @@ export function projectTurn(
       ),
       tools: { ...turn.toolTally },
       calls: turn.toolUses,
-      failures: turn.failedOrdinals.length,
+      // A subagent row counts failed calls. A caught rejection stands for no failed call.
+      failures: turn.failedOrdinals.length - turn.steps.filter((step) => step.rejected === 'caught').length,
       categories: turn.stepKinds.filter((kind) => kind !== 'reasoning'),
       counts: {
         edits: turn.toolCounts.edits,

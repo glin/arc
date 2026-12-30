@@ -1042,8 +1042,11 @@ function ActivityStep({
   const node = useRef<HTMLElement>(null);
   const expandable = row.kind === 'step' || row.kind === 'reasoning';
   const preview = row.kind === 'reasoning' ? row.line : row.code;
-  const [cut, setCut] = useState(expandable && !!row.title && row.title !== preview);
+  const noted = row.kind === 'step' && !!row.note;
+  const [clipped, setClipped] = useState(expandable && !!row.title && row.title !== preview);
+  const cut = noted || clipped;
   const detailId = `${disclosureId(card, 'line')}-${id.replace(/[^\w-]/g, '-')}`;
+  const noteId = `${detailId}-note`;
   useLayoutEffect(() => {
     const element = node.current;
     if (!element || !expandable || !row.title) {
@@ -1054,7 +1057,7 @@ function ActivityStep({
         return;
       }
       const text = element.querySelector(row.kind === 'reasoning' ? '.actverb' : '.actcode');
-      setCut(row.title !== preview || (!!text && text.scrollWidth > text.clientWidth + 1));
+      setClipped(row.title !== preview || (!!text && text.scrollWidth > text.clientWidth + 1));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -1075,7 +1078,9 @@ function ActivityStep({
         'data-control': cut ? `activity-line:${card.key}:${id}` : undefined,
         'aria-label': cut ? row.name || row.title : undefined,
         'aria-expanded': cut ? String(open) : undefined,
-        'aria-controls': cut ? detailId : undefined,
+        'aria-controls': cut
+          ? [row.title || !noted ? detailId : '', noted ? noteId : ''].filter(Boolean).join(' ')
+          : undefined,
         'data-hint': cut ? (open ? cardWords().logLineHide : cardWords().logLineShow) : undefined,
         'data-hint-detail': cut ? row.hintDetail : undefined,
         onClick: cut
@@ -1123,7 +1128,7 @@ function ActivityStep({
             : null,
       ],
     ),
-    cut
+    cut && (row.title || !noted)
       ? row.kind === 'step' && !!row.code
         ? h(
             'pre',
@@ -1140,6 +1145,7 @@ function ActivityStep({
           )
         : h('div', { class: 'actfull', id: detailId, hidden: !open }, row.title)
       : null,
+    noted ? h('div', { class: 'actfull', id: noteId, hidden: !open }, row.note) : null,
   ]);
 }
 

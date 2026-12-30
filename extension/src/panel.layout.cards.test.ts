@@ -3474,6 +3474,57 @@ for (const path of ['a full render', 'an update of one card'] as const) {
   });
 }
 
+test(
+  'a rejected command that fits its row opens with a click and stays open to its reason',
+  { timeout: 60_000 },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await page.setViewportSize({ width: 900, height: 900 });
+      const failed = { name: 'exec', at: NOW, status: 'failed' as const, rejected: 'caught' as const };
+      const steps = [
+        {
+          ordinal: 1,
+          ...failed,
+          detail: 'git push',
+          fullDetail: 'git push',
+          rejectionReason: 'It leaves this computer.',
+        },
+        { ordinal: 2, ...failed, detail: '' },
+      ];
+      const card = renderedCard(toCard(turn({ finished: true, steps, stepCount: 2 }), false, NOW));
+      await page.setContent(themed(pageHtml()));
+      await page.evaluate(`window.postMessage(${JSON.stringify({ ...renderPayload(), cards: [card] })}, '*')`);
+      const head = page.locator('#list .turn .head').first();
+      if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+      await page.getByRole('button', { name: 'Show all activity' }).click();
+      if (!(await page.locator('.actrow.step').first().isVisible())) await page.locator('.actrow.run').click();
+      const sentence = 'Codex rejected this command before it ran.';
+      await page.getByRole('button', { name: 'Rejected git push' }).click();
+      await page.locator('.actfull:visible').nth(1).waitFor();
+      // The row measures its text again after each draw. A command that fits must not take the button away.
+      await page.evaluate(SETTLED);
+      assert.deepEqual(await page.locator('.actfull:visible').allTextContents(), [
+        'git push',
+        `${sentence} Reason: It leaves this computer.`,
+      ]);
+      await page.getByRole('button', { name: 'Rejected git push' }).click();
+      await page.getByRole('button', { name: 'Rejected command' }).click();
+      await page.waitForFunction((text) => {
+        const shown = [...document.querySelectorAll<HTMLElement>('.actfull')].filter((box) => !box.hidden);
+        return shown.length === 1 && shown[0].textContent === text;
+      }, sentence);
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 test('a live activity update leaves an expanded prompt expanded', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {

@@ -1,5 +1,15 @@
 import type { SourceEnumeration } from './sessioncoverage';
-import { codexToolKind, nestedToolName, wrappedCommand } from './domain/tool-kinds';
+import { codexShellArray, codexToolKind, nestedToolName, wrappedCommand } from './domain/tool-kinds';
+import {
+  SCRIPT_REJECTION_LIMIT,
+  caughtRejections,
+  outputBlocks,
+  printsRejection,
+  scriptCommands,
+  scriptContains,
+  thrownRejection,
+  type CodexRejection,
+} from './codexrejection';
 import type { InitialNameSubscription } from './sessionrename';
 import { distinctModelTierIdentities } from './domain/model-identity';
 import * as fs from 'node:fs';
@@ -5070,6 +5080,11 @@ function localCommandCwd(value: unknown): string | null {
   return /^\/[a-z]:\//i.test(pathname) ? pathname.slice(1) : pathname;
 }
 
+function finishedCommandStatus(item: Record<string, unknown>): 'done' | 'failed' {
+  const exit = num(item.exit_code);
+  return str(item.status) === 'failed' || (exit !== null && exit !== 0) ? 'failed' : 'done';
+}
+
 // Read one completed command from a single parsed command or a direct command string.
 // By default, an argv array without a single parsed command supplies no command text.
 export function completedCommand(payload: Record<string, unknown>, commandArray = false): CompletedCommand | null {
@@ -5091,7 +5106,7 @@ export function completedCommand(payload: Record<string, unknown>, commandArray 
     detail,
     fullDetail: command,
     sourceId: str(item.id),
-    status: status === 'failed' || (exit !== null && exit !== 0) ? 'failed' : 'done',
+    status: finishedCommandStatus(item),
     cwd: localCommandCwd(item.cwd),
     stdout: commandOutput(item),
     startedAt: num(item.started_at_ms),
@@ -6703,6 +6718,8 @@ export interface CodexSessionParserState {
   commentaryPair: { update: TurnUpdate; source: 'root' | 'response' } | null;
   answerById: Map<string, TurnAnswer>;
   pendingExec: Map<string, { step: TurnStep; expanded: boolean }>;
+  // The scripts of the open turn that have not returned.
+  openScripts: Map<string, OpenScript>;
   launched: Map<string, TurnAgent>;
   // Current collaboration output can arrive before its matching completed item. This is
   // reducer-only association state, never a field on the public child row.
@@ -6733,6 +6750,25 @@ export interface CodexSessionParserState {
   opening: { openedAt: number | null; sessionId: string | null };
   // Plain snapshot of symbol-keyed and non-enumerable turn fields. Restored reducers reattach those fields.
   hidden?: HiddenParserState;
+}
+
+interface OpenScript {
+  input: string;
+  // Whether the script's code calls `exec_command`.
+  calls: boolean;
+  // The literal command of a script that holds exactly one such call.
+  command: string | null;
+  // Whether a command finished while this script was open.
+  finished: boolean;
+  // Whether the script's row stands for a command that ran. One did when it finished while no other script was open, or
+  // when the script's input contains its text.
+  ran: boolean;
+  // The command that such a row names. Null when no finished command recorded a readable text.
+  ranCommand: string | null;
+  // The status of the finished command that such a row stands for, from the record that supplied `ranCommand`.
+  ranStatus: 'done' | 'failed';
+  // Whether a finished command recorded the text of a rejection, which the script could then print.
+  printed: boolean;
 }
 
 export interface CodexSessionReducer {
@@ -6781,6 +6817,7 @@ function emptyCodexSessionParserState(meta: CodexSessionMeta | null): CodexSessi
     commentaryPair: null,
     answerById: new Map(),
     pendingExec: new Map(),
+    openScripts: new Map(),
     launched: new Map(),
     currentSpawns: new Set(),
     bareHashes: new Set(),
@@ -6816,6 +6853,7 @@ function discardCodexTurn(state: CodexSessionParserState): void {
   }
   state.open = null;
   state.pendingExec.clear();
+  state.openScripts.clear();
   state.bareHashes.clear();
   state.updateById.clear();
   state.updateByText.clear();
@@ -7185,6 +7223,7 @@ function closeCodexTurn(state: CodexSessionParserState, maxTurns: number, at = 0
   }
   state.open = null;
   state.pendingExec.clear();
+  state.openScripts.clear();
   state.bareHashes.clear();
   state.updateById.clear();
   state.updateByText.clear();
@@ -7918,6 +7957,15 @@ function reduceCodexSessionLine(
         : null;
       if (recordedName === 'exec' && id && step) {
         state.pendingExec.set(id, { step, expanded: false });
+        state.openScripts.set(id, {
+          input: str(payload.input) ?? '',
+          ...scriptCommands(payload.input),
+          finished: false,
+          ran: false,
+          ranCommand: null,
+          ranStatus: 'done',
+          printed: false,
+        });
       }
       if (name === 'spawn_agent' && id) {
         const row = recordSpawn(turn, payload, at);
@@ -8066,6 +8114,7 @@ function reduceCodexSessionLine(
         );
         if (!command.failed) recordCodexCommitRepositories(turn, command.stdout, command.completedAt ?? at);
       }
+      noteFinishedCommand(state, payload);
       if (command && state.pendingExec.size === 1) {
         const pending = state.pendingExec.values().next().value;
         if (!pending) {
@@ -8134,7 +8183,20 @@ function reduceCodexSessionLine(
           ? (explicitCurrentFailure ?? firstLine(text)) || 'The subagent did not start.'
           : null;
       const failed = spawnFailure || scriptFailure(text);
-      if (ran && !expanded) {
+      const rejected =
+        kind === 'custom_tool_call_output' &&
+        recordRejections(
+          turn,
+          state,
+          callId,
+          ran && !expanded ? ran : null,
+          payload.output,
+          !!failed,
+          at,
+          opts.captureSessionText,
+        );
+      state.openScripts.delete(callId);
+      if (ran && !expanded && !rejected) {
         setTurnStepStatus(turn, ran, failed ? 'failed' : 'done');
       }
       if (failed) {
@@ -8899,6 +8961,114 @@ function recordStep(
     byId.set(id, step);
   }
   return step;
+}
+
+function hideStepField(step: TurnStep, field: 'rejectionReason' | 'rejectedCommand', value: string): void {
+  Object.defineProperty(step, field, { value, enumerable: false, configurable: true, writable: true });
+}
+
+function setStepCommand(step: TurnStep, command: string | null): void {
+  step.detail = command === null ? '' : stepDetail({ command });
+  if (command === null) {
+    delete step.fullDetail;
+  } else {
+    setFullDetail(step, command);
+  }
+}
+
+function setStepRejection(
+  turn: Building,
+  step: TurnStep,
+  origin: 'thrown' | 'caught',
+  rejection: CodexRejection,
+  script: OpenScript,
+): void {
+  const quoted = rejection.command;
+  // A script gives a quoted command that its input contains. It gives an unquoted one only when no other can be meant.
+  let shown: string | null = null;
+  if (quoted === null) {
+    if (!script.finished) shown = script.command;
+  } else if (quoted === script.command || scriptContains(script.input, quoted)) {
+    shown = quoted;
+  }
+  step.name = 'exec';
+  turn.stepKinds[step.ordinal - 1] = TOOL_KIND.exec;
+  setStepCommand(step, shown);
+  step.rejected = origin;
+  if (quoted !== null && shown === null) hideStepField(step, 'rejectedCommand', quoted);
+  if (rejection.reason !== null) hideStepField(step, 'rejectionReason', rejection.reason);
+  setTurnStepStatus(turn, step, 'failed');
+}
+
+// Gives each command that Codex rejected before launch one failed row. The script's own row becomes the first of them,
+// unless it stands for a command that ran. Returns false when the output holds no rejection.
+function recordRejections(
+  turn: Building,
+  state: CodexSessionParserState,
+  callId: string,
+  scriptRow: TurnStep | null,
+  output: unknown,
+  failed: boolean,
+  at: number,
+  capture: boolean | undefined,
+): boolean {
+  const script = state.openScripts.get(callId);
+  if (!script) return false;
+  const blocks = outputBlocks(output);
+  const thrown = thrownRejection(blocks);
+  // A script can print any text, so a printed rejection counts only when no finished command supplied such text.
+  const caught =
+    script.calls && !script.printed ? caughtRejections(blocks, SCRIPT_REJECTION_LIMIT - (thrown ? 1 : 0)) : [];
+  const rejections = thrown ? [...caught, thrown] : caught;
+  if (!rejections.length) return false;
+  let free = scriptRow;
+  if (free && script.ran) {
+    if (free.name === 'exec' && stepText(free) !== script.ranCommand) setStepCommand(free, script.ranCommand);
+    setTurnStepStatus(turn, free, script.ranStatus);
+    free = null;
+  }
+  rejections.forEach((rejection, index) => {
+    const step = free ?? recordStep(turn, state.stepById, 'exec', '', at, '', 'failed', { capture });
+    free = null;
+    step.at = at;
+    // A script can catch a rejection and then fail for another reason. Its last rejected row stands for that failure.
+    const origin = failed && index === rejections.length - 1 ? 'thrown' : 'caught';
+    setStepRejection(turn, step, origin, rejection, script);
+  });
+  return true;
+}
+
+function stepText(step: TurnStep): string {
+  return step.fullDetail ?? step.detail;
+}
+
+// The readable texts of a finished command: the one that Codex parsed, then its argument list without the shell.
+function finishedCommandTexts(item: Record<string, unknown>): string[] {
+  return [commandText(item), Array.isArray(item.command) ? codexShellArray(item.command) : ''].filter((text) =>
+    text.trim(),
+  );
+}
+
+// A finished command names no script, so it counts toward every script that is open. Its text can still show which of
+// them ran it.
+function noteFinishedCommand(state: CodexSessionParserState, payload: Record<string, unknown>): void {
+  const item = isRecord(payload.item) ? payload.item : null;
+  if (item?.type !== 'CommandExecution' || !state.openScripts.size) return;
+  const printed = printsRejection(item);
+  const texts = finishedCommandTexts(item);
+  for (const [callId, script] of state.openScripts) {
+    script.finished = true;
+    script.printed ||= printed;
+    if (state.openScripts.size > 1 && !texts.some((text) => scriptContains(script.input, text))) continue;
+    const row = state.stepById.get(callId);
+    const own = row && texts.find((text) => text === stepText(row));
+    const command = own ?? script.ranCommand ?? texts[0] ?? null;
+    if (!script.ran || command !== script.ranCommand) {
+      script.ranCommand = command;
+      script.ranStatus = finishedCommandStatus(item);
+    }
+    script.ran = true;
+  }
 }
 
 function recordUpdate(

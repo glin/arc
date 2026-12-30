@@ -121,6 +121,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `exportwriter.ts` | Generated assets, page spools, exclusive directory publication, cancellation, and ownership-checked cleanup | no |
 | `oversizedrecord.ts` | Incremental byte reducer that cuts the bulky strings and compaction history of one oversized record while metadata recovery reads it | no |
 | `claudehistory.ts` | Claude semantic-page and forward-checkpoint adapter, with resumable revisioned model-attachment recovery | no |
+| `codexrejection.ts` | Reads the commands that Codex rejected before they ran from the output of the script that asked for them | no |
 | `codexhistory.ts` | Codex semantic-page and forward-checkpoint adapter, the search for the service tier before a window or page, bounded display-model recovery, and bounded raw parent/child commit ownership coverage | no |
 | `historypages.ts` | Per-session older-history pages, finished turns and compactions displaced from an accepted window of a session that a panel shows, the retention budget, and end-of-list control | no |
 | `turnview.ts` | Saved panel state, parse budgets, list selection, empty states, and re-exports | no |

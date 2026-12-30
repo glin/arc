@@ -161,6 +161,7 @@ export function exportCard(value: ReturnType<typeof toCard> | ReturnType<typeof 
           when: row.when,
           absolute: row.absolute,
           answerIndex: row.answerIndex,
+          ...(row.note ? { note: row.note } : {}),
           name: row.name,
           count: row.count,
           failed: row.failed,

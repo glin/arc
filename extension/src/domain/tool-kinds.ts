@@ -160,7 +160,7 @@ function powerShellCommand(words: readonly string[]): string | null {
 }
 
 // The command line of a Codex `shell` argument array, without its shell wrapper.
-function codexShellArray(command: readonly unknown[]): string {
+export function codexShellArray(command: readonly unknown[]): string {
   const words = command.filter((word): word is string => typeof word === 'string');
   const shell = words[0]
     ?.replaceAll('\\', '/')
