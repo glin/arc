@@ -1681,43 +1681,90 @@ const aCatalogThat = (fx: ProofFixture, change: (lookup: number) => boolean) => 
   return () => (change(++lookups) ? [] : fx.catalog);
 };
 
-test.each<[string, (fx: ProofFixture) => DispatchRelationshipStep, Partial<DispatchLaunchProof>]>([
-  ['a link', (fx) => fx.read(), { link: { name: 'test', owned: true } }],
+test.each<[string, (fx: ProofFixture) => SessionFile[], (step: DispatchRelationshipStep, fx: ProofFixture) => void]>([
+  [
+    'a link',
+    (fx) => {
+      // The first checkpoint writes the verification. The next can return its unchanged revision.
+      assert.ok(fx.read().proof);
+      fx.receipts.checkpointRelationships();
+      return fx.catalog;
+    },
+    (step) => {
+      assert.equal(step.reference?.sessionId, turn);
+      assert.deepEqual(
+        { ...step.proof?.link, reservedAt: undefined },
+        { name: 'test', owned: true, reservedAt: undefined },
+      );
+    },
+  ],
   [
     'a link whose working folder is gone and whose verification is saved',
     (fx) => {
       fx.link();
       fs.rmdirSync(fx.cwd);
-      return fx.read(fx.catalog, new DispatchReceipts(fx.home));
+      return fx.catalog;
     },
-    { cache: true },
+    (step) => {
+      assert.equal(step.reference?.sessionId, turn);
+      assert.equal(step.proof?.cache, true);
+    },
   ],
   [
     'a stop at the requester',
-    (fx) => fx.read([]),
-    { identities: { requester: { agent: 'claude', sessionId: session } } },
+    () => [],
+    (step) => assert.deepEqual(step.proof?.identities, { requester: { agent: 'claude', sessionId: session } }),
   ],
-  ['a stop at the dispatched session', (fx) => fx.read(fx.catalog.slice(0, 1)), {}],
-  ['a stop at the row file', (fx) => fx.read([fx.catalog[0], { ...fx.catalog[1], file: `${fx.file}.other` }]), {}],
+  ['a stop at the dispatched session', (fx) => fx.catalog.slice(0, 1), (step) => assert.equal(step.stop, 'session')],
+  [
+    'a stop at the row file',
+    (fx) => [fx.catalog[0], { ...fx.catalog[1], file: `${fx.file}.other` }],
+    (step) => assert.equal(step.stop, 'file'),
+  ],
   [
     'a missing binding',
     (fx) => {
       fs.rmSync(fx.entry('<id>/accepted.json'));
-      return fx.read();
+      return fx.catalog;
     },
-    {},
+    (step, fx) => assert.ok(step.absent?.includes(`${fx.id}.accepted.json`)),
   ],
-])('%s gives a proof that another read of the launch confirms', (_name, last, parts) => {
+])('%s gives a proof that another read of the launch confirms', (_name, prepare, check) => {
   const fx = proofFixture();
-  const step = last(fx);
-  assert.ok(step.proof, 'the read gave no proof');
-  for (const [name, value] of Object.entries(parts)) {
-    const held: unknown = step.proof[name as keyof DispatchLaunchProof];
-    if (name === 'link')
-      assert.deepEqual({ ...(held as object), reservedAt: undefined }, { ...(value as object), reservedAt: undefined });
-    else assert.deepEqual(held, value, name);
-  }
+  const catalog = prepare(fx);
+  const receipts = new DispatchReceipts(fx.home);
+  const step = fx.read(catalog, receipts);
+  assert.ok(step.proof);
+  check(step, fx);
+  const proof = { ...step.proof };
+  if (proof.real !== undefined) proof.saved = receipts.checkpointRelationships().get(fx.id);
+  const replay = fx.proved(proof, catalog);
+  assert.equal(replay.proved, true);
+  assert.deepEqual(
+    { ...replay, proof: undefined, proved: undefined },
+    { ...step, proof: undefined, proved: undefined },
+  );
 });
+
+// Only one timestamp on the launch anchor crosses the two-second write margin.
+function youngAnchor(fx: ProofFixture, field: 'mtimeNs' | 'ctimeNs') {
+  const file = fx.entry('<id>.json');
+  const stat = fs.lstatSync;
+  let time = BigInt(fx.now - 2_000) * 1_000_000n;
+  vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options: any) => {
+    const held = stat(target, options);
+    if (held && String(target) === file && options?.bigint) Object.assign(held, { [field]: time });
+    return held;
+  }) as typeof fs.lstatSync);
+  syncBuiltinESMExports();
+  const atMargin = fx.read();
+  assert.ok(atMargin.proof);
+  assert.equal(atMargin.reference?.sessionId, turn);
+  time += 1n;
+  const inside = fx.read();
+  assert.deepEqual(inside.reference, atMargin.reference);
+  return inside;
+}
 
 test.each<[string, (fx: ProofFixture) => DispatchRelationshipStep]>([
   [
@@ -1775,25 +1822,8 @@ test.each<[string, (fx: ProofFixture) => DispatchRelationshipStep]>([
       return step;
     },
   ],
-  [
-    'a young modification time',
-    (fx) => {
-      const time = (fx.now - 1_000) / 1000;
-      fs.utimesSync(fx.entry('<id>.json'), time, time);
-      return fx.read();
-    },
-  ],
-  [
-    'a young change time',
-    (fx) => {
-      const { ctimeMs } = fs.statSync(fx.entry('<id>.json'));
-      for (const name of fs.readdirSync(fx.receipts.root, { recursive: true, encoding: 'utf8' }))
-        if (name.endsWith('.json')) fs.utimesSync(path.join(fx.receipts.root, name), 1, 1);
-      fs.utimesSync(fx.file, 1, 1);
-      vi.spyOn(Date, 'now').mockImplementation(() => ctimeMs);
-      return fx.read();
-    },
-  ],
+  ['a young modification time', (fx) => youngAnchor(fx, 'mtimeNs')],
+  ['a young change time', (fx) => youngAnchor(fx, 'ctimeNs')],
 ])('a read with %s gives no proof', (_name, last) => {
   assert.equal(last(proofFixture()).proof, undefined);
 });

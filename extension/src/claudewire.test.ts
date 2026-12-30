@@ -442,9 +442,17 @@ test('Claude withholds an idle compaction that its write check withdraws', async
 });
 
 test('Claude marks only an idle compaction in the UUID of its command', async () => {
-  for (const idle of [true, false]) {
+  for (const result of ['reader', 'idle with UUID', 'idle without UUID']) {
+    const idle = result !== 'reader';
     const writes: any[] = [];
-    const wire = new ClaudeWire({ send: (line) => writes.push(JSON.parse(line)), emit() {}, sessionId: SESSION });
+    const endings: boolean[] = [];
+    const wire = new ClaudeWire({
+      send: (line) => writes.push(JSON.parse(line)),
+      emit(event) {
+        if (event.kind === 'turnEnd') endings.push(event.readerCompaction === true);
+      },
+      sessionId: SESSION,
+    });
     const say = (frame: object) => wire.receive(JSON.stringify({ session_id: SESSION, ...frame }));
     const { signal } = new AbortController();
     const reader = { signal, ending() {}, unknown() {}, ...(idle && { beforeWrite() {} }) };
@@ -454,8 +462,13 @@ test('Claude marks only an idle compaction in the UUID of its command', async ()
     if (idle) assert.match(uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     say({ type: 'system', subtype: 'status', status: 'compacting' });
     say({ type: 'system', subtype: 'status', status: null, compact_result: 'success' });
-    // A result that names no command settles the compaction, also when it names the command's own UUID.
-    say({ type: 'result', subtype: 'success', num_turns: 0, ...(uuid && { user_message_uuids: [uuid] }) });
+    // A result that names another input cannot finish this command, even if it also names our input.
+    const frame = { type: 'result', subtype: 'success', num_turns: 0 };
+    const own = result === 'idle with UUID' ? [uuid] : [];
+    say({ ...frame, user_message_uuids: [...own, 'adf57821-7433-4de7-92b3-ca8e61c2ef75'] });
+    assert.deepEqual(endings, [false], result);
+    say({ ...frame, ...(own.length && { user_message_uuids: own }) });
+    assert.deepEqual(endings, [false, true], result);
     assert.equal(await compacting, 'completed');
     wire.close('finished');
   }

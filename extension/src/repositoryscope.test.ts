@@ -477,7 +477,8 @@ test('a later topology change advances the catalog revision', async () => {
   }
 });
 
-const porcelain = (roots: string[]) => roots.map((root) => `worktree ${root}\0HEAD a\0`).join('\0') + '\0';
+const porcelain = (roots: string[]) =>
+  roots.map((root) => `worktree ${root}\0${root === '/bare.git' ? 'bare' : 'HEAD a'}\0`).join('\0') + '\0';
 
 // A scope over one repository whose Git answers come from a script. Each answer lists the main checkout and the named worktrees,
 // and null stands for a failed Git read. The scope asks Git again only through its own timers. With a second script, the workspace
@@ -1299,7 +1300,8 @@ test.each<[string, RepositoryScopeChange[], Parameters<typeof reportedChanges>]>
   [
     'an added worktree of a bare repository',
     ['other', 'linked worktrees'],
-    [[{ '/repo': ['/bare.git', '/repo'] }, { '/repo': ['/bare.git', '/repo', '/trees/a'] }]],
+    // The first linked checkout changes. Only the bare record identifies the same repository in both answers.
+    [[{ '/repo': ['/bare.git', '/repo'] }, { '/repo': ['/bare.git', '/a', '/repo'] }]],
   ],
   [
     'an added worktree while the read of another folder fails',

@@ -302,6 +302,23 @@ function readParams(method: SessionRequest['method'], hostId: string): SessionRe
   return params[method] ?? {};
 }
 
+// Signal the real request from the handler. Polling for it would spend part of the fake answer deadline.
+function pendingWindowRead() {
+  let admit!: () => void;
+  const admitted = new Promise<'admitted'>((resolve) => {
+    admit = () => resolve('admitted');
+  });
+  let answer!: (value: unknown) => void;
+  const reply = new Promise<unknown>((resolve) => {
+    answer = resolve;
+  });
+  const handler = () => {
+    admit();
+    return reply;
+  };
+  return { handler, admitted, answer };
+}
+
 test.each([
   'sessions',
   'session',
@@ -316,11 +333,7 @@ test.each([
 ] as const)('a busy ready window answers %s reads after six seconds', { tags: ['subprocess'] }, async (method) => {
   const { home, channel } = await fixture();
   await channel.update({ ...state, panelReady: true, panelVisible: true });
-  let answer!: (value: unknown) => void;
-  const handler = () =>
-    new Promise((resolve) => {
-      answer = resolve;
-    });
+  const { handler, admitted, answer } = pendingWindowRead();
   channel.setRequestHandler(handler);
   channel.setCompactRequestHandler(handler);
   channel.setUnreadHandler(handler);
@@ -333,7 +346,7 @@ test.each([
     (value) => ({ value }),
     (error: Error) => ({ error: error.message }),
   );
-  await vi.waitFor(() => assert.equal(typeof answer, 'function'));
+  assert.equal(await Promise.race([admitted, completed]), 'admitted');
   await vi.advanceTimersByTimeAsync(6_000);
   answer({ sessionId: 'known', turns: [{ responseSummary: 'Still available.' }] });
   assert.deepEqual(await completed, {
@@ -353,27 +366,23 @@ test.each([
   { tags: ['subprocess'] },
   async (method, limitMs, answerMs) => {
     const { home, channel, file } = await fixture();
-    let admitted = false;
-    const handler = () => {
-      admitted = true;
-      return new Promise(() => {});
-    };
+    const { handler, admitted } = pendingWindowRead();
     channel.setDispatchHandler(handler);
     await channel.update({ ...state, panelReady: true, panelVisible: true });
     channel.setRequestHandler(handler);
     channel.setCompactRequestHandler(handler);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    let settled = false;
+    let finished = false;
     const params = readParams(method, channel.hostId);
     const result = requestWindow(method, params, channel.hostId, home, undefined, false, answerMs).finally(() => {
-      settled = true;
+      finished = true;
     });
     const rejection = assert.rejects(result, { message: 'The selected Arc window did not answer in time.' });
-    await vi.waitFor(() => assert.equal(admitted, true));
-    // The wait for admission advances the fake clock by less than its one-second limit.
-    await vi.advanceTimersByTimeAsync(limitMs - 1_000);
-    assert.equal(settled, false);
-    await vi.advanceTimersByTimeAsync(1_000);
+    assert.equal(await Promise.race([admitted, rejection]), 'admitted');
+    await vi.advanceTimersByTimeAsync(limitMs - 1);
+    assert.equal(finished, false, 'the read timed out early');
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(finished, true, 'the read continued past its deadline');
     await rejection;
     assert.equal(fs.existsSync(file), true);
   },
@@ -419,18 +428,22 @@ test.runIf(process.platform === 'win32')(
   async () => {
     const { home, entry, file } = await fixture();
     fs.writeFileSync(file, JSON.stringify({ ...entry, pid: 424242 }));
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid !== 424242 || signal !== 0) return true;
       throw Object.assign(new Error('Stopped'), { code: 'ESRCH' });
     });
-    const connection = vi.spyOn(WindowsPipeServer, 'connect');
+    const connection = vi.spyOn(WindowsPipeServer, 'connect').mockRejectedValue(new Error('Unexpected connection'));
     try {
       await assert.rejects(requestWindow('sessions', {}, entry.hostId, home), {
         message: 'The selected Arc window is unavailable.',
       });
+      assert.deepEqual(kill.mock.calls, [[424242, 0]]);
+      kill.mockClear();
       await assert.rejects(
         requestWindow('start', { prompt: 'x'.repeat(SESSION_REQUEST_LIMITS.lineBytes) }, entry.hostId, home),
         { message: 'The request exceeds the Arc window channel limit. Nothing was sent.' },
       );
+      assert.deepEqual(kill.mock.calls, [], 'an oversized write checked the process before checking its size');
       assert.equal(connection.mock.calls.length, 0);
     } finally {
       kill.mockRestore();
