@@ -857,15 +857,17 @@ test('a session choice counts its direction, and a prompt box choice counts its 
   pick('speed', 'fast');
   pick('speed', 'a value outside the list');
   pick('mcp', 'the name of a server');
+  pick('agent', 'claude');
   pick('a control outside the list', 'on');
   assert.deepEqual(metrics.snapshot().counts, {
     'msg:compactWhenIdle': 3,
     'view:session-idle-compact=on': 2,
     'view:session-idle-compact=off': 1,
-    'msg:pick': 4,
+    'msg:pick': 5,
     'view:pick=speed': 2,
     'view:pick-speed=fast': 1,
     'view:pick=mcp': 1,
+    'view:pick=agent': 1,
   });
   metrics.dispose();
 });

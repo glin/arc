@@ -100,7 +100,8 @@ const FAMILIES: Record<string, readonly string[]> = {
   'view:show': USAGE_SHOW_SOURCES,
 };
 
-// The names that the host alone writes: focused time, starting settings, setting changes, and prompt box choices.
+// The names that the host alone writes: focused time, starting settings, setting changes, prompt box choices, and the
+// Compact when idle choice of a session.
 const HOST_NAMES = ['view:filter-ms', 'view:start-', 'view:set-', 'view:pick', 'view:session-idle-compact'];
 
 // Whether a page may post this count name.

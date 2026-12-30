@@ -124,7 +124,7 @@ const SETTING_VALUES: Record<SettingKey, 'switch' | 'number' | 'path' | readonly
 };
 
 // The prompt box settings a pick can name. The page supplies the name, so an unknown one counts nothing.
-const PICK_CONTROLS: readonly string[] = ['model', 'effort', 'speed', 'askmode', 'mcp'];
+const PICK_CONTROLS: readonly string[] = ['agent', 'model', 'effort', 'speed', 'askmode', 'mcp'];
 
 export type SettingReader = <K extends SettingKey>(key: K) => SettingType<K>;
 
@@ -240,7 +240,7 @@ export class PanelUsageMetrics {
     }
   }
 
-  // Counts one accepted panel message by its type. The message's other fields never reach the file.
+  // Counts one accepted panel message by its type. Of its other fields, only a value from a closed list reaches the file.
   // A label editor refresh follows a host change to the labels, so no reader action started it.
   // The first session list paint turns expiry on, so expiry never runs on the activation path.
   message(message: PanelToHost): void {
