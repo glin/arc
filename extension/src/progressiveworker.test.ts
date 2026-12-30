@@ -4066,6 +4066,21 @@ test('a deleted startup binding of an accepted launch starts a pass at the age b
   }
 });
 
+// Give an in-place write a distinct revision even on a filesystem whose clock has not ticked.
+function rewriteReceiptEvidence(file: string, text: string | Buffer) {
+  const before = fs.statSync(file);
+  assert.equal(Buffer.byteLength(text), before.size, file);
+  fs.writeFileSync(file, text);
+  fs.utimesSync(file, 100, before.mtimeMs / 1000 + 2);
+  assert.ok(fs.statSync(file).mtimeMs > before.mtimeMs, file);
+}
+
+function otherLaunch(file: string) {
+  const content = JSON.parse(fs.readFileSync(file, 'utf8'));
+  content.launchId = 'dddddddd-1111-2222-3333-444444444444';
+  rewriteReceiptEvidence(file, JSON.stringify(content));
+}
+
 test.each([
   ['the anchor', (id: string) => `${id}.json`],
   ['the receipt', (id: string) => `${id}/receipt.json`],
@@ -4080,9 +4095,7 @@ test.each([
     await settle();
     assert.equal(await walk(), true);
     const file = path.join(fx.receipts.root, name(launchId));
-    const content = JSON.parse(fs.readFileSync(file, 'utf8'));
-    content.launchId = 'dddddddd-1111-2222-3333-444444444444';
-    fs.writeFileSync(file, JSON.stringify(content));
+    otherLaunch(file);
     assert.equal(await walk(), true);
     advance();
     assert.equal(await walk(), false);
@@ -4182,7 +4195,7 @@ test('a full scan reads only the changed and the new launch among proved ones an
   try {
     const { targets, launches } = await provedLaunches(harness);
     const accepted = path.join(fx.receipts.root, launches[0], 'accepted.json');
-    fs.writeFileSync(accepted, fs.readFileSync(accepted));
+    rewriteReceiptEvidence(accepted, fs.readFileSync(accepted));
     fs.rmSync(path.join(fx.receipts.root, launches[1]), { recursive: true });
     fx.launch(fx.parent, fx.grandchild);
     const { value, discovery } = await receiptCounted(host, pass);
@@ -4227,11 +4240,6 @@ interface ProofFaultPlaces {
   store: (name: string) => string;
   pass: () => Promise<unknown>;
 }
-const otherLaunch = (file: string) => {
-  const content = JSON.parse(fs.readFileSync(file, 'utf8'));
-  content.launchId = 'dddddddd-1111-2222-3333-444444444444';
-  fs.writeFileSync(file, JSON.stringify(content));
-};
 const replaceFile = (file: string) => {
   fs.writeFileSync(`${file}.new`, fs.readFileSync(file));
   fs.renameSync(`${file}.new`, file);
@@ -4281,8 +4289,12 @@ const proofFaults: ProofFault[] = [
   },
   {
     name: 'a rewritten transcript',
-    change: ({ fx }) =>
-      fs.writeFileSync(fx.grandchild.file, fs.readFileSync(fx.grandchild.file, 'utf8').replace('Review', 'Revise')),
+    change: ({ fx }) => {
+      const { file } = fx.grandchild;
+      const original = fs.readFileSync(file, 'utf8');
+      assert.match(original, /Review/);
+      rewriteReceiptEvidence(file, original.replace('Review', 'Revise'));
+    },
     linked: false,
   },
   { name: 'a grown transcript', change: ({ fx }) => growTranscript(fx.grandchild), linked: true },
@@ -4300,7 +4312,7 @@ const proofFaults: ProofFault[] = [
   {
     name: 'a saved verification that changed while the working folder is gone',
     before: ({ work }) => fs.rmSync(work, { recursive: true }),
-    change: ({ verification }) => fs.writeFileSync(verification, JSON.stringify('0'.repeat(64))),
+    change: ({ verification }) => rewriteReceiptEvidence(verification, JSON.stringify('0'.repeat(64))),
     linked: false,
   },
   {
@@ -4536,33 +4548,40 @@ test('a full scan of an unchanged store keeps the saved file without building pr
   }
 });
 
-// A window read counts as running while the marker exists.
+// Hold a window read for the first save attempt. Observe the files on the worker before releasing the read,
+// so the host cannot check too soon or leave the worker retrying while it waits for a message.
 test('a save of the proofs waits while a window read runs', async () => {
-  const marker = path.join(tempDir('receipt-proof-window-'), 'reading');
   const entry = 'function saveReceiptProofs() {';
-  let tried = false;
-  const harness = await receiptWalkHarness(
-    undefined,
+  const reports: string[] = [];
+  const { fx, worker, pass, saved } = await receiptWalkHarness(
+    (fx) => `const proofFolder = ${JSON.stringify(path.join(fx.home, 'cache', 'dispatch-proofs'))};`,
     (code) => {
       assert.equal(code.split(entry).length, 2, `the source has no ${entry}`);
       return code.replace(
         entry,
-        `${entry}if(require('node:fs').existsSync(${JSON.stringify(marker)})){windowReads.set(-1,{report:{during:{received:{},finished:{},discoveryProgress:0,repeatedCoverage:0}}});require('node:worker_threads').parentPort.postMessage({repeatedCoverage:'proof-save-waits'});}else windowReads.delete(-1);`,
+        `let firstSave = true;
+        ${entry}
+        if (firstSave) {
+          firstSave = false;
+          windowReads.set(-1, { report: { during: { received: {}, finished: {}, discoveryProgress: 0, repeatedCoverage: 0 } } });
+          setImmediate(() => {
+            const fs = require('node:fs');
+            const written = fs.existsSync(proofFolder) && fs.readdirSync(proofFolder).some(name => name.endsWith('.json'));
+            require('node:worker_threads').parentPort.postMessage({ repeatedCoverage: written ? 'wrote early' : 'waited' });
+            windowReads.delete(-1);
+          });
+        }`,
       );
     },
-    (message) => {
-      if (message === 'proof-save-waits') tried = true;
-    },
+    (message) => reports.push(message),
+    true,
   );
-  const { fx, worker, pass } = harness;
   try {
     fx.launch(fx.parent, fx.child);
-    fs.writeFileSync(marker, '');
     await pass();
-    await vi.waitFor(() => assert.ok(tried), { timeout: 10_000, interval: 5 });
-    assert.deepEqual(savedProofFiles(fx.home), []);
-    fs.rmSync(marker);
-    await vi.waitFor(() => assert.equal(savedProofFiles(fx.home).length, 1), { timeout: 10_000, interval: 5 });
+    await saved();
+    assert.deepEqual(reports, ['waited']);
+    assert.equal(savedProofFiles(fx.home).length, 1);
   } finally {
     worker.stop();
     vi.unstubAllEnvs();
@@ -4671,7 +4690,7 @@ test('a proof that a cancelled request paused reads its launch again', async () 
   }
 });
 
-// The reply at 9 minutes reuses the scan that read the store at 0 minutes, so the age bound still counts from 0 minutes.
+// At exactly ten minutes the reply can reuse the original scan. One millisecond later the scan expires.
 test('an in-place receipt write reaches the reader at the age bound of a scan that a later reply reused', async () => {
   const { fx, worker, walk, settle, advance, pass } = await receiptWalkHarness();
   const linked = (value: Awaited<ReturnType<typeof pass>>) =>
@@ -4680,14 +4699,13 @@ test('an in-place receipt write reaches the reader at the age bound of a scan th
     const { launchId } = fx.launch();
     await settle();
     const file = path.join(fx.receipts.root, launchId, 'receipt.json');
-    const content = JSON.parse(fs.readFileSync(file, 'utf8'));
-    content.launchId = 'dddddddd-1111-2222-3333-444444444444';
-    fs.writeFileSync(file, JSON.stringify(content));
-    advance(9 * 60_000);
+    otherLaunch(file);
+    advance(10 * 60_000);
+    assert.equal(await walk(), true, 'the host expired the scan at the limit');
     growTranscript(fx.parent);
     assert.equal(await walk(), false, 'a walk kept discovery over a grown parent');
     assert.ok(linked(await pass()), 'the member change read the changed launch again');
-    advance(2 * 60_000);
+    advance(1);
     assert.equal(await walk(), false, 'the walk kept discovery past the age bound of the reused scan');
     assert.equal(linked(await pass()), false, 'the age bound pass kept the link after the receipt changed');
   } finally {
@@ -5195,16 +5213,15 @@ test('a launch that stopped at its dispatched session links when a root change b
   }
 });
 
-// The reply at 9 minutes reuses the scan that read the store at 0 minutes. So the age bound still counts from 0 minutes. The
-// scan at 11 minutes reads the launch that the reused scan skipped, because the anchor of each launch moved.
+// Reusing the scan at ten minutes keeps its original opening time. The next millisecond forces a full scan.
 test('a launch that a reused scan skips is read again by the scan at the age bound', async () => {
   const { fx, worker, absent, grown, advance, stops, counters } = await unlinkedLaunchHarness();
   try {
-    advance(9 * 60_000);
+    advance(10 * 60_000);
     const reused = await grown();
     assert.equal(reused.read, 0);
     assert.deepEqual(stops(), { reread: 0, session: 1, file: 0, path: 0, opening: 0 });
-    advance(2 * 60_000);
+    advance(1);
     touchReceiptAnchors(fx);
     const full = await grown();
     assert.equal(full.read, 2, 'the scan at the age bound did not read both launches');
@@ -17424,6 +17441,8 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
         signal: cancelled.signal,
       });
       assert.equal(abandoned.kind, 'cancelled');
+      assert.equal(abandoned.readBytes, 0);
+      assert.equal(abandoned.recoveryBytes ?? 0, 0);
       const supplied = readClaudeSessionIncremental(file, 'session', undefined, {
         ...options,
         recoveredModelAttachment: identity,
@@ -17431,6 +17450,8 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
       assert.equal(supplied.read?.turns[0].modelAttachment ?? null, identity);
       const initialUsageParts = structuredClone(result.read.turns[0].usageParts);
       const initialCost = turnCost(result.read.turns[0]);
+      assert.equal(initialUsageParts?.length, 1);
+      assert.ok(initialCost.dollars !== null && initialCost.dollars > 0);
       let recoveryBytes = result.recoveryBytes ?? 0;
       const deadline = Date.now() + 10000;
       while (result.recoveryPending && Date.now() < deadline) {
@@ -17451,11 +17472,11 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
       const bedrockProfile = identity?.split('.')[0] ?? 'unknown';
       assert.deepEqual(
         result.read.turns[0].usageParts,
-        initialUsageParts?.map((part) => ({ ...part, inferenceClass, bedrockProfile })),
+        initialUsageParts.map((part) => ({ ...part, inferenceClass, bedrockProfile })),
       );
       // The window shows the list price until the recovery names the profile.
       const multiplier = identity?.startsWith('us-gov.') ? 1.2 : 1;
-      assert.ok(Math.abs(turnCost(result.read.turns[0]).dollars! - initialCost.dollars! * multiplier) < 1e-9);
+      assert.ok(Math.abs(turnCost(result.read.turns[0]).dollars! - initialCost.dollars * multiplier) < 1e-9);
       assert.ok(recoveryBytes > 1024 * 1024);
       const cached = await readClaudeSessionIncrementalAsync(
         file,
@@ -17474,8 +17495,16 @@ test('attachment recovery resumes budgeted cursors and caches positive and negat
       );
       assert.ok(appended.read && appended.checkpoint);
       assert.equal(appended.recoveryPending, false);
-      assert.equal(appended.read.turns.at(-1)?.modelAttachment ?? null, identity);
-      assert.ok(appended.read.turns.at(-1)?.usageParts?.every((part) => part.inferenceClass === inferenceClass));
+      assert.deepEqual(
+        appended.read.turns.map((turn) => turn.prompt),
+        ['Go', 'Follow-up'],
+      );
+      const followUp = appended.read.turns[1];
+      assert.equal(followUp.modelAttachment ?? null, identity);
+      assert.deepEqual(
+        followUp.usageParts?.map((part) => [part.inferenceClass, part.bedrockProfile]),
+        [[inferenceClass, bedrockProfile]],
+      );
       assert.equal(appended.checkpoint.parserState.usageState.modelProfile ?? null, identity);
       const state = (appended.checkpoint as ClaudeForwardCheckpoint).attachmentRecovery!;
       const replaced = fs.readFileSync(file);

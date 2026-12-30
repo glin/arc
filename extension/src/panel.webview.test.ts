@@ -16790,8 +16790,9 @@ test('a press in the Settings dialog saves the user setting, and a changed setti
     await provider.onMessage({ type: 'setAutoCompact', key: 'whenIdle', value: true }, host);
     // The dialog shows the size that Arc uses, which is never under the lowest value of the setting.
     await vi.waitFor(() =>
-      assert.deepEqual(sent.splice(0), [{ type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 50_000 } }]),
+      assert.deepEqual(sent, [{ type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 50_000 } }]),
     );
+    sent.length = 0;
     await provider.onMessage({ type: 'setAutoCompact', key: 'idleMinimum', value: 200_000 }, host);
     await vi.waitFor(() =>
       assert.deepEqual(sent, [{ type: 'autoCompact', autoCompact: { whenIdle: true, idleMinimum: 200_000 } }]),
@@ -36658,6 +36659,11 @@ test('Cancel on an automatic compaction stops its turn once, and never after the
     const cancel = (at: number) =>
       provider.onMessage({ type: 'cancelCompaction', session: 'sess', at }, provider.hosts[0]);
     provider.noteAutomaticCompaction(agent, 'sess', 'start', null);
+    const ended = (await card())!;
+    provider.noteAutomaticCompaction(agent, 'sess', 'end', null);
+    await cancel(ended.at);
+    assert.deepEqual(stopped, [], 'the first press arrived after the compaction and stopped the turn');
+    provider.noteAutomaticCompaction(agent, 'sess', 'start', null);
     const shown = (await card())!;
     assert.equal(shown.cancelCompaction, true);
     assert.match(shown.cancelStopsTurn, new RegExp(`${agent === 'claude' ? 'Claude' : 'Codex'} can compact again`));
@@ -36669,6 +36675,7 @@ test('Cancel on an automatic compaction stops its turn once, and never after the
     const canceling = (await card())!;
     assert.deepEqual([canceling.status, canceling.cancelCompaction], ['Canceling compaction', undefined]);
     provider.noteAutomaticCompaction(agent, 'sess', 'end', null);
+    assert.equal(await card(), undefined, 'the canceling card outlived the compaction');
     await cancel(shown.at);
     assert.equal(stopped.length, 1, 'a late press stopped the work after the compaction');
   }
@@ -46810,10 +46817,16 @@ test.each(['while Arc saves it', 'on its way to Claude'])(
       );
     h.state.running = false;
     h.provider.flushQueue('source');
-    if (when === 'on its way to Claude') await vi.waitFor(() => assert.equal(h.sent.length, 1));
+    const inFlight = when === 'on its way to Claude';
+    if (inFlight) await vi.waitFor(() => assert.equal(h.sent[0]?.text, 'one'));
     await h.provider.onMessage({ type: 'stopTurn', session: 'source' }, h.host);
-    h.sent[0]?.answer(STOPPED_DELIVERY());
-    await vi.waitFor(() => assert.equal(h.sent.at(-1)?.text, 'two', 'the second prompt stayed on Waiting to send'));
+    if (inFlight) h.sent[0].answer(STOPPED_DELIVERY());
+    await vi.waitFor(() =>
+      assert.deepEqual(
+        h.sent.map((prompt) => prompt.text),
+        inFlight ? ['one', 'two'] : ['two'],
+      ),
+    );
     assert.deepEqual(h.cards(), [
       ['one', [], 'stopped'],
       ['two', [], null],
@@ -58593,15 +58606,16 @@ test('a pressed speed counts while a model change that can turn it off still run
   let finish = () => {};
   provider.onPicked = () => new Promise<void>((resolve) => (finish = resolve));
   const press = (control: string, value: string, number: number) =>
-    void runHandler(provider, 'pick', { session, agent: 'codex', control, value, model: '', press: number });
+    runHandler(provider, 'pick', { session, agent: 'codex', control, value, model: '', press: number });
   press('model', 'other', 1);
-  press('speed', 'fast', 2);
+  await press('speed', 'fast', 2);
   assert.deepEqual(typed.calls, [session], 'the press on the speed in use was dropped');
-  await vi.waitFor(() => assert.deepEqual(provider.answeredPicks?.get(session), { speed: 2 }));
+  assert.deepEqual(provider.answeredPicks?.get(session), { speed: 2 });
   finish();
   await vi.waitFor(() => assert.deepEqual(provider.answeredPicks?.get(session), { speed: 2, model: 1 }));
-  press('speed', 'fast', 3);
-  assert.equal(typed.calls.length, 1, 'a press on the settled speed changed it again');
+  await press('speed', 'fast', 3);
+  assert.deepEqual(provider.answeredPicks?.get(session), { speed: 3, model: 1 });
+  assert.equal(typed.calls.length, 1, 'a press on the selected speed changed it again');
 });
 
 test('an effort press on a session is checked against the model that applies when its turn comes', async () => {

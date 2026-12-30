@@ -29659,13 +29659,16 @@ test.each([
     // After the batch, the sources hold no contribution of a session that was on offer.
     const { file, sessionId } = f.listed[batch ? changed : 0];
     const reference = { ...f.reference, file, sessionId };
-    provider.claudeChildReferences = [reference];
+    // The reply drops one dispatched session, so the cost changes even when it still carries a plus sign.
+    const other = parents[1];
+    provider.claudeChildReferences = [reference, { ...reference, file: other.file, sessionId: other.sessionId }];
     assert.match(f.costOfCard(f.draw())!, /[+]$/, 'the card showed a complete cost before the reply');
     const prepareHumanPrompts = provider.prepareHumanPrompts.bind(provider);
-    let published: string | undefined;
+    let published: { sent: string | undefined; drawn: string | undefined } | undefined;
     provider.prepareHumanPrompts = async (...args: unknown[]) => {
       if (provider.claudeChildrenDiscovered && published === undefined) {
         assert.ok(provider.savedRowSources, 'the sources of the reply were installed before the publication');
+        const before = provider.messages.length;
         if (batch) {
           provider.compressedSourcesOwed = true;
           provider.settleCompressedSpend();
@@ -29673,12 +29676,16 @@ test.each([
         }
         provider.postDispatchedCostsIfMoved('integrityCheck');
         assert.equal(provider.figuresPass, undefined, 'an open pass keeps the mark');
-        published = f.costOfCard(provider.cards[0]) ?? 'no cost';
+        const drawn = provider.cards[0];
+        const sent = provider.messages.slice(before).findLast((message: any) => message.type === 'activity')?.cards[0];
+        published = { sent: sent?.key === drawn.key ? f.costOfCard(sent) : undefined, drawn: f.costOfCard(drawn) };
       }
       return prepareHumanPrompts(...args);
     };
     await f.settle({ references: [reference] }, () => assert.equal(f.costOfRow(parents[1]), '$7.00'));
-    assert.match(published!, /[+]$/, 'the publication removed the mark before the contributions arrived');
+    assert.ok(published?.sent, 'the changed cost did not reach the panel');
+    assert.equal(published.sent, published.drawn);
+    assert.match(published.sent, /[+]$/, 'the publication removed the mark before the contributions arrived');
   },
 );
 
