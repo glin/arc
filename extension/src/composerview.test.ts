@@ -23,6 +23,8 @@ import {
   defaultsForModel,
   selectedModelPick,
   defaultIdentity,
+  withResolvedAliases,
+  type AppliedDefaults,
   type DefaultContext,
 } from './view/model-picks';
 import { test, vi } from 'vitest';
@@ -172,6 +174,7 @@ import {
   SessionProfile,
   SessionSettingBook,
   sessionLauncherView,
+  sentSettings,
   launcherProfile,
   customProfileName,
   draftProfileAfterPick,
@@ -8548,6 +8551,153 @@ const CLAUDE_CATALOG: ModelChoice[] = readModels(
   JSON.parse(fs.readFileSync(path.join(__dirname, '../test/fixtures/claude-list-models-2.1.289.json'), 'utf8')),
   0,
 )!.models;
+
+// The full IDs that Claude lists on Bedrock without a configured alias model, decoded by the production reader.
+const FULL_ID_MODELS: ModelChoice[] = readModels(
+  {
+    models: [
+      ['default', 'us.anthropic.claude-opus-5-6', 'Default (recommended)', ['medium', 'high', 'max']],
+      ['us.anthropic.claude-opus-5-6', 'us.anthropic.claude-opus-5-6', 'Opus 5.6', ['medium', 'high', 'max']],
+      ['us.anthropic.claude-sonnet-5-6', 'us.anthropic.claude-sonnet-5-6', 'Sonnet 5.6', ['low', 'medium', 'high']],
+      ['us.anthropic.claude-sonnet-5-5', undefined, 'Sonnet 5.5', ['low', 'medium', 'high']],
+    ].map(([value, resolvedModel, displayName, supportedEffortLevels]) => ({
+      value,
+      resolvedModel,
+      displayName,
+      description: '',
+      supportsEffort: true,
+      supportedEffortLevels,
+      supportsFastMode: displayName === 'Opus 5.6',
+    })),
+  },
+  0,
+)!.models;
+
+const aliasReading = (model: string, status: 'loading' | 'ready' | 'unavailable' = 'ready') => ({
+  status,
+  model: status === 'ready' ? model : null,
+  effort: null,
+  reason: '',
+});
+const ALIAS_READINGS = {
+  sonnet: aliasReading('us.anthropic.claude-sonnet-5-6'),
+  opus: aliasReading('us.anthropic.claude-opus-5-6'),
+};
+const aliasSetup = (model: string, effort: string) => ({ agent: 'claude' as const, model, effort, permissionMode: '' });
+
+test('a pinned alias that the list lacks starts only when Claude resolves that name to a listed model', () => {
+  const pin = (model: string, effort: string, readings: Record<string, AppliedDefaults>) => {
+    const context = { models: readings };
+    const claude = withResolvedAliases(FULL_ID_MODELS, context);
+    const view = sessionLauncherView(null, [], { claude }, [{ id: 'pin', ...aliasSetup(model, effort) }], {
+      claude: context,
+    });
+    const [row] = view.pinned;
+    const started = launcherProfile(view, { kind: 'row', key: row.key });
+    return [row.label, row.detail.split(' · ').slice(4).join(), started && [started.model, started.effort]];
+  };
+  const missing = (model: string) => [`Claude · ${model}`, 'Model not available', null];
+  assert.deepEqual(pin('sonnet', 'medium', {}), missing('sonnet'));
+  assert.deepEqual(pin('sonnet', 'medium', ALIAS_READINGS), ['Claude · Sonnet 5.6', '', ['sonnet', 'medium']]);
+  assert.deepEqual(pin('opus', 'high', ALIAS_READINGS), ['Claude · Opus 5.6', '', ['opus', 'high']]);
+  assert.deepEqual(pin('sonnet', 'max', ALIAS_READINGS), ['Claude · Sonnet 5.6', 'Effort not available', null]);
+  const moved = { sonnet: aliasReading('us.anthropic.claude-sonnet-5-5') };
+  assert.deepEqual(pin('sonnet', 'medium', moved), ['Claude · Sonnet 5.5', '', ['sonnet', 'medium']]);
+  assert.deepEqual(pin('opus[1m]', 'high', ALIAS_READINGS), missing('opus[1m]'), 'one name answered for another');
+  for (const name of ['bogus', 'claude-opus-5-6'])
+    assert.deepEqual(pin(name, 'high', { [name]: aliasReading(name) }), missing(name));
+  for (const status of ['loading', 'unavailable'] as const)
+    assert.deepEqual(pin('sonnet', 'medium', { sonnet: aliasReading('', status) }), missing('sonnet'));
+});
+
+test('a resolved alias changes no listed row and answers for no other lookup', () => {
+  const [byDefault, , , bare] = FULL_ID_MODELS;
+  assert.equal(withResolvedAliases(CLAUDE_CATALOG, { models: ALIAS_READINGS }), CLAUDE_CATALOG);
+  for (const [models, name, target] of [
+    [FULL_ID_MODELS, 'opus', 'us.anthropic.claude-opus-5-6'],
+    [[byDefault], 'best', 'us.anthropic.claude-opus-5-6'],
+    [[bare], 'sonnet', 'us.anthropic.claude-sonnet-5-5'],
+  ] as const) {
+    const listed = withResolvedAliases(models, { models: { [name]: aliasReading(target) } });
+    assert.equal(listed.length, models.length + 1);
+    const before = modelPicks(models);
+    const after = modelPicks(listed);
+    assert.deepEqual(
+      after.map(({ aliases, ...row }) => [row, aliases.filter((alias) => alias !== name)]),
+      before.map(({ aliases, ...row }) => [row, aliases]),
+    );
+    assert.equal(after.filter((row) => row.aliases.includes(name)).length, 1);
+    for (const recorded of [
+      target,
+      `${target}[1m]`,
+      name === 'best' ? 'claude-best-1' : 'claude-opus-5-6',
+      `${name}[1m]`,
+    ]) {
+      assert.equal(chosenModel(listed, recorded), chosenModel(models, recorded), recorded);
+      assert.equal(modelRan(listed, recorded), modelRan(models, recorded), recorded);
+    }
+  }
+  // Only the default row names the recorded model, so it supplies the efforts.
+  const recorded = { model: '', effort: '', ran: { model: 'claude-opus-5-6', effort: 'high' } };
+  const [listed, copied] = [
+    [byDefault],
+    withResolvedAliases([byDefault], { models: { best: ALIAS_READINGS.opus } }),
+  ].map((models) => pickMenu('effort', composerState({ ...recorded, models })));
+  assert.equal(listed?.items.length, 3);
+  assert.deepEqual(copied, listed);
+  const draft = composerState({ models: withResolvedAliases([byDefault], { models: { best: ALIAS_READINGS.opus } }) });
+  const best = { ...draft, settings: { ...draft.settings, selectedModel: 'best' } };
+  assert.equal(composerView(best)!.picks.find((item) => item.control === 'model')!.label, 'Opus 5.6');
+});
+
+test('recent setups and the New button keep the list that Claude reported', () => {
+  const claude = withResolvedAliases(FULL_ID_MODELS, { models: ALIAS_READINGS });
+  const older = { ...aliasSetup('us.anthropic.claude-opus-5-6', 'high'), source: 'recent' as const };
+  const recents = [{ ...aliasSetup('sonnet', 'medium'), source: 'recent' as const }, older];
+  const defaults = { claude: { models: ALIAS_READINGS } };
+  const rows = (models: readonly ModelChoice[]) => {
+    const { primary, recent, words } = sessionLauncherView(null, recents, { claude: models }, [], defaults);
+    return { primary, recent, detail: words.primaryDetail };
+  };
+  assert.deepEqual(rows(claude), rows(FULL_ID_MODELS));
+  assert.equal(rows(claude).primary?.profile.model, older.model);
+});
+
+test('a session on a resolved alias keeps its name for the next setup and offers the efforts and Fast of the listed model', () => {
+  const defaults = { models: ALIAS_READINGS };
+  const state = (model: string) =>
+    composerState({
+      models: withResolvedAliases(FULL_ID_MODELS, defaults),
+      model,
+      effort: 'high',
+      defaults,
+      ran: { model: 'claude-opus-5-6', effort: 'high' },
+    });
+  const menus = (model: string) =>
+    ['model', 'effort', 'speed'].map((control) =>
+      pickMenu(control, state(model))?.items.map((item) => [item.label, item.value, item.checked]),
+    );
+  assert.deepEqual(menus('opus'), menus('us.anthropic.claude-opus-5-6'));
+  const next = sessionLauncherView(state('opus'), [], { claude: state('opus').models }).inherited!.profile;
+  assert.deepEqual([next.model, next.effort], ['opus', 'high']);
+  const profile = { ...aliasSetup('opus', 'high'), source: 'custom' as const };
+  const models = { claude: state('opus').models };
+  assert.deepEqual(draftProfileAfterPick(profile, 'effort', 'max', models), { ...profile, effort: 'max' });
+});
+
+test('a live card names the model of a resolved alias and never the alias', () => {
+  const card = (models: ModelChoice[] | readonly ModelChoice[], model: string, child: string | null) => {
+    const state = composerState({ models, model: 'sonnet', ran: { model, effort: 'high' } });
+    const childModel = child ? { model: child, attachment: null } : null;
+    const labels = modelLabels([FULL_ID_MODELS]);
+    return sentSettings({ ...state, settings: { ...state.settings, childModel } }, 'prompt', labels).model;
+  };
+  const copied = withResolvedAliases(FULL_ID_MODELS, { models: ALIAS_READINGS });
+  for (const ran of ['claude-sonnet-5-6', 'claude-opus-5-6'])
+    assert.equal(card(copied, ran, ran), card(FULL_ID_MODELS, ran, ran), 'a running child reads another name');
+  assert.equal(card(copied, 'claude-sonnet-5-6', 'claude-sonnet-5-6'), 'Sonnet 5.6');
+  assert.equal(card(copied, 'claude-opus-5-6', null), 'Sonnet 5.6');
+});
 
 // The model and effort control labels after one finished turn, with nothing picked.
 function finishedTurnLabels(models: ModelChoice[], modelId: string | null, model: string, effort = 'high') {

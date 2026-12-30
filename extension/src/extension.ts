@@ -1150,16 +1150,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const selected = sessionSettings(settingBook(), session).permissionMode;
     return storedAskValue(agent, selected, stored(ASK_MODE_KEY)[agent]);
   }
-  const modelFor = (agent: string, session?: string): string => {
-    if (session) return sessionLaunchModel(settingBook(), session, models.get(agent));
+  // The fresh list that checks a session's model or effort against `model`. For Claude it adds a name that a reading of the
+  // session's folder resolved. Null keeps the choice without a check. That is the answer while no fresh list exists, and
+  // for a name outside the list until Claude has said what it resolves to.
+  const sessionModelList = (agent: string, cwd: string | null, model: string): ModelList | null => {
+    const list = models.get(agent);
+    if (!list || agent !== 'claude') return list;
+    if (panel.unresolvedName(cwd, model, list.models)) return null;
+    return { ...list, models: [...panel.modelsFor(agent, cwd, [model], list.models)] };
+  };
+  const modelFor = (agent: string, session?: string, cwd: string | null = null): string => {
+    if (session) {
+      const { selectedModel } = sessionSettings(settingBook(), session);
+      return sessionLaunchModel(settingBook(), session, sessionModelList(agent, cwd, selectedModel));
+    }
     return pickedModel(stored(MODEL_KEY)[agent] ?? '', models.get(agent));
   };
-  const effortFor = (agent: string, session?: string): string => {
+  const effortFor = (agent: string, session?: string, cwd: string | null = null): string => {
     if (!session) {
       return pickedEffort(stored(EFFORT_KEY)[agent] ?? '', models.get(agent), modelFor(agent));
     }
     const selected = sessionSettings(settingBook(), session);
-    return pickedEffort(selected.selectedEffort, models.get(agent), selected.effortModel || selected.selectedModel);
+    const model = selected.effortModel || selected.selectedModel;
+    return pickedEffort(selected.selectedEffort, sessionModelList(agent, cwd, model), model);
   };
 
   // Publish next-turn session settings separately from the per-agent model catalogs.
@@ -1391,6 +1404,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     session: string,
     effort: string,
     settledModel: string,
+    cwd: string | null,
   ): Promise<void> => {
     // An earlier press can have changed the model, or failed to, after the reader pressed this effort.
     const held = sessionSettings(settingBook(), session);
@@ -1398,7 +1412,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const known = panel.effortModelFor(session, held);
     const model = known ?? settledModel;
     // The menu can show a list that Arc saved earlier, so the check reads the list that the menu shows.
-    const rows = models.lists()[agent] ?? [];
+    const rows = [...panel.modelsFor(agent, cwd, [held.selectedModel, model], models.lists()[agent] ?? [])];
     const value = known === '' ? '' : pickedEffort(effort, rows.length ? { models: rows, readAt: 0 } : null, model);
     if (effort && !value) throw new Error(effortRefusal(rows, model, effort));
     const live = host.find(agent, session);
@@ -2789,7 +2803,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           } else if (control === 'model') {
             await inSettingTurn(session, () => setModelFor(which, session, value));
           } else if (control === 'effort') {
-            await inSettingTurn(session, () => setEffortFor(which, session, value, settledModel));
+            await inSettingTurn(session, () => setEffortFor(which, session, value, settledModel, cwd));
           } else if (control === 'mcp') {
             await setMcpFor(which, session, cwd, value);
           }
@@ -2852,8 +2866,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             title,
             agentRun: panel.isAgentRunLaunch?.(session) ?? false,
             ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
-            model: modelFor(agent, session),
-            effort: effortFor(agent, session),
+            model: modelFor(agent, session, cwd),
+            effort: effortFor(agent, session, cwd),
           });
         }
         // The Codex child sends one request after its handshake, so any existing folder serves.
@@ -2914,8 +2928,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         throw new Error(launch.problem);
       }
       const mode = askModeFor(which, session);
-      const model = modelFor(which, session);
-      const effort = effortFor(which, session);
+      const model = modelFor(which, session, cwd);
+      const effort = effortFor(which, session, cwd);
       return which === 'claude'
         ? claudePlan(launch, {
             cwd,
@@ -2971,8 +2985,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       existingHostKey(which, session),
       () => {
         const mode = askModeFor(which, session);
-        const model = modelFor(which, session);
-        const effort = effortFor(which, session);
+        const model = modelFor(which, session, cwd);
+        const effort = effortFor(which, session, cwd);
         return which === 'claude'
           ? claudePlan(launch, {
               cwd,

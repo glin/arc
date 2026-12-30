@@ -46,7 +46,7 @@ import {
   type SessionQueryContext,
 } from './domain/session-query';
 import { MEASUREMENT_ENVIRONMENT, STORED_STATE_KEYS } from './identity';
-import { sameModelIdentity } from './domain/model-identity';
+import { fullClaudeId, sameModelIdentity } from './domain/model-identity';
 import {
   codexAutoCompactLimit,
   ContextDemand,
@@ -141,6 +141,8 @@ import {
   type AppliedDefaults,
   type DefaultContext,
   type ServiceTierEvidence,
+  unlistedModel,
+  withResolvedAliases,
 } from './view/model-picks';
 import type { ClaudeForwardCheckpoint } from './claudehistory';
 import * as vscode from 'vscode';
@@ -599,7 +601,7 @@ import {
   type CompleteSetupValues,
   type PinnedSetup,
 } from './domain/session-setups';
-import { setupListing, type PinSetupRequest } from './view/launcher';
+import { setupListing, type PinSetupRequest, type SessionLauncherView } from './view/launcher';
 import { claudeSkillPath } from './claudeskillpath';
 import {
   AgentPrompt,
@@ -2623,6 +2625,65 @@ export class PanelProvider implements vscode.Disposable {
     };
   }
 
+  // The model list that checks and names a saved Claude model of this folder. It adds each given value that the list lacks
+  // and that a held or saved reading resolved to a listed model. It starts no read. Model names on cards and in exports,
+  // the default setup and the command line use the reported list.
+  public modelsFor(
+    agent: string,
+    cwd: string | null,
+    values: readonly string[],
+    models: readonly ModelChoice[] = this.models?.[agent] ?? [],
+  ): readonly ModelChoice[] {
+    if (agent !== 'claude' || !cwd || !models.length) return models;
+    const unlisted = values.filter((value) => unlistedModel(models, value));
+    if (!unlisted.length) return models;
+    const readings: Record<string, AppliedDefaults> = {};
+    for (const value of unlisted) {
+      const reading = this.heldReading(agent, cwd, value);
+      if (reading) readings[value] = reading;
+    }
+    return withResolvedAliases(models, { models: readings });
+  }
+
+  // Whether a saved Claude name is outside the list and no ready reading of this folder says what it resolves to. A
+  // launch then keeps the name and its effort. A full model ID names its own model, so the list alone answers for it.
+  public unresolvedName(cwd: string | null, value: string, models: readonly ModelChoice[]): boolean {
+    if (fullClaudeId(value) || !unlistedModel(models, value)) return false;
+    const reading = cwd ? this.heldReading('claude', cwd, value) : undefined;
+    return reading?.status !== 'ready' || !reading.model;
+  }
+
+  // The reading of this window, or the saved one. It starts no read.
+  private heldReading(agent: string, cwd: string, value: string): AppliedDefaults | undefined {
+    const key = defaultsKey(agent, cwd, value, this.defaultsPath ?? path);
+    return this.appliedDefaults?.get(key)?.defaults ?? this.savedDefaults?.get(agent, cwd, value) ?? undefined;
+  }
+
+  // The launcher view for a draft that starts in `cwd`. The current setup counts only as far as that folder's list
+  // confirms it. `reported` keeps the agents' own lists.
+  private launcherViewFor(
+    state: ComposerState | null,
+    cwd: string | null,
+    pinned: readonly PinnedSetup[] = [],
+    reported = false,
+  ): SessionLauncherView {
+    let models: Record<string, readonly ModelChoice[]> = this.models ?? {};
+    if (!reported && models.claude?.length) {
+      const saved = pinned.filter((pin) => pin.agent === 'claude').map((pin) => pin.model);
+      const current = state?.agent === 'claude' ? (state.profile?.model ?? state.settings?.selectedModel ?? '') : '';
+      models = { ...models, claude: this.modelsFor('claude', cwd, [...saved, current]) };
+    }
+    return sessionLauncherView(
+      state && { ...state, models: models[state.agent] ?? [] },
+      this.recentProfiles,
+      models,
+      pinned,
+      this.launcherDefaults?.(),
+      this.pendingModels,
+      this.setupOwner,
+    );
+  }
+
   private launcherDefaults(): Record<string, DefaultContext> {
     const cwd = this.folders()[0] ?? null;
     const primary = sessionLauncherView(null, this.recentProfiles ?? [], this.models ?? {}, [], {}, this.pendingModels)
@@ -3981,7 +4042,8 @@ export class PanelProvider implements vscode.Disposable {
     if (!this.readyHosts.size) return refuse('The Arc panel is not open in this window. Open the Arc panel and retry.');
     if (!this.setupProject)
       return refuse("Arc has not loaded this window's setups yet. Wait for it to finish and retry.");
-    const { view } = this.launcherFor();
+    // The command line keeps the reported list, so a start and a listing agree on a saved name that the list lacks.
+    const { view } = this.launcherFor(undefined, undefined, this.pinnedSetups, true);
     if (request.method === 'setups') return setupListing(view, this.setupProject);
     const params = request.params;
     const text = params.prompt!;
@@ -4039,7 +4101,7 @@ export class PanelProvider implements vscode.Disposable {
     try {
       this.adoptDraft(draft.draftId, session, draft, undefined, true);
       this.picks = withSessionSettings(this.picks, session, {
-        ...sessionSettingsForProfile(profile, this.models[profile.agent]),
+        ...sessionSettingsForProfile(profile, this.modelsFor(profile.agent, draft.cwd, [profile.model])),
         ...(draft.serviceTier === undefined ? {} : { serviceTier: draft.serviceTier }),
       });
       if (params.agentRun) {
@@ -8183,15 +8245,7 @@ export class PanelProvider implements vscode.Disposable {
       bar: usageBar(this.usage, Date.now(), this.usageRefresh),
       composer: composerView(state, undefined, menus),
       menus,
-      launcher: sessionLauncherView(
-        state,
-        this.recentProfiles,
-        this.models,
-        this.pinnedSetups,
-        this.launcherDefaults?.(),
-        this.pendingModels,
-        this.setupOwner,
-      ),
+      launcher: this.launcherViewFor(state, this.folders()[0] ?? null, this.pinnedSetups),
     };
   }
 
@@ -8418,6 +8472,8 @@ export class PanelProvider implements vscode.Disposable {
     );
     const claudeCwd = row.agentKey === 'claude' ? this.ownCwdForSession(row.agentKey, row.id) : null;
     const activityKey = runningKey(row.agentKey, row.id);
+    const cwd = this.cwdForSession(row.agentKey, row.id);
+    const selected = profile?.model ?? pick.selectedModel;
     return {
       agent: row.agentKey,
       profile,
@@ -8441,13 +8497,9 @@ export class PanelProvider implements vscode.Disposable {
         [...deliveries].flatMap((delivery) => delivery.comments),
       ),
       session: row.label,
-      models: this.models[row.agentKey] ?? [],
+      models: this.modelsFor(row.agentKey, cwd, [selected]),
       modelLabels: this.modelLabels,
-      defaults: this.defaultContext?.(
-        row.agentKey,
-        this.cwdForSession(row.agentKey, row.id),
-        profile?.model ?? pick.selectedModel,
-      ),
+      defaults: this.defaultContext?.(row.agentKey, cwd, selected),
       // Claude commands include skill paths resolved for this working directory. Codex supplies paths in its catalog.
       commands:
         row.agentKey === 'claude'
@@ -8567,7 +8619,7 @@ export class PanelProvider implements vscode.Disposable {
     const held = this.stateFor(session, true);
     return {
       agent: 'claude',
-      models: this.models.claude ?? [],
+      models: this.modelsFor('claude', cwd ?? this.cwdForSession('claude', session), [settings.selectedModel]),
       settings: {
         confirmedModel: null,
         confirmedEffort: null,
@@ -8925,6 +8977,7 @@ export class PanelProvider implements vscode.Disposable {
     host: PanelHost | undefined,
     sourceSession: undefined,
     pinnedSetups: readonly PinnedSetup[],
+    reported?: boolean,
   ): { owner: PanelHost | undefined; state: ComposerState | null; view: ReturnType<typeof sessionLauncherView> };
   private launcherFor(
     host: PanelHost | undefined,
@@ -8934,6 +8987,7 @@ export class PanelProvider implements vscode.Disposable {
     host?: PanelHost,
     sourceSession?: string,
     pinnedSetups: readonly PinnedSetup[] = this.pinnedSetups,
+    reported = false,
   ) {
     const owner = host ?? this.hosts.find((open) => open.active());
     const session = owner ? (this.hostSessions.get(owner) ?? this.showing) : this.showing;
@@ -8946,14 +9000,15 @@ export class PanelProvider implements vscode.Disposable {
     const view =
       sourceSession !== undefined && !state
         ? null
-        : sessionLauncherView(
+        : this.launcherViewFor(
             state,
-            this.recentProfiles,
-            this.models,
+            // A handoff draft starts in the folder of its source, as createHandoffDraft names it.
+            sourceSession !== undefined && state
+              ? (this.recordedCwdForSession(state.agent, state.sessionId) ??
+                  this.ownCwdForSession(state.agent, state.sessionId))
+              : (this.folders()[0] ?? null),
             pinnedSetups,
-            this.launcherDefaults?.(),
-            this.pendingModels,
-            this.setupOwner,
+            reported,
           );
     return { owner, state, view };
   }
@@ -9287,7 +9342,7 @@ export class PanelProvider implements vscode.Disposable {
       draftId,
       sessionSettingsForProfile(
         profile,
-        this.models?.[profile.agent],
+        this.modelsFor(profile.agent, cwd, [profile.model]),
         this.defaultContext?.(profile.agent, cwd, profile.model),
       ),
     );
@@ -9531,7 +9586,9 @@ export class PanelProvider implements vscode.Disposable {
       profile,
       control,
       value,
-      this.models,
+      {
+        [profile.agent]: this.modelsFor(profile.agent, draft.cwd, [profile.model]),
+      },
       this.defaultContext?.(profile.agent, draft.cwd, profile.model),
     );
     if (!next) {
@@ -9554,7 +9611,8 @@ export class PanelProvider implements vscode.Disposable {
       profile.model !== next.model ||
       profile.effort !== next.effort ||
       profile.permissionMode !== next.permissionMode;
-    const speed = draftSpeedAfter(draft, profile, next, this.models[next.agent] ?? []);
+    const nextModels = this.modelsFor(next.agent, draft.cwd, [next.model]);
+    const speed = draftSpeedAfter(draft, profile, next, nextModels);
     if (changed)
       this.newDrafts[session] = {
         ...newSessionDraft(
@@ -9569,11 +9627,7 @@ export class PanelProvider implements vscode.Disposable {
         ...speed,
       };
     this.picks = withSessionSettings(this.picks, session, {
-      ...sessionSettingsForProfile(
-        next,
-        this.models[next.agent],
-        this.defaultContext?.(next.agent, draft.cwd, next.model),
-      ),
+      ...sessionSettingsForProfile(next, nextModels, this.defaultContext?.(next.agent, draft.cwd, next.model)),
       ...speed,
     });
     if (changed) {
@@ -26259,7 +26313,11 @@ export class PanelProvider implements vscode.Disposable {
             msg.control,
             msg.value,
             msg.model,
-            this.ownCwdForSession(aimed.agent, msg.session),
+            // The menu and the next launch use the workspace folder for a session without a recorded one. Server changes
+            // need the folder of the session itself.
+            msg.control === 'mcp'
+              ? this.ownCwdForSession(aimed.agent, msg.session)
+              : this.cwdForSession(aimed.agent, msg.session),
           );
           if (!control) return;
           if (picked) this.trackPick(msg.session, picked);

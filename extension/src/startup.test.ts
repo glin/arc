@@ -7387,6 +7387,7 @@ const OPTIONAL_PANEL_PROVIDER_STUBS = `
       inOtherRepository() { return false; }
       publishProjectSpendCoverage() {}
       defaultContext() { return undefined; }
+      modelsFor(agent) { return this.models?.[agent] ?? []; }
       acceptExplicitMetadataRead() {}
       launcherDefaults() { return undefined; }
       agentSpendKey() { return 'spend'; }
@@ -31513,7 +31514,7 @@ function streamedCatalogHarness(
 
 test('New posts its draft composer within the bound while watcher batches keep arriving', async () => {
   vi.useFakeTimers(STREAM_TIMERS);
-  const provider = streamedCatalogHarness(false, ['newSession', 'launcherFor']);
+  const provider = streamedCatalogHarness(false, ['newSession', 'launcherFor', 'launcherViewFor']);
   provider.recentProfiles = [DRAFT_PROFILE];
   const stop = watcherStream(provider, WATCHER_BATCH_MS);
   try {

@@ -66,7 +66,9 @@ export function recordedChoice(
   const id = recorded.trim().toLowerCase();
   const window = modelWindowOf(id);
   const windowOf = (m: ModelChoice) => modelWindowOf(m.resolvedModel || m.value);
-  const explicit = models.filter((m) => m.value !== '' && m.value.toLowerCase() !== 'default');
+  const explicit = models.filter(
+    (m) => m.aliasOf === undefined && m.value !== '' && m.value.toLowerCase() !== 'default',
+  );
   const one = (found: readonly ModelChoice[]): ModelChoice | null | undefined => {
     if (found.length <= 1) return found[0];
     const identity = modelIdentity(found[0]).toLowerCase();
@@ -104,9 +106,10 @@ export function recordedChoice(
 }
 
 // Find the selected catalog value, its resolved model, then the value without an added window. Return null when none matches.
-// A model id that the default row shares with a named row resolves to the named row, which names the model.
+// A model id that the default row shares with a named row resolves to the named row, which names the model. A copied row
+// answers for its own value alone.
 export function chosenModel(models: readonly ModelChoice[], model: string | undefined): ModelChoice | null {
-  const resolved = model ? models.filter((m) => m.resolvedModel === model) : [];
+  const resolved = model ? models.filter((m) => m.aliasOf === undefined && m.resolvedModel === model) : [];
   return (
     models.find((m) => m.value === model) ??
     resolved.find((m) => m.value !== 'default') ??
@@ -147,6 +150,32 @@ export function resolvedChoice(
   return exactChoice(models, value || defaultIdentity(models, context)) ?? windowedChoice(models, value);
 }
 
+// Whether a saved value names a model that no row of the agent's own list answers for. A copied row does not count.
+export function unlistedModel(models: readonly ModelChoice[], value: string): boolean {
+  return (
+    value !== '' &&
+    value !== 'default' &&
+    !models.some((item) => item.aliasOf === undefined && (item.value === value || item.resolvedModel === value)) &&
+    windowedChoice(models, value) === null
+  );
+}
+
+// The list, with one hidden copy of a row for each saved name that the list lacks and that the agent resolved to exactly
+// that row. The copy follows every listed row, so a lookup by model identity finds the listed row first. Without such a
+// name, the answer is the same list.
+export function withResolvedAliases(models: readonly ModelChoice[], context: DefaultContext): readonly ModelChoice[] {
+  const copies: ModelChoice[] = [];
+  for (const [value, reading] of Object.entries(context.models ?? {})) {
+    if (reading.status !== 'ready' || !reading.model || !unlistedModel(models, value)) continue;
+    const matches = models.filter(
+      (item) => item.aliasOf === undefined && (item.value === reading.model || item.resolvedModel === reading.model),
+    );
+    const row = matches.find((item) => item.value !== 'default') ?? matches[0];
+    if (row) copies.push({ ...row, value, resolvedModel: modelIdentity(row), hidden: true, aliasOf: row.value });
+  }
+  return copies.length ? [...models, ...copies] : models;
+}
+
 // The name of a model that only its ID names. A context window stays in the name.
 function idName(id: string): string {
   const name = friendlyModel(id);
@@ -174,7 +203,7 @@ export function modelPicks(models: readonly ModelChoice[], context: DefaultConte
     const held = rows.get(identity);
     if (held) {
       held.aliases.push(item.value);
-      if (held.value === 'default' && item.value !== 'default') {
+      if (held.value === 'default' && item.value !== 'default' && item.aliasOf === undefined) {
         fromId.delete(identity);
         Object.assign(held, item, {
           readingLabel: item.label,

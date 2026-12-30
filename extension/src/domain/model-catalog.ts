@@ -14,6 +14,9 @@ export interface ModelChoice {
   value: string;
   resolvedModel?: string;
   hidden?: boolean;
+  // Present only on the hidden copy of a row that `withResolvedAliases` adds. It holds the value of the copied row. A copy
+  // answers for its own value alone.
+  aliasOf?: string;
   isDefault?: boolean;
   defaultReasoningEffort?: string;
   label: string;
@@ -30,10 +33,15 @@ export interface ModelChoice {
 export type ListedModel = Pick<ModelChoice, 'value' | 'resolvedModel' | 'label'>;
 
 // A saved or inherited value can add a window to a listed value, as `opus[1m]` adds one to `opus`.
-// It matches the one row whose value is the same without its window.
-export function windowedChoice<T extends { value: string }>(models: readonly T[], value: string | undefined): T | null {
+// It matches the one row whose value is the same without its window. A copied row answers for no other window.
+export function windowedChoice<T extends { value: string; aliasOf?: string }>(
+  models: readonly T[],
+  value: string | undefined,
+): T | null {
   const bare = (value ?? '').toLowerCase().replace(WINDOW_SUFFIX, '').trim();
   if (bare === '' || bare === 'default') return null;
-  const found = models.filter((item) => item.value.toLowerCase().replace(WINDOW_SUFFIX, '').trim() === bare);
+  const found = models.filter(
+    (item) => item.aliasOf === undefined && item.value.toLowerCase().replace(WINDOW_SUFFIX, '').trim() === bare,
+  );
   return found.length === 1 ? found[0] : null;
 }

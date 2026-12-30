@@ -87,7 +87,7 @@ export interface SetupCatalogAgent {
   modelsPending?: boolean;
   models: readonly { value: string; efforts: readonly { value: string }[] }[];
   permissions: readonly { value: string }[];
-  supportedModels?: readonly { value: string; efforts: readonly { value: string }[] }[];
+  supportedModels?: readonly { value: string; aliasOf?: string; efforts: readonly { value: string }[] }[];
 }
 
 export type SetupValueName = 'agent' | 'model' | 'effort' | 'permission';

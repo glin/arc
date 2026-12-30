@@ -7,6 +7,7 @@ import {
   effortLabel,
   effortPicks,
   defaultsForModel,
+  unlistedModel,
 } from '../view/model-picks.ts';
 import { Component, Fragment, h, render, type ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -574,12 +575,39 @@ export function createChromeRenderer(options: ChromeOptions): ChromeRenderer {
           .map(({ profile }) => [`${profile.agent}:${profile.model}`, [profile.agent, profile.model]]),
       ).values(),
     ]);
+    // A pinned name that the Claude list lacks can start only once Claude has answered what it resolves to. While a list is
+    // pending the row can start without an answer.
+    const claude = view?.agents.find((one) => one.value === 'claude');
+    const listed = claude && !claude.modelsPending ? (claude.catalog ?? []) : [];
+    const unlistedPins = JSON.stringify(
+      listed.length
+        ? [
+            ...new Set(
+              view?.pinned
+                .filter(({ profile }) => profile.agent === 'claude' && profile.effort)
+                .map(({ profile }) => profile.model)
+                .filter((one) => unlistedModel(listed, one)),
+            ),
+          ]
+        : [],
+    );
     const defaultsRevision = view?.agents.find((one) => one.defaults?.revision !== undefined)?.defaults?.revision;
     useLayoutEffect(() => {
       if (!state.open) return;
       for (const [rowAgent, rowModel] of JSON.parse(rowModels) as ['claude' | 'codex', string][])
         options.sendToHost({ type: 'requestDefaults', agent: rowAgent, model: rowModel });
     }, [state.open, rowModels, defaultsRevision]);
+    useLayoutEffect(() => {
+      if (!state.open) return;
+      const rows = JSON.parse(rowModels) as ['claude' | 'codex', string][];
+      for (const pinModel of JSON.parse(unlistedPins) as string[]) {
+        // The fields ask for the model that they show, and the effect above asks for the rows without an effort.
+        const asked = [[shown.agent, shown.model], ...rows].some(
+          ([one, name]) => one === 'claude' && name === pinModel,
+        );
+        if (!asked) options.sendToHost({ type: 'requestDefaults', agent: 'claude', model: pinModel });
+      }
+    }, [state.open, unlistedPins, defaultsRevision]);
 
     useLayoutEffect(() => {
       placeLauncher();

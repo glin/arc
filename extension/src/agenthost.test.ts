@@ -18728,6 +18728,7 @@ async function draftRemoteControlFixture() {
     'pickOnDraft',
   ])
     panel[method] = methods[method];
+  panel.modelsFor = methods.modelsFor;
   extensionRemoteControl(fixture.host, { panel, draftKeys: keys });
   return { ...fixture, panel, keys, draft, notices };
 }

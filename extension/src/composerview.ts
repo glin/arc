@@ -72,6 +72,7 @@ import { mcpMenu, mcpPick } from './mcpview';
 import {
   WINDOW_SUFFIX,
   bedrockModelOf,
+  fullClaudeId,
   modelWindowOf,
   namesDeploymentOf,
   normalizeModelIdentity,
@@ -913,7 +914,9 @@ function claudeFastModelRefusal(state: SpeedState): string {
   const name = claudeModelRow(models, model)?.label ?? model;
   const offered = [
     ...new Set(
-      models.filter((row) => row.value !== 'default' && claudeFastModel([row], row.value)).map((row) => row.label),
+      models
+        .filter((row) => row.value !== 'default' && row.aliasOf === undefined && claudeFastModel([row], row.value))
+        .map((row) => row.label),
     ),
   ];
   return `Speed not changed. Fast mode is not available for ${name}. ${
@@ -967,7 +970,7 @@ const runningClaudeModel = ({ settings }: SpeedState): string =>
 export function pickedModelId(models: readonly ModelChoice[], picked: string): string | null {
   const row = chosenModel(models, picked);
   const id = row ? (row.resolvedModel ?? row.value) : models.length ? '' : picked;
-  return row?.resolvedModel || /claude-/i.test(id) ? id : null;
+  return row?.resolvedModel || fullClaudeId(id) ? id : null;
 }
 
 // The model that a new Claude process for this session runs, or null when Arc does not know. A launch without a picked
@@ -1747,7 +1750,7 @@ function defaultRowRun(state: ComposerState): ModelChoice | null {
   const bare = recorded.replace(WINDOW_SUFFIX, '');
   const names = (row: ModelChoice) =>
     sameModelIdentity(row.resolvedModel, recorded) || namesDeploymentOf(row.resolvedModel, bare);
-  if (state.models.some((row) => row.value !== 'default' && names(row))) return null;
+  if (state.models.some((row) => row.value !== 'default' && row.aliasOf === undefined && names(row))) return null;
   return state.models.find((row) => row.value === 'default' && names(row)) ?? null;
 }
 
@@ -1888,9 +1891,11 @@ function launchAgents(
       supportedModels: [
         { value: '', efforts: [{ value: '' }, ...catalog.flatMap((model) => model.efforts)] },
         ...catalog.flatMap((model) =>
-          [...new Set([model.value, model.resolvedModel].filter((value): value is string => Boolean(value)))].map(
-            (value) => ({ value, efforts: [{ value: '' }, ...model.efforts] }),
-          ),
+          model.aliasOf !== undefined
+            ? [{ value: model.value, aliasOf: model.aliasOf, efforts: [{ value: '' }, ...model.efforts] }]
+            : [...new Set([model.value, model.resolvedModel].filter((value): value is string => Boolean(value)))].map(
+                (value) => ({ value, efforts: [{ value: '' }, ...model.efforts] }),
+              ),
         ),
       ],
       permissions: permissionModes(agent).map((mode) => launchValue(mode.value, mode.label, mode.description)),
@@ -1985,6 +1990,22 @@ function inheritedProfile(state: ComposerState, modelsPending: boolean): Session
   };
 }
 
+// Recent setups, and the New button without a selected session, use the agent's own list, so neither offers a setup whose
+// model only a copied row names. This function alone makes that choice.
+function recentLists(
+  models: Readonly<Record<string, readonly ModelChoice[]>>,
+  agents: readonly LauncherAgent[],
+): { models: Readonly<Record<string, readonly ModelChoice[]>>; agents: readonly LauncherAgent[] } {
+  // Copies follow every listed row, and only the Claude list gets them.
+  if (models.claude?.at(-1)?.aliasOf === undefined) return { models, agents };
+  const listed = <T extends { aliasOf?: string }>(rows: readonly T[]) =>
+    rows.filter((row) => row.aliasOf === undefined);
+  return {
+    models: Object.fromEntries(Object.entries(models).map(([agent, rows]) => [agent, listed(rows)])),
+    agents: agents.map((agent) => ({ ...agent, supportedModels: listed(agent.supportedModels ?? []) })),
+  };
+}
+
 // Build launcher rows, setup choices, and accessible wording for the panel.
 export function sessionLauncherView(
   current: ComposerState | null,
@@ -2006,12 +2027,13 @@ export function sessionLauncherView(
         current.defaults,
       )
     : null;
+  const forRecents = recentLists(models, agents);
   const recentRow = (profile: SessionProfile, index: number) =>
     launchProfileRow(
       `recent:${index}`,
       'recent',
       { ...profile, source: 'recent' },
-      models,
+      forRecents.models,
       null,
       defaults[profile.agent],
     );
@@ -2019,7 +2041,7 @@ export function sessionLauncherView(
   const shown = visibleRecents(
     recent.map((profile, index) => ({ ...profile, index })),
     pinned,
-    agents,
+    forRecents.agents,
   );
   const recentRows = shown.map(({ index, ...profile }) => recentRow(profile, index));
   const pinnedRows: LauncherPinnedRow[] = pinned.map((setup) => {
@@ -2035,7 +2057,7 @@ export function sessionLauncherView(
     return { ...row, id: setup.id, available: missingValue === null, missingValue };
   });
   // Quick New uses the latest valid setup before pin filtering.
-  const latest = recent.findIndex((profile) => launcherProfileAvailable(profile, agents));
+  const latest = recent.findIndex((profile) => launcherProfileAvailable(profile, forRecents.agents));
   const primary = inherited ?? (latest >= 0 ? recentRow(recent[latest], latest) : null);
   return {
     ...(owner === undefined ? {} : { owner }),
@@ -2055,7 +2077,7 @@ export function sessionLauncherView(
       primaryDetail: primary
         ? profileFacts(
             primary.profile,
-            models[primary.profile.agent] ?? [],
+            (inherited ? models : forRecents.models)[primary.profile.agent] ?? [],
             inherited ? current?.defaults : defaults[primary.profile.agent],
           ).join(PROFILE_FACT_SEPARATOR)
         : 'Agent, model, effort, and permissions',
@@ -3396,7 +3418,8 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels, menu
       (!child && item.aliases.includes(selected)) || item.identity === (running?.resolvedModel || running?.value),
   );
   // While the field shows the saved selection, a `default` value reads as its menu row. That row names the combined model, the resolved model's name, or keeps the `default` label.
-  const foldedDefault = !readConfirmed && chosen?.value === 'default' && projected?.aliases.includes(selected);
+  const foldedDefault =
+    !readConfirmed && (chosen?.aliasOf ?? chosen?.value) === 'default' && projected?.aliases.includes(selected);
   const label = projected && (projected.configuredDefault || foldedDefault) ? projected.readingLabel : baseLabel;
   const [menu, efforts, speeds] = [menuOf('model'), menuOf('effort'), menuOf('speed')];
   // A model that the list hides can still offer efforts and speeds.
@@ -4979,9 +5002,12 @@ export function sentSettings(
   const kept = keeps && confirmedModel ? confirmedModel : null;
   // Prefer the running child's model when the selected row names another one, then the selected model, then the
   // confirmed model.
-  // A picker alias names the current selection here, so the model list name applies to it.
+  // A picker alias names the current selection here, so the model list name applies to it. The list has no name for an
+  // alias that only a copied row answers for, so the running or resolved model names it.
   const child = childModelBesideRow(state);
-  const identity = kept || child?.model || state.settings.selectedModel || confirmedModel || '';
+  const chosen = chosenModel(state.models, state.settings.selectedModel);
+  const copied = chosen?.aliasOf === undefined ? '' : (state.settings.childModel?.model ?? chosen.resolvedModel);
+  const identity = kept || child?.model || copied || state.settings.selectedModel || confirmedModel || '';
   // A prompt with no selected or confirmed model takes the applied default. It is named as the recorded card names a
   // reply, which carries no window suffix. A listed alias names its row's model.
   const applied = state.defaults?.base;

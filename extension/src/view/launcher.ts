@@ -50,7 +50,7 @@ export interface LauncherAgent extends LauncherValue {
   models: LauncherModel[];
   catalog?: ModelChoice[] | readonly ModelChoice[];
   defaults?: DefaultContext;
-  supportedModels?: readonly { value: string; efforts: readonly { value: string }[] }[];
+  supportedModels?: readonly { value: string; aliasOf?: string; efforts: readonly { value: string }[] }[];
   permissions: LauncherValue[];
   // The permission value a setup with no remembered choice preselects.
   defaultPermission: string;

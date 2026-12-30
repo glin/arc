@@ -10,6 +10,8 @@ import {
   renderPayload,
   themed,
 } from './panelfixture.ts';
+import { sessionLauncherView } from './composerview.ts';
+import { withResolvedAliases } from './view/model-picks.ts';
 
 test(
   'project changes clear retained custom fields and setup messages retain displayed ownership',
@@ -604,7 +606,7 @@ test(
 );
 
 test(
-  'an open menu asks once for the default of each listed model without an effort',
+  'an open menu asks once for each row without an effort and each pinned name outside the list, and Save pin keeps the name',
   { timeout: 60_000 },
   async (t) => {
     const browser = await browserOrNone();
@@ -632,6 +634,57 @@ test(
       await page.locator('.controls .compactnewmenu').click();
       await postUsage(page, launcherPinsUsage([setup('opus')], [], false));
       assert.equal((await asked()).length, before, 'a closed menu asked for a default');
+
+      const pin = (id: string, model: string, effort = 'high', agent: 'claude' | 'codex' = 'claude') => ({
+        id,
+        agent,
+        model,
+        effort,
+        permissionMode: '',
+      });
+      const pins = [
+        pin('a', 'alias-a'),
+        pin('b', 'alias-a', 'low'),
+        pin('c', 'alias-c'),
+        pin('d', 'alias-c', ''),
+        pin('listed', 'sonnet'),
+        pin('codex', 'alias-codex', 'high', 'codex'),
+      ];
+      const pinUsage = launcherPinsUsage([], pins, false) as any;
+      const pinPage = await openPins(browser, pinUsage);
+      const pinAsked = () =>
+        pinPage.evaluate<string[]>(
+          `window.__posted.filter((message) => message.type === 'requestDefaults' && message.model).map((message) => message.agent + ':' + message.model)`,
+        );
+      assert.deepEqual((await pinAsked()).sort(), ['claude:alias-a', 'claude:alias-c']);
+      // The answered row joins the list as a copy, and the next settings change asks for it again.
+      const answered = structuredClone(pinUsage);
+      const catalog = (name: string) => answered.launcher.agents.find((item: any) => item.value === name).catalog;
+      const reading = { status: 'ready' as const, model: 'sonnet', effort: null, reason: '' };
+      const claude = withResolvedAliases(catalog('claude'), { models: { 'alias-a': reading } });
+      answered.launcher = sessionLauncherView(null, [], { claude, codex: catalog('codex') }, pins);
+      const agent = answered.launcher.agents.find((item: any) => item.value === 'claude');
+      await postUsage(pinPage, answered);
+      assert.equal((await pinAsked()).length, 2, 'a redraw asked again');
+      agent.defaults = { revision: 1 };
+      await postUsage(pinPage, answered);
+      assert.deepEqual((await pinAsked()).slice(2).sort(), ['claude:alias-a', 'claude:alias-c']);
+      await pinPage.locator('#launcher [data-control="launchedit:pin:a"]').click();
+      await pickField(pinPage, 'effort', 'medium');
+      await pinPage.getByRole('button', { name: 'Save pin', exact: true }).click();
+      const saved = (await posted(pinPage)).at(-1)!;
+      const original = { agent: 'claude', model: 'alias-a', effort: 'high', permissionMode: '' };
+      assert.deepEqual(saved, {
+        type: 'savePinnedSetup',
+        id: 'a',
+        original,
+        values: { ...original, effort: 'medium' },
+        attempt: saved.attempt,
+      });
+      await pinPage.locator('.controls .compactnewmenu').click();
+      const pinBefore = (await pinAsked()).length;
+      await postUsage(pinPage, launcherPinsUsage([], [pin('e', 'alias-e')], false));
+      assert.equal((await pinAsked()).length, pinBefore, 'a closed menu asked about a pinned name');
     } finally {
       await browser.close();
     }

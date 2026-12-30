@@ -2926,6 +2926,7 @@ import {
   openDraftMcp,
   changeModelLeavingFast,
   pickedEffort,
+  sessionLaunchModel,
   pickedModel,
   freshHostKey,
   AgentSession,
@@ -10857,10 +10858,6 @@ test('the host sends every launcher through one validated draft operation', () =
     /const session = owner \? \(this\.hostSessions\.get\(owner\) \?\? this\.showing\) : this\.showing/,
   );
   sourceMatch(
-    launcher,
-    /sessionLauncherView\(state, this\.recentProfiles, this\.models, pinnedSetups, this\.launcherDefaults\?\.\(\), this\.pendingModels, this\.setupOwner\)/,
-  );
-  sourceMatch(
     memberFrom(panelHostSource, panelHostSource.indexOf('private changePinnedSetups(')),
     /this\.launcherFor\(change\.host, undefined, latest\)/,
   );
@@ -11268,6 +11265,19 @@ test('saving a pin keeps its order and key across the panel and window launch ro
     assert.deepEqual(target.stored, remaining);
     await refuseSave({ original: values, values: original }, /setup was removed/);
     assert.deepEqual(writes, [next, remaining]);
+
+    // A pin on a name that only a ready reading of this folder answers for can change to an effort of that model.
+    const alias = { ...original, model: 'best', effort: 'low' };
+    const raised = { ...alias, effort: 'high' };
+    const answer = { status: 'ready' as const, model: 'claude-opus-5-5', effort: null, reason: '' };
+    provider.folders = () => ['C:/workspace'];
+    provider.appliedDefaults = new Map();
+    target.stored = [{ id, ...alias }];
+    await refuseSave({ original: alias, values: raised }, /available settings/);
+    provider.setAppliedDefaults('claude', 'C:/workspace', 'best', answer);
+    await provider.onMessage({ ...save, original: alias, values: raised }, panel);
+    assert.deepEqual(writes.pop(), [{ id, ...raised }]);
+    target.stored = remaining;
 
     let enterRead!: () => void;
     let releaseRead!: (pins: PinnedSetup[]) => void;
@@ -19363,6 +19373,210 @@ test('a selected alias finds the saved reading stored under its launch value', a
   assert.deepEqual(fixture.provider.defaultContext('claude', cwd, 'haiku').models, { haiku: SAVED_HAIKU });
 });
 
+// A draft host whose Claude list holds only full IDs, with one pin that saves `sonnet`.
+function fullIdHost(cwd: string) {
+  const fixture = savedDefaultsDraftHost(cwd);
+  const { provider } = fixture;
+  provider.hosts[0].active = () => true;
+  provider.repositoryScopeRoots = [cwd];
+  provider.models = {
+    claude: ['claude-sonnet-5-6', 'claude-opus-5-6'].map((id) => ({
+      value: `us.anthropic.${id}`,
+      resolvedModel: `us.anthropic.${id}`,
+      label: id,
+      description: '',
+      efforts: ['medium', 'high'].map((value) => ({ value, label: value, description: '' })),
+      fastMode: true,
+    })),
+  };
+  provider.pinnedSetups = [{ id: 'pin', agent: 'claude', model: 'sonnet', effort: 'medium', permissionMode: '' }];
+  const answer = (folder: string, id: string) =>
+    provider.setAppliedDefaults('claude', folder, 'sonnet', { ...SAVED_HAIKU, model: `us.anthropic.${id}` });
+  const pinned = () => provider.usagePayload().launcher.pinned[0];
+  return { ...fixture, answer, pinned };
+}
+
+test('a pinned alias starts on the answer of its own folder, and the lookup starts no read', async () => {
+  const cwd = path.resolve('Alias-Pins');
+  const { provider, reads, answer, pinned } = fullIdHost(cwd);
+  assert.equal(pinned().missingValue, 'model');
+  answer(path.resolve('Other-Folder'), 'claude-opus-5-6');
+  assert.equal(pinned().missingValue, 'model', 'the answer of another folder counted');
+  const saved = new SavedDefaults(memoryState(), path);
+  await saved.save('claude', cwd, 'sonnet', { ...SAVED_HAIKU, model: 'us.anthropic.claude-sonnet-5-6' });
+  provider.savedDefaults = saved;
+  assert.deepEqual([pinned().missingValue, pinned().label], [null, 'Claude · claude-sonnet-5-6']);
+  answer(cwd, 'claude-opus-5-6');
+  assert.deepEqual([pinned().missingValue, pinned().label], [null, 'Claude · claude-opus-5-6']);
+  assert.ok(!reads.some(([, , model]) => model === 'sonnet'), 'a closed menu asked about the pinned alias');
+  Object.assign(provider, {
+    setupProject: '/project',
+    repositoryScope: { snapshot: () => ({ ready: true, roots: [cwd] }) },
+  });
+  const listing = await provider.handleSessionRequest({ method: 'setups', params: {}, requester: null });
+  assert.equal(listing.setups.find((row: { key: string }) => row.key === 'pin:pin').missingValue, 'model');
+  assert.ok(!JSON.stringify(listing.agents).includes('"sonnet"'), 'the command line listed the alias');
+});
+
+test('a session saved with a resolved alias launches and resumes with that alias and its effort', async () => {
+  const cwd = path.resolve('Alias-Launch');
+  const { provider, reads, answer } = fullIdHost(cwd);
+  const profile: SessionProfile = { ...provider.pinnedSetups[0], permissionMode: '', source: 'recent' };
+  let book: SessionSettingBook = {};
+  let list: import('./agentwire').ModelList | null = { models: provider.models.claude, readAt: 0 };
+  const scope = {
+    panel: provider,
+    models: { get: () => list, lists: () => ({ claude: provider.models.claude }) },
+    settingBook: () => book,
+    persistSettingBook: async (next: SessionSettingBook) => void (book = next),
+    acceptedSessionSettings,
+    effortRefusal,
+    modelChange,
+    pickLeavesFast,
+    host: { find: () => null },
+    publishPicks() {},
+    sessionSettings,
+    sessionLaunchModel,
+    pickedModel,
+    pickedEffort,
+    claudePlan,
+    launchSpeed,
+    launchFor: () => ({ command: 'claude', leadingArgs: [], env: {} }),
+    askMode: () => undefined,
+    askModeFor: () => undefined,
+    policies: { read: () => undefined },
+    randomUUID: () => 'new-session',
+  };
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const code = [
+    'const sessionModelList =',
+    'const modelFor =',
+    'const effortFor =',
+    'const claudeSpeedState =',
+    'const setModelFor =',
+    'const setEffortFor =',
+    'const existingSessionPlan =',
+    'const freshPlanForDraft =',
+  ].map((needle) => statementFrom(source, source.indexOf(needle)));
+  const plans = new Function(
+    ...Object.keys(scope),
+    esbuild.transformSync(
+      `${code.join('\n')}\nreturn { existingSessionPlan, freshPlanForDraft, setModelFor, setEffortFor };`,
+      {
+        loader: 'ts',
+      },
+    ).code,
+  )(...Object.values(scope));
+  const flags = ({ args }: { args: string[] }) =>
+    ['--model', '--effort'].map((flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null));
+  const start = () => {
+    const draft = provider.createDraft('draft:alias', cwd, null, 1000, profile);
+    book = withSessionSettings(book, 's', provider.picks['draft:alias']);
+    return flags(plans.freshPlanForDraft(draft)());
+  };
+  const resume = () => flags(plans.existingSessionPlan('claude', 's', cwd)());
+  book = withSessionSettings(book, 's', sessionSettingsForProfile(profile));
+  assert.deepEqual(resume(), ['sonnet', 'medium'], 'a resume before any reading dropped the saved name');
+  answer(cwd, 'claude-sonnet-5-6');
+  assert.deepEqual(
+    [start(), resume()],
+    [
+      ['sonnet', 'medium'],
+      ['sonnet', 'medium'],
+    ],
+  );
+  answer(cwd, 'claude-opus-5-6');
+  assert.deepEqual(
+    [start(), resume()],
+    [
+      ['sonnet', 'medium'],
+      ['sonnet', 'medium'],
+    ],
+  );
+  const { menus } = provider.usagePayload();
+  assert.deepEqual(
+    [menus.model, menus.effort].map((menu) => menu.items.map((item: { checked: boolean }) => item.checked)),
+    [
+      [false, true],
+      [true, false],
+    ],
+    'the draft does not mark the listed model and its effort',
+  );
+  assert.equal(provider.pickOnDraft('draft:alias', 'effort', 'high'), true);
+  assert.deepEqual(
+    [provider.newDrafts['draft:alias'].profile.model, provider.picks['draft:alias'].selectedEffort],
+    ['sonnet', 'high'],
+  );
+  // A press on the checked row keeps the alias. A press on another row stores the value of that row.
+  const other = 'us.anthropic.claude-sonnet-5-6';
+  const checked = menus.model.items.find((item: { checked: boolean }) => item.checked).value;
+  for (const [value, kept] of [
+    [checked, 'sonnet'],
+    [other, other],
+  ]) {
+    assert.equal(provider.pickOnDraft('draft:alias', 'model', value), true);
+    assert.equal(provider.newDrafts['draft:alias'].profile.model, kept);
+  }
+  await plans.setModelFor('claude', 's', other);
+  assert.deepEqual(resume(), [other, 'medium']);
+  book = withSessionSettings(book, 's', sessionSettingsForProfile(profile));
+  await plans.setEffortFor('claude', 's', 'high', 'sonnet', cwd);
+  assert.deepEqual(resume(), ['sonnet', 'high']);
+  // Fast names the model that it was chosen on.
+  const fast = { fastMode: true, fastModel: 'us.anthropic.claude-opus-5-6' };
+  book = withSessionSettings(book, 's', { ...sessionSettings(book, 's'), ...fast });
+  assert.deepEqual(resume(), [fast.fastModel, 'high']);
+  assert.equal(sessionSettings(book, 's').selectedModel, 'sonnet');
+  book = withSessionSettings({}, 's', { ...sessionSettings(book, 's'), fastMode: false });
+  const before = reads.length;
+  provider.setAppliedDefaults('claude', cwd, 'sonnet', { ...SAVED_HAIKU, status: 'unavailable', model: null });
+  assert.deepEqual(resume(), ['sonnet', 'high'], 'a failed reading dropped the saved name');
+  answer(cwd, 'claude-retired');
+  assert.deepEqual(resume(), [null, null], 'a launch kept a name that resolves outside the list');
+  list = null;
+  assert.deepEqual(resume(), ['sonnet', 'high'], 'a launch without a fresh list dropped the saved name');
+  assert.equal(reads.length, before, 'a launch started a settings read');
+  list = { models: provider.models.claude, readAt: 0 };
+  for (const retired of [
+    'us.anthropic.claude-retired',
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/retired',
+  ]) {
+    book = withSessionSettings(book, 's', {
+      ...sessionSettings(book, 's'),
+      selectedModel: retired,
+      effortModel: retired,
+    });
+    assert.deepEqual(resume(), [null, null], `a launch kept ${retired}, which the list lacks`);
+  }
+});
+
+test("New from a session on an alias uses the answer of the new draft's folder", () => {
+  const cwd = path.resolve('Alias-New');
+  const { provider, session, answer } = fullIdHost(cwd);
+  const elsewhere = path.resolve('Alias-Source');
+  provider.pinnedSetups = [];
+  provider.sessionRows = [{ id: session, label: 'Source', agentKey: 'claude' }];
+  provider.newDrafts = {};
+  provider.draftProfiles = {};
+  provider.catalog = { sessions: [{ agent: 'claude', sessionId: session, cwd: elsewhere }] };
+  provider.picks[session] = sessionSettingsForProfile({
+    agent: 'claude',
+    model: 'sonnet',
+    effort: 'medium',
+    permissionMode: '',
+    source: 'custom',
+  });
+  provider.composerRuntime = new Map([
+    [session, { confirmedModel: 'claude-sonnet-5-6', confirmedModelAttachment: null, confirmedEffort: 'medium' }],
+  ]);
+  const inherited = () => provider.usagePayload().launcher.inherited.profile.model;
+  answer(elsewhere, 'claude-sonnet-5-6');
+  assert.equal(inherited(), 'us.anthropic.claude-sonnet-5-6');
+  assert.equal(provider.launcherFor(undefined, session).view.inherited.profile.model, 'sonnet');
+  answer(cwd, 'claude-sonnet-5-6');
+  assert.equal(inherited(), 'sonnet');
+});
+
 test.each([
   ['Windows', path.win32, 'C:\\Work\\Repo', 'c:\\WORK\\repo', 1],
   ['macOS', path.posix, '/Users/Me/Repo', '/users/me/REPO', 2],
@@ -26536,6 +26750,9 @@ function routePick(
     ownCwdForSession(_agent: string, id: string) {
       return `D:/owners/${id}`;
     },
+    cwdForSession(_agent: string, id: string) {
+      return `D:/owners/${id}`;
+    },
     pickOnDraft(...args: unknown[]) {
       took.push(['pickOnDraft', ...args]);
     },
@@ -26624,6 +26841,8 @@ test('opening another draft retries an unanswered MCP read for its agent', () =>
     drafts: {},
     picks: {},
     selectionGeneration: 0,
+    modelsFor: (PanelProvider.prototype as any).modelsFor,
+    heldReading: (PanelProvider.prototype as any).heldReading,
     selectionWork: null,
     selectionFailures: new Map(),
     interruptedRereads: new Map(),
@@ -26709,6 +26928,8 @@ const DRAFT_SENT: LivePress = {
 };
 
 interface DraftPanel {
+  modelsFor: unknown;
+  heldReading: unknown;
   sessionRows: { id: string; agentKey: string; agent: string }[];
   draftProfiles: Record<string, SessionProfile>;
   newDrafts: Record<string, NewSessionDraft>;
@@ -26789,6 +27010,8 @@ function draftPanel(
     usagePayload() {
       return { composer: 'what the cheap post carries' };
     },
+    modelsFor: (PanelProvider.prototype as any).modelsFor,
+    heldReading: (PanelProvider.prototype as any).heldReading,
     setAttachmentNotice(_session: string, notice: string) {
       panel.notices.push(notice);
     },
@@ -27160,6 +27383,8 @@ function stateForRow(
     folders: overrides.folders ?? (() => []),
     cwdForSession,
     ownCwdForSession,
+    modelsFor: (PanelProvider.prototype as any).modelsFor,
+    heldReading: (PanelProvider.prototype as any).heldReading,
     claudeCommandsFor,
     commandsFor,
     mcpServers: {},
@@ -31506,7 +31731,7 @@ test('the composer is aimed by the agent key, never by the name the rail draws',
   );
   for (const filed of [
     'sessionSettings(this.picks, row.id)',
-    'this.models[row.agentKey]',
+    'this.modelsFor(row.agentKey, cwd, [selected])',
     'this.askLevels[row.agentKey]',
     'this.codexEffectiveModes?.[row.id]',
     'this.claudeEffectiveModes?.[row.id]',
@@ -58786,6 +59011,23 @@ test('a pressed speed counts while a model change that can turn it off still run
   assert.equal(typed.calls.length, 1, 'a press on the selected speed changed it again');
 });
 
+test('a model or effort press uses the folder of the menu, and a server press only the folder of the session', async () => {
+  const cwd = path.resolve('First-Folder');
+  const { provider, session } = fullIdHost(cwd);
+  provider.newDrafts = {};
+  provider.draftProfiles = {};
+  provider.sessionRows = [{ id: session, label: 'Session', agentKey: 'claude' }];
+  const folders: (string | null)[] = [];
+  provider.onPicked = (...args: unknown[]) => void folders.push(args[5] as string | null);
+  const other = path.resolve('Second-Folder');
+  for (const recorded of [null, other]) {
+    provider.catalog = { sessions: [{ agent: 'claude', sessionId: session, cwd: recorded }] };
+    for (const control of ['model', 'effort', 'mcp'])
+      await runHandler(provider, 'pick', { session, agent: 'claude', control, value: 'high', model: '' });
+  }
+  assert.deepEqual(folders, [cwd, cwd, null, other, other, other]);
+});
+
 test('an effort press on a session is checked against the model that applies when its turn comes', async () => {
   const effort = (value: string) => ({ value, label: value, description: '' });
   const rows = [
@@ -58795,7 +59037,10 @@ test('an effort press on a session is checked against the model that applies whe
   let book = withSessionSettings({}, 's', { ...sessionSettings({}, 's'), selectedModel: 'a', selectedEffort: 'low' });
   const sent: string[] = [];
   const scope = {
-    panel: { effortModelFor: (_session: string, settings: { selectedModel: string }) => settings.selectedModel },
+    panel: {
+      effortModelFor: (_session: string, settings: { selectedModel: string }) => settings.selectedModel,
+      modelsFor: (_agent: string, _cwd: string | null, _values: string[], models: unknown[]) => models,
+    },
     pickedEffort,
     effortRefusal,
     models: new ModelBook({ claude: { models: rows, readAt: 0 } }),

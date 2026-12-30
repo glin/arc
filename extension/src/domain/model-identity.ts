@@ -8,6 +8,12 @@ const DATE_SUFFIX = /-(\d{4}-\d{2}-\d{2}|\d{8})$/;
 // `global.anthropic.claude-opus-5-5[1m]`.
 const BEDROCK_PREFIX = /^(?:[a-z-]+\.)?anthropic\./;
 
+// Whether a Claude value is a full model ID, and not a name such as `sonnet` that Claude Code resolves itself. An ARN is
+// an ID, also when it holds no model name. Any other value without `claude-` counts as a name.
+export function fullClaudeId(value: string): boolean {
+  return /^arn:|claude-/i.test(value);
+}
+
 // Removes CLI window suffixes and snapshot dates before model comparison.
 export function normalizeModelIdentity(id: string | null | undefined): string {
   return (id ?? '').toLowerCase().replace(WINDOW_SUFFIX, '').replace(DATE_SUFFIX, '').trim();
