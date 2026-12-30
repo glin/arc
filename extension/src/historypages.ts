@@ -1,7 +1,8 @@
 // Retain older session pages, admit new turn identities, and manage the older-history control.
 // Requests chain from source-adapter cursors. Retained pages share the selected-session history budget.
 
-import { Compaction, Turn } from './transcript';
+import { Compaction, FileRevision, Turn } from './transcript';
+import { sameIdentity } from './history';
 import { turnKey } from './turnread';
 import { settingDefault } from './settings';
 
@@ -22,7 +23,7 @@ export function historyBudgetBytes(mib: number): number {
 // Maximum page reads per request. `historyPageReads` scales the allowance with loaded turns, up to this ceiling.
 export const HISTORY_PAGE_READ_CEILING = 8;
 
-// Stop automatic requests after this many consecutive requests retain no page.
+// Stop automatic requests after this many consecutive requests without progress.
 // The button remains available. Each request can read several pages.
 export const HISTORY_EMPTY_RUN_LIMIT = 3;
 
@@ -66,6 +67,10 @@ export interface SessionHistory<Cursor> {
   // Completed page-read attempts, including stale and failed reads. The control token includes this count.
   requests: number;
   emptyRuns: number;
+  // Lowest byte owned by any accepted page of this source.
+  oldestPageStart?: number;
+  // A stuck cursor dropped the pages before the scan reached a lower byte.
+  pagesDropped?: true;
   failed: boolean;
   // Last viewing time used to order unprotected sessions for eviction.
   usedAt: number;
@@ -463,6 +468,7 @@ export function afterHistoryPage<Cursor>(
       ...held,
       pages,
       cursor: outcome.cursor,
+      oldestPageStart: Math.min(outcome.ownedRange.start, held.oldestPageStart ?? Infinity),
       atBeginning: outcome.cursor === null && coverageComplete,
       coverage: coverageComplete ? coverage : null,
       scanTailTurnKeys: outcome.cursor === null ? [] : scanTailTurnKeys,
@@ -483,13 +489,36 @@ export function historyRequestContinues<Cursor>(
   return outcome.kind === 'page' && applied.added === 0 && !applied.history.atBeginning;
 }
 
-// Reset the empty-request count when a request retains a page. Increment it otherwise.
 export function afterHistoryRequest<Cursor>(
   held: SessionHistory<Cursor>,
   before: SessionHistory<Cursor>,
 ): SessionHistory<Cursor> {
-  const added = held.pages.length > before.pages.length;
-  return { ...held, emptyRuns: added ? 0 : before.emptyRuns + 1 };
+  if ((held.oldestPageStart ?? Infinity) < (before.oldestPageStart ?? Infinity)) {
+    const settled = { ...held, emptyRuns: 0 };
+    delete settled.pagesDropped;
+    return settled;
+  }
+  const added =
+    held.pages.filter((page) => !page.fromWindow).length > before.pages.filter((page) => !page.fromWindow).length;
+  const emptyRuns = added ? (held.pagesDropped ? before.emptyRuns : 0) : before.emptyRuns + 1;
+  return { ...held, emptyRuns };
+}
+
+export function restartHistoryAfterStuckCursor<Cursor extends { revision: FileRevision }>(
+  applied: SessionHistory<Cursor>,
+  file: string,
+  drawnRevision: FileRevision | undefined,
+  current: FileRevision,
+): SessionHistory<Cursor> | null {
+  const revision = applied.cursor?.revision ?? drawnRevision;
+  if (!revision || !sameIdentity(revision, current)) return null;
+  return {
+    ...startSessionHistory<Cursor>({ ...applied, file: applied.file ?? file }, applied.usedAt),
+    requests: applied.requests,
+    emptyRuns: applied.emptyRuns,
+    ...(applied.oldestPageStart !== undefined ? { oldestPageStart: applied.oldestPageStart } : {}),
+    pagesDropped: true,
+  };
 }
 
 // A stale cursor needs a restart when size and modification time remain unchanged.

@@ -1,4 +1,4 @@
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import { tempDir } from './temproot.ts';
@@ -39,6 +39,7 @@ import {
   olderHistoryControl,
   olderHistoryPossible,
   restartHistoryCoverage,
+  restartHistoryAfterStuckCursor,
   staleCursorIsStuck,
   startSessionHistory,
   historyOfOtherPath,
@@ -46,6 +47,7 @@ import {
 import { ClaudeHistoryCursor, readClaudeHistoryPageAsync } from './claudehistory.ts';
 import { CodexHistoryCursor, readCodexHistoryPageAsync, readCodexSessionIncrementalAsync } from './codexhistory.ts';
 import { discoverCodexNewestTurn, openingRecordOf, readCodexSession } from './codex.ts';
+import * as codexReader from './codex.ts';
 import { Compaction, Turn, readSession, revisionOf, tailOf } from './transcript.ts';
 import { compressedByteSource, decodeCompressedRollout } from './compressedrollouts.ts';
 import { preservesLoadedHistory, type ProgressiveCheckpoint, type ProgressiveResult } from './progressiveworker.ts';
@@ -1036,6 +1038,78 @@ test('the automatic trigger counts requests, never the reads inside one', () => 
   assert.equal(control?.kind, 'load', 'the reader loses the button after the automatic requests stopped');
 });
 
+test('older requests keep the lowest page start and clear a drop when they pass it', () => {
+  const before = held({ oldestPageStart: 100, emptyRuns: 2, pagesDropped: true });
+  const tail = page([10]);
+  const apply = (start: number, previous = before) =>
+    afterHistoryPage(
+      previous,
+      {
+        kind: 'page',
+        ...tail,
+        cursor: 'older',
+        ownedRange: { start, end: 300 },
+        openRange: null,
+      },
+      tail,
+      200,
+    ).history;
+  const repeated = apply(200);
+  assert.equal(repeated.oldestPageStart, 100);
+  assert.equal(afterHistoryRequest(apply(100), before).emptyRuns, 3);
+  const settled = afterHistoryRequest(apply(50, repeated), before);
+  assert.equal(settled.oldestPageStart, 50);
+  assert.equal(settled.emptyRuns, 0);
+  assert.equal(Object.hasOwn(settled, 'pagesDropped'), false);
+});
+
+test('older requests count only pages they admit inside the visited range', () => {
+  const before = held({ oldestPageStart: 100, emptyRuns: 2 });
+  const restarted = restartHistoryCoverage(before, { size: 1200, mtimeMs: 6 }, 200);
+  assert.equal(restarted.oldestPageStart, 100);
+  const newer = { ...page([10]), bytes: 5 };
+  assert.equal(afterHistoryRequest({ ...restarted, pages: [{ ...newer, fromWindow: true }] }, before).emptyRuns, 3);
+  const admitted = afterHistoryPage(
+    restarted,
+    { kind: 'page', ...page([10]), cursor: 'older', ownedRange: { start: 150, end: 300 }, openRange: null },
+    page([]),
+    250,
+  ).history;
+  assert.equal(afterHistoryRequest(admitted, before).emptyRuns, 0);
+  assert.equal(afterHistoryRequest({ ...admitted, pagesDropped: true }, before).emptyRuns, 2);
+});
+
+test('a stuck cursor restart carries progress only for the same source identity', () => {
+  const revision = { size: 900, mtimeMs: 5, dev: 1, ino: 2 };
+  const drawn = { ...revision, ino: 3 };
+  const applied = held({
+    file: 'source.jsonl',
+    cursor: { revision },
+    pages: [{ ...page([10]), bytes: 5 }],
+    requests: 8,
+    emptyRuns: 2,
+    oldestPageStart: 100,
+  });
+  const fresh = restartHistoryAfterStuckCursor(applied, 'fallback.jsonl', drawn, revision);
+  assert.deepEqual(
+    fresh,
+    held({
+      file: 'source.jsonl',
+      requests: 8,
+      emptyRuns: 2,
+      oldestPageStart: 100,
+      pagesDropped: true,
+    }),
+  );
+  assert.equal(restartHistoryAfterStuckCursor(applied, 'fallback.jsonl', drawn, drawn), null);
+  const withoutCursor = { ...applied, cursor: null, file: undefined };
+  assert.equal(restartHistoryAfterStuckCursor(withoutCursor, 'fallback.jsonl', undefined, revision), null);
+  assert.equal(
+    restartHistoryAfterStuckCursor(withoutCursor, 'fallback.jsonl', revision, revision)?.file,
+    'fallback.jsonl',
+  );
+});
+
 test('a stale answer over a file that never moved is a cursor nothing can repair', () => {
   // The ordinary case: the agent appended while the page was read. The next refresh rebases
   // the cursor and the next request reads it through.
@@ -1370,7 +1444,7 @@ function claudeTranscript(turns: number, bodyBytes: number): string {
   return file;
 }
 
-function codexTranscript(turns: number, bodyBytes: number, dispatchFirst = false): string {
+function codexTranscript(turns: number, bodyBytes: number, dispatchFirst = false, serviceTier?: string): string {
   const file = path.join(transcriptDir(), 'rollout.jsonl');
   const lines: string[] = [
     JSON.stringify({
@@ -1389,6 +1463,15 @@ function codexTranscript(turns: number, bodyBytes: number, dispatchFirst = false
   for (let index = 1; index <= turns; index++) {
     const second = index * 10;
     const turnId = `01a032c9-1e07-78b2-ae0c-${index.toString().padStart(12, '0')}`;
+    if (serviceTier) {
+      lines.push(
+        JSON.stringify({
+          timestamp: stamp(second),
+          type: 'thread_settings_applied',
+          payload: { thread_settings: { service_tier: serviceTier, model_provider_id: 'openai' } },
+        }),
+      );
+    }
     lines.push(
       JSON.stringify({
         timestamp: stamp(second),
@@ -1425,6 +1508,19 @@ function codexTranscript(turns: number, bodyBytes: number, dispatchFirst = false
               parsed_cmd: [{ type: 'unknown', cmd: 'python dispatch.py --arc-dispatch' }],
               stdout: 'ARC_DISPATCH_SESSION={"agent":"claude","session_id":"5a7b07c1-bfcf-4d96-9eb2-8ef1fb609881"}',
             },
+          },
+        }),
+      );
+    }
+    if (serviceTier) {
+      const usage = { input_tokens: 100 + index, output_tokens: 10, total_tokens: 110 + index };
+      lines.push(
+        JSON.stringify({
+          timestamp: stamp(second + 3),
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: { last_token_usage: usage, total_token_usage: usage, model_context_window: 258400 },
           },
         }),
       );
@@ -1467,6 +1563,7 @@ async function requestOlderPage(
   held: SessionHistory<HistoryCursor>,
   tail: { turns: Turn[]; compactions: Compaction[] },
   targetTurns: number,
+  chunkBytes?: number,
 ): Promise<{ history: SessionHistory<HistoryCursor>; reads: number }> {
   const loaded = tail.turns.length + historyRecordsOutside(held.pages, tail).turns.length;
   const allowed = historyPageReads(loaded, targetTurns);
@@ -1477,7 +1574,10 @@ async function requestOlderPage(
     reads += 1;
     const result =
       source === 'codex'
-        ? await readCodexHistoryPageAsync(file, sessionId, current.cursor as CodexHistoryCursor | null, { targetTurns })
+        ? await readCodexHistoryPageAsync(file, sessionId, current.cursor as CodexHistoryCursor | null, {
+            targetTurns,
+            chunkBytes,
+          })
         : await readClaudeHistoryPageAsync(file, sessionId, current.cursor as ClaudeHistoryCursor | null, {
             targetTurns,
           });
@@ -1500,6 +1600,117 @@ async function requestOlderPage(
   }
   return { history: afterHistoryRequest(current, before), reads };
 }
+
+test('one older Codex request reduces sparse turns only when a page fits', async () => {
+  const turnsPerChunk = HISTORY_PAGE_TURNS / 2;
+  const chunkBytes = 64 * 1024;
+  const file = codexTranscript(6 * turnsPerChunk, 4096, false, 'priority');
+  const [meta, ...records] = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+  const settings = records.flatMap((record, index) => (record.includes('thread_settings_applied') ? [index] : []));
+  const chunks: string[] = [];
+  for (let index = 0; index < settings.length; index += turnsPerChunk) {
+    const body = records.slice(settings[index], settings[index + turnsPerChunk]).join('\n') + '\n';
+    const padding = JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: '' } });
+    chunks.push(
+      padding.replace('""', `"${'x'.repeat(chunkBytes - Buffer.byteLength(body + padding + '\n'))}"`) + '\n' + body,
+    );
+  }
+  const source = Buffer.from([meta, chunks.join('')].join('\n'));
+  fs.writeFileSync(file, source);
+  const revision = revisionOf(fs.statSync(file, { bigint: true }));
+  const tail = readCodexSession(file, 'sess', { maxTurns: 4, tailBytes: chunkBytes });
+  assert.equal(tail.turns.length, 4);
+  const createSession = codexReader.createCodexSessionReducer;
+  const createUsage = codexReader.createCodexUsageLineReducer;
+  let sessionBytes = 0;
+  let usageBytes = 0;
+  const sessionSpy = vi.spyOn(codexReader, 'createCodexSessionReducer').mockImplementation((...args) => {
+    const reducer = createSession(...args);
+    const push = reducer.pushLine;
+    reducer.pushLine = (record) => {
+      sessionBytes += Buffer.byteLength(typeof record === 'string' ? record : record.text);
+      push(record);
+    };
+    return reducer;
+  });
+  const usageSpy = vi.spyOn(codexReader, 'createCodexUsageLineReducer').mockImplementation((...args) => {
+    const reducer = createUsage(...args);
+    const push = reducer.pushLine;
+    reducer.pushLine = (line) => {
+      usageBytes += Buffer.byteLength(line);
+      return push(line);
+    };
+    return reducer;
+  });
+  try {
+    const initial = startSessionHistory<HistoryCursor>({ sessionId: 'sess', ...revision }, 100);
+    const { history, reads } = await requestOlderPage(
+      'codex',
+      file,
+      'sess',
+      initial,
+      tail,
+      HISTORY_PAGE_TURNS,
+      chunkBytes,
+    );
+    assert.equal(reads, 1);
+    const added = historyRecordsOutside(history.pages, tail).turns;
+    assert.equal(added.length, HISTORY_PAGE_TURNS - tail.turns.length);
+    assert.deepEqual(
+      added.at(-1)?.usageParts?.map((part) => part.serviceTier),
+      ['priority'],
+    );
+    const end = source.length - 4 * chunkBytes;
+    assert.equal(history.cursor?.end, end);
+    const records = source
+      .subarray(source.indexOf(10, end) + 1)
+      .toString('utf8')
+      .split('\n');
+    const expected = records.reduce((sum, line) => sum + Buffer.byteLength(line), 0);
+    assert.deepEqual([sessionBytes, usageBytes], [expected, expected]);
+  } finally {
+    sessionSpy.mockRestore();
+    usageSpy.mockRestore();
+  }
+});
+
+test('a sparse Codex page reduces its records at byte zero', async () => {
+  const file = codexTranscript(2, 256);
+  const signal = new AbortController().signal;
+  const aborted = vi.spyOn(signal, 'aborted', 'get');
+  let checks = 0;
+  aborted.mockImplementation(() => ++checks > 100);
+  try {
+    const result = await readCodexHistoryPageAsync(file, 'sess', null, { chunkBytes: 512, signal });
+    assert.ok(result.kind === 'page');
+    assert.equal(result.page.turns.length, 2);
+    assert.equal(result.page.nextOlderCursor, null);
+  } finally {
+    aborted.mockRestore();
+  }
+});
+
+test('an export page reduces sparse batches before byte zero', async () => {
+  const file = codexTranscript(2, 4096);
+  const adapter: SemanticSourceAdapter<null> = {
+    source: 'codex',
+    initialState: () => null,
+    accepts: () => true,
+    opensTurn: () => false,
+    parse: vi.fn<SemanticSourceAdapter<null>['parse']>(() => ({
+      turns: [],
+      compactions: [],
+      openRange: null,
+      adapterState: null,
+    })),
+  };
+  const result = await readSemanticHistoryPageAsync(file, 'sess', adapter, null, {
+    chunkBytes: 2048,
+    exportLimits: EXPORT_LIMITS,
+  });
+  assert.equal(result.kind, 'page');
+  assert.ok(vi.mocked(adapter.parse).mock.calls.length > 1);
+});
 
 for (const source of ['claude', 'codex'] as const) {
   test(`three ${source} pages add each turn exactly once and reach the first turn`, async () => {

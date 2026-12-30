@@ -290,6 +290,7 @@ import {
   structuralAgentStatus,
 } from './codex.ts';
 import {
+  codexAdapter,
   readCodexHistoryPage,
   readCodexHistoryPageAsync,
   readCodexSessionIncremental,
@@ -301,7 +302,8 @@ import {
   commitRepositoryOccurrence,
   type CommitRepositorySource,
 } from './codexhistory.ts';
-import { afterHistoryPage, historyRecordsOutside, startSessionHistory } from './historypages.ts';
+import { afterHistoryPage, HISTORY_PAGE_TURNS, historyRecordsOutside, startSessionHistory } from './historypages.ts';
+import { readSemanticHistoryPage } from './history.ts';
 import {
   powershellDispatchCommand,
   powershellDispatchExecution,
@@ -4571,6 +4573,124 @@ test('a malformed Codex record does not hide a valid unterminated completion', (
   assert.equal(result.read?.turns[0].summary, '- fixed the parser');
   assert.ok((result.checkpoint?.lineFragment.length ?? 0) > 0);
   assert.deepEqual(result.read, readCodexSession(file, 'sess'));
+});
+
+test.each([
+  ['direct', '{"type":"task_started","timestamp":"2026-08-25T12:00:00Z","payload":{"turn_id":"one"}}', true],
+  ['event', '{"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}', true],
+  ['response', '{"type":"response_item","payload":{"type":"task_started","turn_id":"one"}}', true],
+  ['array', '{"type":"event_msg","payload":{"type":["task_started"]}}', true],
+  ['escape', String.raw`{"type":"event_msg","payload":{"type":"t\u0061sk_started","turn_context":true}}`, true],
+  ['without timestamp', '{"type":"task_started","payload":{"turn_id":"one"}}', true],
+  ['without turn ID', '{"type":"task_started","timestamp":"2026-08-25T12:00:00Z","payload":{}}', true],
+  [
+    'mentioned name',
+    '{"type":"response_item","payload":{"type":"function_call_output","output":"task_started"}}',
+    false,
+  ],
+  ['nested name', '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"task_started"}}}', false],
+  [
+    'terminal escape',
+    String.raw`{"type":"response_item","payload":{"type":"function_call_output","output":"\u001b"}}`,
+    false,
+  ],
+] as const)('Codex counts turn-opening records in the %s form', (_name, text, expected) => {
+  const adapter = codexAdapter('sess', {}, null, HISTORY_PAGE_TURNS);
+  const record = { start: 0, end: Buffer.byteLength(text), text };
+  assert.equal(adapter.accepts(record), true);
+  assert.equal(adapter.opensTurn?.(record), expected);
+  assert.equal(codexAdapter('sess', {}, null, 1, EXPORT_LIMITS).opensTurn, undefined);
+});
+
+test('Codex pages count held starts and preserve the whole rollout across chunk boundaries', () => {
+  const chunkBytes = 64 * 1024;
+  const turnsPerChunk = HISTORY_PAGE_TURNS / 2;
+  const groups: object[][] = Array.from({ length: 7 }, () => []);
+  const childId = 'page-child';
+  const boundarySecond = 10 + 49 * 10;
+  const notice = currentChildNotification(boundarySecond + 5, childId, { completed: 'The parser keeps the result.' });
+  let following: object[] = [];
+  for (let index = 0; index < groups.length * turnsPerChunk; index++) {
+    const rows = tierTurn(index, { tier: index === 0 ? 'default' : undefined });
+    const group = groups[Math.floor(index / turnsPerChunk)];
+    group.push(...following);
+    following = [];
+    if (index === 49) {
+      const close = rows.pop()!;
+      rows.push(
+        ...currentSpawn('page-spawn', childId).map((row) => recordedAt(row, at(boundarySecond + 5))),
+        notice,
+        item('custom_tool_call', boundarySecond + 5, {
+          name: 'exec',
+          call_id: 'page-commit',
+          input: 'git commit -m "Keep the result"',
+        }),
+      );
+      following = [
+        toolOutput(
+          boundarySecond + 6,
+          'page-commit',
+          'Script completed\nExit code: 0\nOutput:\n[main f572f41] Keep the result\n 1 file changed, 1 insertion(+)\n',
+        ),
+        { timestamp: at(boundarySecond + 6), type: 'compacted', payload: { replacement_history: [notice.payload] } },
+        close,
+      ];
+    }
+    group.push(...rows);
+  }
+  const file = writeRollout([]);
+  const source =
+    jsonLines([tierMeta()]) +
+    groups
+      .map((rows, index) => {
+        const body = jsonLines(rows);
+        const first = (padding: string) =>
+          index === 3
+            ? tierSettings(309, 'priority', { notes: padding })
+            : item('function_call_output', 10 + index * turnsPerChunk * 10, { output: padding });
+        const paddingBytes = chunkBytes - Buffer.byteLength(jsonLines([first('')]) + body);
+        return jsonLines([first('x'.repeat(paddingBytes))]) + body;
+      })
+      .join('');
+  fs.writeFileSync(file, source);
+  const adapter = codexAdapter('sess', {}, undefined, HISTORY_PAGE_TURNS);
+  const baseline = { ...adapter, opensTurn: undefined };
+  const options = { chunkBytes, targetTurns: HISTORY_PAGE_TURNS };
+  const paged: Pick<ReturnType<typeof readCodexSession>, 'turns' | 'compactions'> = { turns: [], compactions: [] };
+  let cursor: NonNullable<Parameters<typeof readCodexHistoryPage>[2]> | null = null;
+  do {
+    const result: ReturnType<typeof readCodexHistoryPage> = readSemanticHistoryPage(
+      file,
+      'sess',
+      adapter,
+      cursor,
+      options,
+    );
+    assert.deepEqual(result, readSemanticHistoryPage(file, 'sess', baseline, cursor, options));
+    assert.ok(result.kind === 'page');
+    paged.turns.unshift(...result.page.turns);
+    paged.compactions.unshift(...result.page.compactions);
+    if (cursor && paged.turns.length === 2 * HISTORY_PAGE_TURNS) {
+      assert.ok(cursor.end > chunkBytes);
+      assert.ok(cursor.heldRecords.some((record) => adapter.opensTurn?.(record)));
+      assert.equal(result.page.nextOlderCursor?.end, cursor.end - chunkBytes);
+    }
+    cursor = result.page.nextOlderCursor;
+  } while (cursor);
+  const whole = wholeCodexRead(file);
+  assert.equal(whole.turns.length, groups.length * turnsPerChunk);
+  assert.deepEqual(
+    whole.turns.at(-1)?.usageParts?.map((part) => part.serviceTier),
+    ['priority'],
+  );
+  assert.ok((turnCost(whole.turns.at(-1)!).dollars ?? 0) > 0);
+  assert.deepEqual(
+    whole.turns[49].commits.map((commit) => commit.sha),
+    ['f572f41'],
+  );
+  assert.equal(whole.turns[49].agents[0]?.status, 'completed');
+  assert.ok(whole.compactions[0]?.subagentContext?.tokens);
+  assert.deepEqual(paged, { turns: whole.turns, compactions: whole.compactions });
 });
 
 test('Codex semantic pages preserve context written before a turn starts', () => {

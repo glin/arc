@@ -427,6 +427,8 @@ import { currentRecordsBySession, newCounts, transcriptReadCacheKey, type NewCou
 import {
   afterHistoryPage,
   afterHistoryRequest,
+  type HistoryPageOutcome,
+  type SessionHistory,
   historyAtWindow,
   historyBytes,
   historyEvictions,
@@ -436,6 +438,9 @@ import {
   historyRecordsOutside,
   followingStart,
   historyStateAfterRevision,
+  olderHistoryControl,
+  restartHistoryAfterStuckCursor,
+  restartHistoryCoverage,
   retainDisplacedWindow,
   staleCursorIsStuck,
   startSessionHistory,
@@ -504,6 +509,7 @@ import { emptyTrail, renamePlace, visitPlace } from './turnplaces';
 import { adoptLabelSession, labelsOf } from './turnlabels';
 import { isSearch, searchScope, searchScopeName, searchTurns, type SearchEntry } from './turnsearch.ts';
 import { dispatchPanelToHost, parsePanelToHost } from './webview/protocol.ts';
+import { createHistoryOwner } from './webview/history-control.ts';
 import { createSelectionPaint } from './webview/selection-paint.ts';
 import {
   BoundedTrailingScheduler,
@@ -8786,6 +8792,7 @@ function selectedWindowHarness(
     'afterHistoryPage',
     'historyRequestContinues',
     'afterHistoryRequest',
+    'restartHistoryAfterStuckCursor',
     'staleCursorIsStuck',
     'onlyGrew',
     'isDeepStrictEqual',
@@ -8848,6 +8855,7 @@ function selectedWindowHarness(
     afterHistoryPage,
     historyRequestContinues,
     afterHistoryRequest,
+    restartHistoryAfterStuckCursor,
     staleCursorIsStuck,
     onlyGrew,
     isDeepStrictEqual,
@@ -13836,6 +13844,7 @@ test('two loads of older history during the cold pass show the loading status at
     historyAtWindow,
     historyRequestContinues,
     afterHistoryRequest,
+    restartHistoryAfterStuckCursor,
     staleCursorIsStuck,
   });
   const session = {
@@ -13892,6 +13901,7 @@ test('loading older turns repaints the selected panel while a catalog refresh is
     historyAtWindow,
     historyRequestContinues,
     afterHistoryRequest,
+    restartHistoryAfterStuckCursor,
     staleCursorIsStuck,
   });
   const session = {
@@ -13944,6 +13954,169 @@ test('loading older turns repaints the selected panel while a catalog refresh is
     'the older-turn button stayed unchanged while its page loaded',
   );
   assert.equal(queued, 0, 'the older-turn status waited behind the busy catalog refresh');
+});
+
+function olderFooterFixture() {
+  const provider = selectedWindowHarness(async () => null, ['loadOlderHistory']);
+  const session = { ...provider.session, agent: 'codex', size: 1000 } as {
+    sessionId: string;
+    file: string;
+    size: number;
+    mtimeMs: number;
+    dev: number;
+    ino: number;
+  };
+  provider.session = session;
+  openSelectedPanel(provider);
+  provider.allSessions = () => [session];
+  provider.historyGeneration = 0;
+  provider.refreshFrom = () => {};
+  provider.completeSelectedWindow = async () => {};
+  provider.readWindows = new Map([[session.sessionId, { loadedTurns: 1 }]]);
+  const revision = provider.revisionOf(session) as Pick<typeof session, 'size' | 'mtimeMs' | 'dev' | 'ino'>;
+  type Cursor = { revision: typeof revision; pageEnd: number };
+  const history: Map<string, SessionHistory<Cursor>> = provider.history;
+  const overlap = turn({ agent: 'codex', sessionId: session.sessionId, startedAt: 100, finished: true });
+  const tail = { turns: [overlap], compactions: [] };
+  const drawn = { revision, read: tail };
+  provider.cache.set(session.file, drawn);
+  const current = () => history.get(session.sessionId) ?? startSessionHistory<Cursor>(session, 100);
+  const keep = (state: SessionHistory<Cursor>) => history.set(session.sessionId, state);
+  const page = (start: number, end: number, turns = tail.turns): HistoryPageOutcome<Cursor> => ({
+    kind: 'page',
+    turns,
+    compactions: [],
+    cursor: { revision, pageEnd: start },
+    ownedRange: { start, end },
+    openRange: null,
+  });
+
+  class Button extends EventTarget {
+    dataset = {};
+    setAttribute() {}
+  }
+  const posts: string[] = [];
+  let intersect: (() => void) | undefined;
+  const footer = createHistoryOwner({
+    document: { createElement: () => new Button() } as unknown as Document,
+    sendToHost: (message) => {
+      assert.ok(message.type === 'loadOlder' && message.session === session.sessionId && message.token);
+      posts.push(message.token);
+    },
+    hidden: new Set(),
+    hiddenEmpty: '',
+    startFirstProject: () => {},
+    observe: (_target, callback) =>
+      ({
+        observe() {
+          intersect = () =>
+            callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        },
+        disconnect() {
+          intersect = undefined;
+        },
+      }) as unknown as IntersectionObserver,
+  });
+  const request = async (explicit = false) => {
+    const state = current();
+    const control = olderHistoryControl({
+      sessionId: session.sessionId,
+      possible: true,
+      paged: state.requests > 0,
+      atBeginning: state.atBeginning,
+      busy: false,
+      failed: state.failed,
+      emptyRuns: state.emptyRuns,
+      requests: state.requests,
+      loadedTurns: tail.turns.length + historyRecordsOutside(state.pages, tail).turns.length,
+    });
+    const nodes = footer.footers(control && { ...control, session: session.sessionId });
+    footer.drawn(nodes);
+    const before = posts.length;
+    if (explicit) {
+      nodes[0].dispatchEvent(new Event('click'));
+    } else {
+      intersect?.();
+      intersect?.();
+    }
+    if (posts.length === before) return false;
+    assert.equal(posts.length, before + 1);
+    await provider.loadOlderHistory(session.sessionId);
+    return true;
+  };
+  return { provider, session, revision, overlap, tail, drawn, current, keep, page, posts, request };
+}
+
+test('the older footer keeps asking while requests advance through overlapping turns', async () => {
+  const f = olderFooterFixture();
+  const earlier = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 50, finished: true });
+  let edge = f.revision.size;
+  f.provider.readOlderHistoryPage = async (_session: unknown, cursor: { pageEnd: number } | null) => {
+    assert.equal(cursor?.pageEnd ?? f.revision.size, edge);
+    const end = edge;
+    edge -= 100;
+    return f.page(edge, end, edge === 300 ? [earlier] : f.tail.turns);
+  };
+  for (let request = 0; request < 3; request++) {
+    assert.equal(await f.request(), true);
+    assert.equal(f.current().pages.length, 0);
+  }
+  assert.equal(await f.request(), true);
+  assert.equal(f.posts.length, 4);
+  assert.deepEqual(
+    f.current().pages.map((page) => page.turns),
+    [[earlier]],
+  );
+});
+
+test('the older footer stops after replaying the visited range during a coverage restart', async () => {
+  const f = olderFooterFixture();
+  const newer = afterHistoryPage(f.current(), f.page(600, 700), f.tail, 100).history;
+  const visited = afterHistoryPage(newer, f.page(500, 600), f.tail, 100).history;
+  f.keep(visited);
+  const restart = () => f.keep(restartHistoryCoverage(f.current(), f.session, 200));
+  const displaced = turn({ sessionId: f.session.sessionId, startedAt: 80, finished: true });
+  const previous = { turns: [displaced, f.overlap], compactions: [] };
+  f.provider.cache.set(f.session.file, { ...f.drawn, read: previous });
+  let reads = 0;
+  f.provider.readOlderHistoryPage = async (_session: unknown, cursor: { pageEnd: number } | null) => {
+    assert.equal(cursor?.pageEnd ?? null, reads % 2 ? 600 : null);
+    if (reads++ === 0) {
+      const grown = { ...f.revision, size: 1100, mtimeMs: f.revision.mtimeMs + 1 };
+      Object.assign(f.session, grown);
+      f.provider.cache.set(f.session.file, { revision: grown, read: f.tail });
+      f.keep(retainDisplacedWindow(f.current(), previous, f.tail, 300));
+    }
+    return reads % 2 ? f.page(600, 700) : f.page(500, 600);
+  };
+  for (let request = 0; request < 3; request++) {
+    restart();
+    assert.equal(await f.request(), true);
+  }
+  assert.equal(await f.request(), false);
+  assert.equal(f.posts.length, 3);
+  assert.deepEqual(
+    f.current().pages.map((page) => [page.fromWindow, page.turns]),
+    [[true, [displaced]]],
+  );
+  restart();
+  assert.equal(await f.request(true), true);
+  assert.equal(f.posts.length, 4);
+});
+
+test('the older footer stops alternating readmissions and stuck cursor drops', async () => {
+  const f = olderFooterFixture();
+  const earlier = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 50, finished: true });
+  let reads = 0;
+  f.provider.readOlderHistoryPage = async () => (++reads % 2 ? f.page(500, 600, [earlier]) : { kind: 'stale' });
+  for (const [index, count] of [0, 1, 1, 2, 2, 3].entries()) {
+    assert.equal(await f.request(), true);
+    assert.equal(f.current().emptyRuns, count);
+    assert.equal(f.current().requests, index + 1);
+    assert.equal(f.current().pages.length, index % 2 === 0 ? 1 : 0);
+  }
+  assert.equal(await f.request(), false);
+  assert.equal(f.posts.length, 6);
 });
 
 test('a cold pass that ends hidden or before the repository scope hands on the triggers that waited', async () => {
@@ -18434,6 +18607,7 @@ test('older history during the first sliced walk waits for the commit and reads 
       historyAtWindow,
       historyRequestContinues,
       afterHistoryRequest,
+      restartHistoryAfterStuckCursor,
       staleCursorIsStuck,
     },
     ['loadOlderHistory'],

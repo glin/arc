@@ -265,6 +265,7 @@ export interface SemanticSourceAdapter<State> {
   source: AgentKind;
   initialState(file: string, revision: FileRevision): State;
   accepts(record: BufferedHistoryRecord): boolean;
+  opensTurn?(record: BufferedHistoryRecord): boolean;
   // The records that `scanOlderEvidence` receives. Absent uses `accepts`. When it is set, a read without export limits
   // cuts a record above 256 KiB and marks it reduced.
   acceptsEvidence?(record: BufferedHistoryRecord): boolean;
@@ -898,6 +899,15 @@ function* scanSemanticHistoryPage<State>(
   if (limits && cursor.heldRecords.some((record) => Buffer.byteLength(record.text) > limits.recordBytes))
     throw new ExportLimitError('record', limits.recordBytes);
   let held = cloneParserState(cursor.heldRecords);
+  let turnStarts = 0;
+  const countTurnStarts = (records: readonly BufferedHistoryRecord[]) => {
+    if (limits || !adapter.opensTurn) return;
+    for (const record of records) {
+      if (turnStarts >= targetTurns + 1) break;
+      if (adapter.opensTurn(record)) turnStarts++;
+    }
+  };
+  countTurnStarts(held);
   let parsedBytes = 0;
   let parseState = cloneParserState(cursor.adapterState);
   let byteCursor: BackwardLineCursor = {
@@ -1012,6 +1022,7 @@ function* scanSemanticHistoryPage<State>(
           throw new ExportLimitError('page', limits.pageBytes);
         held = [...older, ...held];
         heldBytes += olderBytes;
+        countTurnStarts(older);
         parsed = null;
       }
       if (limits) trimRanges(Math.max(0, limits.pageBytes - heldBytes - batch.cursor.fragment.length));
@@ -1030,6 +1041,10 @@ function* scanSemanticHistoryPage<State>(
       heldBytes < parsedBytes * 2 &&
       byteCursor.end > leadStart
     ) {
+      continue;
+    }
+    if (parsed === null && !atBeginning && !limits && adapter.opensTurn && turnStarts < targetTurns + 1) {
+      parsedBytes = heldBytes;
       continue;
     }
     parsed ??= adapter.parse(held, parseState, cursor.pageEnd);

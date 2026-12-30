@@ -833,6 +833,7 @@ import {
   olderHistoryControl,
   olderHistoryPossible,
   historyStateAfterRevision,
+  restartHistoryAfterStuckCursor,
   staleCursorIsStuck,
   startSessionHistory,
 } from './historypages';
@@ -24655,6 +24656,13 @@ export class PanelProvider implements vscode.Disposable {
         }
         if (outcome.kind === 'stale' && staleCursorIsStuck(applied.history, this.revisionOf(session))) {
           this.dropOlderHistory(sessionId);
+          const restarted = restartHistoryAfterStuckCursor(
+            applied.history,
+            session.file,
+            drawn?.revision,
+            this.revisionOf(session),
+          );
+          if (restarted) this.history.set(sessionId, restarted);
           break;
         }
         if (!historyRequestContinues(outcome, applied)) {

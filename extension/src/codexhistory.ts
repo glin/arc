@@ -901,11 +901,12 @@ export async function readCodexSessionIncrementalAsync(
   return { ...result, recoveryBytes, recoveryPending: recovery.status === 'pending' };
 }
 
-function codexAdapter(
+export function codexAdapter(
   sessionId: string,
   opts: CodexReadOptions,
   initialMeta: CodexSessionMeta | null | undefined,
   targetTurns: number,
+  exportLimits?: SemanticHistoryOptions['exportLimits'],
 ): SemanticSourceAdapter<CodexBackwardState> {
   return {
     source: 'codex',
@@ -924,6 +925,10 @@ function codexAdapter(
       priorTier: null,
     }),
     accepts: (record) => codexSessionLineMayAffectRead(record.text),
+    ...(!exportLimits && {
+      opensTurn: ({ text }) =>
+        (text.includes('task_started') || /\\u00[5-7]/.test(text)) && parseRecord(text)?.kind === 'task_started',
+    }),
     acceptsEvidence: (record) =>
       record.text.includes('task_started') || record.text.includes('thread_settings_applied'),
     parse: (records, backward) => {
@@ -1195,6 +1200,7 @@ export function readCodexHistoryPage(
         : readOptions,
       cursorMetaForSession(cursor, sessionId, options.exportLimits),
       options.exportLimits ? 1 : Math.max(1, options.targetTurns ?? 20),
+      options.exportLimits,
     ),
     cursor,
     options,
@@ -1220,6 +1226,7 @@ export function readCodexHistoryPageAsync(
         : readOptions,
       held === undefined && options.opening ? options.opening() : held,
       options.exportLimits ? 1 : Math.max(1, options.targetTurns ?? 20),
+      options.exportLimits,
     ),
     cursor,
     options,
