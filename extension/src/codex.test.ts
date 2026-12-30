@@ -2550,7 +2550,7 @@ test('a successful Claude print result becomes a priced child with its model spl
   assert.deepEqual(turn.agents[0], {
     id: CLAUDE_SESSION,
     invocationId: `exec-claude-4:${CLAUDE_SESSION}`,
-    description: 'Claude CLI',
+    description: 'claude -p',
     agentType: 'claude-cli',
     model: null,
     effort: null,
@@ -2827,6 +2827,97 @@ const claudeCliRow = (output?: string, command?: string, over?: Record<string, u
   claudeCommandResult({ item: claudeCliExecution(output, command, over) });
 const claudeCliCost = (row: ReturnType<typeof claudeCliRow>) =>
   row && [row.status, row.accepted, row.models.reduce((sum, part) => sum + (part.recordedCost ?? 0), 0)];
+
+test('a Claude print command gives its options only when it is plain', () => {
+  const read = (command: string, shell = 'bash', over?: Record<string, unknown>) => {
+    const row = claudeCommandResult(
+      {
+        item: claudeCliExecution(undefined, command, {
+          command: [shell, /^p/.test(shell) ? '-Command' : shell === 'cmd.exe' ? '/c' : '-lc', command],
+          parsed_cmd: [{ type: 'unknown', cmd: command }],
+          ...over,
+        }),
+      },
+      undefined,
+      false,
+      true,
+    );
+    return row && [row.name, row.model, row.effort];
+  };
+  const none = [null, null, null];
+  const run = 'claude -p go --model opus';
+  const opus = [null, 'opus', null];
+  const cases: [string, (string | null)[], string?][] = [
+    [
+      `claude -p "$(cat p)" -n 'Review it' --model=claude-haiku-4-5@20251001 --effort high 2>/dev/null`,
+      ['Review it', 'claude-haiku-4-5@20251001', 'high'],
+    ],
+    [`claude -p - --ax-screen-reader --model opus <<'EOF' 2>&1\n--effort high\nEOF`, opus],
+    [`claude -p 'say ''hi''' --model opus 2>$null # --effort low`, opus, 'powershell.exe'],
+    [`${run} --name "%X%"`, none, 'cmd.exe'],
+    [run, none, 'fish'],
+    [`${run} ${' '.repeat(16 * 1024)}`, none],
+    [`claude -p first --name first; claude --model haiku -p second`, none],
+    [`claude -p "go" --allowedTools "Bash(git log:*)" Read --model opus --effort high`, [null, 'opus', 'high']],
+    [`<#\nclaude -p go --name private\n#>`, none, 'pwsh'],
+    [`claude -p --debug -- --name private --model opus`, none],
+    [`claude -p go --new-option --model opus`, none],
+    [`${run} {--model,opus}`, none],
+    [`claude -p "\${@}" --model opus`, none],
+    [`claude -p $prompt --model opus`, none, 'powershell.exe'],
+    [`${run} &>log --model sonnet`, none],
+    [`claude -p go --model "$MODEL" --effort high`, none],
+    [`claude -p go -n "Review ""it""" --model opus`, none, 'powershell.exe'],
+    [`claude -p go --append-system-prompt "" --model opus`, none, 'powershell.exe'],
+    [`claude -p go --model sonnet --model opus -n a --name b --effort high`, [null, null, 'high']],
+    [`claude -p go --model default`, none],
+    [`claude -p go -n first >/dev/null; "claude" --model haiku -p second`, none],
+    [`claude.exe -p '"go' --name review --model opus --effort high`, none, 'powershell.exe'],
+    [`claude -p go --allowedTools -- --model opus`, none],
+    [`claude -p go --allowedTools=Read Write --model opus`, none],
+  ];
+  for (const [command, expected, shell] of cases) assert.deepEqual(read(command, shell), expected, command);
+  const raw = { command: ['claude', '-p', 'go --name private', '--model', 'opus'], parsed_cmd: undefined };
+  assert.deepEqual(read(run, 'bash', raw), none);
+  assert.deepEqual(read(run, 'bash', { command: ['bash', 'run.sh', run] }), none);
+});
+
+test('a direct run row takes its command name, and its cost popover does not read the command model or effort', () => {
+  const named = (id: string, seconds: number, result: Record<string, unknown>) => {
+    const command = `claude -p go -n ${id} --model claude-haiku-4-5 --effort high`;
+    return claudeCommandCompleted(seconds, id, result, {
+      command: ['bash', '-lc', command],
+      parsed_cmd: [{ type: 'unknown', cmd: command }],
+    });
+  };
+  const records = turnWithClaudeCommands(
+    named('priced', 4, claudePrintResult()),
+    named('failed', 5, claudePrintResult({ session_id: 'other', is_error: true, total_cost_usd: -1 })),
+  );
+  const [turn] = readCodexSession(writeRollout(records), 'sess').turns;
+  const card = toCard(turn, false, Date.parse(at(20)));
+  const delegated = card.chips.find((chip) => chip.metric === 'cost')!.detailList!.cost!.tabs[0].parts[1].rows;
+  assert.deepEqual(
+    delegated.map((row) => [row.label, row.count, row.value]),
+    [
+      ['Opus 5', '1 agent', '$3.24'],
+      ['Haiku 4.5', '1 agent', '$0.01'],
+      ['Model not recorded', '1 agent', 'cost unavailable'],
+    ],
+  );
+  const own = card.agents![0].figures.find((figure) => figure.metric === 'cost')!.record!.cost!;
+  assert.deepEqual(
+    own.sections.map((section) => section.detail),
+    ['', ''],
+  );
+  assert.deepEqual(
+    card.agents!.map((agent) => [agent.description, agent.model, agent.effort]),
+    [
+      ['priced', 'Opus 5', 'high'],
+      ['failed', 'Haiku 4.5', 'high'],
+    ],
+  );
+});
 
 test('a Claude run recorded with only aggregated output gives one priced row, also when the record repeats', () => {
   const completed = event('item_completed', 4, { item: claudeCliExecution() });

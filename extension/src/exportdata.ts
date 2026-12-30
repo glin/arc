@@ -708,6 +708,7 @@ export function projectTurn(
       ...(agent.outputRate ? { outputRate: agent.outputRate } : {}),
       ...(agent.outputRateModel ? { outputRateModel: agent.outputRateModel } : {}),
       effort: agent.effort,
+      ...(agent.requested ? { requested: { ...agent.requested } } : {}),
       status: agent.status,
       startedAt: agent.startedAt ?? null,
       durationMs: agent.durationMs,

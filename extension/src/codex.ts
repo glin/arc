@@ -153,6 +153,7 @@ import {
   type HiddenStatePolicy,
 } from './parserstate';
 import { ARC_IDENTITY } from './identity';
+import { claudePrintOptions, NO_CLAUDE_PRINT_OPTIONS, type ClaudePrintOptions } from './claudeprintoptions';
 import { codexHome } from './agentpaths';
 import { sessionScopeMatcher } from './sessionscope';
 import { isIdleCompactionTraceId, isReaderCompactionTraceId } from './codexcompactiontrace';
@@ -4155,6 +4156,10 @@ export interface ClaudeCommandResult {
   durationMs: number | null;
   models: ModelSpend[];
   status: 'done' | 'failed';
+  // What the command names, apart from what the result records. Read only for a row.
+  name: string | null;
+  model: string | null;
+  effort: string | null;
 }
 
 const CLAUDE_RESULT_MODEL_LIMIT = 32;
@@ -4702,33 +4707,70 @@ const CLAUDE_PRINT = /^\s*claude(?:\.exe|\.cmd)?\s+-p(?=[\s<]|$)/i;
 
 // How many command segments start with `claude -p`. Bash quoting and heredocs apply to the POSIX shells,
 // and PowerShell quoting and here-strings apply to PowerShell. Without a known shell, a run counts
-// only when both grammars find one, and the larger count holds.
-function claudePrintRuns(item: Record<string, unknown>): number {
+// only when both grammars find one, and the larger count holds. `options` is read only when asked for.
+function claudePrintRuns(
+  item: Record<string, unknown>,
+  describe: boolean,
+): {
+  count: number;
+  options: ClaudePrintOptions;
+} {
   const command = commandText(item, true);
+  const none = { count: 0, options: NO_CLAUDE_PRINT_OPTIONS };
   // Both scanners keep unquoted text as written, so a run that they find is also in the raw command.
-  if (!/claude(?:\.exe|\.cmd)?\s+-p/i.test(command)) return 0;
+  if (!/claude(?:\.exe|\.cmd)?\s+-p/i.test(command)) return none;
   const executable = commandExecutable(item);
-  if (/^(?:powershell|pwsh)$/.test(executable)) return powershellPrintRuns(command);
-  const posix = maskedShellScript(command)
-    .split(/[;&|\r\n]/)
-    .filter((part) => CLAUDE_PRINT.test(part)).length;
-  if (/^(?:ba|z|da|k)?sh$/.test(executable)) return posix;
-  const powershell = powershellPrintRuns(command);
-  return posix && powershell ? Math.max(posix, powershell) : 0;
+  const powershell = /^(?:powershell|pwsh)$/.test(executable);
+  const posix = /^(?:ba|z|da|k)?sh$/.test(executable);
+  const read = (starts: number[], code: string) => ({
+    count: starts.length,
+    options:
+      describe && starts.length === 1 && runsScript(item, command, powershell)
+        ? claudePrintOptions(command, code, starts[0], powershell)
+        : NO_CLAUDE_PRINT_OPTIONS,
+  });
+  const powershellRuns = () => {
+    const { starts, code } = powershellPrintStarts(command);
+    return read(starts, code);
+  };
+  if (powershell) return powershellRuns();
+  const masked = maskedShellScript(command);
+  const starts: number[] = [];
+  for (const part of masked.matchAll(/[^;&|\r\n]+/g)) {
+    if (CLAUDE_PRINT.test(part[0])) starts.push(part.index);
+  }
+  const bash = read(starts, masked);
+  if (posix) return bash;
+  const other = powershellRuns();
+  return bash.count && other.count ? { ...none, count: Math.max(bash.count, other.count) } : none;
 }
 
-function powershellPrintRuns(command: string): number {
-  const segments: string[] = [];
+// Whether the recorded argument array hands exactly this text to its shell.
+function runsScript(item: Record<string, unknown>, command: string, powershell: boolean): boolean {
+  const argv = item.command;
+  if (!Array.isArray(argv)) return false;
+  const flag = powershell ? /^-(?:command|c)$/i : /^-[a-z]*c$/;
+  const at = argv.findIndex((word, index) => index > 0 && typeof word === 'string' && flag.test(word));
+  return at > 0 && at === argv.length - 2 && argv[at + 1] === command;
+}
+
+// Also gives the command text outside quotes, here-strings and comments.
+function powershellPrintStarts(command: string): { starts: number[]; code: string } {
+  const starts: number[] = [];
+  let code = '';
   let segment = '';
+  let start = 0;
   let quote: "'" | '"' | null = null;
   let hereEnd: "'@" | '"@' | null = null;
   let hereLineOnlyWhitespace = false;
   let comment = false;
-  const finish = (): void => {
-    if (segment.trim()) {
-      segments.push(segment.trim());
+  // `next` is where the following segment can start.
+  const finish = (next: number): void => {
+    if (CLAUDE_PRINT.test(segment.trim())) {
+      starts.push(start);
     }
     segment = '';
+    start = next;
   };
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
@@ -4736,7 +4778,8 @@ function powershellPrintRuns(command: string): number {
     if (comment) {
       if (char === '\n' || char === '\r') {
         comment = false;
-        finish();
+        code += char;
+        finish(index + 1);
       }
       continue;
     }
@@ -4793,13 +4836,15 @@ function powershellPrintRuns(command: string): number {
       continue;
     }
     if (char === ';' || char === '&' || char === '|' || char === '\n' || char === '\r') {
-      finish();
+      finish(index + 1);
+      code += char;
       continue;
     }
     segment += char;
+    code += char;
   }
-  finish();
-  return segments.filter((part) => CLAUDE_PRINT.test(part)).length;
+  finish(command.length);
+  return { starts, code };
 }
 
 function parsedObject(text: string): Record<string, unknown> | null {
@@ -4886,6 +4931,8 @@ export function claudeCommandResult(
   payload: Record<string, unknown>,
   printed?: PrintedClaudeResults,
   remember = false,
+  // Only a row shows the command's options.
+  describe = false,
 ): ClaudeCommandResult | null {
   const item = isRecord(payload.item) ? payload.item : null;
   if (!item || str(item.type) !== 'CommandExecution') {
@@ -4899,7 +4946,7 @@ export function claudeCommandResult(
   const earlier = first !== undefined && first !== (commandId ?? '');
   // A command that runs no Claude session can print a saved result too.
   if (printed && remember) rememberClaudeResults(printed, commandId, results);
-  const runs = claudePrintRuns(item);
+  const { count: runs, options } = claudePrintRuns(item, describe);
   if (!runs) {
     return null;
   }
@@ -4911,6 +4958,7 @@ export function claudeCommandResult(
   const sessionId = str(result?.session_id);
   const durationMs = nonnegative(result?.duration_ms);
   const incomplete = (): ClaudeCommandResult => ({
+    ...options,
     accepted: false,
     commandId,
     invocationId: `claude-command:${commandId ?? 'unknown'}`,
@@ -5012,6 +5060,7 @@ export function claudeCommandResult(
     return cacheCreation > 0 ? { ...part, unclassifiedCacheWrite: cacheCreation } : part;
   });
   return {
+    ...options,
     accepted: true,
     commandId,
     invocationId: `${commandId}:${sessionId}`,
@@ -8015,17 +8064,21 @@ function reduceCodexSessionLine(
         }
       }
       // The usage reducer read this record first and remembered its results.
-      const claudeResult = claudeCommandResult(payload, state.usageState);
+      const claudeResult = claudeCommandResult(payload, state.usageState, false, true);
       if (claudeResult) {
         const commandKey = claudeResult.commandId ?? `source:${sourceStart}`;
         const seen = state.seenClaudeCommands[commandKey];
         const row: TurnAgent = {
           id: claudeResult.sessionId,
           invocationId: claudeResult.invocationId,
-          description: 'Claude CLI',
+          description: claudeResult.name ?? 'claude -p',
           agentType: 'claude-cli',
+          // Cost figures read `model` and `effort`, so what the command asks for stays apart from them.
           model: null,
           effort: null,
+          ...(claudeResult.model || claudeResult.effort
+            ? { requested: { model: claudeResult.model, effort: claudeResult.effort } }
+            : {}),
           spend: claudeResult.models,
           spendFound: claudeResult.accepted,
           spendPartial: !claudeResult.accepted,

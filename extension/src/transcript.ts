@@ -211,6 +211,9 @@ export interface TurnAgent {
   ownModel?: string;
   ownModelTiers?: import('./domain/model-identity').ModelTierIdentity[];
   effort: string | null;
+  // What a `claude -p` command asks for. Only the row's right side reads it: the model when no priced result
+  // records one, and the effort always.
+  requested?: { model: string | null; effort: string | null };
   // Recorded child usage grouped by pricing identity. Empty when no request usage is available.
   spend: ModelSpend[];
   outputRate?: import('./outputrate').OutputRate;

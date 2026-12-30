@@ -1681,8 +1681,8 @@ test('linked Claude command dollars stay exact through exported session and turn
           item: {
             type: 'CommandExecution',
             id: 'linked-claude',
-            command: ['claude', '-p', 'Read the recorded accounting.', '--output-format', 'json'],
-            parsed_cmd: [{ type: 'unknown', cmd: 'claude -p review --output-format json' }],
+            command: ['bash', '-lc', 'claude -p review --effort high --output-format json'],
+            parsed_cmd: [{ type: 'unknown', cmd: 'claude -p review --effort high --output-format json' }],
             status: 'completed',
             exit_code: 0,
             stdout: JSON.stringify({
@@ -1722,7 +1722,8 @@ test('linked Claude command dollars stay exact through exported session and turn
     const cost = manifest.stats[manifest.root].find((stat) => stat.metric === 'cost')! as unknown as SessionStatChip;
     const card = [...data.values()]
       .map((value) => value as { card?: import('./webview/payload-contracts').CardView })
-      .find((value) => value.card?.agents?.some((agent) => agent.description === 'Claude CLI'))!.card!;
+      .find((value) => value.card?.agents?.some((agent) => agent.description === 'claude -p'))!.card!;
+    assert.equal(card.agents![0].effort, 'high');
     const turnCost = card.chips!.find((stat) => stat.metric === 'cost')!;
     const linked = session.numbers.parts.find((part) => part.recordedCost === 3.25)!;
     assert.equal(linked.requestCountExact, false);

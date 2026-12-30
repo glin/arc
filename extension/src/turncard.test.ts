@@ -8368,7 +8368,7 @@ test('a Claude CLI child uses its recorded list cost without inventing a cache l
   const t = turn({
     agents: [
       agent({
-        description: 'Claude CLI',
+        description: 'claude -p',
         spendFound: true,
         spend: [
           {
@@ -8383,7 +8383,7 @@ test('a Claude CLI child uses its recorded list cost without inventing a cache l
     ],
   });
   assert.equal(costChip(toCard(t, false, NOW)), '$3.24');
-  assert.match(costDetail(t).join('\n'), /Claude CLI .* Opus 5: \$3\.24/);
+  assert.match(costDetail(t).join('\n'), /claude -p .* Opus 5: \$3\.24/);
   assert.match(costDetail(t).join('\n'), /Cache writes without a recorded lifetime: 100 tokens/);
   assert.match(costDetail(t).join('\n'), /Total recorded by Claude CLI at list price/);
   assert.equal(agentTokensOf(t), 460);
@@ -8463,7 +8463,7 @@ test('a partial Claude CLI child says the run reported no full cost, not that ne
   const t = turn({
     agents: [
       agent({
-        description: 'Claude CLI',
+        description: 'claude -p',
         agentType: 'claude-cli',
         spendFound: true,
         spendPartial: true,
@@ -15270,7 +15270,7 @@ test('the turn Delegated model rows sum to the heading when a dispatched session
     agents: [
       agent({
         id: 'child',
-        description: 'Claude CLI',
+        description: 'claude -p',
         agentType: 'claude-cli',
         spendFound: true,
         invocationId: 'a',
@@ -15304,7 +15304,7 @@ test('a Claude run without a price in a Codex command draws its state', () => {
     const turn = read(execution);
     const card = toCard(turn, false, NOW);
     assert.equal(card.agents.length, 1);
-    assert.equal(card.agents[0].description, 'Claude CLI');
+    assert.equal(card.agents[0].description, 'claude -p');
     return {
       state: [card.agents[0].state, card.agents[0].stateWord],
       detail: costDetail(turn).join('\n'),
@@ -15314,7 +15314,7 @@ test('a Claude run without a price in a Codex command draws its state', () => {
   const text = row(claudeCliExecution('Example report'));
   assert.deepEqual(text.state, ['done', '']);
   assert.deepEqual(text.cost, { dollars: 0, partial: true });
-  assert.match(text.detail, /Claude CLI.*cost unavailable/);
+  assert.match(text.detail, /claude -p.*cost unavailable/);
   assert.doesNotMatch(text.detail, /Still running|no billed usage/);
   const failed = row(claudeCliExecution('Example', undefined, { status: 'failed', exit_code: 1 }));
   assert.deepEqual(failed.state, ['failed', 'failed']);
@@ -15326,7 +15326,7 @@ test('a print row of a dispatched session keeps its amount and is not counted tw
   const print = (invocationId: string) =>
     agent({
       id: 'child',
-      description: 'Claude CLI',
+      description: 'claude -p',
       agentType: 'claude-cli',
       spendFound: true,
       invocationId,

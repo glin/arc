@@ -1688,11 +1688,11 @@ function agentCard(
   const launch = display.state === 'running' && agent.toolUseId ? launches.get(agent.toolUseId) : undefined;
   return {
     description: agent.description,
-    model: compactModel(agentModel(agent), labels),
+    model: compactModel(agentModel(agent) ?? agent.requested?.model ?? null, labels),
     ...(modelSpeed(agentModel(agent), agent.ownModelTiers)
       ? { speed: modelSpeed(agentModel(agent), agent.ownModelTiers) }
       : {}),
-    effort: agent.effort,
+    effort: agent.effort ?? agent.requested?.effort ?? null,
     figures: agentFigures(agent, display.state, rowPaths, now, runner, row, labels, rowWarnings),
     state: display.state,
     stateWord: display.stateWord,

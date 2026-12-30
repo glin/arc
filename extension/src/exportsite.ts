@@ -380,6 +380,7 @@ export function exportTurn(value: ExportTurn, agent: 'claude' | 'codex', session
       ...(agent.outputRate ? { outputRate: agent.outputRate } : {}),
       ...(agent.outputRateModel ? { outputRateModel: agent.outputRateModel } : {}),
       effort: agent.effort,
+      ...(agent.requested ? { requested: { ...agent.requested } } : {}),
       status: agent.status,
       startedAt: agent.startedAt,
       durationMs: agent.durationMs,

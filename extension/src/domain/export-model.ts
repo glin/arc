@@ -178,6 +178,7 @@ export interface ExportTurn {
     outputRate?: { output: number; milliseconds: number };
     outputRateModel?: string;
     effort: string | null;
+    requested?: { model: string | null; effort: string | null };
     status: string;
     startedAt: number | null;
     durationMs: number | null;

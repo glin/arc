@@ -151,7 +151,9 @@ A current Codex collaboration spawn supplies its recorded thread id and nickname
 
 `agentFigures` and `agentDisplay` in [`turncard.ts`](../extension/src/turncard.ts) own child figure allocation and wording, including the dollars, duration, output speed, commits, files, and tokens order. An unfinished child without live evidence reports no recorded ending rather than claiming continued work.
 
-Claude foreground tool counts come from Agent results. Background counts come from completion notices' `<tool_uses>`. Finished children without either count total their own calls. Codex children total their own calls. A Claude CLI row under a Codex parent supplies no tool count through that attachment path.
+Claude foreground tool counts come from Agent results. Background counts come from completion notices' `<tool_uses>`. Finished children without either count total their own calls. Codex children total their own calls. A `claude -p` row under a Codex parent supplies no tool count through that attachment path.
+
+A `claude -p` command that Codex ran gives one row. Its name is the command's `--name` or `-n`, and `claude -p` without one. The row shows the recorded model with the most tokens when a priced result records one, and the model that the command names with `--model` otherwise. An alias such as `opus` from the command names no version, and `default` shows no model. The effort always comes from the command's `--effort` value. These two command values appear only at the right of the row, and cost figures do not read them. [`claudeprintoptions.ts`](../extension/src/claudeprintoptions.ts) reads the three values only from a plain command that a POSIX shell or PowerShell runs: one short command with one `claude` run, known options, and no unquoted expansion. Any other command gives none of them, and an option given twice gives no value.
 
 `AgentRow` in [`webview/card-rows.ts`](../extension/src/webview/card-rows.ts) owns child navigation and figure keyboard controls.
 
