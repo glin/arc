@@ -1573,7 +1573,8 @@ test('derived cache drops saved dispatched facts of another facts version and ke
     const loaded = loadClaudeCache(file);
     const row = loaded.claudeChildReferences.get('/dispatched.jsonl');
     assert.equal(loaded.reuse?.rejectedRelationships, 0, `version ${version}`);
-    assert.equal(row?.sessionId, 'dispatched', `version ${version}`);
+    assert.ok(row, `version ${version}`);
+    assert.equal(row.sessionId, 'dispatched', `version ${version}`);
     assert.equal(row.dispatch, undefined, `version ${version}`);
   }
   const parentCache = JSON.parse(currentBytes);

@@ -333,12 +333,14 @@ import {
   aggregateUsageEvents,
   indexSpendFile,
   loadSpendLedger,
+  normalizeWorkspace,
   publicProjectSpendPrice,
   discoverCodexSessionSpendSources,
   sessionSpendPartsBySession,
   saveSpendLedger,
   spendLedgerFile,
 } from './projectspend.ts';
+import { parseSpendLedger } from './projectspendstate.ts';
 import { RETAINED_COMPACTIONS } from './parserstate.ts';
 import { estimateCodexContext, inspectCodexContext, readCodexContext, CODEX_CONTEXT_ITEMS } from './codexcontext.ts';
 import { normalizeContext, type ContextIdentity } from './domain/context-detail';
@@ -10001,7 +10003,9 @@ test.each([
 ] as const)(
   'an earlier build keeps every total of a ledger saved during and after a canceled %s compaction',
   (_kind, trace) => {
-    // The earlier reader rejects the entire ledger for an unknown key. Keep its accepted keys independent of the writer.
+    // The generation 72 reader rejects an unknown key in its own generation. For others it keeps the totals
+    // and drops the parser state. Keep its accepted keys independent of the writer.
+    const validates = (kind: unknown, generation: unknown) => kind === 'codex' && generation === 72;
     const earlierKeys = new Set([
       'nativeCacheChild',
       'provider',
@@ -10071,21 +10075,30 @@ test.each([
       );
       const storage = tempDir('earlier-build-spend-');
       saveSpendLedger(storage, 'workspace', indexed);
-      const saved = JSON.parse(fs.readFileSync(spendLedgerFile(storage, 'workspace'), 'utf8')) as {
-        files: { parserState: Record<string, unknown> }[];
-      };
-      assert.deepEqual(
-        saved.files.map((record) => Object.keys(record.parserState).filter((key) => !earlierKeys.has(key))),
-        [[], []],
-        `${moment}: an earlier build rejects the ledger`,
-      );
+      const saved = JSON.parse(fs.readFileSync(spendLedgerFile(storage, 'workspace'), 'utf8'));
+      const earlier = parseSpendLedger(saved, normalizeWorkspace('workspace'), validates, normalizeWorkspace);
+      assert.ok(earlier, moment);
+      for (const record of earlier.files) {
+        if (validates(record.parserKind, record.parserGeneration)) {
+          assert.ok(record.parserState, moment);
+          assert.deepEqual(
+            Object.keys(record.parserState).filter((key) => !earlierKeys.has(key)),
+            [],
+            moment,
+          );
+        } else {
+          assert.equal(record.parserState, undefined, moment);
+        }
+      }
       const totals = (files: typeof indexed) =>
         files.map((record) => [
           record.turnCount,
           record.lifetimeBuckets!.map((bucket) => [bucket.model, bucket.usage]),
         ]);
       const loaded = loadSpendLedger(storage, 'workspace').files;
-      assert.deepEqual(totals(loaded), JSON.parse(JSON.stringify(totals(indexed))), moment);
+      const expected = JSON.parse(JSON.stringify(totals(indexed)));
+      assert.deepEqual(totals(earlier.files), expected, moment);
+      assert.deepEqual(totals(loaded), expected, moment);
       assert.deepEqual(
         loaded.map((record) => [record.turnCount, record.lifetimeBuckets!.length]),
         [

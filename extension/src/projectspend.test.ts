@@ -997,7 +997,7 @@ test('lifetime figures held or filled per session equal a calculation from scrat
     };
   };
   const cache = new SessionFiguresCache<Figures, Record<string, unknown>, Figures & { name: string }>();
-  let ops = 0;
+  let reused = 0;
   let recalculated = 0;
   let taken = 0;
   const filled = new Set<unknown>();
@@ -1047,17 +1047,21 @@ test('lifetime figures held or filled per session equal a calculation from scrat
       ]),
     );
     calculated.length = 0;
+    const previous = cache.last();
     const figures = cache.read(files, sources, calculate, assemble, pending, projection, quotedAt);
     assert.deepEqual(figures, scratch, `step ${step} after change ${change}`);
     assert.deepEqual(cache.last(), scratch);
-    ops++;
     recalculated += calculated.length;
-    // A session can disappear or fall back to an older value without a calculation. Count only the objects a fill made.
-    taken += Object.values(figures).filter((value) => filled.has(value)).length;
+    // Only a returned session can demonstrate reuse. Distinguish a fill from the previous read.
+    for (const [id, value] of Object.entries(figures)) {
+      if (calculated.includes(id)) continue;
+      if (filled.has(value)) taken++;
+      else if (previous?.[id] === value) reused++;
+    }
     filled.clear();
   }
   assert.ok(taken > 0, 'no read took a filled result');
-  assert.ok(recalculated < ops * sessions.length, 'every change recalculated every session');
+  assert.ok(reused > 0, 'every read replaced all the previous figures');
   assert.ok(recalculated > 0, 'the sequence changed nothing the figures read');
 });
 
