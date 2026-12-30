@@ -423,6 +423,7 @@ import {
   type Turn,
 } from './transcript';
 import { readClaudeSessionIncremental } from './claudehistory';
+import { moveHistoryCursor, type SourceHistoryCursor } from './history';
 import { currentRecordsBySession, newCounts, transcriptReadCacheKey, type NewCount } from './turnread';
 import {
   afterHistoryPage,
@@ -485,7 +486,7 @@ import {
   toCard,
   TURN_QUIET_MS,
 } from './turncard';
-import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
+import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence, type CodexHistoryCursor } from './codexhistory';
 import { RepositoryCommits, intentKey, nodeGitRunner } from './gitcommits';
 import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitRepositories } from './commitrepositories';
 import { relativeChangeAt } from './view/time';
@@ -7887,6 +7888,7 @@ function completeDiscoveryHarness(
     historyOfOtherPath,
     HISTORY_EMPTY_RUN_LIMIT,
     restartHistoryCoverage,
+    moveHistoryCursor,
     noteHarnessScopeMiss,
     backstopListingReady,
     foreignRolloutPaths,
@@ -8806,6 +8808,7 @@ function selectedWindowHarness(
     'afterHistoryRequest',
     'restartHistoryAfterStuckCursor',
     'restartHistoryCoverage',
+    'moveHistoryCursor',
     'HISTORY_EMPTY_RUN_LIMIT',
     'staleCursorIsStuck',
     'onlyGrew',
@@ -8873,6 +8876,7 @@ function selectedWindowHarness(
     afterHistoryRequest,
     restartHistoryAfterStuckCursor,
     restartHistoryCoverage,
+    moveHistoryCursor,
     HISTORY_EMPTY_RUN_LIMIT,
     staleCursorIsStuck,
     onlyGrew,
@@ -10534,14 +10538,24 @@ test('an older page that loads after the notice closes the row of its child', as
   provider.readWindows = new Map([['selected', { loadedTurns: 1 }]]);
   provider.allSessions = () => [provider.session];
   const middle = turn({ sessionId: 'selected', startedAt: Date.UTC(2026, 0, 1, 0, 0, 10) });
-  const cursors: (string | null)[] = [];
-  provider.readOlderHistoryPage = async (_session: unknown, cursor: { below: string } | null) => {
-    cursors.push(cursor?.below ?? null);
+  const cursors: (number | null)[] = [];
+  provider.readOlderHistoryPage = async (_session: unknown, cursor: SourceHistoryCursor<null> | null) => {
+    cursors.push(cursor?.pageEnd ?? null);
+    const pageEnd = cursor === null ? 2 : 1;
     return {
       kind: 'page',
       turns: [cursor === null ? middle : launching],
       compactions: [],
-      cursor: { below: cursor === null ? 'middle' : 'launch' },
+      cursor: {
+        source: 'claude',
+        sessionId: 'selected',
+        revision: provider.revisionOf(provider.session),
+        end: pageEnd,
+        pageEnd,
+        fragment: Buffer.alloc(0),
+        heldRecords: [],
+        adapterState: null,
+      } satisfies SourceHistoryCursor<null>,
       ownedRange: { start: 0, end: 1 },
       openRange: null,
     };
@@ -10555,7 +10569,7 @@ test('an older page that loads after the notice closes the row of its child', as
   grow(notice(30), answer(31, 'The review ended.'));
   await accept();
   await load();
-  assert.deepEqual(cursors, [null, 'middle'], 'the second page was not read from the held cursor');
+  assert.deepEqual(cursors, [null, 2], 'the second page was not read from the held cursor');
   assert.equal(provider.history.get('selected').failed, false);
   assert.equal(keptRow().status, 'completed', 'the loaded row holds no ending');
   assert.equal(keptRow().closedAt, Date.UTC(2026, 0, 1, 0, 0, 30));
@@ -13999,7 +14013,7 @@ function olderFooterFixture(refreshWindow = false) {
   };
   provider.readWindows = new Map([[session.sessionId, { loadedTurns: 1 }]]);
   const revision = provider.revisionOf(session) as Pick<typeof session, 'size' | 'mtimeMs' | 'dev' | 'ino'>;
-  type Cursor = { revision: typeof revision; pageEnd: number };
+  type Cursor = CodexHistoryCursor;
   const history: Map<string, SessionHistory<Cursor>> = provider.history;
   const overlap = turn({ agent: 'codex', sessionId: session.sessionId, startedAt: 100, finished: true });
   const tail = { turns: [overlap], compactions: [] };
@@ -14021,7 +14035,24 @@ function olderFooterFixture(refreshWindow = false) {
     kind: 'page',
     turns,
     compactions: [],
-    cursor: { revision: provider.revisionOf(session), pageEnd: start },
+    cursor: {
+      source: 'codex',
+      sessionId: session.sessionId,
+      revision: provider.revisionOf(session),
+      end: Math.max(0, start - 40),
+      pageEnd: start,
+      fragment: Buffer.from('record fragment'),
+      heldRecords: [{ start, end: start + 19, text: 'earlier turn record' }],
+      adapterState: {
+        meta: null,
+        copiedTurnIds: [],
+        copiedTurnRanges: [],
+        resolvedLegacyRanges: [],
+        evidenceTurnOffsets: {},
+        evidenceReachedBeginning: false,
+        priorTier: null,
+      },
+    },
     ownedRange: { start, end },
     openRange: null,
   });
@@ -14294,6 +14325,45 @@ test('a refusal of an older cursor leaves the cursor rebased by an accepted wind
   );
 });
 
+test('an older page rereads its turn text when an accepted window moves the cursor', async () => {
+  const f = olderFooterFixture();
+  const displaced = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 80, finished: true });
+  const newest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 120, finished: true });
+  f.drawn.read = { turns: [displaced, f.overlap], compactions: [] };
+  const earlier = f.loadPage();
+  const cursor = f.current().cursor;
+  assert.ok(cursor?.heldRecords.length);
+  const updated = turn({
+    agent: 'codex',
+    sessionId: f.session.sessionId,
+    startedAt: 30,
+    finished: true,
+    prompt: 'fresh prompt',
+  });
+  const old = { ...updated, prompt: 'saved prompt' };
+  const inFlight = f.page(400, 500, [old]);
+  f.reply(() => {
+    if (f.cursors.length === 1) {
+      f.append([f.overlap, newest]);
+      return inFlight;
+    }
+    return f.page(400, 500, [updated]);
+  });
+
+  assert.equal(await f.request(), true);
+  assert.deepEqual(
+    f.current().pages.flatMap((page) => page.turns),
+    [earlier, displaced, updated],
+  );
+  assert.equal(f.cursors.length, 2);
+  assert.equal(f.cursors[0], cursor);
+  const moved = f.cursors[1];
+  assert.ok(moved);
+  assert.equal(moved.pageEnd, cursor.pageEnd);
+  assert.deepEqual(moved.heldRecords, []);
+  assert.deepEqual(moved.revision, f.provider.revisionOf(f.session));
+});
+
 test('a page of a replacement file does not join the drawn older pages', async () => {
   const f = olderFooterFixture();
   f.loadPage();
@@ -14422,6 +14492,9 @@ test.each([
       shown && finished,
     );
     if (keeps) {
+      assert.ok(cursor.heldRecords.length && cursor.fragment.length);
+      assert.deepEqual(f.current().cursor?.heldRecords, []);
+      assert.equal(f.current().cursor?.fragment.length, 0);
       const oldest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 20, finished: true });
       f.reply(() => f.page(50, 100, [oldest]));
       assert.equal(await f.request(), true);

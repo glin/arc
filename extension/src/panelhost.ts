@@ -817,6 +817,7 @@ import {
 } from './derivedcache';
 import { drawnSessionCards } from './sessiondetails';
 import { resumeCommand } from './domain/resume';
+import { moveHistoryCursor } from './history';
 import {
   SessionHistory,
   HistoryPageOutcome,
@@ -24741,9 +24742,16 @@ export class PanelProvider implements vscode.Disposable {
         }
         const current = this.history.get(sessionId) ?? held;
         const contentChanged = outcome.kind === 'stale' && outcome.reason === 'content';
-        // A window accepted during a read from a cursor can restart coverage and clear the cursor. The reply then reads
-        // below a turn that left the tail, so the next attempt reads again from the restarted history.
-        if (!contentChanged && held.cursor !== null && current.cursor === null) {
+        // A cleared cursor restarts coverage. A fresh empty anchor marks a moved cursor.
+        // Retry pages from the previous cursor so they do not restore saved text.
+        if (
+          !contentChanged &&
+          held.cursor !== null &&
+          (current.cursor === null ||
+            (outcome.kind === 'page' &&
+              current.cursor.firstBytes !== held.cursor.firstBytes &&
+              current.cursor.firstBytes?.bytes.length === 0))
+        ) {
           continue;
         }
         // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
@@ -25224,6 +25232,9 @@ export class PanelProvider implements vscode.Disposable {
       return;
     }
     if (scanning && !keepsCoverage) updated = restartHistoryCoverage(updated, current, usedAt);
+    if (scanning && keepsCoverage && retained.cursor && !sameProgressiveRevision(previous.revision, result.revision)) {
+      updated = { ...updated, cursor: moveHistoryCursor(retained.cursor, result.revision) };
+    }
     const pages = applyClaudeCompletionsToPages(updated.pages, result.value.read.taskCompletions);
     if (pages !== updated.pages) updated = { ...updated, pages };
     if (held || updated.pages.length) {
