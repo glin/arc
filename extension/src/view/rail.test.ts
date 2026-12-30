@@ -1117,7 +1117,7 @@ test('Active hides at a count of 0 only while unselected', () => {
   assert.deepEqual(kinds(null, ''), []);
 });
 
-test('an unchecked positive-match lens stays hidden even when selected', () => {
+test('a positive-match lens that is not a quick filter stays hidden even when selected', () => {
   const counts = { running: 1, warm: 0, expiring: 2, active: 7, unread: 12, input: 3 };
   const controls = (query: string, quick: readonly RailLens[]) =>
     railCountButtons(counts, { ...ALL_LENS, query }, HEAD_WORDS, quick).map((count) => count.control);

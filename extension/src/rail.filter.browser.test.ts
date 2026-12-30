@@ -227,7 +227,7 @@ test('empty status filters stay selectable before matching sessions exist', { ti
     assert.equal(
       await reloaded.locator('[data-control="railcount:running"]').count(),
       0,
-      'a selected unchecked shortcut stayed visible',
+      'a selected lens kept its button after its quick filter was removed',
     );
     assert.equal(await reloaded.locator('[data-control="raillens:running"]').getAttribute('aria-checked'), 'true');
   } finally {

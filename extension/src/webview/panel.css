@@ -7506,7 +7506,8 @@ button.railfilterlabel:focus-visible {
   display: none;
 }
 /* The words hold the width of their semibold form, so the box keeps its width when the choice turns on. The pills of
-   the Model menu and the View menu's Filter row do the same, so a choice does not move the pills beside it. */
+   the Model menu and the View menu's Filter row do the same, so a choice does not move the pills beside it. The
+   exported page's Filter pills are the exception, because they have no data-words. */
 .context-idle-words {
   display: inline-block;
   vertical-align: top;
