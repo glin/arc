@@ -3778,6 +3778,10 @@ function flatDetailList(list: StatDetailList, headLines: string[] = [], closed =
   ];
 }
 
+function closedCostDetail(list: StatDetailList, detail: string): string {
+  return list.entries.some((entry) => entry.unnamed) ? flatDetailList(list, [], true).join('\n') : detail;
+}
+
 export interface SessionContextDetail {
   entries: StatDetailEntry[];
   footer?: string[];
@@ -4766,16 +4770,17 @@ function chipsOf(
         : []),
       ...writeWarnings,
     ];
+    const detail = flatDetailList(detailList).join('\n');
     chips.push({
       kind: 'plain',
       metric: 'cost',
       label: cost + (total.partial ? '+' : ''),
-      detail: flatDetailList(detailList).join('\n'),
+      detail,
       detailList,
       ...(warnings.length ? { warnings } : {}),
       // The name reaches the figure itself only beside a warning. The turn head's label always reads it.
       ...(warnings.length || turn.agents.length || dispatched.length
-        ? { name: flatDetailList(detailList, [], true).join('\n'), headDetail: true as const }
+        ? { name: closedCostDetail(detailList, detail), headDetail: true as const }
         : {}),
     });
   }
@@ -8120,7 +8125,7 @@ export function sessionCostProjection(
         ...warnings.map(cacheWriteWarningCondition),
       ]),
     ];
-    chip.name = flatDetailList(detailList, [], true).join('\n');
+    chip.name = closedCostDetail(detailList, chip.detail);
     chip.headDetail = true;
   }
   return { stats: [chip], total };
