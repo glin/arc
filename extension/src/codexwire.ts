@@ -1,7 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readTailLines } from './apierrorresume';
 import { canonicalServiceTier, isServiceTier, type RequestedServiceTier, type ServiceTier } from './launchpolicy';
-import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
+import {
+  fastModelChoice,
+  unavailableDefaults,
+  type AppliedDefaults,
+  type ServiceTierEvidence,
+} from './view/model-picks';
 import { contextNumber, type CodexAutoCompact } from './domain/context-detail';
 import type { ListedModel } from './domain/model-catalog';
 import { SessionNameUncertain } from './sessionrename';
@@ -1008,12 +1013,10 @@ export class CodexWire {
     if (tier === 'default') return;
     const catalog = await this.models();
     if (!catalog) throw new Error(`Codex did not report its models, so Arc cannot confirm service tier ${tier}.`);
-    const entry = arr(catalog.data)
-      .map(obj)
-      .find((item) => item && (item.id === model || item.model === model));
-    const offered = model && entry ? offeredServiceTiers(entry) : undefined;
+    const choice = model ? fastModelChoice(readModels(catalog, 0)?.models ?? [], model) : null;
+    const offered = choice?.serviceTiers;
     if (offered?.includes(tier)) return;
-    const name = model ? codexModelLabel(str(entry?.displayName) ?? model) : 'the selected model';
+    const name = model ? (choice?.label ?? codexModelLabel(model)) : 'the selected model';
     // Only a reported speed list supports saying that Fast is not available.
     if (tier !== 'priority') throw new Error(`Codex does not offer service tier ${tier} for ${model || name}.`);
     throw new Error(
@@ -2309,7 +2312,7 @@ export class CodexWire {
         secret: false,
       });
     });
-    return { kind: 'question', id: itemId, questions: built, input: {}, toolUseId: itemId };
+    return { kind: 'question', id: itemId, questions: built, input: {}, toolUseId: itemId, sendsNothing: true };
   }
 
   // Whether an ask stays open after its turn ends. An async question does: nothing on the

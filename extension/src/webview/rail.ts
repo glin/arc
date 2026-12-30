@@ -1179,6 +1179,10 @@ function RailFilterPicker({
                   quick
                 ],
                 onClick: () => menu.toggleRailHeadLens(quick),
+                // A held Enter repeats the key, and a button clicks on each repeat.
+                onKeyDown: (event: KeyboardEvent) => {
+                  if (event.key === 'Enter' && event.repeat) event.preventDefault();
+                },
               },
               pinIcon(),
             ),
@@ -2230,11 +2234,16 @@ export function createRailRenderer(options: RailOptions): RailRenderer {
     if (!railFilterOpen || railFilterPop.hidden || !railFilterButton) {
       return;
     }
+    railFilterPop.style.width = '';
     // The menu scrolls in the space below its button, so the button stays in view.
     if (railFilterButton.isConnected) {
       const room = window.innerHeight - FLOAT_EDGE - railFilterButton.getBoundingClientRect().bottom - 4;
       railFilterPop.style.maxHeight = `${Math.max(0, room)}px`;
     }
+    // A scrollbar takes its width from the pills, so the menu grows by that width as far
+    // as the panel allows. An overlay scrollbar takes none.
+    const scrollbar = railFilterPop.offsetWidth - railFilterPop.clientWidth - 2 * railFilterPop.clientLeft;
+    if (scrollbar > 0) railFilterPop.style.width = `${railFilterPop.offsetWidth + scrollbar}px`;
     placeFloat(window, railFilterPop, railFilterButton, { gap: 4, overflow: 'slide' });
   };
   const drawRailFilterPop = (focusControl?: string | null) => {

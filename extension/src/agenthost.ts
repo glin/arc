@@ -3463,6 +3463,23 @@ export class UsageReadQueue {
       }
     }
   }
+  // Attempts that an interrupted reading left unfinished, for a later reading to publish to.
+  private readonly handed = new Map<string, number[]>();
+  handOver(agent: string, operation?: number): void {
+    const active = this.active.get(agent);
+    if (!active || active.operation !== operation) return;
+    const attempts = active.attempt === undefined ? [...active.joined] : [active.attempt, ...active.joined];
+    this.handed.set(agent, [...(this.handed.get(agent) ?? []), ...attempts]);
+    this.active.delete(agent);
+    active.release();
+  }
+  takeOver(agent: string, operation: number): void {
+    const active = this.active.get(agent);
+    if (active?.operation !== operation) return;
+    for (const attempt of this.handed.get(agent) ?? []) active.joined.add(attempt);
+    this.handed.delete(agent);
+  }
+
   dispose(): void {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
@@ -5229,7 +5246,9 @@ export class AgentHost {
               ...ask,
               recovery: {
                 blocked: true,
-                detail: 'The earlier answer has no confirmed delivery. Decline dismisses this saved question.',
+                detail: ask.sendsNothing
+                  ? 'The earlier answer has no confirmed delivery.'
+                  : 'The earlier answer has no confirmed delivery. Decline dismisses this saved question.',
               },
             };
         }
@@ -5257,7 +5276,7 @@ export class AgentHost {
               ? 'Answer the current agent request first, or dismiss this saved question.'
               : secret
                 ? 'Ask the agent for a fresh question in the Prompt box. Enter the secret only in that new question.'
-                : 'Answer continues the stopped session.';
+                : '';
       out.push({
         key: entry.ask.id,
         session: entry.session,

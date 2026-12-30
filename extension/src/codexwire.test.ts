@@ -18,7 +18,7 @@ import {
   turnOutcome,
 } from './codexwire.ts';
 import { WireEvent, Ask, RateLimit, GuardedAttempt, PromptUnconfirmed } from './agentwire.ts';
-import { toggleFastSelection } from './composerview.ts';
+import { askCard, toggleFastSelection } from './composerview.ts';
 import { SessionNameUncertain } from './sessionrename.ts';
 import * as path from 'node:path';
 import { sessionComponentsDiagnostics, type SessionComponentsWithheld } from './sessionskills';
@@ -4561,6 +4561,11 @@ test.each(['opening', 'refresh'] as const)(
 
 test('dismissing an async question sends Codex nothing and resolves the ask', async () => {
   const h = await askAsyncQuestionInTurn();
+  const [ask] = h.events.flatMap((e) => (e.kind === 'ask' ? [e.ask] : []));
+  assert.deepEqual(
+    askCard(ask, 'Codex').actions.map((action) => [action.label, action.name]),
+    [['Dismiss', 'Dismiss the agent question']],
+  );
   const sentBefore = h.sent.length;
   assert.equal(h.wire.answer(ASYNC_QUESTION_ITEM.id, { decision: 'deny', reason: 'dismissed' }), true);
   assert.equal(h.sent.length, sentBefore, 'no request waits on a dismissal, so nothing goes to Codex');
@@ -5787,12 +5792,19 @@ test('staging refuses an unsupported model and reports a catalog read failure ho
   await vi.waitFor(() => assert.equal(h.parsed().at(-1).method, 'model/list'));
   reply(h, { data: [{ id: 'model-a', serviceTiers: [] }] });
   await unsupported;
-  const dated = await fastThread(undefined, { thread: { id: THREAD }, model: 'gpt-6.1-sol-2026-10-01' });
-  const whole = assert.rejects(dated.wire.stageServiceTier('priority'), /available for gpt-6\.1-sol-2026-10-01\./);
-  await vi.waitFor(() => assert.equal(dated.parsed().at(-1).method, 'model/list'));
-  reply(dated, { data: [{ id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', serviceTiers: [{ id: 'priority' }] }] });
-  await whole;
-  dated.wire.close('test complete');
+  // A dated snapshot takes its model's row, and a model that the list lacks keeps its whole id.
+  for (const [model, listed] of [
+    ['gpt-6.1-sol-2026-10-01', true],
+    ['gpt-6.1-luna-2026-10-01', false],
+  ] as const) {
+    const dated = await fastThread(undefined, { thread: { id: THREAD }, model });
+    const staged = dated.wire.stageServiceTier('priority');
+    const checked = listed ? staged : assert.rejects(staged, /for gpt-6\.1-luna-2026-10-01\./);
+    await vi.waitFor(() => assert.equal(dated.parsed().at(-1).method, 'model/list'));
+    reply(dated, { data: [{ id: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', serviceTiers: [{ id: 'priority' }] }] });
+    await checked;
+    dated.wire.close('test complete');
+  }
   const unlisted = assert.rejects(
     h.wire.stageServiceTier('priority'),
     /Codex has not reported whether Fast is available for /,

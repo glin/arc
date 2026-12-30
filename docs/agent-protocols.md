@@ -105,7 +105,7 @@ Every Codex app-server starts with `CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DIS
 
 ### Explicit Codex service tiers
 
-Arc sends an explicit tier when it starts, resumes, or forks a thread and on later turns. It checks the model catalog that the child reports. `serviceTiers` takes precedence over the legacy `additionalSpeedTiers` list. Legacy `fast` means `priority`. Standard `default` needs no catalog entry. Arc refuses input when the catalog does not support a requested nonstandard tier.
+Arc sends an explicit tier when it starts, resumes, or forks a thread and on later turns. It checks the model catalog that the child reports. A dated model ID takes its model's catalog entry, and a deployed ID only an entry that names its deployment, by the rule in `fastModelChoice` of `view/model-picks.ts` that the check without a running child also uses. `serviceTiers` takes precedence over the legacy `additionalSpeedTiers` list. Legacy `fast` means `priority`. Standard `default` needs no catalog entry. Arc refuses input when the catalog does not support a requested nonstandard tier.
 
 Opening replies must report the requested normalized value in `serviceTier`. Arc refuses before sending any prompt if the reply omits that field, sets it to null, or reports a different tier. Model changes trigger another capability check before input. Each prompt keeps one model through its capability check, submission, and acceptance. Selections made during that check apply to later prompts. Clearing the selection retains the model from the latest accepted submission in send order. A rejected submission does not replace that model. Omitted tiers require neither catalog support nor acceptance metadata.
 

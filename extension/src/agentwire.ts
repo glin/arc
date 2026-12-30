@@ -88,6 +88,8 @@ export interface QuestionAsk {
   questions: Question[];
   input: Record<string, unknown>;
   toolUseId: string;
+  // Codex asked without waiting for the answer, so a refusal sends it nothing.
+  sendsNothing?: true;
   // `stopped` marks a saved question that no live session asks.
   recovery?: { blocked: boolean; detail: string; stopped?: boolean };
 }

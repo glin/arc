@@ -1098,6 +1098,9 @@ test('a question without choices can still be declined', () => {
     stopped.actions.map((action) => [action.label, action.name]),
     [['Dismiss', 'Dismiss the saved question']],
   );
+  // A saved question without a note adds no separator to the card's name.
+  const bare = askCard({ ...FREE_TEXT_QUESTION, recovery: { blocked: false, detail: '', stopped: true } }, 'Codex');
+  assert.equal(bare.name, bare.title);
   assert.deepEqual(fallback.choices, []);
   assert.deepEqual(fallback.decline, {
     label: 'Decline',

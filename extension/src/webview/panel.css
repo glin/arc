@@ -1115,6 +1115,9 @@ button.railtermmore:hover {
   border: 1px solid var(--edge);
   border-radius: 3px;
 }
+.controls select:hover:not(:disabled) {
+  border-color: var(--vscode-focusBorder);
+}
 .pickercaret {
   position: absolute;
   inset-block: 0;
@@ -5723,6 +5726,8 @@ button.sbread:hover {
 }
 #railfilterpop {
   width: min(23em, calc(100vw - 12px));
+  /* A menu that scrolls is wider by its scrollbar, and stays inside the panel. */
+  max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
   padding-bottom: 0.333em;
   overflow-y: auto;
@@ -7356,7 +7361,6 @@ button.railfilterlabel:focus-visible {
 .sessionlabelact {
   appearance: none;
   flex: none;
-  margin-left: 2px;
   border: 1px solid var(--edge);
   background: none;
   color: var(--vscode-textLink-foreground);
@@ -7364,10 +7368,6 @@ button.railfilterlabel:focus-visible {
   font-size: var(--t-small);
   white-space: nowrap;
   cursor: pointer;
-}
-/* Without labels the press starts its row, at the title's edge. */
-.sessionlabelact:first-child {
-  margin-left: 0;
 }
 .sessionlabels .sessionlabel,
 .sessionlabelact {

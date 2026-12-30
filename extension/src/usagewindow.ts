@@ -17,7 +17,17 @@ const MAX_SHARED_USAGE_REPAIR_CHECKS = 3;
 export class UsageLoginChecks {
   private readonly revisions = new Map<string, number>();
   private readonly pending = new Set<string>();
+  private readonly readers = new Map<string, number>();
   onSettled?: () => Promise<void>;
+
+  // A check that reads the account notes its change here. A window without figures or a key starts none.
+  noteReader(agent: string, revision: number): void {
+    this.readers.set(agent, revision);
+  }
+
+  hasReader(agent: string): boolean {
+    return this.readers.get(agent) === this.revision(agent);
+  }
 
   revision(agent: string): number {
     return this.revisions.get(agent) ?? 0;

@@ -34,7 +34,7 @@ A confirmed account key admits figures from any configuration folder with the sa
 
 Arc restores saved usage after it confirms the matching account key. A parsed Claude profile with different identity or no signed-in account clears its figures. The same update shows the new plan heading when the profile identifies the plan. A failed, incomplete, or oversized profile read leaves the key and figures in place.
 
-A Codex login file change clears the failed-read mark and account exclusion. Arc starts one idle read when the window already has Codex figures or a Codex key. The figures stay while Arc checks the login. A different or missing key from the account check clears the figures. Arc discards a limits answer without an account id and keeps the confirmed key and figures.
+A Codex login file change clears the failed-read mark and account exclusion. Arc starts one idle read when the window already has Codex figures or a Codex key. The figures stay while Arc checks the login. A different or missing key from the account check clears the figures. Arc discards a limits answer without an account id and keeps the confirmed key and figures. A usage reading that a login file change interrupts passes its unfinished refresh to that idle read, which publishes the figures of the login it confirms or why it failed. Another change during the idle read passes the refresh to the read of the newest change. A window without Codex figures or a Codex key starts no such read, and the interrupted refresh ends without figures.
 
 ## Usage across windows
 

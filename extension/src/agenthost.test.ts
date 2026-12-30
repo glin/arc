@@ -520,7 +520,8 @@ test.each(['disposal', 'abrupt replacement'])(
     assert.equal(card.questions[0].legend, 'Which option?');
     assert.equal(card.questions[0].multiSelect, true);
     assert.equal(card.questions[0].choices[0].label, 'One');
-    assert.match(card.detail, /continues the stopped session/);
+    assert.equal(card.answerBlocked, false);
+    assert.equal(card.detail, '');
     assert.equal(after.children.length, 0, 'restoration launched a provider');
     before.children[0].exit(0);
     before.host.dispose();

@@ -407,7 +407,7 @@ function AskCardView(props: {
         )
       : null,
     ...card.actions.map((action) => {
-      // Dismiss is Decline on a saved question, with the same look and control.
+      // Dismiss is Decline where the press sends nothing, with the same look and control.
       const kind = action.label === 'Dismiss' ? 'decline' : action.label.toLowerCase();
       return h(
         'button',

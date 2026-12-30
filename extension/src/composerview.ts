@@ -16,9 +16,11 @@ import {
   modelAfterPick,
   effortAfterPick,
   recordedChoice,
-  windowedChoice,
+  chosenModel,
+  fastModelChoice,
   type DefaultContext,
 } from './view/model-picks';
+export { chosenModel, fastModelChoice } from './view/model-picks';
 import { CARD_ACTIONS } from './view/card-words';
 import { CODEX_COMMANDS } from './domain/codex-commands';
 // Prepares Prompt box state, permission requests, and answers without importing `vscode`.
@@ -924,14 +926,6 @@ export function tierOffered(model: ModelChoice | null | undefined, tier: Service
   return model?.serviceTiers ? model.serviceTiers.includes(tier) : null;
 }
 
-export function fastModelChoice(models: readonly ModelChoice[], model: string): ModelChoice | null {
-  return (
-    chosenModel(models, model) ??
-    modelRan(models, model) ??
-    (model ? null : (models.find((item) => item.isDefault) ?? null))
-  );
-}
-
 // The API rejects fast requests on Opus 4.8, while Claude's model list still reports support for it.
 // https://platform.claude.com/docs/en/build-with-claude/fast-mode
 const FAST_REJECTED_MODEL = 'claude-opus-4-8';
@@ -1656,18 +1650,6 @@ const DEFAULT_EFFORT_LABEL = 'Effort not reported';
 
 // Effort label when the menu has no supported setting.
 const NO_EFFORT_LABEL = 'No effort setting';
-
-// Find the selected catalog value, its resolved model, then the value without an added window. Return null when none matches.
-// A model id that the default row shares with a named row resolves to the named row, which names the model.
-export function chosenModel(models: readonly ModelChoice[], model: string | undefined): ModelChoice | null {
-  const resolved = model ? models.filter((m) => m.resolvedModel === model) : [];
-  return (
-    models.find((m) => m.value === model) ??
-    resolved.find((m) => m.value !== 'default') ??
-    resolved[0] ??
-    windowedChoice(models, model)
-  );
-}
 
 // Resolve a reply's API model id, which never names its window.
 export function modelRan(models: readonly ModelChoice[], ran: string | null): ModelChoice | null {
@@ -6129,7 +6111,9 @@ export function askCard(ask: Ask, agent: string): AskCard {
     // The request state supplies the waiting message.
     detail: ask.recovery?.detail ?? '',
     detailFormat: 'prose',
-    name: ask.recovery ? `${title}. ${ask.recovery.detail}` : `${agent} is waiting for you with ${subject}.`,
+    name: ask.recovery
+      ? [title, ask.recovery.detail].filter(Boolean).join('. ')
+      : `${agent} is waiting for you with ${subject}.`,
     answerBlocked: ask.recovery?.blocked ?? false,
     questions: ask.questions.map((question, index) => {
       // Use the supplied short label, or the question number when it is absent.
@@ -6170,12 +6154,14 @@ export function askCard(ask: Ask, agent: string): AskCard {
         writtenPlaceholder: ASK_WRITTEN_PLACEHOLDER,
       };
     }),
-    // Decline lets the reader refuse a question request without filling its answers. On a saved question that no
-    // live session asks, the same press only removes the question.
+    // Decline lets the reader refuse a question request without filling its answers. Where the press sends the
+    // agent nothing, the button reads Dismiss.
     actions: [
       ask.recovery?.stopped
         ? { label: 'Dismiss', name: 'Dismiss the saved question', answer: REFUSED_ASK }
-        : { label: 'Decline', name: 'Decline the agent question', answer: REFUSED_ASK },
+        : ask.sendsNothing
+          ? { label: 'Dismiss', name: 'Dismiss the agent question', answer: REFUSED_ASK }
+          : { label: 'Decline', name: 'Decline the agent question', answer: REFUSED_ASK },
     ],
     answerLabel: 'Answer',
     answerName: count === 1 ? 'Answer the agent question' : `Answer all ${count} agent questions`,

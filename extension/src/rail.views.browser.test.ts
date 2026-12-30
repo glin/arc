@@ -492,7 +492,9 @@ test(
         'a reloaded panel drew the Active count its reader removed',
       );
       await restored.close();
-      await page.keyboard.press('Enter');
+      // A held Enter repeats the key, and one press changes the pin once.
+      for (let key = 0; key < 2; key++) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
       await page.evaluate(SETTLED);
       assert.equal(await active(), 'railheadlens:active', 'Enter moved focus off the pin');
       assert.deepEqual(await page.evaluate(state), { ...before, open: true, pins: [true, true, false, true] });

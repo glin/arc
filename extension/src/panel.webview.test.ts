@@ -21073,6 +21073,55 @@ test('a Codex limits reply without an account id leaves the window key and figur
   }
 });
 
+test('a login file change during a Codex reading passes the attempt to the check of that change', async () => {
+  const held = catalogUsageKeys.codex!;
+  const other = usageAccountKey('fixture-other', 'fixture-person');
+  // Each entry is the account that one check reads. A null key is a failed account read.
+  for (const { checks, phase, detail } of [
+    { checks: [{ key: held }], phase: 'success', detail: '' },
+    { checks: [{ key: other }], phase: 'success', detail: '' },
+    { checks: [{ key: null }], phase: 'failed', detail: 'Codex did not report its login.' },
+    { checks: [{ key: held, changes: true }, { key: other }], phase: 'success', detail: '' },
+  ]) {
+    let reads = 0;
+    const fixture = catalogRefreshFixture(undefined, undefined, {
+      realIdle: async (_plan, _spawner, _deadline, publish, _admit, onDiscovery) => {
+        const check = checks[reads++];
+        const account = { folder: 'default', key: check.key };
+        if ('changes' in check) fixture.watchers.change('/fixture/auth.json');
+        const failure = check.key ? '' : 'Codex did not report its login.';
+        const reading = { readAt: Date.now(), plan: '', complete: true, limits: [], spend: null };
+        if (onDiscovery!(null, 1000, account) && onDiscovery!(true, 1000, account, check.key !== null))
+          await publish?.(check.key ? reading : null, failure, account);
+        return { usage: null, usageFailure: failure, models: null, commands: [], commandOutcome: 'unanswered' };
+      },
+    });
+    let release = () => {};
+    Object.assign(fixture.control, {
+      live: true,
+      answer: { readAt: 42 },
+      holdUsage: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    const state = () => fixture.refreshStates.at(-1)!.agents.codex;
+    try {
+      const attempt = fixture.usageReads.begin(['codex'])!;
+      const read = fixture.ask('codex', true, undefined, undefined, attempt);
+      await vi.waitFor(() => assert.deepEqual(fixture.calls, ['usage live']));
+      fixture.watchers.change('/fixture/auth.json');
+      release();
+      await read;
+      await vi.waitFor(() => assert.deepEqual({ ...state() }, { phase, detail }));
+      assert.equal(reads, checks.length);
+      assert.ok(fixture.refreshStates.every(({ agents }) => agents.codex.phase !== 'empty'));
+    } finally {
+      release();
+      fixture.usageReads.dispose();
+    }
+  }
+});
+
 test('the Codex auth watcher starts one idle child for held usage and preserves figures until the login check', async () => {
   const starts: Array<() => void> = [];
   const replies = [

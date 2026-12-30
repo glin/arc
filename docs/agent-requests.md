@@ -18,7 +18,7 @@ Question bodies use block Markdown and timeline link navigation. Choices use inl
 
 Secrets use password inputs. Question tabs expose completion without exposing secret values. Beyond two tab rows, tabs omit answer values visually but retain complete non-secret answers in accessible names.
 
-Decline lets the child continue when a question is unreadable. Send answers open live requests before sending the prompt. Saved recovered questions stay open. Send describes this behavior in visible text, its accessible name, and its announcement.
+Decline lets the child continue when a question is unreadable. A live [Codex asynchronous question](question-recovery.md#codex-asynchronous-questions) has Dismiss instead. Send answers open live requests before sending the prompt. Saved recovered questions stay open. Send describes this behavior in visible text, its accessible name, and its announcement.
 
 Native radio and checkbox colors depend on VS Code's body theme class. Check them in the [isolated editor](isolated-editor.md#isolated-extension-host). A standalone browser lacks that class. The [keyboard contract](panel-accessibility.md#keyboard-and-screen-reader-contract) owns tab-strip navigation.
 

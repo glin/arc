@@ -103,6 +103,28 @@ export function recordedChoice(
   return one(windowed.length ? windowed : named) ?? null;
 }
 
+// Find the selected catalog value, its resolved model, then the value without an added window. Return null when none matches.
+// A model id that the default row shares with a named row resolves to the named row, which names the model.
+export function chosenModel(models: readonly ModelChoice[], model: string | undefined): ModelChoice | null {
+  const resolved = model ? models.filter((m) => m.resolvedModel === model) : [];
+  return (
+    models.find((m) => m.value === model) ??
+    resolved.find((m) => m.value !== 'default') ??
+    resolved[0] ??
+    windowedChoice(models, model)
+  );
+}
+
+// The catalog row whose speeds answer a Fast request, for a running session and for one without a process. A dated model
+// id finds its row, a deployed id only a row that names its deployment, and an empty id takes the default row.
+export function fastModelChoice(models: readonly ModelChoice[], model: string): ModelChoice | null {
+  return (
+    chosenModel(models, model) ??
+    recordedChoice(models, model, false) ??
+    (model ? null : (models.find((item) => item.isDefault) ?? null))
+  );
+}
+
 // Project the applied default onto a catalog row without changing any saved or wire value.
 // The projection uses the recorded-model resolver, so a model reads the same label before and after its first turn.
 export function defaultIdentity(models: readonly ModelChoice[], context: DefaultContext = {}): string | null {
