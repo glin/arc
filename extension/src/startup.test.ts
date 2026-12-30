@@ -423,7 +423,6 @@ import {
   type Turn,
 } from './transcript';
 import { readClaudeSessionIncremental } from './claudehistory';
-import { moveHistoryCursor, type SourceHistoryCursor } from './history';
 import { currentRecordsBySession, newCounts, transcriptReadCacheKey, type NewCount } from './turnread';
 import {
   afterHistoryPage,
@@ -486,7 +485,7 @@ import {
   toCard,
   TURN_QUIET_MS,
 } from './turncard';
-import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence, type CodexHistoryCursor } from './codexhistory';
+import { COMMIT_REPOSITORY_PARSER_VERSION, commitRepositoryOccurrence } from './codexhistory';
 import { RepositoryCommits, intentKey, nodeGitRunner } from './gitcommits';
 import { COMMIT_REPOSITORY_CHECK_MS, COMMIT_REPOSITORY_REDRAW_MS, CommitRepositories } from './commitrepositories';
 import { relativeChangeAt } from './view/time';
@@ -7888,7 +7887,6 @@ function completeDiscoveryHarness(
     historyOfOtherPath,
     HISTORY_EMPTY_RUN_LIMIT,
     restartHistoryCoverage,
-    moveHistoryCursor,
     noteHarnessScopeMiss,
     backstopListingReady,
     foreignRolloutPaths,
@@ -8238,7 +8236,6 @@ function completeDiscoveryHarness(
     'acceptsProgressiveResult',
     'preservesLoadedHistory',
     'loadedHistoryRevision',
-    'turnKey',
     'historyStateAfterRevision',
     'retainDisplacedWindow',
     'applyClaudeCompletionsToPages',
@@ -8316,7 +8313,6 @@ function completeDiscoveryHarness(
     acceptsProgressiveResult,
     preservesLoadedHistory,
     loadedHistoryRevision,
-    turnKey,
     historyStateAfterRevision,
     retainDisplacedWindow,
     applyClaudeCompletionsToPages,
@@ -8791,7 +8787,6 @@ function selectedWindowHarness(
     'sameProgressiveRevision',
     'preservesLoadedHistory',
     'loadedHistoryRevision',
-    'turnKey',
     'historyStateAfterRevision',
     'retainDisplacedWindow',
     'applyClaudeCompletionsToPages',
@@ -8808,7 +8803,6 @@ function selectedWindowHarness(
     'afterHistoryRequest',
     'restartHistoryAfterStuckCursor',
     'restartHistoryCoverage',
-    'moveHistoryCursor',
     'HISTORY_EMPTY_RUN_LIMIT',
     'staleCursorIsStuck',
     'onlyGrew',
@@ -8859,7 +8853,6 @@ function selectedWindowHarness(
     sameProgressiveRevision,
     preservesLoadedHistory,
     loadedHistoryRevision,
-    turnKey,
     historyStateAfterRevision,
     retainDisplacedWindow,
     applyClaudeCompletionsToPages,
@@ -8876,7 +8869,6 @@ function selectedWindowHarness(
     afterHistoryRequest,
     restartHistoryAfterStuckCursor,
     restartHistoryCoverage,
-    moveHistoryCursor,
     HISTORY_EMPTY_RUN_LIMIT,
     staleCursorIsStuck,
     onlyGrew,
@@ -10538,24 +10530,14 @@ test('an older page that loads after the notice closes the row of its child', as
   provider.readWindows = new Map([['selected', { loadedTurns: 1 }]]);
   provider.allSessions = () => [provider.session];
   const middle = turn({ sessionId: 'selected', startedAt: Date.UTC(2026, 0, 1, 0, 0, 10) });
-  const cursors: (number | null)[] = [];
-  provider.readOlderHistoryPage = async (_session: unknown, cursor: SourceHistoryCursor<null> | null) => {
-    cursors.push(cursor?.pageEnd ?? null);
-    const pageEnd = cursor === null ? 2 : 1;
+  const cursors: (string | null)[] = [];
+  provider.readOlderHistoryPage = async (_session: unknown, cursor: { below: string } | null) => {
+    cursors.push(cursor?.below ?? null);
     return {
       kind: 'page',
       turns: [cursor === null ? middle : launching],
       compactions: [],
-      cursor: {
-        source: 'claude',
-        sessionId: 'selected',
-        revision: provider.revisionOf(provider.session),
-        end: pageEnd,
-        pageEnd,
-        fragment: Buffer.alloc(0),
-        heldRecords: [],
-        adapterState: null,
-      } satisfies SourceHistoryCursor<null>,
+      cursor: { below: cursor === null ? 'middle' : 'launch' },
       ownedRange: { start: 0, end: 1 },
       openRange: null,
     };
@@ -10569,7 +10551,7 @@ test('an older page that loads after the notice closes the row of its child', as
   grow(notice(30), answer(31, 'The review ended.'));
   await accept();
   await load();
-  assert.deepEqual(cursors, [null, 2], 'the second page was not read from the held cursor');
+  assert.deepEqual(cursors, [null, 'middle'], 'the second page was not read from the held cursor');
   assert.equal(provider.history.get('selected').failed, false);
   assert.equal(keptRow().status, 'completed', 'the loaded row holds no ending');
   assert.equal(keptRow().closedAt, Date.UTC(2026, 0, 1, 0, 0, 30));
@@ -14013,7 +13995,7 @@ function olderFooterFixture(refreshWindow = false) {
   };
   provider.readWindows = new Map([[session.sessionId, { loadedTurns: 1 }]]);
   const revision = provider.revisionOf(session) as Pick<typeof session, 'size' | 'mtimeMs' | 'dev' | 'ino'>;
-  type Cursor = CodexHistoryCursor;
+  type Cursor = { revision: typeof revision; pageEnd: number };
   const history: Map<string, SessionHistory<Cursor>> = provider.history;
   const overlap = turn({ agent: 'codex', sessionId: session.sessionId, startedAt: 100, finished: true });
   const tail = { turns: [overlap], compactions: [] };
@@ -14035,24 +14017,7 @@ function olderFooterFixture(refreshWindow = false) {
     kind: 'page',
     turns,
     compactions: [],
-    cursor: {
-      source: 'codex',
-      sessionId: session.sessionId,
-      revision: provider.revisionOf(session),
-      end: Math.max(0, start - 40),
-      pageEnd: start,
-      fragment: Buffer.from('record fragment'),
-      heldRecords: [{ start, end: start + 19, text: 'earlier turn record' }],
-      adapterState: {
-        meta: null,
-        copiedTurnIds: [],
-        copiedTurnRanges: [],
-        resolvedLegacyRanges: [],
-        evidenceTurnOffsets: {},
-        evidenceReachedBeginning: false,
-        priorTier: null,
-      },
-    },
+    cursor: { revision: provider.revisionOf(session), pageEnd: start },
     ownedRange: { start, end },
     openRange: null,
   });
@@ -14071,12 +14036,12 @@ function olderFooterFixture(refreshWindow = false) {
     keep(afterHistoryPage(current(), page(500, 600, [earlier]), tail, 100).history);
     return earlier;
   };
-  const append = (turns = tail.turns) => {
+  const append = () => {
     Object.assign(session, { size: session.size + 100, mtimeMs: session.mtimeMs + 1 });
     const previous = provider.cache.get(session.file);
     const next = windowResult(1, provider.revisionOf(session));
     assert.ok(next.value.kind === 'window');
-    next.value.read.turns = turns;
+    next.value.read.turns = tail.turns;
     next.value.appendFrom = previous.revision;
     provider.updateHistoryAfterAcceptedWindow(session.sessionId, previous, next, session.file);
     provider.cache.set(session.file, { revision: next.revision, read: next.value.read });
@@ -14192,7 +14157,13 @@ test('the older footer stops after replaying the visited range during a coverage
   let reads = 0;
   f.provider.readOlderHistoryPage = async (_session: unknown, cursor: { pageEnd: number } | null) => {
     assert.equal(cursor?.pageEnd ?? null, reads % 2 ? 600 : null);
-    if (reads++ === 0) f.append();
+    if (reads++ === 0) {
+      const grown = { ...f.revision, size: 1100, mtimeMs: f.revision.mtimeMs + 1 };
+      Object.assign(f.session, grown);
+      f.provider.cache.set(f.session.file, { revision: grown, read: f.tail });
+      const current = { ...f.current(), size: grown.size, mtimeMs: grown.mtimeMs };
+      f.keep(retainDisplacedWindow(current, previous, f.tail, 300));
+    }
     return reads % 2 ? f.page(600, 700) : f.page(500, 600);
   };
   for (let request = 0; request < 3; request++) {
@@ -14325,45 +14296,6 @@ test('a refusal of an older cursor leaves the cursor rebased by an accepted wind
   );
 });
 
-test('an older page rereads its turn text when an accepted window moves the cursor', async () => {
-  const f = olderFooterFixture();
-  const displaced = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 80, finished: true });
-  const newest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 120, finished: true });
-  f.drawn.read = { turns: [displaced, f.overlap], compactions: [] };
-  const earlier = f.loadPage();
-  const cursor = f.current().cursor;
-  assert.ok(cursor?.heldRecords.length);
-  const updated = turn({
-    agent: 'codex',
-    sessionId: f.session.sessionId,
-    startedAt: 30,
-    finished: true,
-    prompt: 'fresh prompt',
-  });
-  const old = { ...updated, prompt: 'saved prompt' };
-  const inFlight = f.page(400, 500, [old]);
-  f.reply(() => {
-    if (f.cursors.length === 1) {
-      f.append([f.overlap, newest]);
-      return inFlight;
-    }
-    return f.page(400, 500, [updated]);
-  });
-
-  assert.equal(await f.request(), true);
-  assert.deepEqual(
-    f.current().pages.flatMap((page) => page.turns),
-    [earlier, displaced, updated],
-  );
-  assert.equal(f.cursors.length, 2);
-  assert.equal(f.cursors[0], cursor);
-  const moved = f.cursors[1];
-  assert.ok(moved);
-  assert.equal(moved.pageEnd, cursor.pageEnd);
-  assert.deepEqual(moved.heldRecords, []);
-  assert.deepEqual(moved.revision, f.provider.revisionOf(f.session));
-});
-
 test('a page of a replacement file does not join the drawn older pages', async () => {
   const f = olderFooterFixture();
   f.loadPage();
@@ -14449,97 +14381,6 @@ test.each(['page admission', 'a stuck cursor'])(
     assert.equal(replacedWindows.length, 1);
   },
 );
-
-test.each([
-  { name: 'a retained finished turn', finished: true, shares: true, shown: true, explicit: true, keeps: true },
-  { name: 'an unfinished turn', finished: false, shares: true, shown: true, explicit: true, keeps: false },
-  {
-    name: 'an unfinished turn that arrives after the scan reads a page',
-    finished: false,
-    shares: true,
-    shown: true,
-    explicit: true,
-    keeps: false,
-    later: true,
-  },
-  { name: 'a gap in the tail', finished: true, shares: false, shown: true, explicit: true, keeps: false },
-  { name: 'a session without an open panel', finished: true, shares: true, shown: false, explicit: true, keeps: false },
-  {
-    name: 'a history without an explicit page',
-    finished: true,
-    shares: true,
-    shown: true,
-    explicit: false,
-    keeps: false,
-  },
-])(
-  'an append preserves the older scan only with coverage, given $name',
-  async ({ finished, shares, shown, explicit, keeps, later }) => {
-    const f = olderFooterFixture();
-    const displaced = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 80, finished });
-    const next = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 120, finished: true });
-    if (!later) f.drawn.read = { turns: [displaced, f.overlap], compactions: [] };
-    if (explicit) f.loadPage();
-    f.keep(afterHistoryPage(f.current(), f.page(100, 500, [later ? f.overlap : displaced]), f.drawn.read, 100).history);
-    if (later) f.append([displaced, f.overlap]);
-    if (!shown) f.provider.hosts = [];
-    const cursor = f.current().cursor;
-    assert.ok(cursor);
-    f.append(shares ? [f.overlap, next] : [next]);
-    assert.equal(f.current().cursor?.pageEnd ?? null, keeps ? cursor.pageEnd : null);
-    assert.equal(
-      f.current().pages.some((page) => page.fromWindow && page.turns.includes(displaced)),
-      shown && finished,
-    );
-    if (keeps) {
-      assert.ok(cursor.heldRecords.length && cursor.fragment.length);
-      assert.deepEqual(f.current().cursor?.heldRecords, []);
-      assert.equal(f.current().cursor?.fragment.length, 0);
-      const oldest = turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt: 20, finished: true });
-      f.reply(() => f.page(50, 100, [oldest]));
-      assert.equal(await f.request(), true);
-      assert.equal(f.cursors[0]?.pageEnd, cursor.pageEnd);
-      assert.ok(f.current().pages.some((page) => page.turns.includes(oldest)));
-    }
-  },
-);
-
-test('a gap after several appends restarts a scan with an empty tail turn list', async () => {
-  const f = olderFooterFixture();
-  const finished = (startedAt: number) =>
-    turn({ agent: 'codex', sessionId: f.session.sessionId, startedAt, finished: true });
-  const earlier = f.loadPage();
-  f.keep(afterHistoryPage(f.current(), f.page(400, 500), f.tail, 100).history);
-  assert.deepEqual(f.current().scanTailTurnKeys, [turnKey(f.overlap)]);
-  const first = finished(110);
-  const second = finished(120);
-  f.append([f.overlap, first]);
-  f.append([first, second]);
-  const older = finished(30);
-  f.reply(() => f.page(300, 400, [older]));
-  assert.equal(await f.request(), true);
-  assert.deepEqual(f.current().scanTailTurnKeys, []);
-  assert.equal(f.current().cursor?.pageEnd, 300);
-
-  const missing = finished(130);
-  const newest = finished(140);
-  const oldest = finished(10);
-  f.reply(() => {
-    if (f.cursors.length === 2) {
-      f.append([newest]);
-      return { ...f.page(0, 300, [oldest]), cursor: null };
-    }
-    return f.page(1100, 1200, [missing]);
-  });
-  assert.equal(await f.request(), true);
-  assert.equal(f.current().atBeginning, false);
-  assert.deepEqual(
-    f.cursors.map((cursor) => cursor?.pageEnd ?? null),
-    [400, 300, null],
-  );
-  const cards = f.current().pages.flatMap((page) => page.turns);
-  assert.ok([earlier, older, f.overlap, first, second, missing].every((turn) => cards.includes(turn)));
-});
 
 test('a cold pass that ends hidden or before the repository scope hands on the triggers that waited', async () => {
   for (const ending of ['hidden', 'scope']) {

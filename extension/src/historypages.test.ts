@@ -56,9 +56,7 @@ import { claudeCostState, compaction, turn } from './turnfixtures.ts';
 import { turnKey } from './turnread.ts';
 import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
 import {
-  moveHistoryCursor,
   readSemanticHistoryPageAsync,
-  revisionFor,
   type SemanticSourceAdapter,
   type SemanticHistoryResult,
   type SourceHistoryCursor,
@@ -2117,85 +2115,6 @@ function writeClaudeParts(parts: readonly ClaudeRecords[]): string {
 }
 
 const promptsOf = (turns: readonly Turn[]) => turns.map((entry) => entry.prompt);
-
-for (const source of ['claude', 'codex'] as const) {
-  test.each(['next to the page boundary', 'in the middle', 'unchanged'] as const)(
-    `${source} rereads older turns after moving the cursor with a prompt %s`,
-    async (position) => {
-      const claudeParts = [
-        ...['one', 'two', 'three', 'four', 'five'].map(answeredTurn),
-        unansweredGroup('edge'),
-        ...['six', 'seven', 'eight', 'nine'].map(answeredTurn),
-      ];
-      const transcript = (extraTurns: number) =>
-        source === 'claude'
-          ? writeClaudeParts(claudeParts.slice(0, 8 + extraTurns))
-          : codexTranscript(9 + extraTurns, 64);
-      const file = transcript(0);
-      const read = async (cursor: HistoryCursor | null) => {
-        const options = { targetTurns: 3 };
-        const result =
-          source === 'claude'
-            ? await readClaudeHistoryPageAsync(file, 'sess', cursor as ClaudeHistoryCursor | null, options)
-            : await readCodexHistoryPageAsync(
-                file,
-                '01a032c9-1a92-7931-845c-723117d24dbe',
-                cursor as CodexHistoryCursor | null,
-                options,
-              );
-        assert.ok(result.kind === 'page', `Expected a page, received ${result.kind}`);
-        return result.page;
-      };
-      const cursor = (await read(null)).nextOlderCursor;
-      assert.ok(cursor?.heldRecords.length);
-      const unchanged = await read(cursor);
-      const expected = promptsOf(unchanged.turns);
-      assert.deepEqual(
-        expected,
-        source === 'claude'
-          ? ['ask four', 'ask five', 'lost edge']
-          : ['Generated request 4', 'Generated request 5', 'Generated request 6'],
-      );
-      if (source === 'claude') {
-        assert.ok(
-          cursor.heldRecords.some((record) => record.start > cursor.pageEnd && record.text.includes('Total cost')),
-        );
-      }
-
-      const append = (extraTurns: number) => {
-        const longer = fs.readFileSync(transcript(extraTurns));
-        fs.appendFileSync(file, longer.subarray(fs.statSync(file).size));
-      };
-      if (position !== 'unchanged') {
-        const index = position === 'next to the page boundary' ? 2 : 1;
-        const original = expected[index];
-        const revised = 'x'.repeat(original.length);
-        assert.ok(cursor.heldRecords.some((record) => record.text.includes(original)));
-        const offset = fs.readFileSync(file).indexOf(original);
-        assert.ok(offset >= 0 && offset < cursor.pageEnd);
-        const fd = fs.openSync(file, 'r+');
-        try {
-          assert.equal(fs.writeSync(fd, revised, offset, 'utf8'), original.length);
-        } finally {
-          fs.closeSync(fd);
-        }
-        append(1);
-        expected[index] = revised;
-      }
-
-      const accepted = revisionFor(file);
-      assert.ok(accepted);
-      const moved = moveHistoryCursor(cursor, accepted);
-      assert.deepEqual(moved.heldRecords, []);
-      if (position !== 'unchanged') append(2);
-      const continued = await read(moved);
-      assert.deepEqual(promptsOf(continued.turns), expected);
-      assert.deepEqual(continued.turns.map(turnKey), unchanged.turns.map(turnKey));
-      assert.deepEqual(continued.ownedRange, unchanged.ownedRange);
-      if (position === 'unchanged') assert.deepEqual(continued.turns, unchanged.turns);
-    },
-  );
-}
 
 async function claudePages(file: string, targetTurns: number) {
   const pages: Extract<Awaited<ReturnType<typeof readClaudeHistoryPageAsync>>, { kind: 'page' }>[] = [];

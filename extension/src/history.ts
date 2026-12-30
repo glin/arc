@@ -206,7 +206,7 @@ export interface SourceHistoryCursor<State = unknown> {
   revision: FileRevision;
   end: number;
   fragment: Buffer;
-  // The anchor for a plain cursor whose fragment is empty.
+  // The first bytes of the file, for a plain cursor at byte zero, which has no fragment.
   firstBytes?: ContentAnchor | null;
   pageEnd: number;
   heldRecords: BufferedHistoryRecord[];
@@ -217,26 +217,6 @@ export interface SourceHistoryCursor<State = unknown> {
   // The compressed rollout that the cursor read, and the SHA-256 of its bytes. Absent for a plain file.
   bodyFile?: string;
   bodyHash?: string;
-}
-
-export function moveHistoryCursor<Cursor extends SourceHistoryCursor>(
-  cursor: Cursor,
-  revision: FileRevision,
-): Cursor extends SourceHistoryCursor<infer State> ? SourceHistoryCursor<State> : never;
-export function moveHistoryCursor(cursor: SourceHistoryCursor, revision: FileRevision): SourceHistoryCursor {
-  // Records past the page boundary can settle its last older turn.
-  const end = cursor.heldRecords.reduce((end, record) => Math.max(end, record.end), cursor.pageEnd);
-  return {
-    source: cursor.source,
-    sessionId: cursor.sessionId,
-    revision,
-    end,
-    pageEnd: cursor.pageEnd,
-    adapterState: cursor.adapterState,
-    fragment: Buffer.alloc(0),
-    heldRecords: [],
-    firstBytes: { start: end, bytes: Buffer.alloc(0) },
-  };
 }
 
 export interface SemanticHistoryPage<State = unknown> {

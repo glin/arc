@@ -817,7 +817,6 @@ import {
 } from './derivedcache';
 import { drawnSessionCards } from './sessiondetails';
 import { resumeCommand } from './domain/resume';
-import { moveHistoryCursor } from './history';
 import {
   SessionHistory,
   HistoryPageOutcome,
@@ -24742,16 +24741,9 @@ export class PanelProvider implements vscode.Disposable {
         }
         const current = this.history.get(sessionId) ?? held;
         const contentChanged = outcome.kind === 'stale' && outcome.reason === 'content';
-        // A cleared cursor restarts coverage. A fresh empty anchor marks a moved cursor.
-        // Retry pages from the previous cursor so they do not restore saved text.
-        if (
-          !contentChanged &&
-          held.cursor !== null &&
-          (current.cursor === null ||
-            (outcome.kind === 'page' &&
-              current.cursor.firstBytes !== held.cursor.firstBytes &&
-              current.cursor.firstBytes?.bytes.length === 0))
-        ) {
+        // A window accepted during a read from a cursor can restart coverage and clear the cursor. The reply then reads
+        // below a turn that left the tail, so the next attempt reads again from the restarted history.
+        if (!contentChanged && held.cursor !== null && current.cursor === null) {
           continue;
         }
         // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
@@ -25206,34 +25198,19 @@ export class PanelProvider implements vscode.Disposable {
     const shown = this.hosts.some((host) => (this.hostSessions?.get(host) ?? this.showing) === sessionId);
     const now = Date.now();
     const current = { sessionId, size: result.revision.size, mtimeMs: result.revision.mtimeMs };
-    const read = result.value.read;
-    let retained = held ?? startSessionHistory<HistoryCursor>(current, now);
-    if (shown && result.revision.size > previous.revision.size) {
-      retained = retainDisplacedWindow(retained, previous.read, read, now);
-    }
-    const scanning = retained.cursor !== null && retained.pages.some((page) => !page.fromWindow);
-    let keepsCoverage = false;
-    if (scanning) {
-      const tailKeys = new Set(read.turns.map(turnKey));
-      const previousKeys = previous.read.turns.map(turnKey);
-      if (previousKeys.some((key) => tailKeys.has(key))) {
-        const missing = new Set(previousKeys.filter((key) => !tailKeys.has(key)));
-        for (const page of retained.pages) {
-          if (!missing.size) break;
-          for (const turn of page.turns) missing.delete(turnKey(turn));
-        }
-        keepsCoverage = missing.size === 0;
-      }
-    }
-    const usedAt = shown ? now : (held?.usedAt ?? now);
-    let updated = historyStateAfterRevision(retained, current, true, scanning ? undefined : read, usedAt);
+    let updated = historyStateAfterRevision(
+      held ?? startSessionHistory<HistoryCursor>(current, now),
+      current,
+      true,
+      result.value.read,
+      shown ? now : (held?.usedAt ?? now),
+    );
     if (!updated) {
       this.dropOlderHistory(sessionId);
       return;
     }
-    if (scanning && !keepsCoverage) updated = restartHistoryCoverage(updated, current, usedAt);
-    if (scanning && keepsCoverage && retained.cursor && !sameProgressiveRevision(previous.revision, result.revision)) {
-      updated = { ...updated, cursor: moveHistoryCursor(retained.cursor, result.revision) };
+    if (shown && result.revision.size > previous.revision.size) {
+      updated = retainDisplacedWindow(updated, previous.read, result.value.read, now);
     }
     const pages = applyClaudeCompletionsToPages(updated.pages, result.value.read.taskCompletions);
     if (pages !== updated.pages) updated = { ...updated, pages };
