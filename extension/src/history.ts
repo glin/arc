@@ -265,6 +265,8 @@ export interface SemanticSourceAdapter<State> {
   source: AgentKind;
   initialState(file: string, revision: FileRevision): State;
   accepts(record: BufferedHistoryRecord): boolean;
+  // The scan skips parsing when too few held records can open turns, so this check must identify every turn opener.
+  // Export pages ignore the check, and the scan never skips on this basis when the check is absent.
   opensTurn?(record: BufferedHistoryRecord): boolean;
   // The records that `scanOlderEvidence` receives. Absent uses `accepts`. When it is set, a read without export limits
   // cuts a record above 256 KiB and marks it reduced.
@@ -889,6 +891,7 @@ function* scanSemanticHistoryPage<State>(
   }
 
   const limits = options.exportLimits;
+  const opensTurn = limits ? undefined : adapter.opensTurn;
   const targetTurns = limits ? 1 : Math.max(1, options.targetTurns ?? 20);
   const chunkBytes = Math.max(1, Math.min(options.chunkBytes ?? 1024 * 1024, limits?.sliceBytes ?? Infinity));
   const charge = (record: BufferedHistoryRecord) =>
@@ -901,10 +904,10 @@ function* scanSemanticHistoryPage<State>(
   let held = cloneParserState(cursor.heldRecords);
   let turnStarts = 0;
   const countTurnStarts = (records: readonly BufferedHistoryRecord[]) => {
-    if (limits || !adapter.opensTurn) return;
+    if (!opensTurn) return;
     for (const record of records) {
       if (turnStarts >= targetTurns + 1) break;
-      if (adapter.opensTurn(record)) turnStarts++;
+      if (opensTurn(record)) turnStarts++;
     }
   };
   countTurnStarts(held);
@@ -1022,16 +1025,16 @@ function* scanSemanticHistoryPage<State>(
           throw new ExportLimitError('page', limits.pageBytes);
         held = [...older, ...held];
         heldBytes += olderBytes;
-        countTurnStarts(older);
         parsed = null;
       }
       if (limits) trimRanges(Math.max(0, limits.pageBytes - heldBytes - batch.cursor.fragment.length));
       byteCursor = batch.cursor;
       yield;
+      countTurnStarts(older);
     }
 
-    // Rebuild the reducer when the first relevant older batch arrives, retained input doubles, or the scan reaches the
-    // start of the page's lead or byte zero.
+    // The scan considers a parse when relevant records first arrive, held bytes double, or it reaches the lead start
+    // or byte zero.
     // Doubling limits repeated parsing while allowing an early stop at a nearby page boundary.
     const atBeginning = byteCursor.end === 0;
     if (
@@ -1043,7 +1046,8 @@ function* scanSemanticHistoryPage<State>(
     ) {
       continue;
     }
-    if (parsed === null && !atBeginning && !limits && adapter.opensTurn && turnStarts < targetTurns + 1) {
+    // Before byte zero, a parse cannot end the scan if it finds fewer turns than the page and its guard need.
+    if (parsed === null && !atBeginning && opensTurn && turnStarts < targetTurns + 1) {
       parsedBytes = heldBytes;
       continue;
     }

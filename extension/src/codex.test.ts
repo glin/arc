@@ -4599,7 +4599,6 @@ test.each([
   const record = { start: 0, end: Buffer.byteLength(text), text };
   assert.equal(adapter.accepts(record), true);
   assert.equal(adapter.opensTurn?.(record), expected);
-  assert.equal(codexAdapter('sess', {}, null, 1, EXPORT_LIMITS).opensTurn, undefined);
 });
 
 test('Codex pages count held starts and preserve the whole rollout across chunk boundaries', () => {

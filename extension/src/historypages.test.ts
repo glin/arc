@@ -1060,7 +1060,7 @@ test('older requests keep the lowest page start and clear a drop when they pass 
   const settled = afterHistoryRequest(apply(50, repeated), before);
   assert.equal(settled.oldestPageStart, 50);
   assert.equal(settled.emptyRuns, 0);
-  assert.equal(Object.hasOwn(settled, 'pagesDropped'), false);
+  assert.equal(settled.pagesDropped, undefined);
 });
 
 test('older requests count only pages they admit inside the visited range', () => {

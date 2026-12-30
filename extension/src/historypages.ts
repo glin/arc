@@ -23,8 +23,8 @@ export function historyBudgetBytes(mib: number): number {
 // Maximum page reads per request. `historyPageReads` scales the allowance with loaded turns, up to this ceiling.
 export const HISTORY_PAGE_READ_CEILING = 8;
 
-// Stop automatic requests after this many consecutive requests without progress.
-// The button remains available. Each request can read several pages.
+// Automatic requests stop after this many requests without progress since the last progress.
+// The button remains available, and each request can read several pages.
 export const HISTORY_EMPTY_RUN_LIMIT = 3;
 
 // Charge this many bytes per turn or compaction when JSON serialization fails.
@@ -489,14 +489,14 @@ export function historyRequestContinues<Cursor>(
   return outcome.kind === 'page' && applied.added === 0 && !applied.history.atBeginning;
 }
 
+// An earlier byte resets the count and clears the drop marker. Page admission resets the count, readmission after a
+// stuck cursor drops the pages preserves it, and other requests increment it.
 export function afterHistoryRequest<Cursor>(
   held: SessionHistory<Cursor>,
   before: SessionHistory<Cursor>,
 ): SessionHistory<Cursor> {
   if ((held.oldestPageStart ?? Infinity) < (before.oldestPageStart ?? Infinity)) {
-    const settled = { ...held, emptyRuns: 0 };
-    delete settled.pagesDropped;
-    return settled;
+    return { ...held, emptyRuns: 0, pagesDropped: undefined };
   }
   const added =
     held.pages.filter((page) => !page.fromWindow).length > before.pages.filter((page) => !page.fromWindow).length;
