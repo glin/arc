@@ -1,4 +1,4 @@
-// Panel usage metrics: daily counts of the panel controls, keys, commands, and committed queries
+// Panel usage metrics: daily counts of the panel controls, keys, commands, settings, and committed queries
 // the owner uses, for agents that tune the panel. They are internal. Arc records them only while
 // the `panel-usage` folder exists in the Arc home folder, and nothing leaves the machine.
 //
@@ -8,6 +8,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { PanelToHost } from './webview/protocol.ts';
+import { isSpeedChoice } from './composerview.ts';
+import { SETTING_KEYS, type SettingKey, type SettingType } from './settings.ts';
+import { CARD_LAYOUTS, PROMPT_POSITIONS, RESPONSE_TEXTS } from './view/timeline-layout.ts';
 import { USAGE_IDLE_MS, type UsageFocusReport } from './view/panel-usage-keys.ts';
 
 export const PANEL_USAGE_DIRECTORY = 'panel-usage';
@@ -102,6 +105,38 @@ const MESSAGE_COUNTED: Record<PanelToHost['type'], boolean> = {
   armComposer: false,
 };
 
+// How a file names the value of each Arc setting. A list names its own values, and any other value counts as `other`.
+// A path never reaches the file, which tells only whether the reader set one.
+// The compiler refuses a setting this map omits.
+const SETTING_VALUES: Record<SettingKey, 'switch' | 'number' | 'path' | readonly string[]> = {
+  maxSessions: 'number',
+  'diagnostics.log': 'switch',
+  agentIdleMinutes: 'number',
+  'autoCompact.whenIdle': 'switch',
+  'autoCompact.idleMinimum': 'number',
+  sessionCacheMiB: 'number',
+  'projectCost.historyDays': 'number',
+  claudePath: 'path',
+  codexPath: 'path',
+  'timeline.cardLayout': CARD_LAYOUTS,
+  'timeline.promptPosition': PROMPT_POSITIONS,
+  'timeline.response': RESPONSE_TEXTS,
+};
+
+// The prompt box settings a pick can name. The page supplies the name, so an unknown one counts nothing.
+const PICK_CONTROLS: readonly string[] = ['model', 'effort', 'speed', 'askmode', 'mcp'];
+
+export type SettingReader = <K extends SettingKey>(key: K) => SettingType<K>;
+
+// VS Code passes on a value of the wrong type from the reader's settings file.
+export function usageSettingValue(key: SettingKey, value: unknown): string {
+  const kind = SETTING_VALUES[key];
+  if (kind === 'path') return value === '' ? 'default' : 'custom';
+  if (kind === 'switch') return value === true ? 'on' : value === false ? 'off' : 'other';
+  if (kind === 'number') return typeof value === 'number' && Number.isFinite(value) ? String(value) : 'other';
+  return typeof value === 'string' && kind.includes(value) ? value : 'other';
+}
+
 export interface PanelUsageMetricsFile {
   v: typeof PANEL_USAGE_VERSION;
   counts: Record<string, number>;
@@ -180,6 +215,8 @@ export class PanelUsageMetrics {
   // period, and the interval counts from `cursor` up to the earlier of the clock and `until`.
   private page: { key: string; filter: string; cursor: number; until: number } | null = null;
   private settingsDay: string | null = null;
+  // Reads one Arc setting. The extension supplies it. Without it, no Arc setting counts.
+  readSetting: SettingReader | undefined;
 
   constructor(
     readonly directory: string,
@@ -214,6 +251,22 @@ export class PanelUsageMetrics {
     }
     if (message.type === 'labelEditor' && message.refresh) return;
     if (MESSAGE_COUNTED[message.type]) this.count(`msg:${message.type}`);
+    if (message.type === 'compactWhenIdle') this.count(`view:session-idle-compact=${message.on ? 'on' : 'off'}`);
+    if (message.type === 'pick' && PICK_CONTROLS.includes(message.control)) {
+      this.count(`view:pick=${message.control}`);
+      if (message.control === 'speed' && isSpeedChoice(message.value)) this.count(`view:pick-speed=${message.value}`);
+    }
+  }
+
+  // Counts each Arc setting that a configuration change affected, at its new value. Every window hears the change, so
+  // the caller reports it only from the window in focus.
+  settingsChanged(affects: (key: SettingKey) => boolean): void {
+    try {
+      for (const key of SETTING_KEYS)
+        if (affects(key)) this.count(`view:set-${key}=${usageSettingValue(key, this.readSetting?.(key))}`);
+    } catch {
+      /* Counting never interrupts the action it counts. */
+    }
   }
 
   // Adds the counts one panel page posted and its committed queries in commit order. All tabs of a
@@ -245,7 +298,7 @@ export class PanelUsageMetrics {
   // Records a page's report of focused session list use. The interval up to now settles first, so a change of
   // state, filter, page, or day never moves time from one bucket to another. The caller has checked that the report
   // comes from the document that the host admitted. The first report of a day whose activity is recent also records
-  // the starting settings.
+  // the starting settings, of the session list and of Arc.
   focusReport(key: string, report: UsageFocusReport): void {
     try {
       if (this.disposed) return;
@@ -270,6 +323,10 @@ export class PanelUsageMetrics {
           this.settingsDay = this.day;
           for (const [setting, value] of Object.entries(report.settings))
             if (this.addCount(`view:start-${setting}=${value}`, 1)) this.dirty = true;
+          if (this.readSetting)
+            for (const key of SETTING_KEYS)
+              if (this.addCount(`view:start-${key}=${usageSettingValue(key, this.readSetting(key))}`, 1))
+                this.dirty = true;
         }
       }
       this.changedByFocus();

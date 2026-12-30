@@ -3324,6 +3324,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         applyIdleChoice();
     }),
   );
+  if (usageMetrics) {
+    usageMetrics.readSetting = readSetting;
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration((change) => {
+        if (vscode.window.state.focused)
+          usageMetrics.settingsChanged((key) => change.affectsConfiguration(settingName(key)));
+      }),
+    );
+  }
   panel.onCompactWhenIdle = (session, on) => {
     const settings = sessionSettings(settingBook(), session);
     void persistSessionSettings(session, { ...settings, ...requestedIdleChoice(on, idleSetting()) }).catch(() => {});

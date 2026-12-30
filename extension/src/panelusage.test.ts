@@ -15,6 +15,7 @@ import {
   type PanelUsageMetricsFile,
 } from './panelusage.ts';
 import { parsePanelToHost, type PanelToHost } from './webview/protocol.ts';
+import { settingDefault, SETTING_KEYS, type SettingKey, type SettingType } from './settings.ts';
 import { USAGE_IDLE_MS, usageFilterOf, type UsageFilter, type UsageFocusReport } from './view/panel-usage-keys.ts';
 import { RAIL_LENS_WORDS, railLensWords } from './domain/rail-filters.ts';
 import { parseActiveWindow } from './domain/session-query.ts';
@@ -814,6 +815,61 @@ test('starting settings count once for each window and day, at the first recent 
   second.dispose();
 });
 
+test('a setting counts at its value once a day and at each change, and a path never reaches the file', () => {
+  vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
+  const { home } = usageHome();
+  const metrics = openPanelUsageMetrics(home, { windowId: 'w1' })!;
+  const settings = { filter: 'all', window: '2d', sort: 'latest', group: 'time', rows: 'compact' } as const;
+  const chosen: Partial<Record<SettingKey, unknown>> = {
+    'autoCompact.whenIdle': true,
+    'autoCompact.idleMinimum': 200_000,
+    claudePath: '/home/reader/claude',
+    'timeline.cardLayout': 'a value the reader typed',
+  };
+  metrics.readSetting = <K extends SettingKey>(key: K) => (chosen[key] ?? settingDefault(key)) as SettingType<K>;
+  metrics.focusReport('a', focus('all', 0, { settings }));
+  metrics.focusReport('a', focus('all', 0, { settings }));
+  const started = metrics.snapshot().counts;
+  for (const key of SETTING_KEYS)
+    assert.equal(Object.keys(started).filter((name) => name.startsWith(`view:start-${key}=`)).length, 1, key);
+  assert.equal(started['view:start-autoCompact.whenIdle=on'], 1);
+  assert.equal(started['view:start-autoCompact.idleMinimum=200000'], 1);
+  assert.equal(started['view:start-claudePath=custom'], 1);
+  assert.equal(started['view:start-codexPath=default'], 1);
+  assert.equal(started['view:start-timeline.cardLayout=other'], 1);
+  chosen['autoCompact.whenIdle'] = false;
+  metrics.settingsChanged((key) => key === 'autoCompact.whenIdle');
+  const changes = Object.entries(metrics.snapshot().counts).filter(([name]) => name.startsWith('view:set-'));
+  assert.deepEqual(changes, [['view:set-autoCompact.whenIdle=off', 1]]);
+  assert.doesNotMatch(JSON.stringify(metrics.snapshot()), /reader/);
+  metrics.dispose();
+});
+
+test('a session choice counts its direction, and a prompt box choice counts its control', () => {
+  const { home } = usageHome();
+  const metrics = openPanelUsageMetrics(home, { windowId: 'w1' })!;
+  const idle = (on: boolean) => metrics.message({ type: 'compactWhenIdle', session: 's1', on, press: 1 });
+  const pick = (control: string, value: string) =>
+    metrics.message({ type: 'pick', control, agent: 'codex', session: 's1', model: 'm1', value });
+  idle(true);
+  idle(true);
+  idle(false);
+  pick('speed', 'fast');
+  pick('speed', 'a value outside the list');
+  pick('mcp', 'the name of a server');
+  pick('a control outside the list', 'on');
+  assert.deepEqual(metrics.snapshot().counts, {
+    'msg:compactWhenIdle': 3,
+    'view:session-idle-compact=on': 2,
+    'view:session-idle-compact=off': 1,
+    'msg:pick': 4,
+    'view:pick=speed': 2,
+    'view:pick-speed=fast': 1,
+    'view:pick=mcp': 1,
+  });
+  metrics.dispose();
+});
+
 test('the page reports focused use on a state change at once, and activity on the scheduled post', async () => {
   vi.setSystemTime(new Date(2026, 10, 7, 10, 0, 0));
   const posted: PanelToHost[] = [];
@@ -879,7 +935,9 @@ test('the page counts session requests at their origin and refuses a key outside
   page.outgoing({ type: 'showSession', session: 's5' });
   page.outgoing({ type: 'goBack' });
   page.count('view:popover=/home/reader');
-  page.count('view:filter-ms=all');
+  for (const name of ['filter-ms=all', 'start-claudePath=custom', 'set-claudePath=custom', 'pick=speed'])
+    page.count(`view:${name}`);
+  page.count('view:session-idle-compact=on');
   page.count('view:card=expand');
   page.flush();
   assert.deepEqual((posted[0] as { counts: object }).counts, {

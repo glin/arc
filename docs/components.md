@@ -77,7 +77,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `pagehealth.ts` | Decides when the page of the Arc tab is lost from its missing health answers, limits replacements, and keeps the page heap samples and the latest lost pages | no |
 | `orphantab.ts` | Selects a visible Arc tab without a panel and decides when it is eligible for replacement | no |
 | `panelvisibility.ts` | Per-panel visibility revisions and lifetime cleanup | no |
-| `panelusage.ts` | Panel usage metrics: the counts, the message types it skips, one daily file for each window, repeated query checks across tabs, the query limit, the count key limit, focused time intervals and starting settings, throttled writes, the retry of a failed write, and day-folder expiry | no |
+| `panelusage.ts` | Panel usage metrics: the counts, the message types it skips, one daily file for each window, repeated query checks across tabs, the query limit, the count key limit, focused time intervals and starting settings, setting changes and their values, prompt box choices, throttled writes, the retry of a failed write, and day-folder expiry | no |
 | `webview/state.ts` | Saved panel state shape, submitted-prompt identity and ordering, reconciliation, synchronous browser protection, local reset saves, and writes to the host memento | no |
 | `webview/timeline-renderer.ts` | Preact session sections and headings, bulk turn disclosure, heading actions and metadata, keyed cards, Activity publication, reading position, selection deferral, and focus recovery | no |
 | `webview/tsconfig.json` | Browser TypeScript project with browser platform libraries | not TypeScript |

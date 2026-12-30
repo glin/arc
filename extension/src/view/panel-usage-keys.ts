@@ -100,10 +100,13 @@ const FAMILIES: Record<string, readonly string[]> = {
   'view:show': USAGE_SHOW_SOURCES,
 };
 
-// Whether a page may post this count name. The host alone writes the focused time and the starting settings.
+// The names that the host alone writes: focused time, starting settings, setting changes, and prompt box choices.
+const HOST_NAMES = ['view:filter-ms', 'view:start-', 'view:set-', 'view:pick', 'view:session-idle-compact'];
+
+// Whether a page may post this count name.
 // A name of a category family must hold one of the family's values. Other names keep their older rules.
 export function usageCategoryAccepted(name: string): boolean {
-  if (name.startsWith('view:filter-ms') || name.startsWith('view:start-')) return false;
+  if (HOST_NAMES.some((prefix) => name.startsWith(prefix))) return false;
   const at = name.indexOf('=');
   const family = at > 0 ? FAMILIES[name.slice(0, at)] : FAMILIES[name];
   return !family || (at > 0 && family.includes(name.slice(at + 1)));
