@@ -462,13 +462,15 @@ test('Claude marks only an idle compaction in the UUID of its command', async ()
     if (idle) assert.match(uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     say({ type: 'system', subtype: 'status', status: 'compacting' });
     say({ type: 'system', subtype: 'status', status: null, compact_result: 'success' });
-    // A result that names another input cannot finish this command, even if it also names our input.
+    // A result without a command name cannot finish this compaction when it also names a different input.
     const frame = { type: 'result', subtype: 'success', num_turns: 0 };
     const own = result === 'idle with UUID' ? [uuid] : [];
-    say({ ...frame, user_message_uuids: [...own, 'adf57821-7433-4de7-92b3-ca8e61c2ef75'] });
-    assert.deepEqual(endings, [false], result);
+    const other = 'adf57821-7433-4de7-92b3-ca8e61c2ef75';
+    say({ ...frame, user_message_uuid: other });
+    say({ ...frame, user_message_uuids: [...own, other] });
+    assert.deepEqual(endings, [false, false], result);
     say({ ...frame, ...(own.length && { user_message_uuids: own }) });
-    assert.deepEqual(endings, [false, true], result);
+    assert.deepEqual(endings, [false, false, true], result);
     assert.equal(await compacting, 'completed');
     wire.close('finished');
   }

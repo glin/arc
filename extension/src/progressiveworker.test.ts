@@ -4548,8 +4548,8 @@ test('a full scan of an unchanged store keeps the saved file without building pr
   }
 });
 
-// Hold a window read for the first save attempt. Observe the files on the worker before releasing the read,
-// so the host cannot check too soon or leave the worker retrying while it waits for a message.
+// Hold a window read through the first save and its retry. Check the files in the worker after each attempt
+// and release the read only after the second check.
 test('a save of the proofs waits while a window read runs', async () => {
   const entry = 'function saveReceiptProofs() {';
   const reports: string[] = [];
@@ -4559,16 +4559,18 @@ test('a save of the proofs waits while a window read runs', async () => {
       assert.equal(code.split(entry).length, 2, `the source has no ${entry}`);
       return code.replace(
         entry,
-        `let firstSave = true;
+        `let saveAttempts = 0;
         ${entry}
-        if (firstSave) {
-          firstSave = false;
+        const attempt = ++saveAttempts;
+        if (attempt === 1) {
           windowReads.set(-1, { report: { during: { received: {}, finished: {}, discoveryProgress: 0, repeatedCoverage: 0 } } });
+        }
+        if (attempt <= 2) {
           setImmediate(() => {
             const fs = require('node:fs');
             const written = fs.existsSync(proofFolder) && fs.readdirSync(proofFolder).some(name => name.endsWith('.json'));
             require('node:worker_threads').parentPort.postMessage({ repeatedCoverage: written ? 'wrote early' : 'waited' });
-            windowReads.delete(-1);
+            if (attempt === 2) windowReads.delete(-1);
           });
         }`,
       );
@@ -4580,7 +4582,7 @@ test('a save of the proofs waits while a window read runs', async () => {
     fx.launch(fx.parent, fx.child);
     await pass();
     await saved();
-    assert.deepEqual(reports, ['waited']);
+    assert.deepEqual(reports, ['waited', 'waited']);
     assert.equal(savedProofFiles(fx.home).length, 1);
   } finally {
     worker.stop();
@@ -4704,7 +4706,7 @@ test('an in-place receipt write reaches the reader at the age bound of a scan th
     assert.equal(await walk(), true, 'the host expired the scan at the limit');
     growTranscript(fx.parent);
     assert.equal(await walk(), false, 'a walk kept discovery over a grown parent');
-    assert.ok(linked(await pass()), 'the member change read the changed launch again');
+    assert.ok(linked(await pass()), 'the member change dropped the reused link');
     advance(1);
     assert.equal(await walk(), false, 'the walk kept discovery past the age bound of the reused scan');
     assert.equal(linked(await pass()), false, 'the age bound pass kept the link after the receipt changed');
