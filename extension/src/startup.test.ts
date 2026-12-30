@@ -441,6 +441,7 @@ import {
   olderHistoryControl,
   restartHistoryAfterStuckCursor,
   restartHistoryCoverage,
+  loadedHistoryRevision,
   retainDisplacedWindow,
   staleCursorIsStuck,
   startSessionHistory,
@@ -7440,6 +7441,7 @@ function guardedHarness<T extends object>(provider: T): T {
     discoveryTimeYield: undefined,
     railPaintArrived: false,
     orphanTabRepairs: 0,
+    retainedHistoryFailures: undefined,
   })) {
     if (!(name in provider)) Reflect.set(provider, name, value);
   }
@@ -8230,6 +8232,7 @@ function completeDiscoveryHarness(
     'transcriptReadCacheKey',
     'acceptsProgressiveResult',
     'preservesLoadedHistory',
+    'loadedHistoryRevision',
     'historyStateAfterRevision',
     'retainDisplacedWindow',
     'applyClaudeCompletionsToPages',
@@ -8306,6 +8309,7 @@ function completeDiscoveryHarness(
     transcriptReadCacheKey,
     acceptsProgressiveResult,
     preservesLoadedHistory,
+    loadedHistoryRevision,
     historyStateAfterRevision,
     retainDisplacedWindow,
     applyClaudeCompletionsToPages,
@@ -8779,6 +8783,7 @@ function selectedWindowHarness(
     'acceptsGrownPage',
     'sameProgressiveRevision',
     'preservesLoadedHistory',
+    'loadedHistoryRevision',
     'historyStateAfterRevision',
     'retainDisplacedWindow',
     'applyClaudeCompletionsToPages',
@@ -8842,6 +8847,7 @@ function selectedWindowHarness(
     acceptsGrownPage,
     sameProgressiveRevision,
     preservesLoadedHistory,
+    loadedHistoryRevision,
     historyStateAfterRevision,
     retainDisplacedWindow,
     applyClaudeCompletionsToPages,
@@ -32342,6 +32348,145 @@ test('selected work refreshes retained older history after the subagent list cha
   assert.equal(provider.historyStructuralKeys.get('selected'), 'new-subagent-list');
 });
 
+function holdSelectedOlderPage(provider: any) {
+  const { session } = provider;
+  const revision = provider.revisionOf(session);
+  const result = windowResult(1, revision);
+  assert.ok(result.value.kind === 'window');
+  const entry = {
+    key: transcriptReadCacheKey(session, 40, 1024, []),
+    ...result.value,
+    revision,
+    bytes: 1,
+  };
+  provider.cache.set(session.file, entry);
+  const pages = [{ turns: [turn({ sessionId: session.sessionId, startedAt: 1 })], compactions: [], bytes: 1 }];
+  const history = loadedHistory(revision, pages);
+  provider.history.set(session.sessionId, history);
+  provider.structural = 'changed-child';
+  return { history, pages, entry };
+}
+
+test('a retained refresh stops repeating an unchanged failure until a child changes', async () => {
+  const requests: string[] = [];
+  const provider = selectedWindowHarness(async (request) => {
+    requests.push(request.kind);
+    return null;
+  });
+  const { pages, entry } = holdSelectedOlderPage(provider);
+  entry.agentKey = 'stale-child-facts';
+  provider.refreshAgentFacts = async () => {
+    requests.push('retained');
+    return false;
+  };
+  for (let pass = 0; pass < 3; pass++) {
+    await provider.completeSelectedWindow('selected', 1);
+    assert.equal(provider.history.get('selected')?.pages, pages);
+  }
+  assert.deepEqual(requests, ['retained', 'retained']);
+  assert.equal(provider.refreshes, 0);
+  provider.structural = 'another-child-change';
+  await provider.completeSelectedWindow('selected', 1);
+  assert.deepEqual(requests, ['retained', 'retained', 'retained']);
+});
+
+test('a failed retained refresh leaves a newer older page in place', async () => {
+  let finish!: (reply: null) => void;
+  const pending = new Promise<null>((resolve) => {
+    finish = resolve;
+  });
+  const provider = selectedWindowHarness(() => pending);
+  const { history, pages, entry } = holdSelectedOlderPage(provider);
+  const reading = provider.completeSelectedWindow('selected', 1);
+  provider.session = { ...provider.session, size: 11, mtimeMs: 11 };
+  const revision = provider.revisionOf(provider.session);
+  provider.cache.set(provider.session.file, {
+    ...entry,
+    revision,
+    key: transcriptReadCacheKey(revision, 40, 1024, []),
+  });
+  const newer = { ...history, ...revision, pages: [...pages, { ...pages[0], turns: [], bytes: 2 }] };
+  provider.history.set('selected', newer);
+  finish(null);
+  await reading;
+  assert.equal(provider.history.get('selected'), newer);
+});
+
+test('an unavailable stat after a retained reply leaves the older page in place', async () => {
+  let replied = false;
+  const provider = selectedWindowHarness(async () => {
+    replied = true;
+    return null;
+  });
+  const { pages } = holdSelectedOlderPage(provider);
+  const revisionOf = provider.revisionOf.bind(provider);
+  let statsAfterReply = 0;
+  provider.revisionOf = (session: SessionFile) =>
+    replied && ++statsAfterReply === 2 ? { size: -1, mtimeMs: -1, dev: -1, ino: -1 } : revisionOf(session);
+  await provider.completeSelectedWindow('selected', 1);
+  assert.equal(provider.history.get('selected')?.pages, pages);
+});
+
+test('growth before a retained request is sent keeps the older page through the next window', async () => {
+  const requests: string[] = [];
+  const provider = selectedWindowHarness(async (request, generation) => {
+    requests.push(request.kind);
+    const revision = provider.revisionOf(provider.session);
+    if (request.kind === 'retained') {
+      return requests.length === 1
+        ? { generation, revision, value: { kind: 'stale' } }
+        : { generation, revision, value: { kind: 'retained', pages: request.pages } };
+    }
+    const result = windowResult(generation, revision);
+    assert.ok(result.value.kind === 'window');
+    result.value.appendFrom = entry.revision;
+    return result;
+  });
+  const { pages, entry } = holdSelectedOlderPage(provider);
+  const revisionOf = provider.revisionOf.bind(provider);
+  provider.revisionOf = () => revisionOf(provider.session);
+  provider.historyAgentKey = () => {
+    if (!requests.length) provider.session = { ...provider.session, size: 11, mtimeMs: 11 };
+    return provider.structural;
+  };
+  await provider.completeSelectedWindow('selected', 1);
+  await vi.waitFor(() => assert.equal(provider.history.get('selected')?.size, 11));
+  assert.equal(provider.dropped, 0);
+  assert.deepEqual(provider.history.get('selected').pages, pages);
+  assert.equal(provider.cache.get(provider.session.file).revision.size, 11);
+});
+
+test('selected history extends the window accepted during commit row hydration', async () => {
+  let finish!: (changed: boolean) => void;
+  const hydration = new Promise<boolean>((resolve) => {
+    finish = resolve;
+  });
+  const provider = selectedWindowHarness(async (request, generation) => {
+    assert.equal(request.kind, 'window');
+    assert.equal(request.checkpoint, intervening.checkpoint);
+    const result = windowResult(generation, provider.revisionOf(provider.session));
+    assert.ok(result.value.kind === 'window');
+    result.value.appendFrom = intervening.revision;
+    return result;
+  });
+  const { pages, entry } = holdSelectedOlderPage(provider);
+  provider.session = { ...provider.session, agent: 'codex' };
+  provider.historyStructuralKeys.set('selected', provider.structural);
+  provider.hydrateCommitRepositories = () => hydration;
+  const reading = provider.completeSelectedWindow('selected', 1);
+  const intervening = { ...entry, revision: { ...entry.revision, size: 11, mtimeMs: 11 }, checkpoint: {} };
+  const accepted = windowResult(1, intervening.revision);
+  assert.ok(accepted.value.kind === 'window');
+  accepted.value.appendFrom = entry.revision;
+  provider.updateHistoryAfterAcceptedWindow('selected', entry, accepted, provider.session.file);
+  provider.cache.set(provider.session.file, intervening);
+  provider.session = { ...provider.session, size: 12, mtimeMs: 12 };
+  finish(false);
+  await reading;
+  assert.equal(provider.cache.get(provider.session.file).revision.size, 12);
+  assert.deepEqual(provider.history.get('selected')?.pages, pages);
+});
+
 test('growth during selected retained-history enrichment preserves pages and advances the selected window', async () => {
   const requests: ProgressiveRequest[] = [];
   let retainedAttempts = 0;
@@ -32445,6 +32590,11 @@ test.each([
   {
     name: 'shrank',
     change: (session: any) => ({ ...session, size: session.size - 1, mtimeMs: session.mtimeMs + 1 }),
+    keeps: false,
+  },
+  {
+    name: 'was rewritten at the same size',
+    change: (session: any) => ({ ...session, mtimeMs: session.mtimeMs + 1 }),
     keeps: false,
   },
 ])(

@@ -43,6 +43,7 @@ import {
   staleCursorIsStuck,
   startSessionHistory,
   historyOfOtherPath,
+  loadedHistoryRevision,
 } from './historypages.ts';
 import { ClaudeHistoryCursor, readClaudeHistoryPageAsync } from './claudehistory.ts';
 import { CodexHistoryCursor, readCodexHistoryPageAsync, readCodexSessionIncrementalAsync } from './codexhistory.ts';
@@ -57,6 +58,33 @@ import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
 import { readSemanticHistoryPageAsync, type SemanticSourceAdapter, type SemanticHistoryResult } from './history.ts';
 
 type HistoryCursor = ClaudeHistoryCursor | CodexHistoryCursor;
+
+const drawnHistoryRevision = { size: 20, mtimeMs: 1, dev: 2, ino: 3 };
+
+test.each([
+  { name: 'an equal revision', expected: 'same' },
+  { name: 'a plain append', live: { size: 30, mtimeMs: 2 }, expected: 'grown' },
+  { name: 'an unavailable stat', live: { size: -1 }, expected: 'unknown' },
+  { name: 'another path', file: 'other.jsonl', expected: 'replaced' },
+  { name: 'a missing window', missing: true, expected: 'replaced' },
+  { name: 'a window behind the pages', drawn: { size: 10 }, expected: 'replaced' },
+  { name: 'another device', live: { dev: 4 }, expected: 'replaced' },
+  { name: 'another inode', live: { size: 30, ino: 4 }, expected: 'replaced' },
+  { name: 'a shrink', live: { size: 10 }, expected: 'replaced' },
+  { name: 'a same-size rewrite', live: { mtimeMs: 2 }, expected: 'replaced' },
+  { name: 'a changed compressed body', live: { size: 30 }, compressed: true, expected: 'replaced' },
+])('loaded history classifies $name', ({ file, live, drawn, missing, compressed, expected }) => {
+  assert.equal(
+    loadedHistoryRevision(
+      { ...drawnHistoryRevision, file },
+      'session.jsonl',
+      missing ? undefined : { ...drawnHistoryRevision, ...drawn },
+      { ...drawnHistoryRevision, ...live },
+      compressed ?? false,
+    ),
+    expected,
+  );
+});
 
 // These captures catch lost recorded text and source admission before reducer accumulation.
 for (const agent of ['claude', 'codex'] as const) {

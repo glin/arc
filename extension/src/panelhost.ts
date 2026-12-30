@@ -827,6 +827,7 @@ import {
   historyBytes,
   historyEvictions,
   historyOfOtherPath,
+  loadedHistoryRevision,
   historyPageReads,
   historyRecordsOutside,
   followingStart,
@@ -2527,6 +2528,7 @@ export class PanelProvider implements vscode.Disposable {
   // Child-only changes leave the parent transcript revision untouched. This stamp decides
   // when retained Codex pages need their child rows and spend projected again.
   private historyStructuralKeys = new Map<string, string>();
+  private retainedHistoryFailures?: Map<string, { key: string; revision: FileRevision }>;
   // The one page read allowed to be in flight, and the generation that discards a result
   // whose session, transcript or provider moved while it ran.
   private historyRequest: { sessionId: string; controller: AbortController; generation: number } | null = null;
@@ -24126,6 +24128,7 @@ export class PanelProvider implements vscode.Disposable {
     // Recompute the key over stored turns using the same captured child revisions and clock.
     entry.agentKey = this.agentSpendKey(session, entry.read, undefined, versions, now);
     if (history && updated.value.kind === 'retained' && this.history.get(session.sessionId) === history) {
+      this.retainedHistoryFailures?.delete(session.sessionId);
       const kept = updated.value.pages.slice(0, pages.length);
       this.history.set(session.sessionId, { ...history, pages: kept });
       this.historyStructuralKeys.set(
@@ -24208,6 +24211,7 @@ export class PanelProvider implements vscode.Disposable {
     let retryLatestRevision = false;
     // Track work that can change the drawn window, so an unchanged cached result does not trigger another render.
     let roundTrip = false;
+    let failedJointRefresh = false;
     try {
       let session = this.currentSelectedSession(work);
       if (!session) return;
@@ -24254,10 +24258,33 @@ export class PanelProvider implements vscode.Disposable {
           updated.value.kind !== 'retained' ||
           !acceptsProgressiveResult(updated, generation, currentRevision)
         ) {
-          if (!grewDuringRetainedRead) {
-            this.dropOlderHistory(sessionId);
+          roundTrip = grewDuringRetainedRead;
+          failedJointRefresh = window !== undefined;
+          if (this.history.get(sessionId) === history && !grewDuringRetainedRead) {
+            const relation = loadedHistoryRevision(
+              history,
+              current.file,
+              this.cache.get(current.file)?.revision,
+              currentRevision,
+              isCompressedRollout(current.file),
+            );
+            if (relation === 'replaced') {
+              this.dropOlderHistory(sessionId);
+              roundTrip = true;
+            } else {
+              const failures = (this.retainedHistoryFailures ??= new Map());
+              const failed = failures.get(sessionId);
+              if (failed?.key === historyKey && sameProgressiveRevision(failed.revision, currentRevision)) {
+                this.historyStructuralKeys.set(sessionId, historyKey);
+                if (window && this.cache.get(current.file) === window) {
+                  window.agentKey = this.agentSpendKey(current, window.read, undefined, windowVersions, historyNow);
+                }
+              }
+              failures.set(sessionId, { key: historyKey, revision: currentRevision });
+            }
           }
         } else if (this.history.get(sessionId) === history) {
+          this.retainedHistoryFailures?.delete(sessionId);
           const pages = updated.value.pages.slice(0, history.pages.length);
           // A reply that returns the drawn pages and the drawn window changes no card.
           roundTrip =
@@ -24283,7 +24310,7 @@ export class PanelProvider implements vscode.Disposable {
       const cached = this.cache.get(session.file);
       if (cached && this.progressiveCurrent(session)) {
         cached.usedAt = Date.now();
-        if (cached.agentKey !== this.agentSpendKey(session, cached.read)) {
+        if (!failedJointRefresh && cached.agentKey !== this.agentSpendKey(session, cached.read)) {
           const drawnTurns = cached.read.turns;
           const drawnPages = this.history.get(sessionId)?.pages;
           await this.refreshAgentFacts(session, cached, generation, controller.signal);
@@ -24299,14 +24326,14 @@ export class PanelProvider implements vscode.Disposable {
           session = refreshed;
         }
       }
-      const previous = this.cache.get(session.file);
-      if (previous && this.progressiveCurrent(session)) {
+      const beforeHydration = this.cache.get(session.file);
+      if (beforeHydration && this.progressiveCurrent(session)) {
         // Commit rows read only complete replies, so a pending reply that keeps its status and key changes nothing drawn.
-        const contexts = this.commitRepositoryContexts(session, previous.read.turns);
+        const contexts = this.commitRepositoryContexts(session, beforeHydration.read.turns);
         const stored = contexts.map((context) => this.commitRepositoryReplies.get(context.child.file));
         retryLatestRevision ||= await this.hydrateCommitRepositories(
           session,
-          previous.read.turns,
+          beforeHydration.read.turns,
           generation,
           controller.signal,
         );
@@ -24317,7 +24344,10 @@ export class PanelProvider implements vscode.Disposable {
         let currentKeys: Map<string, string> | undefined;
         const currentKey = (file: string) =>
           (currentKeys ??= new Map(
-            this.commitRepositoryContexts(refreshed, previous.read.turns).map((one) => [one.child.file, one.key]),
+            this.commitRepositoryContexts(refreshed, beforeHydration.read.turns).map((one) => [
+              one.child.file,
+              one.key,
+            ]),
           )).get(file);
         roundTrip ||= contexts.some((context, index) => {
           const before = stored[index];
@@ -24331,6 +24361,7 @@ export class PanelProvider implements vscode.Disposable {
           );
         });
       }
+      const previous = this.cache.get(session.file);
       const requestedRevision = this.revisionOf(session);
       const compressed = isCompressedRollout(session.file);
       if (!compressed) this.releaseUnselectedCompressedBody();
@@ -24547,6 +24578,7 @@ export class PanelProvider implements vscode.Disposable {
           return false;
         }
         if (updated.value.kind === 'retained' && this.history.get(session.sessionId) === history) {
+          this.retainedHistoryFailures?.delete(session.sessionId);
           this.history.set(session.sessionId, {
             ...history,
             pages: updated.value.pages.slice(0, history.pages.length),
@@ -24721,6 +24753,7 @@ export class PanelProvider implements vscode.Disposable {
         // page after admission so a page parsed against the earlier listing cannot stay stale.
         if (outcome.kind === 'page') {
           this.historyStructuralKeys.delete(sessionId);
+          this.retainedHistoryFailures?.delete(sessionId);
           if (!metadataReadAccepted) {
             this.acceptExplicitMetadataRead(session);
             metadataReadAccepted = true;
@@ -25139,6 +25172,7 @@ export class PanelProvider implements vscode.Disposable {
       this.history.set(sessionId, { ...updated, file });
       // A new Claude window changes the turns the subagent split reads with the retained pages.
       if (updated.pages !== held?.pages || (updated.pages.length && result.value.read.turns[0]?.agent === 'claude')) {
+        this.retainedHistoryFailures?.delete(sessionId);
         this.historyStructuralKeys.delete(sessionId);
       }
     }
@@ -25285,6 +25319,7 @@ export class PanelProvider implements vscode.Disposable {
   private dropOlderHistory(sessionId: string): void {
     this.history.delete(sessionId);
     this.historyStructuralKeys.delete(sessionId);
+    this.retainedHistoryFailures?.delete(sessionId);
     if (this.historyRequest?.sessionId === sessionId) {
       this.historyRequest.controller.abort();
       this.historyRequest = null;

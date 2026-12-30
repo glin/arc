@@ -2,12 +2,34 @@
 // Requests chain from source-adapter cursors. Retained pages share the selected-session history budget.
 
 import { Compaction, FileRevision, Turn } from './transcript';
-import { sameIdentity } from './history';
+import { sameIdentity, sameRevision } from './history';
+import { onlyGrew } from './derivedcache';
 import { turnKey } from './turnread';
 import { settingDefault } from './settings';
 
 // Target number of complete turns per older-history page.
 export const HISTORY_PAGE_TURNS = 20;
+
+export function loadedHistoryRevision(
+  history: { file?: string; size: number; mtimeMs: number },
+  file: string,
+  drawn: FileRevision | undefined,
+  live: FileRevision,
+  compressed: boolean,
+): 'unknown' | 'same' | 'grown' | 'replaced' {
+  if (live.size < 0) return 'unknown';
+  if (
+    (history.file !== undefined && history.file !== file) ||
+    !drawn ||
+    drawn.size !== history.size ||
+    drawn.mtimeMs !== history.mtimeMs
+  ) {
+    return 'replaced';
+  }
+  if (sameRevision(drawn, live)) return 'same';
+  if (!compressed && live.size > drawn.size && onlyGrew(drawn, live)) return 'grown';
+  return 'replaced';
+}
 
 // Supported `sessionCacheMiB` range. `historyBudgetBytes` clamps values to these bounds.
 export const HISTORY_BUDGET_MIN_MIB = 1;

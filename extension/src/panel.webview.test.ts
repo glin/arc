@@ -2160,7 +2160,7 @@ test('response session navigation releases only its invoking clear route and ret
     Object.assign(vscode.window, { setStatusBarMessage: original });
   }
 });
-import type { Compaction, TurnOutcome } from './transcript';
+import type { Compaction, Turn, TurnOutcome } from './transcript';
 import { outcomeWithWiderChildren } from './turnrail';
 import { sessionLabelOf } from './sessionnames';
 import {
@@ -3398,6 +3398,68 @@ function olderGrowthFixture(prefix: string) {
   };
   return { file, stat, session, provider, settled, left, press, prompts, workers, cleanup };
 }
+
+test('a failed retained refresh keeps the loaded older cards drawn', { tags: ['subprocess'] }, async () => {
+  const growth = olderGrowthFixture('panel-older-retained-miss-');
+  const { file, stat, session, provider, settled, left, press, workers } = growth;
+  const refreshFrom = provider.refreshFrom;
+  try {
+    provider.show('0', provider.hosts[0]);
+    await vi.waitFor(() => assert.equal(provider.cache.get(file)?.revision.size, session.size), { timeout: left() });
+    await settled();
+    provider.collect([session]);
+    await press();
+    await settled();
+    const loaded: string[] = provider.history.get('0').pages.flatMap((page: any) => page.turns.map(turnKey));
+    assert.ok(loaded.length);
+
+    const publications: string[][] = [];
+    let newCard: string | undefined;
+    provider.refreshFrom = (...args: any[]) => {
+      const drawn = provider.cache.get(file);
+      if (drawn?.revision.size === session.size) {
+        const added = drawn.read.turns.find((turn: Turn) => turn.prompt === 'turn 60');
+        if (added) {
+          newCard = turnKey(added);
+          drawn.agentKey = 'stale-child-facts';
+          publications.push(
+            provider
+              .collect([session])
+              .filter((card: any) => card.kind === 'turn')
+              .map((card: any) => card.key),
+          );
+        }
+      }
+      return refreshFrom.apply(provider, args);
+    };
+    const worker = workers[0];
+    const run = worker.run.bind(worker);
+    let retained = 0;
+    worker.run = (request, generation, signal) => {
+      if (request.kind === 'retained' && newCard !== undefined) {
+        retained++;
+        return Promise.resolve(null);
+      }
+      return run(request, generation, signal);
+    };
+
+    fs.appendFileSync(file, largeGrowthTurn(60));
+    Object.assign(session, stat());
+    void provider.completeSelectedWindow('0', provider.selectionGeneration);
+    await settled();
+    assert.ok(newCard);
+    assert.ok(publications.length);
+    for (const cards of publications) {
+      for (const key of [newCard, ...loaded]) assert.equal(cards.filter((card) => card === key).length, 1);
+    }
+    assert.equal(publications.length, 1);
+    assert.equal(retained, 1);
+  } finally {
+    await growth.cleanup(() => {
+      provider.refreshFrom = refreshFrom;
+    });
+  }
+});
 
 test('a turn that a new turn moves out of the full tail stays on the timeline', { tags: ['subprocess'] }, async () => {
   const growth = olderGrowthFixture('panel-older-stays-');
