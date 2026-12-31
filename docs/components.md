@@ -22,7 +22,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `timelinecheck.ts` | Reads raw Claude work and close evidence independently, checks timeline consistency, and assembles read-only project sweeps through the shared timeline state and card projections | no |
 | `progressiveworker.ts` | Typed worker requests, cancellation, bounded pending-work, window read lifecycle and failure observations, discovery checkpoints and quantum deltas. Transport counters and message waits, revision and generation acceptance, and host-lifetime commit evidence reservations. The Git runner of the repository scope. Completed Codex dispatched-source parses survive worker replacement in a host cache capped at 200 entries and 32 MiB of serialized payload. | no |
 | `selectedsource.ts` | Selected descendant transport and the Claude child relationship key that the host and the worker share | no |
-| `progressiveworker-entry.ts` | Worker execution of metadata, one protected live metadata recovery, bounded provider relationship quanta, worker heap observations, and the post time of each message. Serialized discovery admission, recursive catalog closure, Codex dispatch discovery, and source-local dispatched figures with [spend band reuse](session-discovery.md#progress-and-limits). Full receipt scans for requested discovery epochs, the launch proofs of earlier reads and their saves, receipt store follows, and bounded scalar progress and backfill turns at internal receipt boundaries. Incremental readers, semantic page adapters, and scoped subagent edit reads for file actions. Window read start signals with bounded lifecycle and overlap measurements, and the one decoded body that window and page requests of a compressed rollout read. Saves of the shared Codex opening records, with a copy of each window's rows and walk. Git worktree lists of the repository scope | no |
+| `progressiveworker-entry.ts` | Worker execution of metadata, one protected live metadata recovery, bounded provider relationship quanta, worker heap observations, and the post time of each message. Serialized discovery admission, recursive catalog closure, Codex dispatch discovery, and source-local dispatched figures with [spend band reuse](session-discovery.md#progress-and-limits). Full receipt scans for requested discovery epochs, the launch proofs of earlier reads and their saves, receipt store follows, and bounded scalar progress and backfill turns at internal receipt boundaries. Incremental readers, semantic page adapters with an optional target turn, and scoped subagent edit reads for file actions. Window read start signals with bounded lifecycle and overlap measurements, and the one decoded body that window and page requests of a compressed rollout read. Saves of the shared Codex opening records, with a copy of each window's rows and walk. Git worktree lists of the repository scope | no |
 | `tones.ts` | Measures text contrast against backgrounds and color differences between status tones in panel.css | no |
 | `webview/panel.css` | Panel styles served into the webview | not TypeScript |
 | `webview/panel.ts` | Typed page-lifetime owner composition, cross-owner coordination, exhaustive host-message dispatch, and production message boundary | no |
@@ -56,6 +56,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/navigation.ts` | Timeline-scoped roving key and focus listeners, shared supplementary movement decisions, membership of the timeline walk, mouse history navigation, and back-to-top behavior | no |
 | `webview/page-style.ts` | Page-lifetime owner for dynamic icon-font rules | no |
 | `webview/comments.ts` | Page-lifetime comment state, selection and editor surfaces with their placement, movement, and width, annotations, popovers, native turn-menu contexts, and comment interaction deferral | no |
+| `webview/bookmarks.ts` | State of each card's bookmark button, the bookmark figure of the session heading with its list, headline updates, and the jump to a bookmarked turn | no |
 | `webview/projectspend.ts` | Preact renderer and page-lifetime state owner for both Project cost faces, its dialog focus and dismissal, measured placement, selection deferral, indexing status timing, and update age | no |
 | `webview/queue-live.ts` | Preact owner for queued submissions and live cards, including keyed ordering, queue and live disclosures, scoped actions, and selected-live draw debt | no |
 | `webview/requests.ts` | Preact owner for agent requests, request-local answers and disclosure state, announcements, focus continuation, and nested scroll identity | no |
@@ -112,7 +113,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `sessionscope.ts` | Decides which working directories belong to a window's scope roots, and keeps each answer while the roots stand | no |
 | `outsidespend.ts` | Holds the sessions with saved spend that belong to another repository inside the window's folders, and leaves their records out of Project cost | no |
 | `parserstate.ts` | Clones resumable parser state without losing hidden associations, counts live retained payload, captures and restores hidden activity fields for checkpoints and worker transport, and supplies shared scan budgets | no |
-| `history.ts` | Exact-revision history cursors, semantic pages, transactional forward checkpoints, and opt-in metadata recovery slices with live source reduction and resumable payload accounting | no |
+| `history.ts` | Exact-revision history cursors, semantic pages, the search for a target turn by its start time and the page that ends with it, transactional forward checkpoints, and opt-in metadata recovery slices with live source reduction and resumable payload accounting | no |
 | `exportlimits.ts` | Admission limits and typed failures for explicit saved-session captures | no |
 | `exportdata.ts` | Workspace-independent source identities, reachable session relationships, complete semantic pages, provider-owned saved names, allowlisted numeric facts, and graph revision checks | no |
 | `exportsite.ts` | Bounded card, full-text and numeric projection through production builders, linked compaction placement across adjacent semantic pages, inert Markdown and relative script assets | no |
@@ -120,13 +121,14 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `exportassets.ts` | Reads packaged static viewer assets from the installed extension directory | no |
 | `exportwriter.ts` | Generated assets, page spools, exclusive directory publication, cancellation, and ownership-checked cleanup | no |
 | `oversizedrecord.ts` | Incremental byte reducer that cuts the bulky strings and compaction history of one oversized record while metadata recovery reads it | no |
-| `claudehistory.ts` | Claude semantic-page and forward-checkpoint adapter, with resumable revisioned model-attachment recovery | no |
+| `claudehistory.ts` | Claude semantic-page, target-turn and forward-checkpoint adapter, with resumable revisioned model-attachment recovery | no |
 | `codexrejection.ts` | Reads the commands that Codex rejected before they ran from the output of the script that asked for them | no |
-| `codexhistory.ts` | Codex semantic-page and forward-checkpoint adapter, the search for the service tier before a window or page, bounded display-model recovery, and bounded raw parent/child commit ownership coverage | no |
-| `historypages.ts` | Per-session older-history pages, finished turns and compactions displaced from an accepted window of a session that a panel shows, the retention budget, and end-of-list control | no |
+| `codexhistory.ts` | Codex semantic-page, target-turn and forward-checkpoint adapter, the search for the service tier before a window or page, bounded display-model recovery, and bounded raw parent/child commit ownership coverage | no |
+| `historypages.ts` | Per-session older-history pages, finished turns and compactions displaced from an accepted window of a session that a panel shows, the retention budget, the far page of a bookmark jump and its gap, and the older-turns control | no |
 | `turnview.ts` | Saved panel state, parse budgets, list selection, empty states, and re-exports | no |
 | `turncard.ts` | Reduces a turn to the card the panel draws, places each compaction below the turn that holds or follows from it, merges each child's recorded files and commits into the card's own rows with the child's session, names each commit's repository and branch, and re-exports shared card-menu projections, turn status rules, and delegated prompt text | no |
 | `turncomments.ts` | Normalizes, stores, and emits comments, then re-exports shared comment rules | no |
+| `turnbookmarks.ts` | Normalizes the saved bookmarks and applies one change with the limits | no |
 | `turnread.ts` | Owns unread counts, completed identity mapping admission, retained-tail decisions, and current records for each session, then re-exports shared read rules | no |
 | `turnrail.ts` | Host session rows and ordering, the session that started each dispatched or subagent row, and re-exports of shared session list projections | no |
 | `turnsearch.ts` | Host turn-content search and snippets using full scoped catalog identity resolution and re-exports shared session-query rules and projections | no |
@@ -246,6 +248,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/card-words.ts` | Browser-safe card and control wording, including prompt box visibility and height names, shared by typed panel owners | no |
 | `view/comment-size.ts` | Browser-safe width limits, line counts, and side choice for the comment box and the comment list | no |
 | `view/comments.ts` | Browser-safe comment contracts, names, grouping, and quote anchor matching | no |
+| `view/bookmarks.ts` | Browser-safe bookmark contracts, limits and words | no |
 | `view/composer-editing.ts` | Browser-safe prompt-history announcements | no |
 | `view/composer-size.ts` | Browser-safe prompt floor clamping, keyboard movement, and line counts | no |
 | `view/cost.ts` | Browser-safe money wording for a cost estimate | no |

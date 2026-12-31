@@ -18,6 +18,8 @@ The [`gripper`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons
 
 The [`globe`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/globe.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
 
+The [`bookmark`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/bookmark.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
+
 ## Stop icon
 
 The Stop button draws `ic_fluent_stop_16_filled` from [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons), with its shape unchanged, under the MIT license:

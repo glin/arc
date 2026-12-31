@@ -30,6 +30,7 @@ A **read-only launch policy** retains launch restrictions through session contin
 | Term | Meaning | Usage notes |
 | --- | --- | --- |
 | **Session** | A resumable agent interaction with a stable identity, saved record, running context, session list row, and turn cards. | Use in copy, identifiers, tests, and documentation. **Sessions** is the list's accessible name and its read-only heading when the action row has room. |
+| **Bookmark** | A mark that the reader sets on a turn to find it again from the session heading. | Do not call it a pin, a star, or a favorite. **Pin** belongs to sessions. |
 | **Chat** | A vendor term for a session. | Use only when quoting or describing a vendor surface. |
 | **Thread** | Codex's protocol term for a session in interfaces that expose `threadId` or thread operations. | Use only at the Codex boundary, never for a group. |
 | **Group** | Session cards under one session list heading. | Saved views, time buckets, and Group by choices create groups. Unlabeled holds sessions without labels. Do not call a group a folder, space, or workspace. |

@@ -147,7 +147,12 @@ import * as zlib from 'node:zlib';
 import { colorActivityCommands } from './codehighlight.ts';
 import { compressedRolloutsReadable, isCompressedRollout, streamCompressedRollout } from './compressedrollouts.ts';
 import { CompressedBackfill, RolloutDerivation, compressedFactsFromDerivation } from './compressedbackfill.ts';
-import { compressedSpendDisplayFiles, projectSpendWorkspace, spendRecordTotal } from './projectspend.ts';
+import {
+  compressedSpendDisplayFiles,
+  emptyCacheExpiryFacts,
+  projectSpendWorkspace,
+  spendRecordTotal,
+} from './projectspend.ts';
 import { MULTI_ROOT_SPEND_WORKSPACE_PREFIX } from './identity.ts';
 import { readSessionRequests } from './sessioncost.ts';
 import { isAgentRun, isHiddenThread, staleMetas } from './codex.ts';
@@ -175,7 +180,16 @@ import {
   type CompressedAdoptionInput,
 } from './compressedstore.ts';
 import * as ts from '../test/source-parser.mjs';
-import { agentSpendIsOpen, heaviestModel, OPEN_SPEND_BAND_MS, spendFileVersion, spendTokens } from './agentspend';
+import {
+  agentSpendIsOpen,
+  emptyUsage,
+  heaviestModel,
+  OPEN_SPEND_BAND_MS,
+  spendFileVersion,
+  spendTokens,
+  turnsBeforeGap,
+} from './agentspend';
+import { ChildCacheExpiryAttribution } from './childcacheexpiry';
 import {
   CodexMetaCache,
   CompressedRowStats,
@@ -438,6 +452,10 @@ import {
   historyRequestContinues,
   historyRecordsOutside,
   followingStart,
+  historyGap,
+  admitFarPage,
+  loadedHistoryStart,
+  loadedTurn,
   historyStateAfterRevision,
   olderHistoryControl,
   restartHistoryAfterStuckCursor,
@@ -8086,7 +8104,7 @@ function completeDiscoveryHarness(
     const agentsWithNewTurns = (seen) => ({ seen, agents: [] }); const drawnSessionCards = (cards) => cards;
     const resumeCommand = () => ''; const formatWhen = ${scope.rowFormatWhen ? 'rowFormatWhen' : "() => ''"}; const formatRelative = ${scope.rowFormatRelative ? 'rowFormatRelative' : "() => ''"};
     let sessionStatsFromFacts = (facts) => facts; const railCacheMarkOf = railCacheMark; const derivedTitleCacheStats = cacheStats;
-    const newestTurnLoading = () => ({}); const emptyTimeline = () => null;
+    const newestTurnLoading = (label, hasCards) => (label && hasCards ? { history: { kind: 'busy', label: 'Loading the newest turn from ' + label + '.' } } : {}); const emptyTimeline = () => null;
     const readSetting = ${scope.snapshotHistoryDays ? 'snapshotHistoryDays' : '() => 3'}; const isLightColourTheme = () => false;
     const sessionLabelOf = (name, id) => ({ label: name?.label || 'Session ' + id.slice(0, 8), fullLabel: name?.fullLabel || name?.label || 'Session ' + id.slice(0, 8) });
     const storedSessionName = ${scope.realStoredSessionName ? 'realStoredSessionName' : '() => null'};
@@ -8094,7 +8112,7 @@ function completeDiscoveryHarness(
     const RAIL_NAME_LIMIT = 200; const COMPRESSED_ROWS_APPLY_MS = 2_000;
     const TRANSCRIPT_TURN_LIMIT = 40; const TRANSCRIPT_TAIL_BYTES = 1024;
     const renderPayload = ${scope.realRenderPayload ? 'realRenderPayload' : "(value) => ({ type: 'render', ...value, ...value.rail })"}; const olderHistoryPossible = () => false;
-    const olderHistoryControl = () => null; const syntheticDraftRows = ${scope.rowDrafts ? 'rowDrafts' : "(drafts) => drafts.map((draft) => ({ ...draft, id: draft.draftId, label: 'New session' }))"};
+    const olderHistoryControl = ({ gap }) => (gap === undefined ? null : { kind: 'load', label: '', gap }); const syntheticDraftRows = ${scope.rowDrafts ? 'rowDrafts' : "(drafts) => drafts.map((draft) => ({ ...draft, id: draft.draftId, label: 'New session' }))"};
     const prunePlaces = (trail) => trail; const visitPlace = (trail) => trail;
     let railPayload = () => ({ rail: [], labels: [], views: [], railFilters: [], stats: {} });
     export class Harness {
@@ -8243,6 +8261,11 @@ function completeDiscoveryHarness(
     'historyRecordsOutside',
     'receiptSpans',
     'followingStart',
+    'turnKey',
+    'historyGap',
+    'admitFarPage',
+    'loadedHistoryStart',
+    'loadedTurn',
     'dispatchedRowReferences',
     'startSessionHistory',
     'onlyGrew',
@@ -8320,6 +8343,11 @@ function completeDiscoveryHarness(
     historyRecordsOutside,
     receiptSpans,
     followingStart,
+    turnKey,
+    historyGap,
+    admitFarPage,
+    loadedHistoryStart,
+    loadedTurn,
     dispatchedRowReferences,
     startSessionHistory,
     onlyGrew,
@@ -8794,6 +8822,11 @@ function selectedWindowHarness(
     'historyRecordsOutside',
     'receiptSpans',
     'followingStart',
+    'turnKey',
+    'historyGap',
+    'admitFarPage',
+    'loadedHistoryStart',
+    'loadedTurn',
     'dispatchedRowReferences',
     'startSessionHistory',
     'historyOfOtherPath',
@@ -8860,6 +8893,11 @@ function selectedWindowHarness(
     historyRecordsOutside,
     receiptSpans,
     followingStart,
+    turnKey,
+    historyGap,
+    admitFarPage,
+    loadedHistoryStart,
+    loadedTurn,
     dispatchedRowReferences,
     startSessionHistory,
     historyOfOtherPath,
@@ -9440,7 +9478,7 @@ test('a page read of a compressed session releases its body when its panel leave
   const provider = selectedWindowHarness(
     async (request, generation) =>
       request.kind === 'window' ? windowResult(generation, provider.revisionOf(request.input.session)) : null,
-    ['readOlderHistoryPage'],
+    ['readOlderHistoryPage', 'acceptsHistoryPage'],
   );
   const released: string[] = [];
   provider.progressiveWorker.releaseCompressedBody = (file: string) => released.push(file);
@@ -9478,7 +9516,7 @@ test('a page reply stays when the plain file only grew after the worker stat', a
       request.kind === 'page'
         ? ({ generation, revision: read, value: { kind: 'page', page, recoveryBytes: 0 } } as ProgressiveResult)
         : null,
-    ['readOlderHistoryPage'],
+    ['readOlderHistoryPage', 'acceptsHistoryPage'],
   );
   provider.historyGeneration = 3;
   const outcome = async (file: string, revision: object) => {
@@ -10525,7 +10563,7 @@ test('an older page that loads after the notice closes the row of its child', as
   assert.equal(launching.agents[0].status, 'running');
   grow(prompt(10, 'Middle'), answer(11, 'Middle answer'), prompt(20, 'Second'), answer(21, 'Second answer'));
   grow(prompt(24, 'Third'), answer(25, 'Third answer'));
-  const { provider, accept, keptRow } = keptAgentHarness(transcript, ['loadOlderHistory']);
+  const { provider, accept, keptRow } = keptAgentHarness(transcript, ['loadOlderHistory', 'keepHistory']);
   await accept();
   provider.historyGeneration = 0;
   provider.readWindows = new Map([['selected', { loadedTurns: 1 }]]);
@@ -12803,6 +12841,35 @@ function liveChildRefresh(
   return provider;
 }
 
+test('a cache expiry in the gap after a far page warns on no card until the gap closes', () => {
+  const [target, loaded] = [
+    turn({ sessionId: 'parent', startedAt: 1_000, endedAt: 2_000, finished: true }),
+    turn({ sessionId: 'parent', startedAt: 90_000, endedAt: 91_000, finished: true }),
+  ];
+  const provider = liveChildRefresh(100_000, 100_000, [], [], { turnsBeforeGap });
+  provider.childCacheExpiryAttribution = new ChildCacheExpiryAttribution();
+  const request = {
+    agent: 'claude',
+    provider: 'anthropic',
+    model: 'claude-haiku-4-5',
+    billingClass: 'metered',
+    usage: { ...emptyUsage(), requests: 1, input: 10_000 },
+  };
+  const returns = [{ lifetime: '5m', gapMs: 600_000, request, previousInputSide: 10_000, timestamp: 50_000 }];
+  const child = { source: 'child.jsonl', revision: {}, facts: { ...emptyCacheExpiryFacts(), returns } };
+  const facts = {
+    parent: { ...emptyCacheExpiryFacts(), childSources: [{ ...child, endedAt: null, outcome: null }] },
+  };
+  const warned = (far: object) => {
+    provider.history = new Map([['parent', { pages: [{ turns: [target], far }] }]]);
+    return [...provider.childExpiryCosts([target, loaded], facts, 100_000, new Map())]
+      .filter(([, cost]) => cost.count > 0)
+      .map(([key]) => key);
+  };
+  assert.deepEqual(warned({ end: 1 }), []);
+  assert.deepEqual(warned({ end: 1, reached: true }), [turnKey(target)]);
+});
+
 test('a newly listed session whose host exited lists no subagents after its first refresh', async () => {
   const now = 100_000;
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -13852,7 +13919,7 @@ test('a cold start walks the catalog once every opening record is read', async (
 });
 
 test('two loads of older history during the cold pass show the loading status at once and read the pages once, after the pass', async () => {
-  const provider = completeDiscoveryHarness(undefined, false, ['loadOlderHistory'], {
+  const provider = completeDiscoveryHarness(undefined, false, ['loadOlderHistory', 'keepHistory'], {
     startSessionHistory,
     historyPageReads,
     afterHistoryPage,
@@ -13909,7 +13976,7 @@ test('two loads of older history during the cold pass show the loading status at
 });
 
 test('loading older turns repaints the selected panel while a catalog refresh is busy', async () => {
-  const provider = completeDiscoveryHarness(undefined, false, ['loadOlderHistory'], {
+  const provider = completeDiscoveryHarness(undefined, false, ['loadOlderHistory', 'keepHistory'], {
     startSessionHistory,
     historyPageReads,
     afterHistoryPage,
@@ -13971,10 +14038,17 @@ test('loading older turns repaints the selected panel while a catalog refresh is
   assert.equal(queued, 0, 'the older-turn status waited behind the busy catalog refresh');
 });
 
-function olderFooterFixture(refreshWindow = false) {
+function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
   const provider = selectedWindowHarness(
     async () => null,
-    ['loadOlderHistory', 'readOlderHistoryPage', ...(refreshWindow ? ['progressiveCurrent'] : [])],
+    [
+      'loadOlderHistory',
+      'keepHistory',
+      'readOlderHistoryPage',
+      'acceptsHistoryPage',
+      ...(refreshWindow ? ['progressiveCurrent'] : []),
+      ...methods,
+    ],
   );
   const session = { ...provider.session, agent: 'codex', size: 1000 } as {
     sessionId: string;
@@ -14123,6 +14197,159 @@ function olderFooterFixture(refreshWindow = false) {
     append,
   };
 }
+
+// One session whose tail holds a turn at 100. The worker answers a target request and each page request in turn.
+function bookmarkJumpFixture() {
+  const fixture = olderFooterFixture(false, ['loadBookmarkedTurn', 'readHistoryTarget', 'countHistoryAttempt']);
+  const { provider, session } = fixture;
+  const at = (startedAt: number, promptId?: string) =>
+    turn({
+      agent: 'codex',
+      sessionId: session.sessionId,
+      startedAt,
+      finished: true,
+      ...(promptId ? { promptId } : {}),
+    });
+  const requests: (number | null)[] = [];
+  let targetAnswer: () => ProgressiveResult['value'] | null = () => null;
+  let pages: (HistoryPageOutcome<any> | (() => HistoryPageOutcome<any>))[] = [];
+  provider.progressiveWorker.run = async (request: ProgressiveRequest, generation: number) => {
+    assert.ok(request.kind === 'page');
+    requests.push(request.target?.startedAt ?? null);
+    const next = request.target ? null : pages.shift();
+    const value = request.target
+      ? targetAnswer()
+      : { kind: 'page' as const, page: (typeof next === 'function' ? next() : next)!, recoveryBytes: 0 };
+    return value && { generation, revision: provider.revisionOf(session), value };
+  };
+  return {
+    ...fixture,
+    at,
+    requests,
+    miss: (reason: 'near' | 'limit' | 'ambiguous' | 'absent') => {
+      targetAnswer = () => ({ kind: 'target-miss', reason, recoveryBytes: 0 });
+    },
+    target: (page: HistoryPageOutcome<any>, settled = true) => {
+      targetAnswer = () => ({ kind: 'page', page, settled });
+    },
+    lose: (before = () => {}) => {
+      targetAnswer = () => {
+        before();
+        return null;
+      };
+    },
+    walk: (...next: typeof pages) => {
+      pages = next;
+    },
+    starts: () => fixture.current().pages.flatMap((page) => page.turns.map((held) => held.startedAt)),
+    jump: (startedAt: number, promptId?: string) =>
+      provider.loadBookmarkedTurn({ session: session.sessionId, startedAt, promptId, request: 'r' }),
+  };
+}
+
+const orderedPage = (turns: Turn[], start: number, end: number, cursor: unknown = { pageEnd: start }) =>
+  ({
+    kind: 'page',
+    turns,
+    compactions: [],
+    cursor,
+    ownedRange: { start, end },
+    openRange: null,
+  }) as HistoryPageOutcome<any>;
+
+test('a jump to a far turn loads its page alone, and a second jump takes its place', async () => {
+  const { jump, target, at, starts, requests, current, provider } = bookmarkJumpFixture();
+  target(orderedPage([at(10), at(20)], 0, 200, null));
+  assert.equal(await jump(20), 'loaded');
+  target(orderedPage([at(4), at(5)], 0, 90, null));
+  assert.equal(await jump(5), 'loaded');
+  assert.deepEqual(starts(), [4, 5], 'the page of the first jump stayed beside the second one');
+  assert.equal(current().requests, 0);
+  assert.equal(provider.historyRequest, null);
+  assert.equal(await jump(4), 'loaded');
+  assert.deepEqual(requests, [20, 5], 'a loaded turn was read again');
+});
+
+test.each(['near', 'limit', 'unsettled'] as const)(
+  'a jump to a %s turn loads the pages in order until it holds the turn',
+  async (kind) => {
+    const { jump, target, miss, walk, at, starts, requests, current } = bookmarkJumpFixture();
+    if (kind !== 'unsettled') miss(kind);
+    else target(orderedPage([at(60)], 300, 400, null), false);
+    walk(orderedPage([at(80)], 500, 600), orderedPage([at(60), at(70)], 300, 500), orderedPage([at(50)], 0, 300));
+    assert.equal(await jump(60), 'loaded');
+    assert.deepEqual(starts(), [80, 60, 70]);
+    assert.deepEqual(requests, [60, null, null], 'the walk went on past the turn');
+    assert.ok(current().pages.every((page) => !page.far));
+  },
+);
+
+test('a walk to a bookmarked turn ends at the start of the session, at a page that starts no lower, and on a failed page', async () => {
+  const cases: [string, (at: (start: number) => Turn) => HistoryPageOutcome<any>[], string][] = [
+    ['passed', (at) => [[80, 50], [40], [30]].map((own, n) => orderedPage(own.map(at), 500 - n, 600 - n)), 'absent'],
+    ['start', (at) => [orderedPage([at(80)], 500, 600), orderedPage([at(50)], 0, 500, null)], 'absent'],
+    ['no progress', (at) => [orderedPage([at(80)], 500, 600), orderedPage([at(80)], 500, 600)], 'failed'],
+    ['failed', (at) => [orderedPage([at(80)], 500, 600), { kind: 'failed' }], 'failed'],
+  ];
+  for (const [name, pages, outcome] of cases) {
+    const { jump, miss, walk, at, starts, requests, provider } = bookmarkJumpFixture();
+    miss('near');
+    walk(...pages(at));
+    assert.equal(await jump(60), outcome, name);
+    assert.equal(requests.length, 3, name);
+    assert.ok(starts().includes(80), `${name}: a loaded turn left`);
+    assert.equal(provider.historyRequest, null, name);
+  }
+});
+
+test('a jump that loads no turn keeps the loaded pages, also when the bytes of the file changed', async () => {
+  const contentStale = { kind: 'stale', reason: 'content' } as HistoryPageOutcome<any>;
+  for (const [name, prepare, outcome] of [
+    ['ambiguous', (f) => f.miss('ambiguous'), 'ambiguous'],
+    ['absent', (f) => f.miss('absent'), 'absent'],
+    ['lost', (f) => f.lose(), 'failed'],
+    ['stale target', (f) => f.target(contentStale), 'failed'],
+    ['stale walk', (f) => (f.miss('near'), f.walk(contentStale)), 'failed'],
+    ['dropped', (f) => f.lose(() => f.provider.dropOlderHistory('other')), 'failed'],
+  ] as [string, (fixture: ReturnType<typeof bookmarkJumpFixture>) => void, string][]) {
+    const fixture = bookmarkJumpFixture();
+    fixture.loadPage();
+    prepare(fixture);
+    assert.equal(await fixture.jump(20), outcome, name);
+    assert.deepEqual(fixture.starts(), [50], `${name}: the jump changed the loaded turns`);
+  }
+});
+
+test('a loaded turn with another prompt at the same start is not the bookmarked one', async () => {
+  const { jump, target, at, requests } = bookmarkJumpFixture();
+  target(orderedPage([at(20, 'one')], 0, 200, null));
+  assert.equal(await jump(20, 'one'), 'loaded');
+  assert.equal(await jump(20, 'two'), 'absent');
+  assert.equal(requests.length, 1);
+});
+
+test('a stopped jump admits no late page and leaves the request of the next jump alone', async () => {
+  const { jump, target, lose, at, starts, provider } = bookmarkJumpFixture();
+  target(orderedPage([at(20)], 0, 200, null));
+  const first = jump(20);
+  const second = jump(20);
+  assert.deepEqual(await Promise.all([first, second]), ['failed', 'loaded']);
+  assert.deepEqual(starts(), [20]);
+  lose(() => {
+    provider.historyRequest = null;
+  });
+  assert.equal(await jump(5), 'failed');
+  assert.deepEqual(starts(), [20]);
+});
+
+test('a jump that ends an automatic request and loads nothing gives the control a new token', async () => {
+  const { jump, miss, current, provider, session } = bookmarkJumpFixture();
+  const { requests } = current();
+  provider.historyRequest = { sessionId: session.sessionId, controller: new AbortController(), generation: 1 };
+  miss('absent');
+  assert.equal(await jump(5), 'absent');
+  assert.equal(current().requests, requests + 1);
+});
 
 test('the older footer keeps asking while requests advance through overlapping turns', async () => {
   const f = olderFooterFixture();
@@ -18834,7 +19061,7 @@ test('older history that waited for a sliced walk past its deadline reads no sou
         startSessionHistory,
         historyAtWindow,
       },
-      ['loadOlderHistory'],
+      ['loadOlderHistory', 'keepHistory'],
     );
     writeParent('first');
     provider.showing = 'first';
@@ -18877,7 +19104,7 @@ test('older history during the first sliced walk waits for the commit and reads 
       restartHistoryAfterStuckCursor,
       staleCursorIsStuck,
     },
-    ['loadOlderHistory'],
+    ['loadOlderHistory', 'keepHistory'],
   );
   writeParent('first');
   provider.showing = 'first';
@@ -31613,6 +31840,60 @@ test('selection failure reaches the provider payload as history status or diagno
   }
 });
 
+test('the row of a gap stays while the newest turns load and after that read fails', async () => {
+  for (const [kind, label] of [
+    ['busy', 'Loading the newest turn from'],
+    ['failed', 'Could not read this session.'],
+  ]) {
+    const provider = completeDiscoveryHarness();
+    const selected = {
+      file: 'selected.jsonl',
+      sessionId: 'selected',
+      agent: 'claude',
+      activity: 2,
+      size: 2,
+      mtimeMs: 2,
+    };
+    const far = turn({ sessionId: 'selected', startedAt: 20, finished: true });
+    provider._showing = 'selected';
+    provider.partial = [selected];
+    provider.authoritativeCatalog = [selected];
+    provider.catalog = { sessions: [selected] };
+    provider.discovery = Promise.resolve(true);
+    const key = `selected:${far.startedAt}`;
+    provider.drawnCards = [{ key: 'recorded-card' }, { key }];
+    provider.progressiveCurrent = () => kind === 'failed';
+    provider.history = new Map([
+      [
+        'selected',
+        {
+          ...startSessionHistory(selected, 0),
+          pages: [{ turns: [far], compactions: [], bytes: 1, far: { end: 1 } }],
+        },
+      ],
+    ]);
+    provider.cache.set('selected.jsonl', {
+      key: 'read',
+      agentKey: '',
+      revision: provider.revisionOf(selected),
+      read: { turns: [], compactions: [], readBytes: 1, turnLimitReached: false },
+    });
+    provider.readWindows.set('selected', { readBytes: 1, turnLimitReached: false, loadedTurns: 2 });
+    if (kind === 'failed') {
+      provider.selectionFailures.set(selected.file, {
+        sessionId: 'selected',
+        generation: 0,
+        revision: provider.revisionOf(selected),
+      });
+    }
+    await provider.refresh(true, true, true, true);
+    const { olderHistory } = provider.messages.at(-1);
+    assert.deepEqual([olderHistory.kind, olderHistory.gap], ['load', key], kind);
+    assert.equal(olderHistory.newest.kind, kind);
+    assert.ok(olderHistory.newest.label.startsWith(label), olderHistory.newest.label);
+  }
+});
+
 test('selection posts loading before metadata for one hundred unrelated sessions', async () => {
   const provider = completeDiscoveryHarness();
   provider.partial = Array.from({ length: 100 }, (_unused, index) => ({
@@ -36390,6 +36671,7 @@ const SAVED_FIELDS = {
   commentWidth: 'kept',
   railFolds: 'kept',
   comments: 'kept',
+  bookmarks: 'kept',
   drafts: 'kept',
   sentPrompts: 'kept',
   draftCommentIds: 'kept',
@@ -36460,14 +36742,21 @@ test('a selection after the page saves its state computes the same number of row
           STATE_KEY: 'arc.panel',
         },
       );
-      provider.saved = normalizePanelState({ prompted: ['switch-3'], agentRuns: ['switch-4'] });
+      const bookmark = { sessionId: 'switch-3', startedAt: 5, headline: 'Done', at: 6 };
+      provider.saved = normalizePanelState({
+        prompted: ['switch-3'],
+        agentRuns: ['switch-4'],
+        bookmarks: [bookmark],
+      });
       // The width of each state that reached the storage, in order. The storage finishes no write before `store` runs.
+      const saved: unknown[] = [];
       const written: number[] = [];
       let store!: () => void;
       const stored = new Promise<void>((resolve) => (store = resolve));
       provider.memento = {
         update: (_key: string, state: PanelState) => {
           written.push(state.railWidth);
+          saved.push(state.bookmarks);
           return stored;
         },
       };
@@ -36493,7 +36782,8 @@ test('a selection after the page saves its state computes the same number of row
       // assignment immediately before its write.
       const opened = provider.saved;
       const width = opened.railWidth;
-      const saving = [provider.saveState({ ...opened, showing: 'switch-2' })];
+      // The state that the page saves holds no bookmarks.
+      const saving = [provider.saveState({ ...opened, bookmarks: undefined, showing: 'switch-2' })];
       await vi.waitFor(() => assert.deepEqual(written, [width]));
       saving.push(provider.saveState({ ...opened, showing: 'switch-2', railWidth: width + 1 }));
       assert.equal(provider.saved.railWidth, width + 1, 'the later save assigned no state');
@@ -36501,6 +36791,7 @@ test('a selection after the page saves its state computes the same number of row
       assert.deepEqual(written, [width], 'the selection ran after the second assignment of the later save');
       store();
       await Promise.all(saving);
+      assert.deepEqual(saved, [[bookmark], [bookmark]], 'a save of the page state dropped the bookmarks');
       assert.deepEqual(written, [width, width + 1], 'the later save wrote no state');
       await select('switch-1');
       computed.push(rows);

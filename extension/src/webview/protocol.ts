@@ -37,6 +37,12 @@ import { normalizeSetupValues, SETUP_ID_LIMIT, type CompleteSetupValues } from '
 import type { SavedView } from '../domain/views.ts';
 import { isStoredRailLens, type SavedRailFilter } from '../domain/rail-filters.ts';
 import type { TurnComment } from '../view/comments.ts';
+import {
+  TURN_REVEAL_OUTCOMES,
+  type BookmarkChange,
+  type TurnBookmark,
+  type TurnRevealOutcome,
+} from '../view/bookmarks.ts';
 import { rowDeltaHeaderValid, type RowDeltaHeader } from './row-deltas.ts';
 import type { UsageBar } from '../view/usage.ts';
 import type { ProjectSpend } from '../view/projectspend.ts';
@@ -179,6 +185,10 @@ export interface PanelHistoryControl {
   auto?: boolean;
   token?: string;
   session?: string;
+  // The key of the card that follows turns that are not loaded.
+  gap?: string;
+  // The state of the newest turn, which stays at the end of the list while the control stands at a gap.
+  newest?: PanelHistoryControl;
 }
 
 export type PanelOlderHistory = PanelHistoryControl | null;
@@ -245,6 +255,7 @@ export interface RenderMessage extends Record<string, unknown> {
   hidden: string[];
   pinnedTop: string[];
   comments: TurnComment[];
+  bookmarks: TurnBookmark[];
   labels: LabelRow[];
   views: SavedView[];
   railFilters: SavedRailFilter[];
@@ -380,6 +391,9 @@ export type HostToPanel =
   | { type: 'requestPromptRecovery'; request: string }
   | { type: 'restoreDraft'; session: string; text: string; revision: number; notice?: string }
   | { type: 'notes'; comments: TurnComment[] }
+  | { type: 'bookmarks'; bookmarks: TurnBookmark[] }
+  // The answer to one `revealTurn`.
+  | { type: 'turnReveal'; session: string; request: string; outcome: TurnRevealOutcome }
   | { type: 'openComment'; key: string }
   | { type: 'sendSelectedText'; key: string; copyLabels: boolean }
   | { type: 'setRead'; key: string; read: boolean }
@@ -434,6 +448,8 @@ const HOST_TO_PANEL_KINDS: Record<HostToPanel['type'], true> = {
   promptRecovery: true,
   requestPromptRecovery: true,
   restoreDraft: true,
+  bookmarks: true,
+  turnReveal: true,
   notes: true,
   openComment: true,
   sendSelectedText: true,
@@ -554,6 +570,10 @@ export type PanelToHost =
   | { type: 'panelUsageMetrics'; counts: Record<string, number>; queries: string[]; focus?: UsageFocusReport }
   | { type: 'search'; text: string; retained?: boolean }
   | { type: 'loadOlder'; session: string; token: string }
+  // Load the bookmarked turn. `stopReveal` ends the same request.
+  | { type: 'revealTurn'; session: string; startedAt: number; promptId?: string; request: string }
+  | { type: 'stopReveal'; request: string }
+  | { type: 'bookmark'; change: BookmarkChange }
   | { type: 'openLink'; href: string; beside: boolean }
   | { type: 'openDirectory'; path: string }
   | { type: 'openLink'; destination: FileCitationDestination; beside: boolean }
@@ -1105,6 +1125,14 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
         : null;
     case 'notes':
       return { type: 'notes', comments: m.comments as TurnComment[] };
+    case 'bookmarks':
+      return records(m.bookmarks) ? { type: 'bookmarks', bookmarks: m.bookmarks as unknown as TurnBookmark[] } : null;
+    case 'turnReveal': {
+      const outcome = TURN_REVEAL_OUTCOMES.find((candidate) => candidate === m.outcome);
+      return isString(m.session) && isString(m.request) && outcome
+        ? { type: 'turnReveal', session: m.session, request: m.request, outcome }
+        : null;
+    }
     case 'openComment':
       return isString(m.key) ? { type: 'openComment', key: m.key } : null;
     case 'sendSelectedText':
@@ -1155,6 +1183,7 @@ export function parseHostToPanel(raw: unknown): HostToPanel | null {
         strings(m.hidden) &&
         strings(m.pinnedTop) &&
         records(m.comments) &&
+        records(m.bookmarks) &&
         Array.isArray(m.labels) &&
         m.labels.every(labelCount) &&
         savedViews(m.views) &&
@@ -1646,6 +1675,36 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       return { type: 'search', text: textOr(m.text, ''), ...(m.retained === true ? { retained: true } : {}) };
     case 'loadOlder':
       return isString(m.session) ? { type: 'loadOlder', session: m.session, token: textOr(m.token, '') } : null;
+    case 'revealTurn':
+      return isString(m.session) && Number.isFinite(m.startedAt) && isString(m.request)
+        ? {
+            type: 'revealTurn',
+            session: m.session,
+            startedAt: m.startedAt as number,
+            ...(isString(m.promptId) ? { promptId: m.promptId } : {}),
+            request: m.request,
+          }
+        : null;
+    case 'stopReveal':
+      return isString(m.request) ? { type: 'stopReveal', request: m.request } : null;
+    case 'bookmark': {
+      const change = record(m.change);
+      return change &&
+        (change.op === 'set' || change.op === 'remove' || change.op === 'headline') &&
+        isString(change.sessionId) &&
+        Number.isFinite(change.startedAt)
+        ? {
+            type: 'bookmark',
+            change: {
+              op: change.op,
+              sessionId: change.sessionId,
+              startedAt: change.startedAt as number,
+              ...(isString(change.promptId) ? { promptId: change.promptId } : {}),
+              headline: textOr(change.headline, ''),
+            },
+          }
+        : null;
+    }
     case 'openDirectory':
       return isString(m.path) ? { type: 'openDirectory', path: m.path } : null;
     case 'openLink':
@@ -1789,6 +1848,10 @@ export function dispatchHostToPanel(message: HostToPanel, handlers: HostToPanelH
       return handlers.restoreDraft(message);
     case 'notes':
       return handlers.notes(message);
+    case 'bookmarks':
+      return handlers.bookmarks(message);
+    case 'turnReveal':
+      return handlers.turnReveal(message);
     case 'openComment':
       return handlers.openComment(message);
     case 'sendSelectedText':
@@ -1956,6 +2019,12 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.search(message);
     case 'loadOlder':
       return handlers.loadOlder(message);
+    case 'revealTurn':
+      return handlers.revealTurn(message);
+    case 'stopReveal':
+      return handlers.stopReveal(message);
+    case 'bookmark':
+      return handlers.bookmark(message);
     case 'openDirectory':
       return handlers.openDirectory(message);
     case 'openLink':

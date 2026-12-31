@@ -648,6 +648,7 @@ export const COMPOSER = {
   history: ['Explain the snapshot store', 'Rename the note type to comment'],
   running: false,
   comments: [],
+  bookmarks: [],
   sessionId: 's1',
   models: [
     { value: 'opus', label: 'Opus 5', description: '', efforts: [{ value: 'high', label: 'high', description: '' }] },
@@ -1411,6 +1412,7 @@ export function renderPayload(
     hidden: archived,
     pinnedTop: pinned,
     comments: [],
+    bookmarks: [],
     // All timeline cards belong to the selected session s1.
     showing: 's1',
     sessionAdoptions: [],

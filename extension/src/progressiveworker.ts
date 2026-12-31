@@ -26,6 +26,7 @@ import type {
   Turn,
   TurnStarts,
 } from './transcript';
+import type { HistoryTarget, HistoryTargetMiss } from './history';
 import type { HistoryPage, HistoryPageOutcome } from './historypages';
 import { applyHiddenTurnFields, hiddenTurnFields, type HiddenTurnFields } from './parserstate';
 import type { GitRunner } from './gitcommits';
@@ -530,7 +531,9 @@ export type ProgressiveRequest =
       // True when the last page is the newest window, so no later turn follows its last turn.
       endsAtNewest?: boolean;
     }
-  | { kind: 'page'; input: ProgressiveInput; cursor: ProgressiveCursor | null };
+  | { kind: 'page'; input: ProgressiveInput; cursor: ProgressiveCursor | null; target?: undefined }
+  // The page ends with the target turn.
+  | { kind: 'page'; input: ProgressiveInput; cursor: null; target?: HistoryTarget };
 // A backfill batch as the host receives it.
 export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPost & { backfillMs: number };
 
@@ -711,7 +714,13 @@ export type ProgressiveValue =
       recoveryBytes?: number;
       partial?: number;
       skippedRecords?: number;
+      // Present on the page of a target only. True when the read held 10 complete later turns, or the end of a file that
+      // did not grow, and the decode of a compressed rollout dropped no record. When false, the cost, the model,
+      // and the states of tools and subagents of the target are not final.
+      settled?: boolean;
     }
+  // A page request with a target that gives no page, and why.
+  | { kind: 'target-miss'; reason: HistoryTargetMiss; recoveryBytes: number }
   // A compressed rollout that does not decode or decodes past its cap. `unsupported` marks a Node.js without a decoder.
   | { kind: 'failed'; unsupported?: true }
   | { kind: 'retained'; pages: HistoryPage[] }
@@ -771,7 +780,8 @@ export function acceptsProgressiveResult(
   );
 }
 
-// The host keeps an older page when the file is larger than the worker's last stat at the same device and inode.
+// The host keeps an older page or a target miss when the file is larger than the worker's last stat at the same device
+// and inode.
 // This check compares stats and reads no bytes.
 export function acceptsGrownPage(
   result: ProgressiveResult,
@@ -781,8 +791,7 @@ export function acceptsGrownPage(
   return (
     result.generation === generation &&
     result.revision !== null &&
-    result.value.kind === 'page' &&
-    result.value.page.kind === 'page' &&
+    ((result.value.kind === 'page' && result.value.page.kind === 'page') || result.value.kind === 'target-miss') &&
     result.revision.dev === revision.dev &&
     result.revision.ino === revision.ino &&
     revision.size > result.revision.size

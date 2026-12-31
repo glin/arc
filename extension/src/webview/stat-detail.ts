@@ -37,10 +37,20 @@ export interface DetailNameAction {
   name: string;
   // The hint a pointer reader sees on hover, since the button carries no native title.
   hint: string;
+  // The second line of that hint.
+  detail?: string;
+  // Names the button across redraws, so that it keeps the focus.
+  key?: string;
+  // The button stays in the Tab order and a press runs nothing.
+  disabled?: boolean;
   run(event: MouseEvent): void;
 }
 
 interface DetailHead {
+  // Muted text before the label, in its own column of a `bookmarks` list.
+  when?: string;
+  // A line under the row that says how the press of its name goes.
+  status?: string;
   label: string;
   // Muted text after the label, such as a commit branch. factArrival supplies the branch's landing tooltip.
   fact?: string;
@@ -133,7 +143,16 @@ export interface StatDetailList {
   // Draws the cost form in place of the entries.
   cost?: CostDetailView;
   // Choose the record layout. Omission uses the compact label-and-value grid.
-  layout?: 'stacked' | 'tool-breakdown' | 'skills' | 'economics' | 'files' | 'agents' | 'dispatched' | 'commits';
+  layout?:
+    | 'stacked'
+    | 'tool-breakdown'
+    | 'skills'
+    | 'economics'
+    | 'files'
+    | 'agents'
+    | 'dispatched'
+    | 'commits'
+    | 'bookmarks';
   // Declare entry actions. Draw their buttons whenever the popover is shown.
   // Actions select the dialog role and disclosure attributes for the anchor.
   actions?: boolean;
@@ -178,6 +197,8 @@ interface ResolvedDetailValue {
 export interface StatDetailRendererOptions {
   actionAnchor?: boolean;
   hoverOpenDelayMs?: number;
+  // Closes the hint of a row that a redraw focused again, so that Escape reaches the popover.
+  quietHint?(target: HTMLElement): void;
   // Anchors that skip the hover delay.
   hoverOpensAtOnce?(anchor: HTMLElement): boolean;
   onOpen?(node: HTMLElement): void;
@@ -407,11 +428,15 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       (label as HTMLButtonElement).type = 'button';
       label.setAttribute('aria-label', press.name);
       label.setAttribute('data-hint', press.hint);
+      if (press.detail) label.setAttribute('data-hint-detail', press.detail);
+      if (press.disabled) label.setAttribute('aria-disabled', 'true');
+      if (press.key) label.dataset.row = press.key;
       label.addEventListener('click', (event) => {
         event.stopPropagation();
-        press.run(event);
+        if (!press.disabled) press.run(event);
       });
     }
+    if (entry.when) head.append(el('span', 'chippopwhen', entry.when), ' ');
     if (entry.warning) {
       const sign = el('span', 'statwarningsign', STAT_WARNING_SIGN);
       sign.setAttribute('aria-hidden', 'true');
@@ -457,6 +482,9 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
         value.appendChild(relative(entry.value));
         head.appendChild(value);
       }
+    }
+    if (entry.status) {
+      head.append(' ', el('span', 'chippopstatus', entry.status));
     }
     return head;
   };
@@ -871,6 +899,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     pop.classList.toggle('chippop-files', listValue?.rows?.kind === 'files');
     pop.classList.toggle('chippop-agents', listValue?.layout === 'agents' || listValue?.layout === 'dispatched');
     pop.classList.toggle('chippop-commits', listValue?.layout === 'commits');
+    pop.classList.toggle('chippop-bookmarks', listValue?.layout === 'bookmarks');
     drawnPrint = value.print;
     drawnActions = withActions;
     breakdownIds = [];
@@ -1031,16 +1060,28 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       '.chippopnotes summary',
       '.costmore summary',
     ].find((selector) => pop.querySelector(selector) === document.activeElement);
-    // Removing a focused row or action resets the scroll position, so a file list takes its own back.
+    const active = document.activeElement;
+    const row = active instanceof HTMLElement && pop.contains(active) ? active.dataset.row : undefined;
+    const place = row === undefined ? -1 : [...pop.querySelectorAll('[data-row]')].indexOf(active as HTMLElement);
+    // Removing a focused row or action resets the scroll position, so a list of rows takes its own back.
     const scrolled = drawnPrint === null ? 0 : pop.scrollTop;
     redrawing = true;
     try {
       drawInto(value, withActions);
-      if (scrolled && pop.classList.contains('chippop-files')) pop.scrollTop = scrolled;
+      if (scrolled && pop.matches('.chippop-files, .chippop-bookmarks')) pop.scrollTop = scrolled;
       if (focused) {
         const target = pop.querySelector<HTMLElement>(focused) ?? pop.querySelector<HTMLElement>('.context-now') ?? pop;
         if (target === pop) pop.tabIndex = -1;
         target.focus({ preventScroll: true });
+      }
+      if (row !== undefined) {
+        const rows = [...pop.querySelectorAll<HTMLElement>('[data-row]')];
+        const kept = rows.find((node) => node.dataset.row === row);
+        const neighbor = pop.classList.contains('chippop-bookmarks') ? rows[Math.min(place, rows.length - 1)] : rows[0];
+        const target = kept ?? neighbor;
+        target?.focus({ preventScroll: true });
+        if (!kept && pop.classList.contains('chippop-bookmarks')) target?.scrollIntoView({ block: 'nearest' });
+        if (target) options.quietHint?.(target);
       }
     } finally {
       redrawing = false;
@@ -1286,6 +1327,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     const click = (event: MouseEvent) => {
       event.stopPropagation();
       pin(node);
+      // Enter and Space report no click count.
+      if (pinned && anchor === node && event.detail === 0) pop.querySelector<HTMLElement>('[data-row]')?.focus();
     };
     // Body-mounted popovers sit outside the anchor's document order.
     // Tab enters at the first Tab stop. ArrowDown enters at the first button.

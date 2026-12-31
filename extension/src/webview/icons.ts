@@ -3,7 +3,7 @@
     https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE */
 import { h } from 'preact';
 
-// The panel's chevrons, its Stop icon, its grip and its globe, with each shape as its icon set draws it. `extension/icons/README.md` credits
+// The panel's chevrons, its Stop icon, its grip, its globe and its bookmark, with each shape as its icon set draws it. `extension/icons/README.md` credits
 // both sets.
 
 // The VS Code codicons `chevron-down`, `chevron-up` and `chevron-right`.
@@ -25,6 +25,10 @@ const GRIPPER =
 // The VS Code codicon `globe`.
 const GLOBE =
   'M8 1C4.141 1 1 4.141 1 8C1 11.859 4.141 15 8 15C11.859 15 15 11.859 15 8C15 4.141 11.859 1 8 1ZM8 14C7.422 14 6.686 12.906 6.288 11H9.713C9.315 12.906 8.579 14 8.001 14H8ZM6.121 10C6.044 9.392 6 8.723 6 8C6 7.277 6.044 6.608 6.121 6H9.878C9.955 6.608 9.999 7.277 9.999 8C9.999 8.723 9.955 9.392 9.878 10H6.121ZM2 8C2 7.299 2.121 6.626 2.343 6H5.121C5.041 6.656 5 7.332 5 8C5 8.668 5.041 9.344 5.121 10H2.343C2.121 9.374 2 8.701 2 8ZM8 2C8.578 2 9.314 3.094 9.712 5H6.287C6.685 3.094 7.422 2 8 2ZM10.879 6H13.657C13.879 6.626 14 7.299 14 8C14 8.701 13.879 9.374 13.657 10H10.879C10.959 9.344 11 8.668 11 8C11 7.332 10.959 6.656 10.879 6ZM13.195 5H10.722C10.516 3.938 10.199 2.98 9.775 2.268C11.228 2.719 12.446 3.707 13.195 5ZM6.226 2.268C5.802 2.98 5.484 3.938 5.279 5H2.806C3.556 3.707 4.774 2.718 6.226 2.268ZM2.805 11H5.278C5.484 12.062 5.801 13.02 6.225 13.732C4.772 13.281 3.554 12.293 2.805 11ZM9.774 13.732C10.198 13.02 10.516 12.062 10.721 11H13.194C12.444 12.293 11.226 13.282 9.774 13.732Z';
+
+// The VS Code codicon `bookmark`.
+const BOOKMARK =
+  'M3.77942 13.9187C3.44716 14.1405 3.00177 13.9024 3.00177 13.5029V4.01167C3.00177 2.9085 3.89502 2.01365 4.99819 2.01168L10.9982 2.00092C12.1028 1.99895 12.9998 2.89277 13.0018 3.99734V13.5029C13.0018 13.9024 12.5564 14.1405 12.2241 13.9187L8.00177 11.0994L3.77942 13.9187ZM12.0018 4.00092L11.9948 3.88252C11.9362 3.38529 11.5128 3.00001 11 3.00092L4.99998 3.01168C4.44839 3.01266 4.00177 3.46009 4.00177 4.01167V12.5678L7.72412 10.0824C7.89221 9.97018 8.11133 9.97018 8.27942 10.0824L12.0018 12.5678V4.00092Z';
 
 const BOX = { viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' };
 
@@ -97,4 +101,9 @@ export function summaryMarkIcon() {
 
 export function stopIcon() {
   return h('svg', { ...BOX }, h('path', { d: STOP }));
+}
+
+// The mark of the bookmark button, set and unset.
+export function bookmarkIcon() {
+  return h('svg', { ...BOX, width: 16, height: 16 }, h('path', { d: BOOKMARK }));
 }

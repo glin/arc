@@ -805,6 +805,7 @@ test('the saved panel state is rebuilt rather than trusted', () => {
     commentWidth: COMMENT_WIDTH_EM,
     railFolds: {},
     comments: [],
+    bookmarks: [],
     drafts: {},
     sentPrompts: {},
     draftCommentIds: {},

@@ -54,8 +54,10 @@ import {
   modelSpends,
   requestClock,
   requestSpans,
+  turnsBeforeGap,
   scanLines,
   spanHolding,
+  inRequestGap,
   spendFileVersion,
   usageTokens,
   type AgentSpend,
@@ -1847,7 +1849,7 @@ function advancePromptPair(
 // to it, or a manual compaction boundary for `/compact`, withdraws its start. Model work restores
 // the start only after a compaction. A prompt the reader queues before or after that answer starts
 // a turn of its own in the command's place.
-function sessionTurnStartsIn(lines: string[], childTranscript = false): FoundTurnStarts {
+export function sessionTurnStartsIn(lines: string[], childTranscript = false): FoundTurnStarts {
   const starts: number[] = [];
   const scheduled: number[] = [];
   let command:
@@ -14489,9 +14491,10 @@ export function createClaudeSessionReducer(
 // can price onto a turn on another page. When `endsAtNewest` is true, the last page is the newest
 // window, and its last turn stays open the way the child cache-expiry warning keeps it open. A
 // turn that both a page and the window hold is split from its window copy, the copy the cards
-// show. The other copy keeps a split of its own.
+// show. The other copy keeps a split of its own. The turns after a far page are not loaded, so its newest turn holds
+// requests only until it ends.
 export function refreshRetainedClaudeAgentFacts(
-  pages: readonly { turns: Turn[] }[],
+  pages: readonly { turns: Turn[]; far?: { end?: number; reached?: true } }[],
   lookup: AgentSpendLookup | undefined,
   targetOf: AgentSessionTargetLookup | undefined,
   endsAtNewest: boolean,
@@ -14499,7 +14502,8 @@ export function refreshRetainedClaudeAgentFacts(
   const shown = new Map<string, Turn>();
   for (const page of pages) for (const turn of page.turns) shown.set(turnKey(turn), turn);
   const copies = pages.flatMap((page) => page.turns.filter((turn) => shown.get(turnKey(turn)) !== turn));
-  refreshClaudeAgentFacts([...shown.values()], lookup, targetOf, endsAtNewest);
+  const gaps = new Set(turnsBeforeGap(pages).map(turnKey));
+  refreshClaudeAgentFacts([...shown.values()], lookup, targetOf, endsAtNewest, (turn) => gaps.has(turnKey(turn)));
   if (copies.length) refreshClaudeAgentFacts(copies, lookup, targetOf, false);
 }
 
@@ -14509,6 +14513,7 @@ export function refreshClaudeAgentFacts(
   lookup: AgentSpendLookup | undefined,
   targetOf: AgentSessionTargetLookup | undefined,
   endsAtNewest = true,
+  beforeGap?: (turn: Turn) => boolean,
 ): void {
   if (lookup) {
     for (const turn of turns) {
@@ -14597,7 +14602,7 @@ export function refreshClaudeAgentFacts(
       }
     }
   }
-  shareChildSpendByTurn(turns, timed, endsAtNewest);
+  shareChildSpendByTurn(turns, timed, endsAtNewest, beforeGap);
 }
 
 interface ChildRequests {
@@ -14612,17 +14617,27 @@ interface ChildRequests {
 // `turns`, that last turn holds requests only until it ends. A request from outside this read then
 // never lands on a card that does not hold it. A child can have more than one parsed row, one for
 // each Agent call that resumes it. Its earliest row is the launching row, and that row keeps every
-// request that no turn from its own onward holds. Each turn's share goes to the first parsed row in
+// request that no turn from its own onward holds. A timed request in the gap after a far page is the exception: no row
+// takes it until its turn loads, and the child's rows before the gap are marked incomplete. Each turn's share goes to the first parsed row in
 // that turn, and the turn's other rows for the child get an empty share. A turn that holds
 // requests and has no parsed row for the child gets a new row.
-function shareChildSpendByTurn(turns: readonly Turn[], timed: readonly ChildRequests[], endsAtNewest: boolean): void {
+function shareChildSpendByTurn(
+  turns: readonly Turn[],
+  timed: readonly ChildRequests[],
+  endsAtNewest: boolean,
+  beforeGap?: (turn: Turn) => boolean,
+): void {
   if (!timed.length) return;
   const spansBySession = new Map<string, RequestSpan<Turn>[]>();
   const spansOf = (sessionId: string) => {
     let spans = spansBySession.get(sessionId);
     if (!spans) {
       // The worker read has no session outcome, so each turn's cap is its own recorded process end.
-      spans = requestSpans(turns.filter((turn) => turn.sessionId === sessionId));
+      spans = requestSpans(
+        turns.filter((turn) => turn.sessionId === sessionId),
+        null,
+        beforeGap,
+      );
       const last = spans.at(-1);
       if (last && !endsAtNewest) {
         last.cap = Math.min(last.cap, Math.max(last.start, last.turn.endedAt ?? last.start));
@@ -14644,17 +14659,23 @@ function shareChildSpendByTurn(turns: readonly Turn[], timed: readonly ChildRequ
     const whole = rows[0].spend;
     const spans = spansOf(home.sessionId);
     const byTurn = new Map<Turn, UsageEvent[]>();
+    let leftOutFrom = -Infinity;
     for (const request of whole.requests ?? []) {
-      const held = requestClock(request.timestamp) ? spanHolding(spans, request.timestamp)?.turn : undefined;
+      const timed = requestClock(request.timestamp);
+      if (timed && inRequestGap(spans, request.timestamp)) {
+        leftOutFrom = Math.max(leftOutFrom, request.timestamp);
+        continue;
+      }
+      const held = timed ? spanHolding(spans, request.timestamp)?.turn : undefined;
       const holder = held && held.startedAt >= home.startedAt ? held : home;
       const list = byTurn.get(holder);
       if (list) list.push(request);
       else byTurn.set(holder, [request]);
     }
-    if (rows.length === 1 && byTurn.size === 1 && byTurn.has(home)) continue;
+    if (rows.length === 1 && byTurn.size === 1 && byTurn.has(home) && leftOutFrom === -Infinity) continue;
     const priced = new Set<Turn>();
     for (const { turn, agent } of rows) {
-      priceChildShare(agent, priced.has(turn) ? [] : (byTurn.get(turn) ?? []), whole);
+      priceChildShare(agent, priced.has(turn) ? [] : (byTurn.get(turn) ?? []), whole, turn.startedAt < leftOutFrom);
       priced.add(turn);
     }
     for (const [turn, held] of byTurn) {
@@ -14682,20 +14703,21 @@ function shareChildSpendByTurn(turns: readonly Turn[], timed: readonly ChildRequ
         status: source.status,
         launchedEarlier: true,
       };
-      priceChildShare(row, held, whole);
+      priceChildShare(row, held, whole, turn.startedAt < leftOutFrom);
       turn.agents.push(row);
     }
   }
 }
 
 // Prices one row by its share of a child's requests. Every share takes its incomplete mark the
-// same way, from the whole read and from its own requests. An empty share also drops the token
+// same way, from the whole read, from its own requests, and from `leftOut`, which says that a request after this turn
+// counts on no card. An empty share also drops the token
 // count from the child's result. The row then reads as no billed usage in this turn, and the card
 // never counts the child's whole token total.
-function priceChildShare(agent: TurnAgent, requests: readonly UsageEvent[], whole: AgentSpend): void {
+function priceChildShare(agent: TurnAgent, requests: readonly UsageEvent[], whole: AgentSpend, leftOut: boolean): void {
   agent.spend = requestSpend(requests);
   if (!requests.length) agent.tokens = null;
-  if (whole.usageIncomplete || requests.some((request) => request.incomplete)) agent.spendIncomplete = true;
+  if (leftOut || whole.usageIncomplete || requests.some((request) => request.incomplete)) agent.spendIncomplete = true;
   else delete agent.spendIncomplete;
 }
 

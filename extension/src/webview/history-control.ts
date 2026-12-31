@@ -1,4 +1,5 @@
 import { actionable, element } from './dom.ts';
+import { BOOKMARK_WORDS } from '../view/bookmarks.ts';
 import type { UsageOlderRequest } from '../view/panel-usage-keys.ts';
 import type { PanelDiagnosis, PanelOlderHistory, PanelSessionRow, PanelToHost } from './protocol.ts';
 
@@ -106,11 +107,27 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
   return {
     footers(control) {
       const print = JSON.stringify(
-        control && [control.kind, control.label, control.name, control.auto, control.token, control.session],
+        control && [
+          control.kind,
+          control.label,
+          control.name,
+          control.auto,
+          control.token,
+          control.session,
+          control.gap,
+          control.newest?.label,
+        ],
       );
       if (print === footerPrint) return footerNodes;
       footerPrint = print;
-      footerNodes = control ? [olderRow(control)] : [];
+      const row = control && olderRow(control);
+      if (row && control.gap !== undefined) {
+        const gap = el('div', 'gaprow');
+        gap.append(el('span', 'deeper-note', BOOKMARK_WORDS.gap), ' ', row);
+        footerNodes = control.newest ? [gap, olderRow(control.newest)] : [gap];
+      } else {
+        footerNodes = row ? [row] : [];
+      }
       return footerNodes;
     },
     drawn(nodes) {

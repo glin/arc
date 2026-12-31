@@ -61,7 +61,17 @@ function complete(
   const shared = { rail, stats, labels: [], views: [], railFilters: [], hidden, pinnedTop: [] };
   return type === 'rail'
     ? { type, ...shared, sessionAdoptions: [] }
-    : { type, ...shared, cards: [], sessions, comments: [], iconFonts: [], sessionAdoptions: [], showing };
+    : {
+        type,
+        ...shared,
+        cards: [],
+        sessions,
+        comments: [],
+        bookmarks: [],
+        iconFonts: [],
+        sessionAdoptions: [],
+        showing,
+      };
 }
 
 // Apply a message to a panel's drawn lists the way the panel's render, session list and selection handlers do.

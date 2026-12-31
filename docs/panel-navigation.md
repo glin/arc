@@ -14,6 +14,14 @@ Mouse buttons four and five, the editor's Go Back and Go Forward chords, and the
 
 The webview cancels both mouse press and release events because workbench listeners do not receive them. Honor `workbench.editor.mouseBackForwardToNavigate`. Navigation presses also close open menus and pinned floats.
 
+## Bookmarks
+
+The bookmark button of a turn card sets or removes a bookmark without opening the card or marking it read. A read-only export, a live card and a compaction do not draw it. Arc saves up to 100 bookmarks for a session and 1,000 in all. At either limit, an unset button is disabled and its hover says why. A bookmark does not mark a card with the same start time and another prompt ID, and a bookmark set on that card replaces it. The saved panel state holds them, and every open panel shows the same list. Reset Panel State keeps them.
+
+The session heading shows the number of bookmarks while the session has one. The figure opens a list, newest turn first, with the date and the headline that the bookmark saved. When a finished card is drawn with another headline, the saved one follows it. A press on a row moves to the card, opens it and focuses its disclosure, or the first button of its heading when the card has no disclosure. Enter or Space on the figure opens the list and focuses its first row. A jump keeps the focused row and the scroll position of the list. While an open comment or a selection holds the timeline back, the jump waits for the card.
+
+When the card is not drawn, the row says `Finding this turn.` while Arc [reads the turn](session-history.md#far-page). Closing the list or selecting another session stops the read. The row then says when Arc did not find the turn, when two turns started at the same time, or when the turn did not load.
+
 ## Files, commits, and editor groups
 
 ### File destinations

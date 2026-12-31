@@ -1260,8 +1260,11 @@ button.railtermmore:hover {
   position: relative;
   anchor-scope: --turn-timing-end;
 }
+.has-turnmenu {
+  --turn-action-width: calc(var(--t-body) * 1.9);
+}
 .has-turnmenu > .head > .timing {
-  margin-right: calc(var(--t-body) * 1.9);
+  margin-right: var(--turn-action-width);
 }
 .has-turnmenu > .head > .timing > :last-child {
   anchor-name: --turn-timing-end;
@@ -1274,12 +1277,41 @@ button.railtermmore:hover {
   translate: 0 -50%;
   opacity: 0;
 }
+.has-bookmark > .head > .timing {
+  margin-right: calc(var(--turn-action-width) * 2);
+}
+.has-turnmenu > .turnbookmark {
+  position: absolute;
+  position-anchor: --turn-timing-end;
+  left: calc(anchor(right) + 2px);
+  top: anchor(center);
+  translate: 0 -50%;
+  opacity: 0;
+}
+.has-bookmark > .turnmenu {
+  left: calc(anchor(right) + 2px + var(--turn-action-width));
+}
+.has-turnmenu > .turnbookmark,
+.has-turnmenu > .turnmenu {
+  width: var(--turn-action-width);
+}
+.turnbookmark[aria-disabled='true'] {
+  cursor: default;
+}
+/* A set mark keeps the notice tone under the pointer, as the pin of the session heading does. */
+.sessionmenu.turnbookmark.is-set {
+  color: var(--notice);
+  opacity: 1;
+}
+.turn:hover .has-turnmenu > .turnbookmark,
+.has-turnmenu:focus-within > .turnbookmark,
 .turn:hover .has-turnmenu > .turnmenu,
 .compaction:hover .has-turnmenu > .turnmenu,
 .has-turnmenu:focus-within > .turnmenu {
   opacity: 1;
 }
 @media (hover: none) {
+  .has-turnmenu > .turnbookmark,
   .has-turnmenu > .turnmenu {
     opacity: 1;
   }
@@ -3124,6 +3156,20 @@ button.railtermremove:hover {
 .deeper:hover {
   text-decoration: underline;
 }
+/* The older-turns control between two cards, after the words that say why it stands there. */
+.gaprow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.6em;
+  margin: 14px 10px;
+}
+.gaprow > .deeper,
+.gaprow > .deeper-note {
+  width: auto;
+  margin: 0;
+  padding: 0;
+}
 .deeper-note {
   margin: 14px 10px 4px;
   font-size: var(--t-body);
@@ -4939,6 +4985,53 @@ summary:hover code:not(a code) {
 .chippopnamelink:hover,
 .chippopnamelink:focus-visible {
   text-decoration: underline;
+}
+/* The bookmarks of a session: the date, then the headline on one line. The heading stays while
+   the rows scroll. */
+.chippop.chippop-bookmarks {
+  width: 32em;
+  max-width: calc(100vw - 16px);
+  padding-top: 0;
+}
+.chippop-bookmarks > .chippophead {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding-top: 11px;
+  background: inherit;
+}
+.chippop-bookmarks > .chippoplist {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 12px;
+  padding-left: 0;
+  list-style: none;
+}
+.chippop-bookmarks .chippopitem,
+.chippop-bookmarks .chippopitemhead {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: 1px;
+  align-items: baseline;
+}
+.chippop-bookmarks .chippopwhen,
+.chippop-bookmarks .chippopstatus {
+  color: var(--idle);
+}
+.chippop-bookmarks .chippopstatus {
+  grid-column: 2;
+}
+.chippop-bookmarks .chippopnamelink {
+  /* The heading above the rows stays in view over the list. */
+  scroll-margin-top: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chippop-bookmarks .chippopnamelink[aria-disabled='true'] {
+  cursor: default;
+  text-decoration: none;
 }
 /* The record the chips index. A chip popover draws the file, subagent and commit rows the
    card body draws, from the same components, so a press reaches the same editor tab from

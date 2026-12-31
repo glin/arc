@@ -63,6 +63,8 @@ export interface TimelineView {
   // Host's displayed session identity. Omission retains the last displayed identity for navigation checks.
   showing?: string | null;
   transient?: { id: string; title?: string } | null;
+  // The key of the card that follows turns that are not loaded. The footers then stand before it.
+  gap?: string;
 }
 
 interface TimelineRendererOptions {
@@ -93,6 +95,8 @@ interface TimelineRendererOptions {
   toggleLabelEditor(sessionId: string, button: HTMLButtonElement): void;
   toggleLayoutDialog(gear: HTMLElement): void;
   footersDrawn?(nodes: readonly Node[]): void;
+  // The figure that lists the bookmarks of the session, or null when it has none.
+  bookmarks?(sessionId: string): SessionStat | null;
   setRoving(node: HTMLElement | null, controls?: HTMLElement[]): void;
   allControls(): HTMLElement[];
   rovingControls(controls?: HTMLElement[]): HTMLElement[];
@@ -316,21 +320,33 @@ function SessionPin({
   );
 }
 
+// The row that stands where turns are not loaded. The renderer fills the node.
+function GapRow({ node }: { node: HTMLElement }) {
+  const place = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    place.current?.append(node);
+  }, [node]);
+  return h('div', { ref: place });
+}
+
 function SessionStats({
+  session,
   stats,
   shown,
   parent,
   options,
 }: {
+  session: string;
   stats: SessionStat[];
   shown: number;
   parent: SessionParentView | undefined;
   options: TimelineRendererOptions;
 }) {
-  if (!stats.length && !parent) {
+  const bookmarks = options.bookmarks?.(session);
+  if (!stats.length && !parent && !bookmarks) {
     return null;
   }
-  const ordered = orderedStats(stats, shown);
+  const ordered = [...orderedStats(stats, shown), ...(bookmarks ? [bookmarks] : [])];
   return h(
     'div',
     { class: 'sessionstats' },
@@ -546,6 +562,7 @@ function headingPrint(session: SessionView, options: TimelineRendererOptions): s
     options.pinned(session.id),
     options.labelOpen(session.id),
     options.filterable(),
+    options.bookmarks?.(session.id),
   ]);
 }
 
@@ -763,7 +780,13 @@ function SessionHeading({
         ),
         session.row?.when ? h('span', { class: 'sr-only' }, session.row.when) : null,
       ]),
-      h(SessionStats, { stats: session.stats, shown: turns.length, parent: session.row?.parent, options }),
+      h(SessionStats, {
+        session: session.id,
+        stats: session.stats,
+        shown: turns.length,
+        parent: session.row?.parent,
+        options,
+      }),
       h(SessionLower, { session, options }),
     ],
   );
@@ -778,7 +801,9 @@ function Session({
   pins,
   headings,
   toggles,
+  gap,
 }: {
+  gap: { key: string; node: HTMLElement } | undefined;
   session: SessionView;
   options: TimelineRendererOptions;
   hosts: Map<string, CardHost>;
@@ -800,7 +825,8 @@ function Session({
       h(SessionHeading, { session, options, hosts, pins, headings, toggles }),
       h('div', { class: 'group', id: stableId('session-turns', session.id), 'data-session': session.id }, [
         h('div', { class: 'transientcards', 'data-session': session.id }),
-        ...session.cards.map((card) =>
+        ...session.cards.flatMap((card) => [
+          gap?.key === card.key ? h(GapRow, { node: gap.node, key: 'gap' }) : null,
           h(CardMount, {
             card,
             print: prints.get(card.key) || '',
@@ -811,7 +837,7 @@ function Session({
             onOpenChange: redrawHeading,
             key: card.key,
           }),
-        ),
+        ]),
       ]),
     ],
   );
@@ -826,7 +852,9 @@ function Timeline({
   pins,
   headings,
   toggles,
+  gap,
 }: {
+  gap: { key: string; node: HTMLElement } | undefined;
   sessions: SessionView[];
   options: TimelineRendererOptions;
   hosts: Map<string, CardHost>;
@@ -849,6 +877,7 @@ function Timeline({
         pins,
         headings,
         toggles,
+        gap,
         key: session.id,
       }),
     ),
@@ -964,6 +993,11 @@ export interface TimelineRenderer {
   applyStats(stats: Record<string, SessionStat[]>): void;
   // Draw the headings again, adopting new figures when a message carried them.
   refresh(stats?: Record<string, SessionStat[]>): void;
+  // Opens the drawn card with this key, puts its heading under the session heading and focuses it.
+  goTo(key: string): void;
+  drawn(key: string): CardView | undefined;
+  // Whether a draw waits for the reader to finish a comment or a selection.
+  waiting(): boolean;
   element: HTMLElement;
 }
 
@@ -976,6 +1010,10 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   foreign.className = 'timeline-foreign';
   const footer = options.document.createElement('div');
   footer.className = 'timeline-footer';
+  const gapNode = options.document.createElement('div');
+  gapNode.className = 'timeline-gap';
+  // The footers of the last draw, also while the gap row holds one of them.
+  let drawnFooters: Node[] = [];
   root.append(tree, foreign, footer);
   for (const child of Array.from(options.list.children)) {
     if (child === options.retained) {
@@ -1191,7 +1229,8 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     const held = active && root.contains(active) ? active : null;
     const oldControls = options.rovingControls();
     const priorStop = oldControls.find((node) => node.tabIndex === 0) || null;
-    const heldFooterControl = held && footer.contains(held) ? held.dataset.control : undefined;
+    const heldFooterControl =
+      held && (footer.contains(held) || gapNode.contains(held)) ? held.dataset.control : undefined;
     const heldLabel = held?.matches('button.sessionlabel') ? held.dataset.label : undefined;
     const heldLabelSession =
       held && heldLabel ? held.closest<HTMLElement>('.sessionsection')?.dataset.session : undefined;
@@ -1230,7 +1269,21 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
       sessionRows = new Map(view.sessions.map((row) => [row.id, row]));
     }
     const sessions = sessionsOf(shown, sessionStats, options, sessionRows);
-    render(h(Timeline, { sessions, options, hosts, redraws, prints, pins, headings, toggles }), tree);
+    const gapped = view.gap !== undefined && nextCards.has(view.gap);
+    render(
+      h(Timeline, {
+        sessions,
+        gap: gapped ? { key: view.gap!, node: gapNode } : undefined,
+        options,
+        hosts,
+        redraws,
+        prints,
+        pins,
+        headings,
+        toggles,
+      }),
+      tree,
+    );
     options.onDraw?.();
     renderedCards.clear();
     for (const [key, card] of nextCards) {
@@ -1243,13 +1296,16 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     if (view.showing !== undefined) {
       renderedShowing = view.showing;
     }
-    footer.replaceChildren(...footers);
+    drawnFooters = [...footers];
+    const atGap = (node: Node) => gapped && node instanceof HTMLElement && node.classList.contains('gaprow');
+    footer.replaceChildren(...footers.filter((node) => !atGap(node)));
+    gapNode.replaceChildren(...footers.filter(atGap));
     options.footersDrawn?.(footers);
 
     restorePlace(anchor);
     restoreSelection(selection);
     const nextFooterControl = heldFooterControl
-      ? Array.from(footer.querySelectorAll<HTMLElement>('[data-control]')).find(
+      ? Array.from((gapped ? gapNode : footer).querySelectorAll<HTMLElement>('[data-control]')).find(
           (node) => node.dataset.control === heldFooterControl,
         )
       : null;
@@ -1485,8 +1541,8 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     // The list draw adopts every current card, including held single-card updates.
     deferredCards.clear();
     pendingCard = null;
-    if (draw(latest, Array.from(footer.childNodes))) {
-      pendingView = () => update(latest!, Array.from(footer.childNodes));
+    if (draw(latest, drawnFooters)) {
+      pendingView = () => update(latest!, drawnFooters);
     } else pendingView = null;
     return true;
   };
@@ -1503,7 +1559,7 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
       return;
     }
     if (latest) {
-      draw(latest, Array.from(footer.childNodes));
+      draw(latest, drawnFooters);
     }
   };
 
@@ -1535,7 +1591,30 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     pins.get(session)?.forEach((redraw) => redraw());
   };
 
+  const goTo = (key: string): void => {
+    const host = hosts.get(key);
+    const head = host?.querySelector<HTMLElement>('.head');
+    const page = options.document.scrollingElement;
+    if (!host || !head || !page) return;
+    // The press of the head opens the card and marks it read.
+    if (head.getAttribute('aria-expanded') === 'false') head.click();
+    // The session heading covers the top of the list once it sticks, which the first move can cause.
+    for (let pass = 0; pass < 2; pass++) {
+      page.scrollTop += host.getBoundingClientRect().top - uncoveredBounds(window).top;
+    }
+    // A card without a body has a static heading.
+    const stop = head.matches('button') ? head : host.querySelector<HTMLElement>('.cardheading > button');
+    if (!stop) return;
+    normalizeRoving(stop);
+    stop.focus({ preventScroll: true });
+    // The hint of the focused button would cover the card that the reader came to read.
+    options.quietHint(stop);
+  };
+
   return {
+    goTo,
+    drawn: (key) => renderedCards.get(key),
+    waiting: () => pendingView !== null,
     element: root,
     refreshLayout,
     drawRowContext,

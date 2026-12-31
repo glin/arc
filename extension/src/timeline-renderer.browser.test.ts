@@ -4983,7 +4983,7 @@ test('turn menus preserve disclosure, selection scope, current context, and focu
     assert.equal(await menu.getAttribute('aria-haspopup'), 'menu');
     assert.equal(await menu.getAttribute('title'), null);
     assert.equal(await menu.getAttribute('aria-label'), `${CARD_ACTIONS.turnActions}: ${payload.cards[0].label}`);
-    assert.equal(await menu.evaluate((node) => node.previousElementSibling?.classList.contains('head')), true);
+    assert.equal(await menu.evaluate((node) => node.previousElementSibling?.matches('.head + .turnbookmark')), true);
     assert.equal(await menu.getAttribute('data-vscode-context'), await head.getAttribute('data-vscode-context'));
     for (const key of ['Enter', 'Space', 'Shift+Enter', 'Shift+Space']) {
       await menu.focus();
@@ -8268,6 +8268,229 @@ test('reader toggles and popover openings count once across redraws', { timeout:
       'view:popover-held=tools': 1,
       'view:card-age=day': 1,
     });
+  } finally {
+    await browser.close();
+  }
+});
+
+// Three finished cards of one session, newest first, and a bookmark on the oldest. `far` leaves its card out until a jump.
+function bookmarkedPayload(): { near: Payload; far: Payload } {
+  const payload = renderPayload() as Payload;
+  const cards = [1, 2, 60].map((hours, index) =>
+    toCard(
+      turn({
+        sessionId: 's1',
+        startedAt: NOW - hours * 3_600_000,
+        endedAt: NOW - hours * 3_600_000 + 60_000,
+        prompt: `Prompt ${index}`,
+        summary: `Reply ${index}`,
+        finished: true,
+      }),
+      false,
+      NOW,
+    ),
+  ) as unknown as Payload['cards'];
+  const oldest = cards[2]!;
+  const olderHistory = { kind: 'load', label: 'Load older turns', token: 't1', session: 's1', auto: false } as const;
+  const bookmarks = [{ sessionId: 's1', startedAt: oldest.startedAt!, headline: oldest.headline, at: NOW }];
+  const near = { ...payload, cards: cards.slice(0, 2), showing: 's1', bookmarks, olderHistory };
+  return { near, far: { ...near, cards, olderHistory: { ...olderHistory, token: 't2', gap: oldest.key } } };
+}
+
+const sentOf = (page: Page, type: string) =>
+  page.evaluate((kind) => (window as any).__posted.filter((message: any) => message.type === kind), type) as Promise<
+    any[]
+  >;
+
+async function openBookmarkPage(page: Page, payload: Payload): Promise<void> {
+  await page.setContent(pageHtml());
+  await post(page, payload);
+}
+
+test('a press bookmarks a card without opening it, and the figure lists the turn and goes to its card', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    const { near } = bookmarkedPayload();
+    const [first, card] = near.cards;
+    await openBookmarkPage(page, { ...near, bookmarks: [] });
+    assert.equal(await page.locator('[data-metric="bookmarks"]').count(), 0);
+    const button = page.locator(`[data-control="bookmark:${card.key}"]`);
+    await button.click();
+    const [{ change }] = await sentOf(page, 'bookmark');
+    assert.deepEqual([change.op, change.startedAt, change.headline], ['set', card.startedAt, card.headline]);
+    const head = page.locator(`article[data-key="${card.key}"] .head`);
+    const opened = await head.getAttribute('aria-expanded');
+    await page.evaluate((message) => window.postMessage(message, '*'), {
+      type: 'bookmarks',
+      bookmarks: [{ sessionId: 's1', startedAt: card.startedAt, headline: card.headline, at: 1 }],
+    });
+    await page.locator('[data-metric="bookmarks"]').click();
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator(`[data-control="bookmark:${first.key}"]`).getAttribute('aria-pressed'), 'false');
+    assert.equal(opened, 'false', 'the press opened the card');
+    await page.locator('.chippop-bookmarks .chippopnamelink').press('Enter');
+    await page.waitForFunction((key) => document.activeElement?.closest('article')?.dataset.key === key, card.key);
+    assert.equal(await head.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator('.chippop-bookmarks:not([hidden])').count(), 0);
+    assert.equal((await sentOf(page, 'revealTurn')).length, 0, 'a drawn turn was read again');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a jump to a far turn waits in its row, then draws the gap and moves to the card', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewportSize({ width: 900, height: 400 });
+    const { near, far } = bookmarkedPayload();
+    Object.assign(far.cards[2], { summaryHtml: '<p>A long reply.</p>'.repeat(80) });
+    await openBookmarkPage(page, near);
+    const row = page.locator('.chippop-bookmarks .chippopnamelink');
+    const status = page.locator('.chippopstatus:visible');
+    const answer = (request: string, outcome: string) =>
+      page.evaluate((message) => window.postMessage(message, '*'), {
+        type: 'turnReveal',
+        session: 's1',
+        request,
+        outcome,
+      });
+    const rowFocused = () => page.evaluate(() => !!document.activeElement?.matches('.chippopnamelink'));
+    await page.locator('[data-metric="bookmarks"]').press('Enter');
+    assert.equal(await rowFocused(), true, 'Enter on the figure left the focus outside the list');
+    const live = await page.locator('.bookmarkstatus').elementHandle();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.chippopstatus')?.textContent === 'Finding this turn.');
+    assert.equal(await rowFocused(), true, 'the redraw of the list lost the focus');
+    assert.equal(await live!.evaluate((node) => node.isConnected && node.textContent), 'Finding this turn.');
+    assert.equal(await row.getAttribute('aria-disabled'), 'true');
+    const [first] = await sentOf(page, 'revealTurn');
+    await answer(first.request, 'absent');
+    await page.waitForFunction(() => document.querySelector('.chippopstatus')?.textContent?.startsWith('Arc did not'));
+    assert.equal(await rowFocused(), true);
+    assert.equal(await live!.evaluate((node) => node.isConnected && node.textContent?.startsWith('Arc did not')), true);
+    // Another panel removes the focused row of a long list.
+    const saved = near.bookmarks as { startedAt: number; headline: string }[];
+    const older = Array.from({ length: 60 }, (_, at) => ({
+      ...saved[0],
+      startedAt: saved[0].startedAt - (at + 1) * 60_000,
+      headline: `Older ${at}`,
+    }));
+    const list = (bookmarks: typeof older) => post(page, { type: 'bookmarks', bookmarks });
+    const focusedRow = () =>
+      page.evaluate(() => {
+        const node = document.activeElement!;
+        const box = node.getBoundingClientRect();
+        const heading = document.querySelector('.chippop-bookmarks > .chippophead')!.getBoundingClientRect();
+        const pop = document.querySelector('.chippop-bookmarks')!;
+        const seen = box.top >= heading.bottom - 1 && box.bottom <= pop.getBoundingClientRect().bottom;
+        return { label: node.textContent, seen, scrolled: pop.scrollTop };
+      });
+    await list([...saved, ...older]);
+    await row.nth(41).focus();
+    const { scrolled } = await focusedRow();
+    assert.ok(scrolled > 0, 'the list did not scroll');
+    const fewer = older.filter((_, at) => at !== 40);
+    await list([...saved, ...fewer]);
+    assert.deepEqual(await focusedRow(), { label: 'Older 41', seen: true, scrolled });
+    await row.last().focus();
+    await list([...saved, ...fewer.slice(0, -1)]);
+    const { label, seen } = await focusedRow();
+    assert.deepEqual([label, seen], ['Older 58', true]);
+    await list(saved);
+    await row.click();
+    const second = (await sentOf(page, 'revealTurn'))[1];
+    await answer(first.request, 'failed');
+    // A selection across two cards holds the draw back, and the jump waits for it.
+    await page.evaluate(() => {
+      const [a, b] = document.querySelectorAll('article.turn .head');
+      getSelection()!.setBaseAndExtent(a, 0, b, b.childNodes.length);
+    });
+    await post(page, far);
+    await answer(second.request, 'loaded');
+    await page.evaluate(SETTLED);
+    assert.equal(await page.locator('article.turn').count(), 2, 'the selection held no draw back');
+    assert.equal(await status.textContent(), 'Finding this turn.');
+    await page.evaluate(() => getSelection()!.removeAllRanges());
+    const key = far.cards[2].key;
+    await page.waitForFunction((held) => document.activeElement?.closest('article')?.dataset.key === held, key);
+    assert.equal(await status.count(), 0);
+    const placed = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('article.turn'));
+      return {
+        controls: document.querySelectorAll('[data-control="olderHistory"]').length,
+        long: cards[2].getBoundingClientRect().height > window.innerHeight,
+        below:
+          cards[2].querySelector('.cardheading')!.getBoundingClientRect().top >=
+          document.querySelector('.sessionrow')!.getBoundingClientRect().bottom - 1,
+        seen: cards[2].querySelector('.cardheading')!.getBoundingClientRect().bottom <= window.innerHeight,
+      };
+    });
+    assert.deepEqual(placed, { controls: 1, long: true, below: true, seen: true });
+    const order = () =>
+      page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('article.turn, .gaprow')).map(
+          (node) => node.dataset.key ?? 'gap',
+        ),
+      );
+    const drawn = [far.cards[0].key, far.cards[1].key, 'gap', key];
+    assert.deepEqual(await order(), drawn);
+    await post(page, { type: 'activity', cards: [{ ...far.cards[0], label: 'Changed' }] });
+    assert.deepEqual(await order(), drawn, 'an activity batch dropped the gap row');
+    // A new turn redraws the timeline and leaves the row and the far card in place.
+    const newer = { ...far.cards[0], key: 's1:newer', startedAt: NOW };
+    await post(page, { ...far, cards: [newer, ...far.cards] });
+    assert.deepEqual(await order(), ['s1:newer', ...drawn]);
+    assert.equal(
+      await page.evaluate((held) => document.activeElement?.closest('article')?.dataset.key === held, key),
+      true,
+    );
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a closed list and another session each stop the jump, and a late draw moves nothing', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewportSize({ width: 900, height: 400 });
+    const { near, far } = bookmarkedPayload();
+    await openBookmarkPage(page, near);
+    const stopped = (count: number) =>
+      page.waitForFunction(
+        (wanted) => (window as any).__posted.filter((message: any) => message.type === 'stopReveal').length === wanted,
+        count,
+      );
+    await page.locator('[data-metric="bookmarks"]').click();
+    await page.locator('.chippop-bookmarks .chippopnamelink').click();
+    await page.keyboard.press('Escape');
+    await stopped(1);
+    await page.locator('[data-metric="bookmarks"]').click();
+    assert.equal(
+      await page.locator('.chippopstatus:visible').count(),
+      0,
+      'the row still says that it looks for the turn',
+    );
+    await page.locator('.chippop-bookmarks .chippopnamelink').click();
+    await post(page, { ...near, cards: near.cards.map((card) => ({ ...card, sessionId: 's2' })), showing: 's2' });
+    await stopped(2);
+    await post(page, far);
+    assert.equal(await page.evaluate(() => document.scrollingElement!.scrollTop), 0);
+    assert.equal(await page.locator('.chippopstatus:visible').count(), 0);
   } finally {
     await browser.close();
   }

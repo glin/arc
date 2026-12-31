@@ -63,6 +63,7 @@ export interface CardView extends Record<string, unknown> {
   kind: string;
   key: string;
   sessionId: string;
+  promptId?: string;
   sessionTitle?: string;
   status: string;
   statusWord: string;

@@ -18,6 +18,7 @@ import {
 import { dispatchedParents, groupBySession, sessionParentIndex } from './turnrail.ts';
 import {
   afterHistoryPage,
+  admitFarPage,
   followingStart,
   historyRecordsOutside,
   retainDisplacedWindow,
@@ -213,6 +214,9 @@ import {
   heaviestModel,
   readChildSpend,
   spendFileVersion,
+  requestSpans,
+  spanHolding,
+  turnsBeforeGap,
 } from './agentspend.ts';
 import { tempDir } from './temproot.ts';
 import * as pricing from './pricing.ts';
@@ -9013,6 +9017,54 @@ test('retained history pages refreshed apart never price a subagent onto a turn 
   );
 });
 
+test('a subagent request in the gap after a far page counts on no card until its turn loads', () => {
+  const { turns, lookup } = resumedAgentSession();
+  const [first, second, third, fourth] = turns;
+  const split = (far: { end?: number; reached?: true }, loaded: Turn[]) => {
+    refreshRetainedClaudeAgentFacts([{ turns: [first, second], far }, { turns: loaded }], lookup, undefined, true);
+    return [first, second, ...loaded].map((held) => [agentTokensOf(held), costChip(toCard(held, false, NOW))]);
+  };
+  assert.deepEqual(split({ end: 1 }, [fourth]), [
+    [1_600_000, '$2.00+'],
+    [0, undefined],
+    [0, undefined],
+  ]);
+  assert.deepEqual(split({ end: 1, reached: true }, [third, fourth]), [
+    [1_600_000, '$2.00'],
+    [0, undefined],
+    [2_400_000, '$2.90'],
+    [0, undefined],
+  ]);
+});
+
+test('a subagent launched in a far page and resumed in a loaded turn counts each request once', () => {
+  const { turns, lookup } = resumedAgentSession('Agent');
+  const [first, second, third, fourth] = turns;
+  refreshRetainedClaudeAgentFacts(
+    [{ turns: [first, second], far: { end: 1 } }, { turns: [third, fourth] }],
+    lookup,
+    undefined,
+    true,
+  );
+  assert.deepEqual([first, second, third, fourth].map(agentTokensOf), [1_600_000, 0, 2_400_000, 0]);
+});
+
+test('the span of the newest far turn ends with the turn, for the split and for the cache-expiry warning', () => {
+  const [ended, open, loaded] = [
+    { startedAt: 10, endedAt: 15 },
+    { startedAt: 20, endedAt: 25 },
+    { startedAt: 90, endedAt: 95 },
+  ];
+  const gaps = turnsBeforeGap([{ turns: [open, ended], far: {} }, { turns: [loaded] }]);
+  assert.deepEqual(gaps, [open]);
+  assert.deepEqual(turnsBeforeGap([{ turns: [open], far: { reached: true } }]), []);
+  const spans = requestSpans([loaded, open, ended], null, (turn) => gaps.includes(turn));
+  assert.deepEqual(
+    [18, 24, 50, 99].map((at) => spanHolding(spans, at)?.turn),
+    [ended, open, undefined, loaded],
+  );
+});
+
 test('a child write refreshing the newest window keeps a request after the resuming turn ends on that turn', () => {
   // Turn 3 is the newest turn, and the last subagent request runs after it ends.
   const { turns: read, lookup, warned } = resumedAgentSession('SendMessage', true, false);
@@ -15803,6 +15855,22 @@ test.each(['claude', 'codex'] as const)(
     assert.deepEqual(cards(RECEIPT_STARTS[1] + 600_001), [NO_CARD, NO_CARD, NO_CARD]);
   },
 );
+
+test('a receipt-only session reserved in the gap before a far page shows on no turn', () => {
+  const tail = { turns: [receiptTurns[2]], compactions: [] };
+  const history = admitFarPage(
+    startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
+    { turns: receiptTurns.slice(0, 2), compactions: [], ownedRange: { start: 0, end: 10 } },
+    tail,
+    NOW,
+  );
+  const retained = historyRecordsOutside(history.pages, tail).turns;
+  const spans = receiptSpans(tail.turns, retained, followingStart(history.pages));
+  const cards = (reservedAt: number) =>
+    receiptCards([receiptLink('codex', reservedAt)], receiptTurns, undefined, retained, spans);
+  assert.deepEqual(cards(RECEIPT_STARTS[1] + 600_001), [NO_CARD, NO_CARD, NO_CARD]);
+  assert.deepEqual(cards(RECEIPT_STARTS[0] + 600_001)[0], { rows: [RECEIPT_CHILDREN.codex], cost: '$2.00' });
+});
 
 test('background usage preserves recorded cache-write warnings in main and delegated scopes', () => {
   const recorded = {

@@ -830,6 +830,8 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   ".casktab[aria-selected='true'] { color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)) }",
   ".casktab[aria-selected='true']:hover:not(:disabled) { color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)) }",
   '.chippop .chippopitem.is-group .chippoplabel { color: var(--idle) }',
+  '.chippop-bookmarks .chippopstatus { color: var(--idle) }',
+  '.chippop-bookmarks .chippopwhen { color: var(--idle) }',
   '.chippop .costsection > .costempty { color: var(--idle) }',
   '.chippop .costsection > .costfacts { color: var(--idle) }',
   '.chippop .included { color: var(--idle) }',

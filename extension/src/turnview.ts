@@ -17,6 +17,8 @@ import {
 import { READ_LIMIT } from './turnread';
 import { normalizeAgentRead, type AgentReadRecord } from './domain/read.ts';
 import { COMMENT_LIMIT, TurnComment, normalizeComments } from './turncomments';
+import { normalizeBookmarks } from './turnbookmarks';
+import type { TurnBookmark } from './view/bookmarks';
 import { RAIL_BUCKETS, clampRailWidth } from './turnrail';
 import { clampPromptFloor } from './view/composer-size';
 import { clampCommentWidth } from './view/comment-size';
@@ -248,6 +250,8 @@ export interface PanelState {
   railFolds: Record<string, boolean>;
   // Reader-authored turn comments in creation order.
   comments: TurnComment[];
+  // The turns that the reader bookmarked.
+  bookmarks: TurnBookmark[];
   // Unsent prompt text by session id. Empty drafts have no entry.
   drafts: Record<string, string>;
   // Submitted prompts not yet present in the transcript, by session id, newest first.
@@ -402,6 +406,7 @@ export function normalizePanelState(raw: unknown, heldRailFilters?: readonly Sav
     railFolds: normalizeRailFolds(src.railFolds),
     // Normalize comment records and their count and text limits.
     comments: normalizeComments(src.comments),
+    bookmarks: normalizeBookmarks(src.bookmarks),
     ...(src.submittedPrompts === undefined ? {} : { submittedPrompts: mergeSubmittedPrompts(src.submittedPrompts) }),
     drafts: normalizeDrafts(src.drafts),
     sentPrompts: normalizeSentPrompts(src.sentPrompts),

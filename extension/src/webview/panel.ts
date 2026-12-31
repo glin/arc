@@ -27,6 +27,7 @@ import { replaceRows, replaceStats, RowDeltaReceiver } from './row-deltas.ts';
 import { createSearchRenderer } from './search.ts';
 import { createPanelSessionState } from './session-state.ts';
 import { createHistoryOwner } from './history-control.ts';
+import { createBookmarks } from './bookmarks.ts';
 import { createPageStyleOwner } from './page-style.ts';
 import { mountRetainedVisibility } from './retained-visibility.ts';
 import { createSessionLabelIndex } from '../view/rail.ts';
@@ -449,6 +450,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         sessions: sessions || [],
         transient: transient,
         showing: showing,
+        gap: olderHistory?.gap,
       },
       footers,
     );
@@ -560,6 +562,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const statDetails = createStatDetailRenderer({
     document,
     hoverOpenDelayMs: FIGURE_HOVER_DELAY_MS,
+    quietHint: (target) => hints.press(target),
     // Anchors in the prompt box are no figures of a session heading or turn card, so they open at once. The layer that
     // holds a skill mark is drawn over the prompt field with `pointer-events: none`, so the check after a delay cannot
     // find the mark.
@@ -642,7 +645,17 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
   });
 
+  const bookmarks = createBookmarks({
+    sendToHost: kernel.sendToHost,
+    list: statDetails,
+    cards: () => latest?.cards ?? [],
+    goTo: (key) => timelineRenderer.goTo(key),
+    drawnCard: (key) => timelineRenderer.drawn(key),
+    waiting: () => timelineRenderer.waiting(),
+    redrawFigure: () => timelineRenderer.refreshHeadings(),
+  });
   const cardOptions: CardRendererOptions = {
+    bookmarks: kernel.readOnly ? undefined : bookmarks,
     readOnly: kernel.readOnly,
     platform: navigator.platform,
     layout: () => layout,
@@ -1076,7 +1089,9 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
     footersDrawn(nodes) {
       history.drawn(nodes);
+      bookmarks.drawn();
     },
+    bookmarks: (session) => bookmarks.figure(session),
     setRoving,
     allControls,
     rovingControls,
@@ -1182,6 +1197,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     sessionState.adopt(latest.hidden ?? [], latest.pinnedTop ?? [], latest.showing, latest.sessionAdoptions);
     // Adopt host-owned comments, including changes from other panels. The timeline defers structure changes during comment editing.
     if (latest.comments) commentsRenderer.adopt(latest.comments);
+    bookmarks.adopt(latest.bookmarks ?? []);
     // Adopt heading figures before drawing. Session list updates also replace these retained figures.
     timelineRenderer.applyStats(latest.stats || {});
     // Measure the prompt box before laying out the timeline, so its final card has the correct bottom clearance.
@@ -1218,6 +1234,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       hidden: [],
       pinnedTop: [],
       comments: [],
+      bookmarks: [],
       labels: [],
       views: [],
       railFilters: [],
@@ -1592,6 +1609,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         }
         // Save the updated browser copy for panel reloads.
         saveOpen();
+      },
+      bookmarks: function (msg) {
+        if (latest) latest.bookmarks = msg.bookmarks;
+        bookmarks.adopt(msg.bookmarks);
+      },
+      turnReveal: function (msg) {
+        bookmarks.answered(msg);
       },
       // Opens a comment editor only for the turn this panel armed from the native menu.
       openComment: function (msg) {

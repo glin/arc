@@ -122,6 +122,7 @@ function show(session: string, index = 0, turn?: string, visit = true, append = 
     hidden: archived,
     pinnedTop: [],
     comments: [],
+    bookmarks: [],
     labels: [],
     views: [],
     railFilters: [],
@@ -175,6 +176,7 @@ function show(session: string, index = 0, turn?: string, visit = true, append = 
       hidden: archived,
       pinnedTop: [],
       comments: [],
+      bookmarks: [],
       labels: [],
       views: [],
       railFilters: [],
@@ -205,7 +207,15 @@ window.acquireVsCodeApi = () => ({
   getState: () => state,
   setState(value) {
     if (value && typeof value === 'object')
-      state = { ...value, composerHidden: true, comments: [], hidden: archived, pinnedTop: [], submittedPrompts: [] };
+      state = {
+        ...value,
+        composerHidden: true,
+        comments: [],
+        bookmarks: [],
+        hidden: archived,
+        pinnedTop: [],
+        submittedPrompts: [],
+      };
   },
   postMessage(raw) {
     const message = parsePanelToHost(raw);

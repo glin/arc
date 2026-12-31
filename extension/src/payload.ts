@@ -2,6 +2,7 @@
 // The host selects the inputs. This module defines message shapes without reading files or clocks.
 // Payload measurements use these same message shapes.
 
+import type { TurnBookmark } from './view/bookmarks';
 import type { SavedView } from './domain/views.ts';
 import type { SavedRailFilter } from './domain/rail-filters.ts';
 import {
@@ -447,6 +448,7 @@ export interface RenderPayloadInput {
   pinnedTop: ReadonlySet<string>;
   // Reader comments shared by the host. Local copies would overwrite another panel's comments on save.
   comments: readonly object[];
+  bookmarks: readonly TurnBookmark[];
   sessions: readonly object[];
   showing: string | null;
   sessionAdoptions: readonly { provisional: string; durable: string }[];
@@ -470,6 +472,7 @@ export function renderPayload(input: RenderPayloadInput): Record<string, unknown
     hidden: [...input.hidden],
     pinnedTop: [...input.pinnedTop],
     comments: input.comments,
+    bookmarks: input.bookmarks,
     sessions: input.sessions,
     // Session list cards, including unread counts and accessible button names.
     // Separate session list messages update them when the read set changes.

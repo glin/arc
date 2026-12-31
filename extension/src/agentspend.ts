@@ -83,14 +83,18 @@ export interface RequestSpan<T> {
   turn: T;
   start: number;
   cap: number;
+  // The end of a turn whose following turns are not loaded.
+  gapFrom?: number;
 }
 
 // The spans of one session's turns for child request attribution, sorted by start. A turn's cap
 // is its own recorded process end. When `outcome` describes the turn, its process end also counts.
 // A turn without a recorded start takes no part.
-export function requestSpans<T extends { startedAt: number; processEndedAt?: number }>(
+// The turns after a turn that `beforeGap` accepts are not loaded, so its span ends with the turn.
+export function requestSpans<T extends { startedAt: number; endedAt?: number | null; processEndedAt?: number }>(
   turns: readonly T[],
   outcome?: { startedAt?: number; processEndedAt?: number } | null,
+  beforeGap: (turn: T) => boolean = () => false,
 ): RequestSpan<T>[] {
   return turns
     .filter((turn) => requestClock(turn.startedAt))
@@ -98,8 +102,24 @@ export function requestSpans<T extends { startedAt: number; processEndedAt?: num
     .map((turn) => {
       const processEnd =
         turn.processEndedAt ?? (outcome?.startedAt === turn.startedAt ? outcome.processEndedAt : undefined);
-      return { turn, start: turn.startedAt, cap: requestClock(processEnd) ? processEnd : Infinity };
+      const cap = requestClock(processEnd) ? processEnd : Infinity;
+      const end = beforeGap(turn) ? Math.max(turn.startedAt, turn.endedAt ?? turn.startedAt) : Infinity;
+      return {
+        turn,
+        start: turn.startedAt,
+        cap: Math.min(cap, end),
+        ...(end === Infinity ? {} : { gapFrom: end }),
+      };
     });
+}
+
+// The newest turn of each page that has unloaded turns after it.
+export function turnsBeforeGap<T extends { startedAt: number }>(
+  pages: readonly { turns: readonly T[]; far?: { end?: number; reached?: true } }[],
+): T[] {
+  return pages.flatMap(({ turns, far }) =>
+    far && !far.reached && turns.length ? [turns.reduce((a, b) => (b.startedAt > a.startedAt ? b : a))] : [],
+  );
 }
 
 // The span that holds a request sent at `at`, from spans sorted by start. A span holds requests
@@ -107,6 +127,19 @@ export function requestSpans<T extends { startedAt: number; processEndedAt?: num
 // turn starts therefore belongs to the earlier turn. A request after its span's cap, or in a span
 // that shares its start with another span, belongs to no span.
 export function spanHolding<S extends { start: number; cap: number }>(spans: readonly S[], at: number): S | null {
+  const place = lastStarted(spans, at);
+  const span = spans[place];
+  return !span || at > span.cap || spans[place - 1]?.start === span.start ? null : span;
+}
+
+// Whether `at` falls between a turn and the next loaded turn, where turns are not loaded.
+export function inRequestGap(spans: readonly { start: number; gapFrom?: number }[], at: number): boolean {
+  const from = spans[lastStarted(spans, at)]?.gapFrom;
+  return from !== undefined && at > from;
+}
+
+// The place of the last span that started at or before `at`, or -1.
+function lastStarted(spans: readonly { start: number }[], at: number): number {
   let low = 0;
   let high = spans.length;
   while (low < high) {
@@ -114,8 +147,7 @@ export function spanHolding<S extends { start: number; cap: number }>(spans: rea
     if (spans[mid].start <= at) low = mid + 1;
     else high = mid;
   }
-  const span = spans[low - 1];
-  return !span || at > span.cap || spans[low - 2]?.start === span.start ? null : span;
+  return low - 1;
 }
 
 // What a parent transcript recorded well enough to identify one child transcript.

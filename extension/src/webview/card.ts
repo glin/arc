@@ -25,7 +25,9 @@ import {
   restoreDisclosures,
   type DisclosureSnapshot,
 } from './summary.ts';
-import { foldMark } from './icons.ts';
+import { bookmarkIcon, foldMark } from './icons.ts';
+import { BOOKMARK_WORDS } from '../view/bookmarks.ts';
+import type { CardBookmarks } from './bookmarks.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
 import type { StatDetailList } from './stat-detail.ts';
 import type { PanelToHost } from './protocol.ts';
@@ -153,6 +155,8 @@ export interface CardRendererOptions {
   // Static pages supply a body that contains only local reading controls.
   readonlyBody?(card: CardView): ComponentChildren;
   statDetails: StatDetailRenderer;
+  // Absent on a read-only page.
+  bookmarks?: CardBookmarks;
   // Subagent figure records open this popover above the parent popover. Without it, figures remain text.
   figureDetails?: StatDetailRenderer;
   // The reader's Timeline layout, as the last render carried it.
@@ -2179,6 +2183,9 @@ function Card({
   const body = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
   const hasMenu = !options.readOnly && !options.readonlyBody;
+  const marks = hasMenu && card.kind === 'turn' && !card.live ? options.bookmarks : undefined;
+  const marked = marks?.has(card) ?? false;
+  const marksFull = marked ? undefined : marks?.full(card);
   const expandable = cardHasBody(card);
   const expanded = expandable && openState.isExpanded();
   const read = options.readonlyBody ? true : options.read!.isRead(card);
@@ -2222,6 +2229,7 @@ function Card({
   const glyph = CARD_GLYPHS[compaction ? 'compaction' : (card.status as keyof typeof CARD_GLYPHS)] || '\u25CB';
 
   useLayoutEffect(() => options.read?.subscribe(repaint), []);
+  useLayoutEffect(() => options.bookmarks?.subscribe(repaint), []);
   // An effect after paint would miss a comment that changes between the card's mount and its first paint.
   useLayoutEffect(() => options.comments?.subscribe(repaint), []);
   useLayoutEffect(() => {
@@ -2371,60 +2379,85 @@ function Card({
     : null;
 
   return h(Fragment, {}, [
-    h('h3', { class: `cardheading${hasMenu ? ' has-turnmenu' : ''}`, id: cardHeadingId(card.key) }, [
-      h(
-        expandable ? 'button' : 'span',
-        headProps,
-        inlineText<ComponentChild>([
-          !expandable && !card.headingAgent && card.agent ? h('span', { class: 'sr-only' }, card.agent) : null,
-          h('span', { class: 'glyph' }, glyph),
-          h('span', { class: 'timing' }, timing),
-          card.headingAgent ? h('span', { class: 'agent' }, card.headingAgent) : null,
-          card.model || card.effort || card.speed
-            ? h(
-                'span',
-                { class: 'cardprofile' },
-                inlineText<ComponentChild>([
-                  card.model
-                    ? h(
-                        'span',
-                        {
-                          class: 'model',
-                          title: expandable
-                            ? undefined
-                            : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
-                        },
-                        card.model,
-                      )
-                    : null,
-                  card.effort ? h('span', { class: 'effort' }, card.effort) : null,
-                  card.speed ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, card.speed) : null,
-                ]),
-              )
-            : null,
-        ]),
-      ),
-      hasMenu
-        ? h(
-            'button',
-            {
-              class: 'turnmenu sessionmenu',
-              ref: menu,
-              'data-control': `turnmenu:${card.key}`,
-              'aria-haspopup': 'menu',
-              'aria-label': `${cardWords().turnActions}: ${card.label}`,
-              'data-hint': cardWords().turnActions,
-              onMouseDown: (event: MouseEvent) => {
-                if (event.button !== 0) return;
-                event.preventDefault();
-                (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
+    h(
+      'h3',
+      {
+        class: `cardheading${hasMenu ? ' has-turnmenu' : ''}${marks ? ' has-bookmark' : ''}`,
+        id: cardHeadingId(card.key),
+      },
+      [
+        h(
+          expandable ? 'button' : 'span',
+          headProps,
+          inlineText<ComponentChild>([
+            !expandable && !card.headingAgent && card.agent ? h('span', { class: 'sr-only' }, card.agent) : null,
+            h('span', { class: 'glyph' }, glyph),
+            h('span', { class: 'timing' }, timing),
+            card.headingAgent ? h('span', { class: 'agent' }, card.headingAgent) : null,
+            card.model || card.effort || card.speed
+              ? h(
+                  'span',
+                  { class: 'cardprofile' },
+                  inlineText<ComponentChild>([
+                    card.model
+                      ? h(
+                          'span',
+                          {
+                            class: 'model',
+                            title: expandable
+                              ? undefined
+                              : [card.agent, card.model, card.effort, card.speed].filter(Boolean).join(' '),
+                          },
+                          card.model,
+                        )
+                      : null,
+                    card.effort ? h('span', { class: 'effort' }, card.effort) : null,
+                    card.speed ? h('span', { class: 'speed', 'data-comment-metadata': 'speed' }, card.speed) : null,
+                  ]),
+                )
+              : null,
+          ]),
+        ),
+        marks
+          ? h(
+              'button',
+              {
+                class: `turnbookmark sessionmenu${marked ? ' is-set' : ''}`,
+                type: 'button',
+                'data-control': `bookmark:${card.key}`,
+                'aria-pressed': String(marked),
+                'aria-disabled': marksFull ? 'true' : undefined,
+                'aria-label': `${BOOKMARK_WORDS.set}: ${card.label}`,
+                'data-hint': marksFull ?? (marked ? BOOKMARK_WORDS.remove : BOOKMARK_WORDS.set),
+                onClick: () => {
+                  if (!marksFull) marks.toggle(card);
+                },
               },
-              onClick: pressNativeMenu,
-            },
-            nativeMenuIcon(),
-          )
-        : null,
-    ]),
+              bookmarkIcon(),
+            )
+          : null,
+        hasMenu
+          ? h(
+              'button',
+              {
+                class: 'turnmenu sessionmenu',
+                ref: menu,
+                'data-control': `turnmenu:${card.key}`,
+                'aria-haspopup': 'menu',
+                'aria-label': `${cardWords().turnActions}: ${card.label}`,
+                'data-hint': cardWords().turnActions,
+                onMouseDown: (event: MouseEvent) => {
+                  if (event.button !== 0) return;
+                  event.preventDefault();
+                  (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
+                },
+                onClick: pressNativeMenu,
+              },
+              nativeMenuIcon(),
+            )
+          : null,
+      ],
+    ),
     h(
       'div',
       { class: 'chips', hidden: !card.chips?.length },
@@ -2488,6 +2521,11 @@ function writeCardClock(host: CardHost, card: CardView, prior: CardView | undefi
   const menuLabel = `${cardWords().turnActions}: ${card.label}`;
   if (menu && menu.getAttribute('aria-label') !== menuLabel) {
     menu.setAttribute('aria-label', menuLabel);
+  }
+  const mark = host.querySelector('.turnbookmark');
+  const markLabel = `${BOOKMARK_WORDS.set}: ${card.label}`;
+  if (mark && mark.getAttribute('aria-label') !== markLabel) {
+    mark.setAttribute('aria-label', markLabel);
   }
   const when = host.querySelector<HTMLElement>('.when');
   const whenAbsolute = card.kind === 'compaction' ? card.absolute : card.lastAbsolute;

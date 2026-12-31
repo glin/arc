@@ -4299,7 +4299,7 @@ import { claudeSkillPath } from './claudeskillpath.ts';
 import { GuardedAttempt, PROMPT_STOPPED, PromptUnconfirmed, type PromptEntry } from './agentwire.ts';
 import { drawnSessionCards } from './sessiondetails.ts';
 import { railPayload, renderPayload, selectionPayload } from './payload.ts';
-import { olderHistoryControl, olderHistoryPossible } from './historypages.ts';
+import { historyGap, olderHistoryControl, olderHistoryPossible } from './historypages.ts';
 import {
   callSources,
   cssContract,
@@ -15242,6 +15242,7 @@ test('a session list post carries the cost form of the shown session only', () =
     'sameProgressiveRevision',
     'newestTurnLoading',
     'olderHistoryControl',
+    'historyGap',
     'olderHistoryPossible',
     'emptyTimeline',
     'readSetting',
@@ -15263,6 +15264,7 @@ test('a session list post carries the cost form of the shown session only', () =
     () => true,
     newestTurnLoading,
     olderHistoryControl,
+    historyGap,
     olderHistoryPossible,
     emptyTimeline,
     (name: string) => (name === 'maxSessions' ? 50 : 'compact'),
@@ -24553,6 +24555,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
     'sameProgressiveRevision',
     'newestTurnLoading',
     'olderHistoryControl',
+    'historyGap',
     'olderHistoryPossible',
     'emptyTimeline',
     'readSetting',
@@ -24571,6 +24574,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
     () => true,
     newestTurnLoading,
     olderHistoryControl,
+    historyGap,
     olderHistoryPossible,
     emptyTimeline,
     (name: string) => (name === 'maxSessions' ? 50 : 'compact'),
@@ -28338,7 +28342,7 @@ test('showing one session stages that session ahead of retained recent data', ()
   );
   sourceMatch(
     panelHostSource,
-    /return control \? \{ \.\.\.control, session: selectedSession\.sessionId \} : null;/,
+    /return control\s*\? \{\s*\.\.\.control,\s*session: selectedSession\.sessionId,/,
     'the history control is not bound to the session that rendered it',
   );
   sourceMatch(
@@ -28405,7 +28409,14 @@ test('one older page is read at a time, for the session on screen alone', () => 
   );
   sourceMatch(
     body,
-    /const kept = \{ \.\.\.applied\.history, pages, file: applied\.history\.file \?\? session\.file \};\s*this\.history\.set\(sessionId, kept\);[\s\S]*?if \(outcome\.kind === 'page'\) \{\s*this\.historyStructuralKeys\.delete\(sessionId\);/,
+    /const kept = this\.keepHistory\(session, applied\.history, drawn, outcome\.kind === 'page'\);/,
+    'an admitted page is kept some other way, so the next guard is blind',
+  );
+  const keepAt = panelHostSource.indexOf('private keepHistory(');
+  assert.notEqual(keepAt, -1, 'pages are kept some other way, so this guard is blind');
+  sourceMatch(
+    memberFrom(panelHostSource, keepAt),
+    /const kept = \{ \.\.\.history, pages, file: history\.file \?\? session\.file \};\s*this\.history\.set\(session\.sessionId, kept\);[\s\S]*?if \(admitted\) \{\s*this\.historyStructuralKeys\.delete\(session\.sessionId\);/,
     'a page parsed against an older child listing can remain stale after it is admitted, or an admitted page keeps no path',
   );
   // Accept worker page results only for the current history generation and source revision.
@@ -28416,8 +28427,11 @@ test('one older page is read at a time, for the session on screen alone', () => 
     /this\.progressiveWorker\.run\(\{[\s\S]*kind: 'page', input: this\.progressiveInput\(session\), cursor\b/,
     'older history bypasses the progressive worker',
   );
+  sourceMatch(reader, /this\.acceptsHistoryPage\(session, result\)/, 'a page result is accepted without a check');
+  const acceptAt = panelHostSource.indexOf('private acceptsHistoryPage(');
+  assert.notEqual(acceptAt, -1, 'page results are checked some other way, so this guard is blind');
   sourceMatch(
-    reader,
+    memberFrom(panelHostSource, acceptAt),
     /acceptsProgressiveResult\(result, this\.historyGeneration, this\.revisionOf\(session\)\)/,
     'a stale page result can reach the retained session',
   );
@@ -39366,6 +39380,7 @@ test('startup shows only the restored selected quick filter until the workspace 
     labeledSessions: () => [],
     refreshLabeledCards: noop,
     history: { footers: () => [] },
+    bookmarks: { adopt: noop },
   };
   const source = [
     `let ${declarationSource(script, 'latest')};`,
@@ -39463,8 +39478,8 @@ test('selection and accepted worker results avoid unnecessary catalog walks', ()
   const reusing = [...panelHostSource.matchAll(/this\.refresh(?:From|As)\('[^']+', (?:true|false), true\b/g)];
   assert.equal(
     reusing.length,
-    28,
-    `${reusing.length} refresh callers reuse the held catalog. Selection, older-page loading, ` +
+    31,
+    `${reusing.length} refresh callers reuse the held catalog. Selection, older-page loading, bookmark jumps, ` +
       'the accepted selected-worker follow-up, row delta recovery, repeated-record coverage, the listing after the cold opening pass, a poll at unchanged ' +
       'directories, a compressed facts batch, the redraw of a shown row that a batch changed, and the commit and model list updates, which change cards and no session row, must not repeat catalog enumeration.',
   );

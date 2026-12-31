@@ -55,6 +55,7 @@ export class ChildCacheExpiryAttribution {
     ongoing: ReadonlySet<string> = new Set(),
     pricer: ProjectSpendPricer = publicProjectSpendPrice,
     inspect: (item: CacheExpiryReturn) => void = () => {},
+    beforeGap: (turn: Turn) => boolean = () => false,
   ): Map<string, ChildExpiryCost> {
     const validUntil = publicPricingValidUntil();
     const bySession = new Map<string, Turn[]>();
@@ -74,7 +75,7 @@ export class ChildCacheExpiryAttribution {
       }
       const outcome = outcomes.get(sessionId);
       // The same spans place each child request in a turn for the subagent rows.
-      const spans: Span[] = requestSpans(group, outcome).map(({ turn, start, cap }, at, all) => {
+      const spans: Span[] = requestSpans(group, outcome, beforeGap).map(({ turn, start, cap }, at, all) => {
         const matching = outcome?.startedAt === turn.startedAt ? outcome : null;
         const recordedEnd = Math.max(turn.endedAt ?? turn.startedAt, matching?.endedAt ?? 0);
         const liveEnd = at === all.length - 1 && ongoing.has(sessionId) ? now : recordedEnd;
