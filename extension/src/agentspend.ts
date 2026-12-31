@@ -63,6 +63,9 @@ export interface AgentSpend {
   // True when a session's own transcript holds a sign that only a person leaves, from
   // `personSpokeIn` in transcript.ts. Absent otherwise, and on a subagent's transcript.
   person?: boolean;
+  // The first calls that Claude blocked in a dispatched session, and the count of the others. They can hold private
+  // text. Only the read of a dispatched Claude session sets it.
+  blockedCalls?: import('./claudedenials').ClaudeRecordedDenials;
   // Every request of the child, with its clock, including nested subagents and estimated
   // compactions. `models` totals leave the estimates out, and their usage parts include them. A
   // parent card prices each turn's share of the child from this list. Only a Claude subagent

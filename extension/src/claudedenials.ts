@@ -23,6 +23,26 @@ export interface ClaudeBlockedCalls {
   more: number;
 }
 
+// A blocked call as the worker's transcript records it.
+export interface ClaudeRecordedDenial extends ClaudeBlockedCall {
+  reason: string | null;
+}
+
+// The first blocked calls of a turn, a worker or a command, and the count of the others.
+export interface ClaudeRecordedDenials {
+  calls: ClaudeRecordedDenial[];
+  more: number;
+}
+
+// A command of an Activity row that started Claude work. `calls` and `more` hold what a direct run printed, and stay
+// empty for a command that printed dispatch receipts.
+export interface ClaudeStepRun extends ClaudeBlockedCalls {
+  commandId: string;
+  // When the command started, or null when its record gives no time.
+  at: number | null;
+  sessionId: string | null;
+}
+
 export interface ClaudeDenial {
   tool: string;
   operation: string;
@@ -49,20 +69,66 @@ function oneLine(value: string, limit: number): string {
   return shortenTo(line.replace(/\p{Cs}/gu, '\ufffd'), limit, ELLIPSIS);
 }
 
+// `exact` is the text that `activityDetail` reads from the call's input. A call without a tool name gives null.
+export function claudeBlockedCall(id: unknown, name: string, exact: () => string): ClaudeBlockedCall | null {
+  const tool = oneLine(name, TOOL_CHARS);
+  return tool
+    ? {
+        id: typeof id === 'string' && id.length <= 200 ? id : null,
+        tool,
+        operation: oneLine(exact(), TEXT_CHARS),
+      }
+    : null;
+}
+
+// The `toolDenialKind` values that count as blocked by Claude. A person rejects a `user-rejected` call. A `cancelled` or
+// `interrupted` call was stopped, and an `automode-unavailable` check gave no verdict. An unknown kind never counts.
+const BLOCKED_KINDS: ReadonlySet<unknown> = new Set(['automode-blocked', 'permission-rule']);
+
+export function recordsClaudeBlock(record: { toolDenialKind?: unknown }): boolean {
+  return BLOCKED_KINDS.has(record.toolDenialKind);
+}
+
+// Adds one call to a list that holds the first eight and counts the others.
+export function addClaudeDenial(into: ClaudeRecordedDenials, call: ClaudeRecordedDenial | null): void {
+  if (call && into.calls.length < CALLS) into.calls.push(call);
+  else into.more++;
+}
+
+// One line for each blocked call of the workers that one Activity row started, in the order given. The limit of eight
+// and the count cover the whole row. `shown` holds the call IDs that the card already lists, so no call has two lines.
+export function claudeDenialLines(workers: readonly ClaudeRecordedDenials[], shown: Set<string>): string {
+  const lines: string[] = [];
+  let more = 0;
+  for (const worker of workers) {
+    more += worker.more;
+    for (const { id, tool, operation, reason } of worker.calls) {
+      if (id !== null && shown.has(id)) continue;
+      if (id !== null) shown.add(id);
+      if (lines.length === CALLS) {
+        more++;
+        continue;
+      }
+      const call = operation ? `${tool}: ${operation}` : tool;
+      lines.push(`Claude blocked ${call}. ${reason ? `Reason: ${reason}` : 'The result gives no reason.'}`);
+    }
+  }
+  return [...lines, ...(more ? [`${more} more blocked calls.`] : [])].join('\n');
+}
+
 export function claudeBlockedCalls(value: unknown): ClaudeBlockedCalls | null {
   if (!Array.isArray(value) || !value.length) return null;
   const calls: ClaudeBlockedCall[] = [];
   for (const entry of value) {
     if (calls.length === CALLS) break;
     if (!isObject(entry) || typeof entry.tool_name !== 'string') continue;
-    const tool = oneLine(entry.tool_name, TOOL_CHARS);
-    if (!tool) continue;
-    const input = isObject(entry.tool_input) ? entry.tool_input : {};
-    calls.push({
-      id: typeof entry.tool_use_id === 'string' && entry.tool_use_id.length <= 200 ? entry.tool_use_id : null,
-      tool,
-      operation: oneLine(activityDetail(entry.tool_name, input).exact, TEXT_CHARS),
-    });
+    const { tool_name: name, tool_input: input } = entry;
+    const call = claudeBlockedCall(
+      entry.tool_use_id,
+      name,
+      () => activityDetail(name, isObject(input) ? input : {}).exact,
+    );
+    if (call) calls.push(call);
   }
   return { calls, more: value.length - calls.length };
 }

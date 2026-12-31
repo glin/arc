@@ -95,7 +95,16 @@ import {
   retainedRequestEvents,
   type HiddenParserState,
   type HiddenStatePolicy,
+  hide,
 } from './parserstate';
+import {
+  addClaudeDenial,
+  claudeBlockedCall,
+  claudeDenialReason,
+  recordsClaudeBlock,
+  type ClaudeRecordedDenials,
+  type ClaudeStepRun,
+} from './claudedenials';
 import { markdownCodeBlocks, renderInlineMarkdown, visibleTextOf, withoutRichContent } from './richtext';
 import {
   bedrockPriceClass,
@@ -763,6 +772,12 @@ export interface TurnStep {
   // The recorded reason of that rejection. Parsers define this non-enumerably, and an export leaves it out, because it
   // can quote private text.
   rejectionReason?: string;
+  // Claude blocked this call. The value is the recorded reason, or empty when the record gives none. Parsers define this
+  // non-enumerably, and an export leaves it out, because it can quote private text.
+  blockedReason?: string;
+  // The commands of this row that started Claude work, with the calls that a direct run lists as blocked. Parsers define
+  // this non-enumerably, and an export leaves it out.
+  claudeRuns?: ClaudeStepRun[];
   at: number;
   // Call outcome. Calls start running and settle when results or later activity establish an outcome.
   status: TurnStepStatus;
@@ -948,6 +963,9 @@ export interface Turn {
   skillUses: TurnSkillUse[];
   // How many uses the turn really recorded, which `skillUses` was cut from.
   skillUseCount: number;
+  // The first calls that Claude blocked in this turn, and the count of the others. Parsers define this non-enumerably,
+  // and an export leaves it out, because it can quote private text.
+  blockedCalls?: ClaudeRecordedDenials;
   failures: ToolFailure[]; // tool calls that came back as failures, and what they said
   interrupted: boolean; // the user stopped the turn part-way
   finished: boolean; // the model closed the turn rather than being cut off mid-work
@@ -1351,61 +1369,79 @@ export interface SessionStatCompactionFacts {
 export interface SessionStatFacts {
   turns: SessionStatTurnFacts[];
   compactions: SessionStatCompactionFacts[];
+  // The recorded reasons of the calls that Claude blocked, by call ID, from the newest turns that hold one.
+  denialReasons?: [string, string][];
+}
+
+const DENIAL_REASON_LIMIT = 32;
+
+function denialReasonsOf(blocked: readonly ClaudeRecordedDenials[]): [string, string][] {
+  const reasons: [string, string][] = [];
+  for (let at = blocked.length - 1; at >= 0 && reasons.length < DENIAL_REASON_LIMIT; at--) {
+    for (const { id, reason } of blocked[at].calls) {
+      if (id !== null && reason && reasons.length < DENIAL_REASON_LIMIT) reasons.push([id, reason]);
+    }
+  }
+  return reasons;
 }
 
 export function sessionStatFactsOf(read: SessionRead): SessionStatFacts | null {
   if (!read.turns.length) {
     return null;
   }
-  return {
-    turns: read.turns.map((turn) => ({
-      startedAt: turn.startedAt,
-      endedAt: turn.endedAt,
-      finished: turn.finished,
-      error: turn.error !== null,
-      model: turn.model,
-      ...(turn.effort !== undefined ? { effort: turn.effort } : {}),
-      provider: turn.provider ?? null,
-      usage: {
-        ...turn.usage,
-        ...(turn.usage.byContextBand
+  const blocked: ClaudeRecordedDenials[] = [];
+  const facts: SessionStatFacts = {
+    turns: read.turns.map((turn) => {
+      if (turn.blockedCalls) blocked.push(turn.blockedCalls);
+      return {
+        startedAt: turn.startedAt,
+        endedAt: turn.endedAt,
+        finished: turn.finished,
+        error: turn.error !== null,
+        model: turn.model,
+        ...(turn.effort !== undefined ? { effort: turn.effort } : {}),
+        provider: turn.provider ?? null,
+        usage: {
+          ...turn.usage,
+          ...(turn.usage.byContextBand
+            ? {
+                byContextBand: Object.fromEntries(
+                  Object.entries(turn.usage.byContextBand).map(([band, counts]) => [band, { ...counts }]),
+                ),
+              }
+            : {}),
+        },
+        ...(turn.usageParts
           ? {
-              byContextBand: Object.fromEntries(
-                Object.entries(turn.usage.byContextBand).map(([band, counts]) => [band, { ...counts }]),
-              ),
+              usageParts: turn.usageParts.map((part) => ({
+                ...part,
+                usage: {
+                  ...part.usage,
+                  ...(part.usage.byContextBand
+                    ? {
+                        byContextBand: Object.fromEntries(
+                          Object.entries(part.usage.byContextBand).map(([band, counts]) => [band, { ...counts }]),
+                        ),
+                      }
+                    : {}),
+                },
+              })),
             }
           : {}),
-      },
-      ...(turn.usageParts
-        ? {
-            usageParts: turn.usageParts.map((part) => ({
-              ...part,
-              usage: {
-                ...part.usage,
-                ...(part.usage.byContextBand
-                  ? {
-                      byContextBand: Object.fromEntries(
-                        Object.entries(part.usage.byContextBand).map(([band, counts]) => [band, { ...counts }]),
-                      ),
-                    }
-                  : {}),
+        contextTokens: turn.contextTokens,
+        contextWindow: turn.contextWindow,
+        contextRequest: turn.contextRequest ? { ...turn.contextRequest } : null,
+        childSpendPartial: turn.agents.length > 0,
+        ...(turn.subagentContext
+          ? {
+              subagentContext: {
+                ...turn.subagentContext,
+                agents: turn.subagentContext.agents.map((line) => ({ ...line })),
               },
-            })),
-          }
-        : {}),
-      contextTokens: turn.contextTokens,
-      contextWindow: turn.contextWindow,
-      contextRequest: turn.contextRequest ? { ...turn.contextRequest } : null,
-      childSpendPartial: turn.agents.length > 0,
-      ...(turn.subagentContext
-        ? {
-            subagentContext: {
-              ...turn.subagentContext,
-              agents: turn.subagentContext.agents.map((line) => ({ ...line })),
-            },
-          }
-        : {}),
-    })),
+            }
+          : {}),
+      };
+    }),
     compactions: read.compactions.map((compaction) => ({
       at: compaction.at,
       ...(compaction.retainedContext ? { retainedContext: { ...compaction.retainedContext } } : {}),
@@ -1422,6 +1458,8 @@ export function sessionStatFactsOf(read: SessionRead): SessionStatFacts | null {
       model: compaction.model,
     })),
   };
+  const denialReasons = denialReasonsOf(blocked);
+  return denialReasons.length ? { ...facts, denialReasons } : facts;
 }
 
 export function sessionOutcomeOf(read: SessionRead): TurnOutcome | null {
@@ -10996,7 +11034,7 @@ export function agentSpendDependencyKey(
 
 type ClaudeSpendRecord = Pick<
   import('./agentspend').AgentSpend,
-  'artifacts' | 'startedAt' | 'endedAt' | 'toolUses' | 'commits' | 'commitIntents' | 'person'
+  'artifacts' | 'startedAt' | 'endedAt' | 'toolUses' | 'commits' | 'commitIntents' | 'person' | 'blockedCalls'
 >;
 
 // One transcript's own spend, before the spend of the subagents it launched is added. The fold
@@ -11196,7 +11234,14 @@ function readClaudeOwnSpend(
         sameCommit: sameCommitSha,
       },
     );
+    // Only a dispatched session's calls reach the card of the turn that started it.
+    const blockedCalls: ClaudeRecordedDenials = { calls: [], more: 0 };
+    for (const { blockedCalls: held } of childTranscript ? [] : childTurns) {
+      for (const call of held?.calls ?? []) addClaudeDenial(blockedCalls, call);
+      blockedCalls.more += held?.more ?? 0;
+    }
     record = {
+      ...(blockedCalls.calls.length || blockedCalls.more ? { blockedCalls } : {}),
       artifacts,
       ...(childTranscript ? {} : { startedAt, endedAt, toolUses }),
       ...(commits.length ? { commits } : {}),
@@ -11752,6 +11797,7 @@ interface ClaudeWakeupClose {
 
 function emitClaudeTurn(state: ClaudeSessionParserState, turn: SourcedBuilding, maxTurns: number): void {
   const emitted: Turn = { ...turn, files: [...turn.files.values()] };
+  hide(emitted, 'blockedCalls', turn.blockedCalls, true);
   // A turn with a request keeps the figure its last request read. A compaction before the next
   // prompt clears the live figure, and it does not change the amount at the end of this turn.
   const subagentContext = turn.contextRequest ? turn.subagentContext : subagentContextFigure(state.subagents);
@@ -11843,7 +11889,9 @@ export function applyClaudeCompletionsToPages<Page extends { turns: Turn[] }>(
       const agents = turn.agents.map(closed);
       if (agents.every((agent, index) => agent === turn.agents[index])) return turn;
       pageChanged = true;
-      return { ...turn, agents };
+      const next = { ...turn, agents };
+      hide(next, 'blockedCalls', turn.blockedCalls, true);
+      return next;
     });
     if (!pageChanged) return page;
     changed = true;
@@ -12421,6 +12469,7 @@ function reopenClaudeTurn(state: ClaudeSessionParserState): void {
     ...emitted,
     files: new Map(emitted.files.map((file) => [normalizeFsPath(file.path), file])),
   };
+  hide(turn, 'blockedCalls', emitted.blockedCalls, true);
   setSourceRange(turn, range.start, range.end);
   setMembershipStart(turn, membership ?? range.start);
   for (const [id, owner] of state.toolOwnerById) {
@@ -13136,6 +13185,14 @@ function reduceClaudeSessionLine(
           restoreClaudeWakeupTurn(state, cur, state.curWakeup);
         }
         withdrawClaudeSkillUse(state, toolId);
+        if (step && step.blockedReason === undefined && recordsClaudeBlock(o)) {
+          const reason = claudeDenialReason(o, toolId);
+          hide(step, 'blockedReason', reason ?? '', true);
+          const owner = state.toolOwnerById.get(toolId) ?? cur;
+          if (!owner.blockedCalls) hide(owner, 'blockedCalls', { calls: [], more: 0 }, true);
+          const call = claudeBlockedCall(toolId, step.name, () => step.fullDetail ?? step.detail);
+          addClaudeDenial(owner.blockedCalls!, call && { ...call, reason });
+        }
         failed = true;
         cur.failures.push({
           tool: state.toolNames.get(toolId) || UNNAMED_TOOL,

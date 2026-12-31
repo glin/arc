@@ -1095,7 +1095,7 @@ export const MAX_CODEX_DISPATCH_CURSOR_BYTES = 64 * 1024 * 1024;
 export { MAX_CLAUDE_CHILD_REFERENCES_PER_FILE };
 // Bump when Claude or Codex dispatched spend reading changes what it derives. A mismatch drops the saved
 // facts and keeps their rows.
-export const DISPATCH_FACTS_VERSION = 12;
+export const DISPATCH_FACTS_VERSION = 13;
 export const MAX_SAVED_DISPATCH_FACTS_BYTES = 16 * 1024 * 1024;
 
 // A dispatched session's settled spend facts at one file revision and spend tree.
@@ -1183,7 +1183,7 @@ export type MetadataGenerations = Readonly<Record<AgentKind, number>>;
 // The initial metadata budget, `INITIAL_RAIL_READ_BYTES`, spreads large workspace rebuilds across refreshes.
 // Targeted invalidation avoids a full rebuild when affected entries are identifiable at load.
 // Codex opening rows use `CODEX_META_VERSION` from codexopenings.ts and survive these generation changes.
-export const METADATA_GENERATIONS: MetadataGenerations = { claude: 81, codex: 76 };
+export const METADATA_GENERATIONS: MetadataGenerations = { claude: 82, codex: 76 };
 
 // The agent generations that each shared `metadataVersion` of `derived-session-cache-v1.json` matches.
 // Each pair names the agent generation of the stored facts.
@@ -1562,6 +1562,9 @@ function stats(value: unknown): value is SessionStatFacts | null {
     return false;
   }
   return (
+    (value.denialReasons === undefined ||
+      (Array.isArray(value.denialReasons) &&
+        value.denialReasons.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every(nonEmptyText)))) &&
     value.turns.every(
       (turn) =>
         record(turn) &&
@@ -1844,6 +1847,22 @@ function dispatchActivityRead(value: unknown): boolean {
   );
 }
 
+function blockedCalls(value: unknown): boolean {
+  return (
+    record(value) &&
+    nonNegative(value.more) &&
+    Array.isArray(value.calls) &&
+    value.calls.every(
+      (call) =>
+        record(call) &&
+        (call.id === null || text(call.id)) &&
+        nonEmptyText(call.tool) &&
+        text(call.operation) &&
+        (call.reason === null || nonEmptyText(call.reason)),
+    )
+  );
+}
+
 function savedDispatchFacts(value: unknown): value is SavedDispatchFacts {
   if (!record(value) || !record(value.facts)) return false;
   const facts = value.facts;
@@ -1876,7 +1895,8 @@ function savedDispatchFacts(value: unknown): value is SavedDispatchFacts {
             (part.serviceTier === undefined || part.serviceTier === null || nonEmptyText(part.serviceTier)),
         ))) &&
     typeof spend.found === 'boolean' &&
-    typeof spend.partial === 'boolean'
+    typeof spend.partial === 'boolean' &&
+    (spend.blockedCalls === undefined || blockedCalls(spend.blockedCalls))
   );
 }
 

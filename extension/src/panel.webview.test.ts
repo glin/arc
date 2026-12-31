@@ -15,7 +15,13 @@ import { RepositoryCommits, nodeGitRunner } from './gitcommits';
 import { commitCard, diffTitle, landingCard, renderedReplies, turnFileContributors } from './turncard';
 import { formatWhen } from './turnformat';
 import { groupCommitRows } from './view/card-presentation';
-import { candidateGitRunner } from './turnfixtures';
+import {
+  candidateGitRunner,
+  CLAUDE_CLI_SESSION,
+  claudeCliExecution,
+  claudeCliResult,
+  claudeDenialRecord,
+} from './turnfixtures';
 import { compressedPairKey } from './compressedstore';
 import { CommitRepositories } from './commitrepositories';
 import { CLAUDE_CHILD_REFERENCE_PARSER_VERSION, SAVED_SPEND_SOURCES_FILE } from './derivedcache';
@@ -38,7 +44,12 @@ import { nativeCitationPath } from './domain/file-citation';
 import { externalOpenEligible, externalOpenPath, type ExternalOpenFs } from './externalopen';
 import { contributedFileSides } from './patchview';
 import * as crypto from 'node:crypto';
-import { codexSubagentFor, type CodexSubagentFile } from './codex';
+import {
+  codexSubagentFor,
+  createCodexSessionReducer,
+  scanCodexDispatchReferences,
+  type CodexSubagentFile,
+} from './codex';
 import { fileDiffersOnDisk } from './store';
 import { PayloadRows, RailPayloadRows, railWordingDay } from './payload';
 
@@ -3974,6 +3985,7 @@ import {
   normalizeSessionTitle,
   readSession,
   readSessionMeta,
+  readClaudeAgentSpend,
   createClaudeSessionReducer,
   claudeSessionLineMayAffectRead,
   revisionOf,
@@ -13108,6 +13120,7 @@ test('the host payload keeps dispatched artifacts on the child card', async () =
       },
     ],
     dispatchFacts: new Map([[childId, { spend, startedAt: NOW - 1000, endedAt: NOW, toolUses: 2 }]]),
+    withBlockedCalls: (rows: unknown) => rows,
   };
   const statuses = new Map([[childId, 'done']]);
   const card = renderTurnCard.call(provider, parent, false, 'Parent', NOW, ['C:/repo'], new Set(), new Map(), statuses);
@@ -60036,4 +60049,129 @@ test('focus return counts a mark below the cut of a bounded message as off scree
   assert.equal(onScreen(mark(120, ['saidtext', 'is-full'])), true);
   // The cut can run through a mark, which the stylesheet then hides.
   assert.equal(onScreen(mark(95, ['saidtext'], { clipped: '' })), false);
+});
+
+test('a card shows the calls that Claude blocked in a dispatched worker and in a direct run whose session is listed', () => {
+  const directory = tempDir('blocked-calls-');
+  const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const curl = 'curl -sL https://docs.example.com/guide';
+  const launch = (id: string, command: string, second: number) => ({
+    type: 'assistant',
+    uuid: `launch-${id}`,
+    timestamp: at(second),
+    message: {
+      id: `m-${id}`,
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
+    },
+  });
+  const write = (sessionId: string, records: object[]) => {
+    const file = path.join(directory, `${sessionId}.jsonl`);
+    const prompt = { type: 'user', uuid: 'prompt', timestamp: at(0), message: { role: 'user', content: 'look' } };
+    fs.writeFileSync(
+      file,
+      [prompt, ...records].map((record) => JSON.stringify({ ...record, sessionId }) + '\n').join(''),
+    );
+    return file;
+  };
+  const workerId = '5a7b07c1-bfcf-4d96-9eb2-8ef1fb609881';
+  const worker = write(workerId, [
+    launch('call-1', curl, 1),
+    { ...claudeDenialRecord({ id: 'call-1', sessionId: workerId }), timestamp: at(2) },
+  ]);
+  // The shape of a recorded run: a script starts `arc run` in a command with several parsed parts, returns, and a later
+  // script polls it.
+  const command = 'cd /repo && arc run claude --arc-dispatch --read-only';
+  const script = (call_id: string, input: string) => [
+    'response_item',
+    { type: 'custom_tool_call', name: 'exec', call_id, input },
+  ];
+  const opening = [
+    ['event_msg', { type: 'task_started', turn_id: 'turn' }],
+    ['turn_context', { turn_id: 'turn', model: 'gpt-5.6-sol' }],
+    ['event_msg', { type: 'user_message', message: 'look' }],
+  ];
+  const record = ([type, payload]: unknown[], second: number) =>
+    JSON.stringify({ timestamp: at(second), type, payload }) + '\n';
+  const rollout = path.join(directory, 'rollout.jsonl');
+  fs.writeFileSync(
+    rollout,
+    [
+      ['session_meta', { id: 'sess', source: 'cli' }],
+      ...opening,
+      script('launch', `await tools.exec_command({cmd: ${JSON.stringify(command)}})`),
+      ['response_item', { type: 'custom_tool_call_output', call_id: 'launch', output: '{"session_id":7}' }],
+      script('poll', 'await tools.write_stdin({session_id: 7})'),
+      [
+        'event_msg',
+        {
+          type: 'item_completed',
+          started_at_ms: Date.parse(at(4)) + 200,
+          item: claudeCliExecution(
+            `ARC_DISPATCH_SESSION={"agent":"claude","session_id":"${workerId}","owned":true}`,
+            command,
+            {
+              id: 'run',
+              parsed_cmd: command.split(' && ').map((cmd) => ({ type: 'unknown', cmd })),
+            },
+          ),
+        },
+      ],
+      ['event_msg', { type: 'task_complete', turn_id: 'turn' }],
+    ]
+      .map(record)
+      .join(''),
+  );
+  const links = scanCodexDispatchReferences(rollout, 'sess').references.map((link) => ({ ...link, file: worker }));
+  assert.deepEqual(
+    links.map((link) => [link.sessionId, link.toolUseIds]),
+    [[workerId, ['run']]],
+  );
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    live: {},
+    turnsByKey: new Map(),
+    dispatchedCostsForTurn: () => [],
+    cardCacheExpiryWarning: () => null,
+    withActivity: (turn: unknown) => turn,
+    repositoryCommits: { apply: () => false },
+    claudeChildReferences: links,
+    dispatchFacts: new Map([
+      [workerId, { startedAt: 1, endedAt: 2, toolUses: 1, spend: readClaudeAgentSpend(worker, [], false) }],
+    ]),
+    catalog: { sessions: [{ agent: 'claude', sessionId: CLAUDE_CLI_SESSION, file: 'direct' }] },
+    titles: new Map([['direct', { stats: readSessionMeta(worker, undefined, workerId).stats }]]),
+  });
+  const notes = (recorded: unknown) =>
+    provider
+      .renderTurnCard(
+        recorded,
+        false,
+        'Parent',
+        NOW,
+        [],
+        new Set(),
+        new Map(),
+        new Map(),
+        () => ({}),
+        () => ({}),
+      )
+      .activity.flatMap((row: { steps?: object[] }) => row.steps ?? [row])
+      .map((row: { note?: string }) => row.note);
+  const said = `Claude blocked Bash: ${curl}. Reason: Example Category`;
+  assert.deepEqual(notes(readCodexSession(rollout, 'sess').turns[0]), [said, undefined]);
+
+  const direct = createCodexSessionReducer('sess');
+  const denied = claudeCliResult({
+    permission_denials: [{ tool_name: 'Bash', tool_use_id: 'call-1', tool_input: { command: curl } }],
+  });
+  for (const entry of [
+    ...opening,
+    script('script', 'run'),
+    ['event_msg', { type: 'item_completed', item: claudeCliExecution(JSON.stringify(denied)) }],
+  ])
+    direct.pushLine(record(entry, 3));
+  const [recorded] = direct.finish().turns;
+  assert.deepEqual(notes(recorded), [said]);
+  provider.catalog = { sessions: [] };
+  assert.deepEqual(notes(recorded), [`Claude blocked Bash: ${curl}. The result gives no reason.`]);
 });

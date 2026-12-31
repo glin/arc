@@ -1565,8 +1565,8 @@ test('derived cache drops saved dispatched facts of another facts version and ke
   );
   const currentBytes = fs.readFileSync(file, 'utf8');
   // Version 7 saved a GovCloud child under the regional class. Versions 10 and 11 saved a Codex child's successful
-  // `claude -p` run without its cost.
-  for (const version of [7, 10, 11, DISPATCH_FACTS_VERSION + 1]) {
+  // `claude -p` run without its cost. Version 12 saved no blocked calls.
+  for (const version of [7, 10, 11, 12, DISPATCH_FACTS_VERSION + 1]) {
     const stored = JSON.parse(currentBytes);
     stored.claudeChildReferences[0].entry.dispatch.version = version;
     fs.writeFileSync(file, JSON.stringify(stored));
@@ -1577,6 +1577,16 @@ test('derived cache drops saved dispatched facts of another facts version and ke
     assert.equal(row.sessionId, 'dispatched', `version ${version}`);
     assert.equal(row.dispatch, undefined, `version ${version}`);
   }
+  const denial = { id: 'call-1', tool: 'Bash', operation: 'curl a', reason: null };
+  const withDenials = (blockedCalls: unknown) => {
+    const stored = JSON.parse(currentBytes);
+    stored.claudeChildReferences[0].entry.dispatch.facts.spend.blockedCalls = blockedCalls;
+    fs.writeFileSync(file, JSON.stringify(stored));
+    return loadClaudeCache(file).claudeChildReferences.get('/dispatched.jsonl')?.dispatch?.facts.spend.blockedCalls;
+  };
+  assert.deepEqual(withDenials({ calls: [denial], more: 2 }), { calls: [denial], more: 2 });
+  assert.equal(withDenials({ calls: [{ ...denial, tool: '' }], more: 2 }), undefined);
+  assert.equal(withDenials({ calls: [denial] }), undefined);
   const parentCache = JSON.parse(currentBytes);
   parentCache.metadataGenerations = { claude: 71, codex: 71 };
   parentCache.claudeChildReferences[0].entry.dispatch.version = 3;

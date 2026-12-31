@@ -187,6 +187,8 @@ export const RETAINED_CACHE_EXPIRY_RETURNS = 32;
 // Reducers store open-turn byte ranges on symbols and pairing and call details on non-enumerable fields.
 // Snapshots carry these fields in plain records and restore them when parsing resumes.
 
+import type { ClaudeRecordedDenials, ClaudeStepRun } from './claudedenials';
+
 // Keys and field rules for hidden reducer state.
 export interface HiddenStatePolicy {
   // Symbol keys for the building turn's byte range.
@@ -205,8 +207,19 @@ export interface HiddenTurnState extends HiddenTurnFields {
   membershipStart: number | null;
 }
 
+export interface HiddenStepFields {
+  id?: string;
+  fullDetail?: string;
+  rejectionReason?: string;
+  rejectedCommand?: string;
+  blockedReason?: string;
+  claudeRuns?: ClaudeStepRun[];
+}
+
 export interface HiddenTurnFields {
-  steps: Array<{ id?: string; fullDetail?: string; rejectionReason?: string; rejectedCommand?: string }>;
+  steps: HiddenStepFields[];
+  // The first calls that Claude blocked in the turn, and the count of the others.
+  blockedCalls?: ClaudeRecordedDenials;
   agents: Array<{ toolUseId?: string }>;
 }
 
@@ -224,7 +237,8 @@ export interface HiddenTurnSlots {
 }
 
 export interface HiddenTurnHolder {
-  steps: ReadonlyArray<{ id?: string; fullDetail?: string; rejectionReason?: string; rejectedCommand?: string }>;
+  steps: readonly HiddenStepFields[];
+  blockedCalls?: ClaudeRecordedDenials;
   agents: ReadonlyArray<{ toolUseId?: string }>;
 }
 
@@ -236,7 +250,7 @@ function hiddenNumber(value: object, key: symbol): number | null {
 // Restore fields with the descriptors their parser uses.
 // Non-configurable fields reject incompatible redefinitions. Configurable fields permit them.
 // Matching descriptors keeps resumed reads consistent with cold reads.
-function hide(value: object, key: PropertyKey, held: unknown, rewritable: boolean): void {
+export function hide(value: object, key: PropertyKey, held: unknown, rewritable: boolean): void {
   if (held === undefined) {
     return;
   }
@@ -255,7 +269,10 @@ export function hiddenTurnFields(turn: HiddenTurnHolder): HiddenTurnFields {
       ...(step.fullDetail === undefined ? {} : { fullDetail: step.fullDetail }),
       ...(step.rejectionReason === undefined ? {} : { rejectionReason: step.rejectionReason }),
       ...(step.rejectedCommand === undefined ? {} : { rejectedCommand: step.rejectedCommand }),
+      ...(step.blockedReason === undefined ? {} : { blockedReason: step.blockedReason }),
+      ...(step.claudeRuns === undefined ? {} : { claudeRuns: step.claudeRuns }),
     })),
+    ...(turn.blockedCalls === undefined ? {} : { blockedCalls: turn.blockedCalls }),
     agents: turn.agents.map((agent) => (agent.toolUseId === undefined ? {} : { toolUseId: agent.toolUseId })),
   };
 }
@@ -314,7 +331,16 @@ export function applyHiddenTurnFields(
     if (step.rejectedCommand === undefined) {
       hide(step, 'rejectedCommand', fields.rejectedCommand, redefinesDetail);
     }
+    if (step.blockedReason === undefined) {
+      hide(step, 'blockedReason', fields.blockedReason, true);
+    }
+    if (step.claudeRuns === undefined) {
+      hide(step, 'claudeRuns', fields.claudeRuns, true);
+    }
   });
+  if (turn.blockedCalls === undefined) {
+    hide(turn, 'blockedCalls', hidden.blockedCalls, true);
+  }
   hidden.agents.forEach((fields, index) => {
     const agent = turn.agents[index];
     if (!agent) {

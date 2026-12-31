@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { claudeLoopWake, claudeWakeupCall, claudeWakeupSequence, NOW } from './turnfixtures.ts';
+import {
+  claudeCliExecution,
+  claudeCliResult,
+  claudeDenialRecord,
+  claudeLoopWake,
+  claudeWakeupCall,
+  claudeWakeupSequence,
+  NOW,
+} from './turnfixtures.ts';
 import { withReadMetrics, type ReadMetrics } from './readmeter';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
@@ -35,7 +43,14 @@ import type { SessionStatChip } from './turncard.ts';
 import { readCodexSession } from './codex.ts';
 import { averageContextPerRequest, logOf, repliesOf, toCard, turnCost } from './turncard.ts';
 import { formatCost } from './pricing.ts';
-import { readClaudeAgentSpend, readSessionMeta, scanForAgentRun, agentRunOfScan, readSession } from './transcript.ts';
+import {
+  createClaudeSessionReducer,
+  readClaudeAgentSpend,
+  readSessionMeta,
+  scanForAgentRun,
+  agentRunOfScan,
+  readSession,
+} from './transcript.ts';
 import { needsAgentRunScan } from './derivedcache.ts';
 const CODEX_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
 const NATIVE_CODEX_ID = 'bbbbbbbb-2222-4222-8222-222222222222';
@@ -2367,5 +2382,50 @@ test('two scheduled turns on one page export apart and their opening prompts car
     );
   } finally {
     await writer.dispose();
+  }
+});
+
+test('an export leaves out every call that Claude blocked and its reason', () => {
+  const f = fixture();
+  const records = codexTurn('parent');
+  const denied = claudeCliResult({
+    permission_denials: [
+      { tool_name: 'Bash', tool_use_id: 'call-1', tool_input: { command: 'curl https://private.example' } },
+    ],
+  });
+  records.splice(
+    records.length - 1,
+    0,
+    record('response_item', 1, {
+      payload: { type: 'custom_tool_call', name: 'exec', call_id: 'script', input: 'run' },
+    }),
+    record('event_msg', 1, { payload: { type: 'item_completed', item: claudeCliExecution(JSON.stringify(denied)) } }),
+  );
+  const [parent] = readCodexSession(f.codexSession(CODEX_ID, undefined, records), CODEX_ID).turns;
+  assert.equal(parent.steps[0].claudeRuns?.[0].calls.length, 1);
+  const worker = createClaudeSessionReducer('worker');
+  for (const line of [
+    { type: 'user', uuid: 'prompt', message: { role: 'user', content: 'look' } },
+    {
+      type: 'assistant',
+      uuid: 'call',
+      message: {
+        id: 'm',
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'call-1', name: 'Bash', input: { command: 'ls' } }],
+      },
+    },
+    claudeDenialRecord({ reason: '[Private Category].' }),
+  ])
+    worker.pushLine(JSON.stringify({ ...line, sessionId: 'worker', timestamp: '2026-01-01T00:00:00.000Z' }));
+  const [blocked] = worker.finish().turns;
+  assert.equal(blocked.steps[0].blockedReason, 'Private Category');
+  for (const [original, agent] of [
+    [parent, 'codex'],
+    [blocked, 'claude'],
+  ] as const) {
+    const saved = JSON.parse(JSON.stringify(projectTurn(original, 'turn', { cwd: '/project' }, [], 'root', new Map())));
+    const card = exportCard(toCard(exportTurn(saved, agent, 'root'), false, 2));
+    assert.doesNotMatch(JSON.stringify([saved, card]), /private\.example|Private Category|Claude blocked/);
   }
 });

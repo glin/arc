@@ -151,9 +151,10 @@ import {
   RETAINED_COMPACTIONS,
   type HiddenParserState,
   type HiddenStatePolicy,
+  hide,
 } from './parserstate';
 import { ARC_IDENTITY } from './identity';
-import { claudeBlockedCalls, type ClaudeBlockedCall } from './claudedenials';
+import { claudeBlockedCalls, type ClaudeBlockedCall, type ClaudeStepRun } from './claudedenials';
 import { claudePrintOptions, NO_CLAUDE_PRINT_OPTIONS, type ClaudePrintOptions } from './claudeprintoptions';
 import { codexHome } from './agentpaths';
 import { sessionScopeMatcher } from './sessionscope';
@@ -6778,6 +6779,12 @@ export interface CodexSessionParserState {
   pendingExec: Map<string, { step: TurnStep; expanded: boolean }>;
   // The scripts of the open turn that have not returned.
   openScripts: Map<string, OpenScript>;
+  // Every script of the open turn that could have started a command, by call ID, also after it returned.
+  launchScripts: Map<string, LaunchScript>;
+  // When the last of the scripts that left `launchScripts` with its row had ended. Null when none left.
+  launchScriptsLeftAt: number | null;
+  // The script cell that each open `wait` call waits for.
+  cellWaits: Map<string, string>;
   launched: Map<string, TurnAgent>;
   // Current collaboration output can arrive before its matching completed item. This is
   // reducer-only association state, never a field on the public child row.
@@ -6823,10 +6830,24 @@ interface OpenScript {
   ran: boolean;
   // The command that such a row names. Null when no finished command recorded a readable text.
   ranCommand: string | null;
+  // The ID of the finished command that supplied `ranCommand`.
+  ranId: string | null;
   // The status of the finished command that such a row stands for, from the record that supplied `ranCommand`.
   ranStatus: 'done' | 'failed';
   // Whether a finished command recorded the text of a rejection, which the script could then print.
   printed: boolean;
+}
+
+interface LaunchScript {
+  // The row that the script opened. `taken` says that the row now stands for one command or file change of the script.
+  ordinal: number;
+  taken: boolean;
+  at: number;
+  // Null while the script can still start a command. A script that returned as a running cell ends with a later `wait`.
+  endedAt: number | null;
+  cell: string | null;
+  // Empty when the input names no Claude or Arc launch.
+  input: string;
 }
 
 export interface CodexSessionReducer {
@@ -6876,6 +6897,9 @@ function emptyCodexSessionParserState(meta: CodexSessionMeta | null): CodexSessi
     answerById: new Map(),
     pendingExec: new Map(),
     openScripts: new Map(),
+    launchScripts: new Map(),
+    launchScriptsLeftAt: null,
+    cellWaits: new Map(),
     launched: new Map(),
     currentSpawns: new Set(),
     bareHashes: new Set(),
@@ -6912,6 +6936,7 @@ function discardCodexTurn(state: CodexSessionParserState): void {
   state.open = null;
   state.pendingExec.clear();
   state.openScripts.clear();
+  clearLaunchScripts(state);
   state.bareHashes.clear();
   state.updateById.clear();
   state.updateByText.clear();
@@ -7282,6 +7307,7 @@ function closeCodexTurn(state: CodexSessionParserState, maxTurns: number, at = 0
   state.open = null;
   state.pendingExec.clear();
   state.openScripts.clear();
+  clearLaunchScripts(state);
   state.bareHashes.clear();
   state.updateById.clear();
   state.updateByText.clear();
@@ -8021,10 +8047,13 @@ function reduceCodexSessionLine(
           finished: false,
           ran: false,
           ranCommand: null,
+          ranId: null,
           ranStatus: 'done',
           printed: false,
         });
+        addLaunchScript(state, turn, id, step.ordinal, at, str(payload.input) ?? '');
       }
+      if (recordedName === 'wait' && id) noteCellWait(state, id, payload.arguments);
       if (name === 'spawn_agent' && id) {
         const row = recordSpawn(turn, payload, at);
         state.launched.set(id, row);
@@ -8038,6 +8067,7 @@ function reduceCodexSessionLine(
     }
     case 'item_completed': {
       const dispatchItem = isRecord(payload.item) ? payload.item : null;
+      let dispatched = false;
       if (dispatchItem?.type === 'CommandExecution') {
         const commandId = str(dispatchItem.id);
         const output = commandOutput(dispatchItem);
@@ -8045,6 +8075,7 @@ function reduceCodexSessionLine(
           const launch = claudeLaunchKind(commandText(dispatchItem, true), commandShell(dispatchItem));
           if (launch && launch.kind !== 'native' && shellDispatchFromOutput(output, launch).length > 0) {
             (turn.dispatchToolUseIds ??= []).push(commandId);
+            dispatched = true;
           }
         }
       }
@@ -8141,6 +8172,7 @@ function reduceCodexSessionLine(
         if (fileChange.fullDetail) {
           setFullDetail(pending.step, fileChange.fullDetail);
         }
+        takeScriptRow(state, callId, pending.step, null);
         pending.step.at = at;
         setTurnStepStatus(turn, pending.step, fileChange.status);
         pending.expanded = true;
@@ -8177,17 +8209,19 @@ function reduceCodexSessionLine(
         if (!command.failed) recordCodexCommitRepositories(turn, command.stdout, command.completedAt ?? at);
       }
       noteFinishedCommand(state, payload);
+      const claudeRun =
+        dispatchItem && (dispatched || claudeResult?.denials)
+          ? claudeStepRun(payload, dispatchItem, claudeResult)
+          : null;
       if (command && state.pendingExec.size === 1) {
-        const pending = state.pendingExec.values().next().value;
-        if (!pending) {
-          break;
-        }
+        const [callId, pending] = [...state.pendingExec][0];
         if (!pending.expanded) {
           pending.step.detail = command.detail;
           if (command.sourceId) {
             pending.step.sourceId = command.sourceId;
           }
           setFullDetail(pending.step, command.fullDetail);
+          takeScriptRow(state, callId, pending.step, command.sourceId);
           pending.step.at = at;
           setTurnStepStatus(turn, pending.step, command.status);
           pending.expanded = true;
@@ -8198,9 +8232,11 @@ function reduceCodexSessionLine(
             fullDetail: command.fullDetail,
           });
         }
+        if (claudeRun) placeClaudeRun(state, turn, dispatchItem!, claudeRun);
         turn.endedAt = Math.max(turn.endedAt, at);
         break;
       }
+      if (claudeRun) placeClaudeRun(state, turn, dispatchItem!, claudeRun);
       const asked = parsedAsyncMessage(payload, opts.captureSessionText);
       if (asked) {
         recordUpdate(turn, state, asked, at, ++state.updateSequence);
@@ -8258,6 +8294,7 @@ function reduceCodexSessionLine(
           opts.captureSessionText,
         );
       state.openScripts.delete(callId);
+      noteScriptOutput(state, callId, text, at);
       if (ran && !expanded && !rejected) {
         setTurnStepStatus(turn, ran, failed ? 'failed' : 'done');
       }
@@ -8740,6 +8777,9 @@ export function createCodexSessionReducer(
   state.seenClaudeCommands ??= {};
   state.currentSpawns ??= new Set();
   state.bareHashes ??= new Set();
+  state.launchScripts ??= new Map();
+  state.launchScriptsLeftAt ??= null;
+  state.cellWaits ??= new Map();
   if (state.open) {
     state.open.fileChanges ??= new Set();
   }
@@ -9085,10 +9125,14 @@ function recordRejections(
   if (!rejections.length) return false;
   let free = scriptRow;
   if (free && script.ran) {
-    if (free.name === 'exec' && stepText(free) !== script.ranCommand) setStepCommand(free, script.ranCommand);
+    if (free.name === 'exec' && stepText(free) !== script.ranCommand) {
+      setStepCommand(free, script.ranCommand);
+      takeScriptRow(state, callId, free, script.ranId);
+    }
     setTurnStepStatus(turn, free, script.ranStatus);
     free = null;
   }
+  if (free) takeScriptRow(state, callId, free, null);
   rejections.forEach((rejection, index) => {
     const step = free ?? recordStep(turn, state.stepById, 'exec', '', at, '', 'failed', { capture });
     free = null;
@@ -9127,10 +9171,130 @@ function noteFinishedCommand(state: CodexSessionParserState, payload: Record<str
     const command = own ?? script.ranCommand ?? texts[0] ?? null;
     if (!script.ran || command !== script.ranCommand) {
       script.ranCommand = command;
+      script.ranId = str(item.id);
       script.ranStatus = finishedCommandStatus(item);
     }
     script.ran = true;
   }
+}
+
+function clearLaunchScripts(state: CodexSessionParserState): void {
+  state.launchScripts.clear();
+  state.launchScriptsLeftAt = null;
+  state.cellWaits.clear();
+}
+
+// Adds a script and drops the ended ones whose rows left the turn.
+function addLaunchScript(
+  state: CodexSessionParserState,
+  turn: Building,
+  callId: string,
+  ordinal: number,
+  at: number,
+  input: string,
+): void {
+  const named = /claude|arc/i.test(input);
+  state.launchScripts.set(callId, { ordinal, taken: false, at, endedAt: null, cell: null, input: named ? input : '' });
+  for (const [id, script] of state.launchScripts) {
+    if (script.ordinal >= turn.steps[0].ordinal) break;
+    if (script.endedAt === null) continue;
+    state.launchScripts.delete(id);
+    state.launchScriptsLeftAt = Math.max(state.launchScriptsLeftAt ?? 0, script.endedAt);
+  }
+}
+
+function noteCellWait(state: CodexSessionParserState, callId: string, input: unknown): void {
+  const cell = /"cell_id"\s*:\s*"?([\w-]+)/.exec(str(input) ?? '')?.[1];
+  if (cell) state.cellWaits.set(callId, cell);
+}
+
+function noteScriptOutput(state: CodexSessionParserState, callId: string, text: string, at: number): void {
+  const running = /^Script running with cell ID ([\w-]+)/.exec(text)?.[1] ?? null;
+  const waited = state.cellWaits.get(callId);
+  state.cellWaits.delete(callId);
+  const own = state.launchScripts.get(callId);
+  if (own) own.cell = running;
+  if (running !== null) return;
+  for (const script of own ? [own] : waited ? state.launchScripts.values() : [])
+    if (script.endedAt === null && (script === own || script.cell === waited)) script.endedAt = at;
+}
+
+// The row of a script now stands for one command, or for none, so it keeps no blocked calls of another command.
+function takeScriptRow(
+  state: CodexSessionParserState,
+  callId: string,
+  row: TurnStep,
+  commandId: string | null | undefined,
+): void {
+  const script = state.launchScripts.get(callId);
+  if (script) script.taken = true;
+  if (row.claudeRuns) {
+    const kept = row.claudeRuns.filter((run) => run.commandId === commandId);
+    hide(row, 'claudeRuns', kept, true);
+  }
+}
+
+function claudeStepRun(
+  payload: Record<string, unknown>,
+  item: Record<string, unknown>,
+  result: ClaudeCommandResult | null,
+): ClaudeStepRun | null {
+  const commandId = str(item.id);
+  return commandId
+    ? {
+        commandId,
+        at: num(payload.started_at_ms) ?? num(item.started_at_ms),
+        sessionId: result?.sessionId ?? null,
+        calls: result?.denials ?? [],
+        more: result?.moreDenials ?? 0,
+      }
+    : null;
+}
+
+// A repeated completion replaces the run on the row that holds it.
+function placeClaudeRun(
+  state: CodexSessionParserState,
+  turn: Building,
+  item: Record<string, unknown>,
+  run: ClaudeStepRun,
+): void {
+  const row =
+    turn.steps.find((step) => step.claudeRuns?.some(({ commandId }) => commandId === run.commandId)) ??
+    claudeRunRow(state, turn, item, run);
+  if (row) addClaudeStepRun(row, run);
+}
+
+// The row of the command, or else the row of the one script that can have started it. Such a script was running when the
+// command started. Its input contains the command's text, or no running script's input does. Without a start time only
+// the text counts, because a script that polls can be open when another script's command ends. In every other case the
+// record does not tell which row started the command.
+function claudeRunRow(
+  state: CodexSessionParserState,
+  turn: Building,
+  item: Record<string, unknown>,
+  { commandId, at }: ClaudeStepRun,
+): TurnStep | null {
+  const own = turn.steps.find((step) => step.sourceId === commandId);
+  if (own) return own;
+  const left = state.launchScriptsLeftAt;
+  if (left !== null && (at === null || at <= left)) return null;
+  const running = [...state.launchScripts.values()].filter(
+    (script) => at === null || (script.at <= at && (script.endedAt === null || at <= script.endedAt)),
+  );
+  const texts = finishedCommandTexts(item);
+  const naming = running.filter(({ input }) => texts.some((text) => scriptContains(input, text)));
+  const picked = naming.length || at === null ? naming : running;
+  if (picked.length !== 1 || picked[0].taken) return null;
+  return turn.steps.find((step) => step.ordinal === picked[0].ordinal) ?? null;
+}
+
+// The blocked calls that one row stores. Later commands of the row add only their count.
+const STEP_BLOCKED_CALLS = 64;
+
+function addClaudeStepRun(step: TurnStep, run: ClaudeStepRun): void {
+  const others = (step.claudeRuns ?? []).filter(({ commandId }) => commandId !== run.commandId);
+  const full = others.reduce((total, { calls }) => total + calls.length, run.calls.length) > STEP_BLOCKED_CALLS;
+  hide(step, 'claudeRuns', [...others, full ? { ...run, calls: [], more: run.more + run.calls.length } : run], true);
 }
 
 function recordUpdate(

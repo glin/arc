@@ -1,3 +1,5 @@
+import { claudeBlockedCalls } from './claudedenials';
+import { claudeDenialRecord } from './turnfixtures';
 import {
   webAddressParts,
   webLinkUrl,
@@ -21245,4 +21247,99 @@ test('the scan reports the heredoc and here-string text of a command', () => {
   assert.deepEqual(found('cat <<<word\necho $((1 << 2))\n(( n <<= 1 ))'), []);
   assert.deepEqual(found("$a = @'\nit's <<EOF\n'@\nls", 'powershell'), ["@'\nit's <<EOF\n'@"]);
   assert.deepEqual(found("echo x@'\ncat <<E\nx\nE"), []);
+});
+
+test('a worker read keeps the calls that Claude blocked and their reasons in hidden fields', () => {
+  const call = (id: string, name: string, input: object, at: number) => ({
+    type: 'assistant',
+    uuid: `call-${id}`,
+    sessionId: 'sess',
+    timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString(),
+    message: { id: `message-${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+  });
+  const denied = (id: string, at: number, over: object = {}) => ({
+    ...claudeDenialRecord({ id, sessionId: 'sess' }),
+    timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString(),
+    ...over,
+  });
+  const prompt = {
+    type: 'user',
+    uuid: 'prompt',
+    promptId: 'prompt',
+    sessionId: 'sess',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    message: { role: 'user', content: 'look it up' },
+  };
+  const command = `curl https://docs.example.com/${'a'.repeat(400)}`;
+  const records = [
+    prompt,
+    call('auto', 'Bash', { command, description: 'Read a guide' }, 1),
+    denied('auto', 2),
+    denied('auto', 2),
+    call('rule', 'WebFetch', { url: 'https://docs.example.com' }, 3),
+    denied('rule', 4, { toolDenialKind: 'permission-rule' }),
+    ...['cancelled', 'interrupted', 'user-rejected', 'automode-unavailable', 'later-kind'].flatMap(
+      (toolDenialKind, at) => [
+        call(toolDenialKind, 'Bash', { command: 'ls' }, 5 + at),
+        denied(toolDenialKind, 5 + at, { toolDenialKind }),
+      ],
+    ),
+  ];
+  const lines = records.map((record) => JSON.stringify(record));
+  // A resumed read starts after each record in turn and keeps what an earlier part read.
+  for (let cut = 0; cut <= lines.length; cut++) {
+    const first = createClaudeSessionReducer('sess');
+    for (const line of lines.slice(0, cut)) first.pushLine(line);
+    const resumed = createClaudeSessionReducer('sess', {}, structuredClone(first.snapshot()));
+    for (const line of lines.slice(cut)) resumed.pushLine(line);
+    const [turn] = resumed.finish().turns;
+    assert.deepEqual(
+      turn.steps.map((step) => step.blockedReason),
+      ['Example Category', '', undefined, undefined, undefined, undefined, undefined],
+      String(cut),
+    );
+    assert.deepEqual(
+      turn.blockedCalls,
+      {
+        // The result of a print run lists the same calls with the same words.
+        calls: claudeBlockedCalls([
+          { tool_name: 'Bash', tool_use_id: 'auto', tool_input: { command } },
+          { tool_name: 'WebFetch', tool_use_id: 'rule', tool_input: { url: 'https://docs.example.com' } },
+        ])!.calls.map((one, at) => ({ ...one, reason: at ? null : 'Example Category' })),
+        more: 0,
+      },
+      String(cut),
+    );
+    // `failures` holds the first line of the result text for every failed call.
+    assert.doesNotMatch(JSON.stringify({ ...turn, failures: [] }), /Example Category|blocked/);
+    assert.deepEqual(sessionStatFactsOf(resumed.finish())!.denialReasons, [['auto', 'Example Category']]);
+  }
+
+  // Model work after a local command answer reopens the turn, which keeps the calls blocked before it.
+  const reopened = writeTranscript([
+    userPrompt('look it up', 0),
+    call('auto', 'Bash', { command }, 1),
+    denied('auto', 2),
+    ...localCommand('/mcp', '', 3, 'mcp', { stdout: 'Connected.', user: true }),
+    call('rule', 'Bash', { command: 'ls' }, 4),
+    denied('rule', 5),
+  ]);
+  assert.deepEqual(
+    readClaudeAgentSpend(reopened, [], false).blockedCalls?.calls.map(({ id }) => id),
+    ['auto', 'rule'],
+  );
+
+  // The step window of a turn holds fewer calls than this worker made, and the first eight stay named.
+  const many = Array.from({ length: 3000 }, (_, at) => [
+    call(`many-${at}`, 'Bash', { command: `curl ${at}` }, at),
+    denied(`many-${at}`, at),
+  ]).flat();
+  const file = writeTranscript([prompt, ...many]);
+  const { blockedCalls } = readClaudeAgentSpend(file, [], false);
+  assert.deepEqual(
+    blockedCalls!.calls.map(({ operation }) => operation),
+    Array.from({ length: 8 }, (_, at) => `curl ${at}`),
+  );
+  assert.equal(blockedCalls!.more, 2992);
+  assert.equal(readClaudeAgentSpend(file).blockedCalls, undefined, 'a subagent row holds none');
 });

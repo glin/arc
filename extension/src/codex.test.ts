@@ -2800,7 +2800,7 @@ test('concurrent exec wrappers do not prevent either Claude completion from bein
   );
 });
 
-test('a Claude print result gives its blocked calls to the caller and to nothing that a session read keeps', () => {
+test('a Claude print result gives its blocked calls to the caller and to nothing that a session read serializes', () => {
   const permission_denials = Array.from({ length: 9 }, (_, index) => ({
     tool_name: 'Bash',
     tool_use_id: `call-${index}`,
@@ -2818,7 +2818,7 @@ test('a Claude print result gives its blocked calls to the caller and to nothing
   assert.equal(read({ permission_denials, total_cost_usd: null }).denials?.length, 8, 'an unpriced run keeps the list');
   assert.deepEqual(read({ permission_denials: 'malformed' }), plain);
 
-  // The command's own output is the one source that can hold the operation, so the session reads differ in nothing else.
+  // The hidden step field is the one place that holds the operation, so the serialized session reads do not differ.
   const session = (over: Record<string, unknown>) =>
     readCodexSession(
       writeRollout(
@@ -2831,6 +2831,153 @@ test('a Claude print result gives its blocked calls to the caller and to nothing
   const saved = JSON.stringify(session({ permission_denials }).turns);
   assert.equal(saved, JSON.stringify(session({}).turns));
   assert.doesNotMatch(saved, /private-operation|enials/);
+});
+
+test('the blocked calls of a Claude print run go to the row of the command that started it', () => {
+  const denied = (...ids: string[]) =>
+    claudePrintResult({
+      session_id: `session-${ids[0]}`,
+      permission_denials: ids.map((id) => ({
+        tool_name: 'Bash',
+        tool_use_id: id,
+        tool_input: { command: `curl https://docs.example.com/${id}` },
+      })),
+    });
+  const script = (call_id: string, second: number, input: string) =>
+    item('custom_tool_call', second, { name: 'exec', call_id, input });
+  // A command with several parsed parts gives no command text, so no row stands for it.
+  const parts = (cmd: string) => ({
+    command: ['bash', '-lc', cmd],
+    parsed_cmd: cmd.split(' && ').map((part) => ({ type: 'unknown', cmd: part })),
+  });
+  const output = (call_id: string, second: number, text = 'Script completed') =>
+    item('custom_tool_call_output', second, { call_id, output: text });
+  const ended = (second: number, id: string, cmd: string, started?: number, result: object | string = denied(id)) => {
+    const record = claudeCommandCompleted(second, id, result as Record<string, unknown>, parts(cmd)) as {
+      payload: object;
+    };
+    return started === undefined ? record : { ...record, payload: { ...record.payload, started_at_ms: ms(started) } };
+  };
+  const read = (...records: object[]) =>
+    readCodexSession(writeRollout(turnWithClaudeCommands(...records)), 'sess').turns[0];
+  const runs = (turn: Turn): Record<string, string[]> =>
+    Object.fromEntries(
+      turn.steps
+        .filter((step) => step.claudeRuns?.length)
+        .map((step) => [step.sourceId, step.claudeRuns!.flatMap(({ calls }) => calls.map(({ id }) => id!))]),
+    );
+  const one = 'claude -p "check" --output-format json';
+  const several = `cd /repo && ${one}`;
+  const launch = script('launch', 4, several);
+  const dynamic = script('launch', 4, 'dynamic');
+  const poll = script('poll', 7, 'poll');
+  const cases: [string, object[], Record<string, string[]>][] = [
+    ['a command with its own row', [dynamic, ended(5, 'a', one)], { a: ['a'] }],
+    ['the text names the open script', [launch, ended(5, 'a', several)], { launch: ['a'] }],
+    ['the start names the open script', [dynamic, ended(6, 'a', several, 5)], { launch: ['a'] }],
+    ['neither names a script', [dynamic, ended(6, 'a', several)], {}],
+    [
+      'the text picks one of two open scripts',
+      [launch, script('other', 4, 'dynamic'), ended(6, 'a', several, 5)],
+      { launch: ['a'] },
+    ],
+    ['two open scripts can have started it', [dynamic, script('other', 4, 'other'), ended(6, 'a', several, 5)], {}],
+    ...([several, one] as const).flatMap((cmd): [string, object[], Record<string, string[]>][] => [
+      ['the script returned', [script('launch', 4, cmd), output('launch', 6), ended(8, 'a', cmd)], { launch: ['a'] }],
+      ['a computed command', [dynamic, output('launch', 6), ended(8, 'a', cmd, 5)], { launch: ['a'] }],
+      ['no start after the script returned', [dynamic, output('launch', 6), ended(8, 'a', cmd)], {}],
+    ]),
+    ['during a poll, by text', [launch, output('launch', 6), poll, ended(8, 'a', several)], { launch: ['a'] }],
+    ['during a poll, by start', [dynamic, output('launch', 6), poll, ended(8, 'a', several, 5)], { launch: ['a'] }],
+    ['during a poll, unknown', [dynamic, output('launch', 6), poll, ended(8, 'a', several)], {}],
+    ['a single command takes the poll row', [launch, output('launch', 6), poll, ended(8, 'a', one, 5)], { a: ['a'] }],
+    ['an earlier turn started it', [poll, ended(8, 'a', several, 1)], {}],
+    [
+      'a returned script whose cell still runs',
+      [dynamic, output('launch', 5, 'Script running with cell ID 7\nOutput:'), ended(8, 'a', several, 6)],
+      { launch: ['a'] },
+    ],
+    [
+      'a cell that ended before the next script',
+      [
+        dynamic,
+        output('launch', 5, 'Script running with cell ID 7\nOutput:'),
+        item('function_call', 5, { name: 'wait', call_id: 'wait', arguments: '{"cell_id":"7"}' }),
+        item('function_call_output', 6, { call_id: 'wait', output: 'Script completed' }),
+        poll,
+        ended(9, 'a', several, 8),
+      ],
+      { poll: ['a'] },
+    ],
+    ...[[4, 7] as const, [undefined, undefined] as const].map(
+      ([first, second]): [string, object[], Record<string, string[]>] => [
+        'the same text twice',
+        [
+          launch,
+          output('launch', 6),
+          script('again', 7, several),
+          ended(8, 'b', several, second),
+          ended(9, 'a', several, first),
+        ],
+        first ? { launch: ['a'], again: ['b'] } : {},
+      ],
+    ),
+    [
+      'a clean command takes the poll row before the launch ends',
+      [launch, output('launch', 6), poll, ended(8, 'clean', 'printf done', 7, 'done'), ended(9, 'a', several, 5)],
+      { launch: ['a'] },
+    ],
+    [
+      'a clean command takes the row after the run',
+      [launch, ended(5, 'a', several), ended(6, 'clean', 'ls', 5, '')],
+      {},
+    ],
+    [
+      'a clean command takes the row before the run',
+      [launch, ended(5, 'clean', 'ls', 4, ''), ended(6, 'a', several)],
+      {},
+    ],
+    [
+      'the first readable result is a repeated one',
+      [
+        launch,
+        ended(5, 'a', several, 4, claudePrintResult({ total_cost_usd: null })),
+        ended(6, 'a', several, 4),
+        ended(6, 'a', several, 4),
+      ],
+      { launch: ['a'] },
+    ],
+  ];
+  for (const [name, records, expected] of cases) {
+    const lines = turnWithClaudeCommands(...records).map((record) => JSON.stringify(record));
+    for (let cut = 0; cut <= lines.length; cut++) {
+      const first = createCodexSessionReducer('sess');
+      for (const line of lines.slice(0, cut)) first.pushLine(line);
+      const resumed = createCodexSessionReducer('sess', {}, null, structuredClone(first.snapshot()));
+      for (const line of lines.slice(cut)) resumed.pushLine(line);
+      assert.deepEqual(runs(resumed.finish().turns[0]), expected, `${name}, resumed at ${cut}`);
+    }
+  }
+  const crowd = read(
+    script('outer', 4, several),
+    ...Array.from({ length: 9 }, (_, run) =>
+      claudeCommandCompleted(
+        5 + run,
+        `run-${run}`,
+        { ...denied(...Array.from({ length: 9 }, (_, call) => `${run}-${call}`)), session_id: `session-${run}` },
+        parts(several),
+      ),
+    ),
+  ).steps[0].claudeRuns!;
+  assert.equal(
+    crowd.reduce((total, { calls }) => total + calls.length, 0),
+    64,
+  );
+  assert.equal(
+    crowd.reduce((total, { calls, more }) => total + calls.length + more, 0),
+    81,
+    'the count stays whole',
+  );
 });
 
 test('failed and malformed Claude results mark the parent cost as incomplete', () => {

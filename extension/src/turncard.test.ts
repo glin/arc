@@ -1,5 +1,6 @@
 // Turn-card tests keep local builders here. Shared builders live in turnfixtures.ts, and cross-module tests live in turnview.test.ts.
 
+import type { ClaudeStepRun } from './claudedenials';
 import { contextReadingHead } from './view/stat-detail';
 import { test, vi } from 'vitest';
 import { formatDuration } from './view/time.ts';
@@ -249,6 +250,8 @@ import {
   TURN_QUIET_MS,
   statusMoved,
   logOf,
+  withBlockedCalls,
+  blockedWorkersOf,
   agentTokensOf,
   askLine,
   averageContextPerRequest,
@@ -16556,4 +16559,124 @@ test('a command step names its grammar on its Activity row, and another step nam
     rows[0].steps!.map((row) => row.shell),
     ['bash', undefined],
   );
+});
+
+test('the row of a launch command lists the calls that Claude blocked in the workers it started', () => {
+  const launch = (ordinal: number, sourceId: string, claudeRuns?: ClaudeStepRun[]): TurnStep => {
+    const made = step({ ordinal, name: 'exec', detail: `launch ${ordinal}`, sourceId });
+    if (claudeRuns) Object.defineProperty(made, 'claudeRuns', { value: claudeRuns });
+    return made;
+  };
+  const link = (sessionId: string, ...toolUseIds: string[]) => ({
+    kind: 'dispatch',
+    parentSessionId: 'parent',
+    sessionId,
+    toolUseIds,
+  });
+  const call = (id: string, reason: string | null = 'Example Category') => ({
+    id,
+    tool: 'Bash',
+    operation: `curl ${id}`,
+    reason,
+  });
+  const notes = (
+    steps: TurnStep[],
+    links: ReturnType<typeof link>[],
+    workers: Record<string, { startedAt: number | null; ids: string[]; more?: number }> = {},
+    reasons: Record<string, [string, string][]> = {},
+  ) => {
+    const owner = turn({ sessionId: 'parent', steps, stepCount: steps.length });
+    return withBlockedCalls(
+      logOf(owner).rows,
+      owner,
+      links,
+      blockedWorkersOf(
+        new Map(
+          Object.entries(workers).map(([id, { startedAt, ids, more = 0 }]) => [
+            id,
+            { startedAt, spend: ids.length ? { blockedCalls: { calls: ids.map((one) => call(one)), more } } : {} },
+          ]),
+        ),
+      ),
+      (id) => new Map(reasons[id]),
+    )
+      .flatMap((row) => row.steps ?? [row])
+      .map((row) => row.note);
+  };
+  const said = (id: string) => `Claude blocked Bash: curl ${id}. Reason: Example Category`;
+
+  // A later command that names the same worker again, and a worker that only a receipt links, add nothing.
+  assert.deepEqual(
+    notes(
+      [launch(1, 'one'), launch(2, 'two')],
+      [link('worker', 'one'), link('worker', 'two'), link('receipt'), link('clean', 'two')],
+      {
+        worker: { startedAt: 5, ids: ['a'] },
+        receipt: { startedAt: 6, ids: ['b'] },
+        clean: { startedAt: 7, ids: [] },
+      },
+    ),
+    [said('a'), undefined],
+  );
+  // One script row that started three workers lists them in start order.
+  const run = (
+    commandId: string,
+    at: number,
+    calls: string[] = [],
+    sessionId: string | null = null,
+  ): ClaudeStepRun => ({
+    commandId,
+    at,
+    sessionId,
+    calls: calls.map((id) => ({ id, tool: 'Bash', operation: `curl ${id}` })),
+    more: 0,
+  });
+  assert.deepEqual(
+    notes(
+      [launch(1, 'script', [run('late', 30, ['c'], 'direct'), run('early', 10)])],
+      [link('second', 'early'), link('first', 'early')],
+      { first: { startedAt: 11, ids: ['a'] }, second: { startedAt: 12, ids: ['b'] } },
+      { direct: [['c', 'Example Category']] },
+    ),
+    [[said('a'), said('b'), said('c')].join('\n')],
+  );
+  assert.deepEqual(notes([launch(1, 'one', [run('one', 1, ['c'], 'unlisted')])], []), [
+    'Claude blocked Bash: curl c. The result gives no reason.',
+  ]);
+  const ids = Array.from({ length: 8 }, (_, index) => `n${index}`);
+  assert.equal(
+    notes([launch(1, 'one')], [link('worker', 'one')], { worker: { startedAt: 1, ids, more: 4 } })[0]!.split('\n')[8],
+    '4 more blocked calls.',
+  );
+});
+
+test('a card whose session started no worker with blocked calls keeps its rows and reads no launch', () => {
+  const plain = step({ name: 'exec', detail: 'ls' });
+  const owner = turn({ sessionId: 'parent', steps: [plain], stepCount: 1 });
+  const rows = logOf(owner).rows;
+  Object.defineProperty(plain, 'sourceId', { get: () => assert.fail('the launch map was built') });
+  const denials = { calls: [], more: 1 };
+  const reference = { kind: 'dispatch', parentSessionId: 'elsewhere', sessionId: 'worker', toolUseIds: ['one'] };
+  const links = new Proxy([reference], { get: () => assert.fail('the links were read') });
+  assert.equal(
+    withBlockedCalls(rows, owner, links, blockedWorkersOf(new Map()), () => new Map()),
+    rows,
+  );
+  const blocked = blockedWorkersOf(new Map([['worker', { startedAt: 1, spend: { blockedCalls: denials } }]]));
+  assert.equal(
+    withBlockedCalls(rows, owner, [reference], blocked, () => new Map()),
+    rows,
+  );
+});
+
+test('a call that Claude blocked says so in its own row only with a recorded reason', () => {
+  const note = (blockedReason: string) => {
+    const made = step({ name: 'Bash', status: 'failed', detail: 'curl a' });
+    Object.defineProperty(made, 'blockedReason', { value: blockedReason });
+    const [row] = logOf(turn({ steps: [made], stepCount: 1 })).rows;
+    assert.deepEqual([row.line, row.code, row.figure, row.status], ['Ran', 'curl a', 'failed', 'failed']);
+    return row.note;
+  };
+  assert.equal(note('Example Category'), 'Claude blocked this call. Reason: Example Category');
+  assert.equal(note(''), undefined);
 });

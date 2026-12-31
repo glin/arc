@@ -421,6 +421,9 @@ import {
   type LastReply,
   countedDispatchedCosts,
   dispatchedRowReferences,
+  blockedWorkersOf,
+  withBlockedCalls,
+  type ActivityRow,
   receiptSpans,
   dispatchedCostPrint,
   movedDispatchedCards,
@@ -18660,6 +18663,22 @@ export class PanelProvider implements vscode.Disposable {
     );
   }
 
+  private withBlockedCalls(rows: ActivityRow[], turn: Turn): ActivityRow[] {
+    return withBlockedCalls(
+      rows,
+      turn,
+      this.claudeChildReferences ?? [],
+      blockedWorkersOf(this.dispatchFacts),
+      (sessionId) => {
+        const file = this.catalog?.sessions.find(
+          (session) => session.agent === 'claude' && session.sessionId === sessionId,
+        )?.file;
+        return new Map(file ? this.titles.get(file)?.stats?.denialReasons : undefined);
+      },
+      this.codexSubagents ?? [],
+    );
+  }
+
   private dispatchedCostsForTurn(
     turn: Turn,
     costs: () => Readonly<Record<string, Readonly<Record<string, DispatchedSessionCost>>>>,
@@ -25695,7 +25714,7 @@ export class PanelProvider implements vscode.Disposable {
         ...said,
         summaryHtml: renderStoredMarkdown(said.text),
       })),
-      activity: colorActivityCommands(card.activity, process.platform).map((row) =>
+      activity: colorActivityCommands(this.withBlockedCalls(card.activity, turn), process.platform).map((row) =>
         row.kind === 'message' && !row.brief
           ? { ...row, summaryHtml: renderStoredMarkdown(row.text!, 'highlighted') }
           : row,

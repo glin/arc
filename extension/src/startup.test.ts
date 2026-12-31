@@ -7513,6 +7513,7 @@ function withCompanionMethods(names: Iterable<string>): string[] {
   if (out.includes('observeHostedSessions'))
     out.push('clearReopenedStop', 'admittedRunSource', 'currentAuthoritativeCatalog');
   if (out.includes('renderTurnCard') || out.includes('collect')) out.push('stoppedTurnOf');
+  if (out.includes('renderTurnCard')) out.push('withBlockedCalls');
   if (['applyStops', 'clearReopenedStop', 'pollCatalog'].some((name) => out.includes(name)))
     out.push('stopStore', 'moveStops');
   if (out.includes('refresh'))
@@ -30905,6 +30906,8 @@ async function firstReplyHarness(
       dispatchedChip: cardConsumers.dispatchedChip,
       dispatchedState: cardConsumers.dispatchedState,
       dispatchedCostPrint: cardConsumers.dispatchedCostPrint,
+      withBlockedCalls: cardConsumers.withBlockedCalls,
+      blockedWorkersOf: cardConsumers.blockedWorkersOf,
       movedDispatchedCards: cardConsumers.movedDispatchedCards,
       turnCacheExpiryWarning: cardConsumers.turnCacheExpiryWarning,
       cacheExpiryWarningPrint: cardConsumers.cacheExpiryWarningPrint,
@@ -36534,6 +36537,8 @@ test('a selected card keeps the status of its dispatched sessions that no panel 
         dispatchedAgentCard: cardConsumers.dispatchedAgentCard,
         dispatchedChip: cardConsumers.dispatchedChip,
         dispatchedState: cardConsumers.dispatchedState,
+        withBlockedCalls: cardConsumers.withBlockedCalls,
+        blockedWorkersOf: cardConsumers.blockedWorkersOf,
       },
       ['collect', 'drawTurnCards', 'renderTurnCard'],
     );
@@ -38158,6 +38163,8 @@ test('a process exit refreshes a background subagent row without a transcript wr
     colorActivityCommands,
     renderedReplies,
     renderStoredMarkdown: (text: string) => text,
+    withBlockedCalls: cardConsumers.withBlockedCalls,
+    blockedWorkersOf: cardConsumers.blockedWorkersOf,
   });
   provider.cardCacheExpiryWarning = () => null;
   const launched = Date.now() - 120_000;

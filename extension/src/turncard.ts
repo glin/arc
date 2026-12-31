@@ -1,4 +1,5 @@
 import { wholePercent } from './view/tokens.ts';
+import { claudeDenialLines, type ClaudeRecordedDenials } from './claudedenials';
 import { normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity';
 import { statusOf, TURN_QUIET_MS, turnDelegationText, type TurnStatus } from './domain/turn-status';
 import type { ChildExpiryAgent, ChildExpiryCost } from './childcacheexpiry';
@@ -2751,6 +2752,98 @@ export function dispatchedRowReferences<R extends ChildSessionReference>(
     ...(reserved ? reservedDispatchReferences(reserved, turn, spans) : []),
   ];
   return [...new Map(matches.map((reference) => [reference.sessionId, reference])).values()];
+}
+
+// A worker with blocked calls, by session ID.
+export type BlockedWorkers = ReadonlyMap<string, { startedAt: number | null; denials: ClaudeRecordedDenials }>;
+
+type WorkerFacts = ReadonlyMap<
+  string,
+  { startedAt: number | null; spend: { blockedCalls?: ClaudeRecordedDenials | undefined } }
+>;
+
+const NO_BLOCKED_WORKERS: BlockedWorkers = new Map();
+const blockedWorkerMaps = new WeakMap<WorkerFacts, BlockedWorkers>();
+
+// Selects the workers with blocked calls once for each map of worker facts. The host replaces that map when they change.
+export function blockedWorkersOf(facts: WorkerFacts | undefined): BlockedWorkers {
+  if (!facts) return NO_BLOCKED_WORKERS;
+  let blocked = blockedWorkerMaps.get(facts);
+  if (!blocked) {
+    blocked = new Map(
+      [...facts].flatMap(([sessionId, { startedAt, spend }]) =>
+        spend.blockedCalls ? [[sessionId, { startedAt, denials: spend.blockedCalls }] as const] : [],
+      ),
+    );
+    blockedWorkerMaps.set(facts, blocked);
+  }
+  return blocked;
+}
+
+// Adds the calls that Claude blocked in the workers of a turn to the rows of the commands that started them. A worker
+// that more than one command names belongs to the first one. A worker without a launch ID, and one whose command has
+// no row, adds nothing. `reasonsOf` gives the recorded reasons of a direct run's session by call ID.
+export function withBlockedCalls(
+  rows: ActivityRow[],
+  turn: Pick<Turn, 'sessionId' | 'steps'>,
+  references: readonly ChildSessionReference[],
+  blocked: BlockedWorkers,
+  reasonsOf: (sessionId: string) => ReadonlyMap<string, string>,
+  threads: readonly ChildThread[] = NO_CHILD_THREADS,
+): ActivityRow[] {
+  const receipts = blocked.size ? dispatchReferenceIndex(references, threads).receipts : null;
+  const launched = [...blocked].flatMap(([sessionId, worker]) => {
+    const launchId = receipts!.get(`${turn.sessionId}\0${sessionId}`);
+    return launchId ? [{ launchId, ...worker }] : [];
+  });
+  if (!launched.length && !turn.steps.some((step) => step.claudeRuns?.length)) return rows;
+  const launches = new Map<string, { step: TurnStep; at: number }>();
+  const workers = new Map<number, { at: number; startedAt: number; denials: ClaudeRecordedDenials }[]>();
+  const add = (step: TurnStep, at: number, startedAt: number | null, denials: ClaudeRecordedDenials) => {
+    const held = workers.get(step.ordinal) ?? [];
+    held.push({ at, startedAt: startedAt ?? Number.MAX_VALUE, denials });
+    workers.set(step.ordinal, held);
+  };
+  for (const step of turn.steps) {
+    if (step.sourceId) launches.set(step.sourceId, { step, at: step.at });
+    for (const run of step.claudeRuns ?? []) {
+      const at = run.at ?? step.at;
+      launches.set(run.commandId, { step, at });
+      if (!run.calls.length && !run.more) continue;
+      const reasons = run.sessionId ? reasonsOf(run.sessionId) : undefined;
+      const calls = run.calls.map((call) => ({
+        ...call,
+        reason: (call.id !== null && reasons?.get(call.id)) || null,
+      }));
+      add(step, at, null, { calls, more: run.more });
+    }
+  }
+  for (const { launchId, startedAt, denials } of launched) {
+    const launch = launches.get(launchId);
+    if (launch) add(launch.step, launch.at, startedAt, denials);
+  }
+  if (!workers.size) return rows;
+  const shown = new Set<string>();
+  const notes = new Map(
+    [...workers]
+      .sort(([left], [right]) => left - right)
+      .map(([ordinal, held]) => [
+        `step:${ordinal}`,
+        claudeDenialLines(
+          held.sort((left, right) => left.at - right.at || left.startedAt - right.startedAt).map((w) => w.denials),
+          shown,
+        ),
+      ]),
+  );
+  const noted = (row: ActivityRow): ActivityRow => {
+    const note = row.id ? notes.get(row.id) : undefined;
+    return {
+      ...row,
+      ...(note ? { note: row.note ? `${row.note}\n${note}` : note } : {}),
+      ...(row.steps ? { steps: row.steps.map(noted) } : {}),
+    };
+  };
+  return rows.map(noted);
 }
 
 // Selects dispatched sessions attributable to this turn, including launches by its recursive subagents.
@@ -5523,6 +5616,11 @@ function rejectionNote(step: TurnStep): string {
   return step.rejectionReason ? `${rejected} Reason: ${step.rejectionReason}` : rejected;
 }
 
+// What the opened row of a call that Claude blocked says. A block without a recorded reason adds no text.
+function blockedNote(step: TurnStep): string {
+  return step.blockedReason ? `Claude blocked this call. Reason: ${step.blockedReason}` : '';
+}
+
 function activityStepName(step: TurnStep): string {
   const full = step.rejectedCommand ?? step.fullDetail;
   const exact = full ? { ...step, detail: full, rejectedCommand: undefined } : step;
@@ -5590,6 +5688,7 @@ export function logOf(
   const stepRow = (step: TurnStep): ActivityRow => {
     const title = step.rejectedCommand ?? step.fullDetail ?? (stepCode(step) ? step.detail : '');
     const shell = title ? commandShellOf(step.name) : undefined;
+    const note = step.rejected ? rejectionNote(step) : blockedNote(step);
     return {
       id: `step:${step.ordinal}`,
       at: step.at,
@@ -5609,7 +5708,7 @@ export function logOf(
       since: running && step.status === 'running' ? step.at : null,
       title,
       ...(shell ? { shell } : {}),
-      ...(step.rejected ? { note: rejectionNote(step) } : {}),
+      ...(note ? { note } : {}),
       ...(step.fullDetail || step.rejected || stepCode(step) ? { name: activityStepName(step) } : {}),
     };
   };

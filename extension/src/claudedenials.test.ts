@@ -1,6 +1,12 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
-import { claudeBlockedCalls, claudeDenialFields, claudeDenialReason } from './claudedenials';
+import {
+  claudeBlockedCalls,
+  claudeDenialFields,
+  claudeDenialLines,
+  claudeDenialReason,
+  recordsClaudeBlock,
+} from './claudedenials';
 import { claudeDenialRecord } from './turnfixtures';
 
 const denied = (tool_name: unknown, tool_input: unknown, tool_use_id: unknown = 'call-1') => ({
@@ -123,4 +129,50 @@ test('a denial record gives the reason between its lead and its advice, and any 
   };
   for (const [name, change] of Object.entries(changes)) assert.equal(read({}, change), null, name);
   for (const value of [null, 3, 'text', []]) assert.equal(claudeDenialReason(value, 'call-1'), null);
+});
+
+test('only a call that Claude itself denied counts as blocked', () => {
+  for (const toolDenialKind of ['automode-blocked', 'permission-rule'])
+    assert.ok(recordsClaudeBlock({ toolDenialKind }));
+  for (const toolDenialKind of [
+    'cancelled',
+    'interrupted',
+    'user-rejected',
+    'automode-unavailable',
+    'later-kind',
+    undefined,
+  ])
+    assert.equal(recordsClaudeBlock({ toolDenialKind }), false, String(toolDenialKind));
+});
+
+test('the lines of one row name eight blocked calls and count every other one', () => {
+  const calls = (from: number, count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `call-${from + index}`,
+      tool: 'Bash',
+      operation: `curl ${from + index}`,
+      reason: index ? null : 'Example Category',
+    }));
+  const lines = (...workers: { calls: ReturnType<typeof calls>; more: number }[]) =>
+    claudeDenialLines(workers, new Set()).split('\n');
+  assert.deepEqual(lines({ calls: calls(0, 2), more: 0 }), [
+    'Claude blocked Bash: curl 0. Reason: Example Category',
+    'Claude blocked Bash: curl 1. The result gives no reason.',
+  ]);
+  const many = lines({ calls: calls(0, 6), more: 3 }, { calls: calls(6, 5), more: 0 });
+  assert.equal(many.length, 9);
+  assert.equal(many[7], 'Claude blocked Bash: curl 7. The result gives no reason.');
+  assert.equal(many[8], '6 more blocked calls.');
+  assert.deepEqual(
+    lines({ calls: calls(0, 9), more: 0 }, { calls: calls(0, 9), more: 0 }).at(-1),
+    '1 more blocked calls.',
+  );
+  assert.equal(
+    claudeDenialLines(
+      [{ calls: [{ id: null, tool: 'mcp__notes__save', operation: '', reason: null }], more: 0 }],
+      new Set(),
+    ),
+    'Claude blocked mcp__notes__save. The result gives no reason.',
+  );
+  assert.equal(claudeDenialLines([], new Set()), '');
 });
