@@ -153,6 +153,7 @@ import {
   type HiddenStatePolicy,
 } from './parserstate';
 import { ARC_IDENTITY } from './identity';
+import { claudeBlockedCalls, type ClaudeBlockedCall } from './claudedenials';
 import { claudePrintOptions, NO_CLAUDE_PRINT_OPTIONS, type ClaudePrintOptions } from './claudeprintoptions';
 import { codexHome } from './agentpaths';
 import { sessionScopeMatcher } from './sessionscope';
@@ -4156,6 +4157,10 @@ export interface ClaudeCommandResult {
   durationMs: number | null;
   models: ModelSpend[];
   status: 'done' | 'failed';
+  // The calls that the result lists as blocked, and the count of those left out. The result holds no reasons.
+  // They can hold private text.
+  denials?: ClaudeBlockedCall[];
+  moreDenials?: number;
   // What the command names, apart from what the result records. Read only for a row.
   name: string | null;
   model: string | null;
@@ -4957,8 +4962,11 @@ export function claudeCommandResult(
   const result = runs === 1 ? reported : null;
   const sessionId = str(result?.session_id);
   const durationMs = nonnegative(result?.duration_ms);
+  const blocked = claudeBlockedCalls(reported?.permission_denials);
+  const denials = blocked && { denials: blocked.calls, ...(blocked.more ? { moreDenials: blocked.more } : {}) };
   const incomplete = (): ClaudeCommandResult => ({
     ...options,
+    ...denials,
     accepted: false,
     commandId,
     invocationId: `claude-command:${commandId ?? 'unknown'}`,
@@ -5061,6 +5069,7 @@ export function claudeCommandResult(
   });
   return {
     ...options,
+    ...denials,
     accepted: true,
     commandId,
     invocationId: `${commandId}:${sessionId}`,

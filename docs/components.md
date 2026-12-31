@@ -175,6 +175,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `childartifacts.ts` | Reduces a child's recorded files and commits to one record per file, with its line counts, and to distinct commit ids, with completeness and the child revision. Counts the child's tool calls and failed calls by tool name, keeps when its turns started and ended, and counts its turns where it ran more than one. Merges repeated headers of one commit, and adds recovered commits to a child's figure and removes rejected ones | no |
 | `settings.ts` | Setting names, defaults, and compatibility aliases | no |
 | `activitydetail.ts` | Shared activity subject policies, safe tool-input presentation, and the shell name that selects the grammar for a command tool's row | no |
+| `claudedenials.ts` | Reads the calls that a Claude result lists as blocked and the recorded reason of one from its transcript record, and bounds both for a dispatch event | no |
 | `agentwire.ts` | Shared asks, answers, events, settings, and turn outcomes | no |
 | `commandcatalog.ts` | Scopes ordinary catalogs and bounded recovery, excludes restricted catalog sources, retains child-specific supplied commands, rejects superseded reads, and skips unchanged Prompt box payloads | no |
 | `promptassets.ts` | Prompt asset limits, descriptor normalization, media-type decisions including the plain-text check for unlisted extensions, staging paths, integrity validation, and staged-copy lifecycle | no |

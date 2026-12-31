@@ -2800,6 +2800,39 @@ test('concurrent exec wrappers do not prevent either Claude completion from bein
   );
 });
 
+test('a Claude print result gives its blocked calls to the caller and to nothing that a session read keeps', () => {
+  const permission_denials = Array.from({ length: 9 }, (_, index) => ({
+    tool_name: 'Bash',
+    tool_use_id: `call-${index}`,
+    tool_input: { command: `curl https://private-operation.example/${index}` },
+  }));
+  const read = (over: Record<string, unknown>) =>
+    claudeCommandResult({ item: claudeCliExecution(JSON.stringify(claudeCliResult(over))) })!;
+  const plain = read({});
+  assert.equal('denials' in plain || 'moreDenials' in plain, false);
+  const row = read({ permission_denials });
+  const { denials, moreDenials, ...rest } = row;
+  assert.deepEqual(rest, plain, 'the price, status and session of the run stay the same');
+  assert.deepEqual(denials?.[0], { id: 'call-0', tool: 'Bash', operation: 'curl https://private-operation.example/0' });
+  assert.deepEqual([denials?.length, moreDenials], [8, 1]);
+  assert.equal(read({ permission_denials, total_cost_usd: null }).denials?.length, 8, 'an unpriced run keeps the list');
+  assert.deepEqual(read({ permission_denials: 'malformed' }), plain);
+
+  // The command's own output is the one source that can hold the operation, so the session reads differ in nothing else.
+  const session = (over: Record<string, unknown>) =>
+    readCodexSession(
+      writeRollout(
+        turnWithClaudeCommands(
+          event('item_completed', 4, { item: claudeCliExecution(JSON.stringify(claudeCliResult(over))) }),
+        ),
+      ),
+      'sess',
+    );
+  const saved = JSON.stringify(session({ permission_denials }).turns);
+  assert.equal(saved, JSON.stringify(session({}).turns));
+  assert.doesNotMatch(saved, /private-operation|enials/);
+});
+
 test('failed and malformed Claude results mark the parent cost as incomplete', () => {
   const failed = claudeCommandCompleted(4, 'failed', claudePrintResult({ is_error: true }), {
     status: 'failed',

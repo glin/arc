@@ -46,6 +46,7 @@ import { readPromptFile } from '../src/manage.ts';
 import { payloadSha256 } from '../../extension/src/sessionwrites.ts';
 import { revisionOf } from '../../extension/src/filerevision.ts';
 import { projectSlug, type SessionFile } from '../../extension/src/transcript.ts';
+import { claudeDenialRecord } from '../../extension/src/turnfixtures.ts';
 import { build } from 'esbuild';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -4199,6 +4200,356 @@ test('Claude print requires the launched identity and preserves provider failure
   failure.line(JSON.stringify({ ...final, subtype: 'error_during_execution', is_error: true }));
   assert.equal(failure.finish(1, null).outcome, 'failed');
 });
+test('the list of blocked calls changes no other part of a Claude ending, in any form', () => {
+  const ended = (permission_denials?: unknown, over: object = {}, code = 0) => {
+    const frame = new StandaloneFrames('claude', session);
+    frame.line(JSON.stringify({ ...JSON.parse(claudeResult(session)), ...over, permission_denials }));
+    const resumed = new StandaloneFrames('claude', session);
+    resumed.restore(JSON.parse(JSON.stringify(frame.snapshot())));
+    assert.deepEqual(resumed.finish(code, null), frame.finish(code, null));
+    return resumed.finish(code, null);
+  };
+  const clean = ended();
+  assert.equal(clean.outcome, 'succeeded');
+  assert.equal('blocked' in clean, false);
+  for (const none of [[], null, {}, 'text', 4]) assert.deepEqual(ended(none), clean);
+  for (const [list, calls, more] of [
+    [[blockedCurl], 1, 0],
+    [Array.from({ length: 12 }, () => blockedCurl), 8, 4],
+    [[null, [], { tool_name: 4 }, blockedCurl], 1, 3],
+  ] as const) {
+    const { blocked, ...rest } = ended(list);
+    assert.deepEqual(rest, clean);
+    assert.deepEqual([blocked?.calls.length, blocked?.more], [calls, more]);
+  }
+  const failed = { subtype: 'error_max_turns', is_error: true };
+  assert.deepEqual(
+    { ...ended([blockedCurl], failed, 1), blocked: undefined },
+    { ...ended([], failed, 1), blocked: undefined },
+  );
+  assert.equal(ended([blockedCurl], failed, 1).blocked?.calls.length, 1);
+
+  // An older Arc saved the frames without the list.
+  const frame = new StandaloneFrames('claude', session);
+  frame.line(claudeResult(session));
+  const { blocked: _blocked, ...older } = frame.snapshot();
+  const resumed = new StandaloneFrames('claude', session);
+  resumed.restore(older as ReturnType<StandaloneFrames['snapshot']>);
+  assert.deepEqual(resumed.finish(0, null), clean);
+});
+
+const blockedCurl = {
+  tool_name: 'Bash',
+  tool_use_id: 'call-1',
+  tool_input: { command: 'curl -sL https://docs.example.com/guide', description: 'Read a guide' },
+};
+// A read-only Claude run that prints `denials` in its result, after its transcript gained `records`.
+// `ready` runs between the accepted opening and the end of the worker.
+async function blockedRun({
+  denials = [blockedCurl],
+  records = (id: string) => [claudeDenialRecord({ sessionId: id })] as object[],
+  ready = () => {},
+  exit = true,
+  bounds,
+  runtime = {},
+}: {
+  denials?: unknown;
+  records?: (sessionId: string) => object[];
+  ready?: (run: ReturnType<typeof claudePrintFixture>) => void;
+  exit?: boolean;
+  bounds?: Parameters<typeof superviseStandalone>[3];
+  runtime?: Partial<NonNullable<Parameters<typeof superviseStandalone>[4]>>;
+} = {}) {
+  vi.useFakeTimers();
+  const run = claudePrintFixture();
+  const { home, parsed, options, file, receipts, launch, child } = run;
+  let stdout = -1;
+  vi.mocked(childProcess.spawn).mockImplementationOnce((_command, _args, settings) => {
+    stdout = (settings.stdio as number[])[1];
+    fs.writeFileSync(file, jsonLines([{ ...claudeUser(parsed.prompt), sessionId: options.sessionHint, cwd: home }]));
+    return child;
+  });
+  const supervised = superviseStandalone(receipts, launch.launchId, false, bounds, {
+    ...frozenRuntime(),
+    now: Date.now,
+    ...runtime,
+  });
+  // Each wakeup reads one slice of the opening.
+  for (let wake = 0; wake < 20 && !receipts.standaloneSession(launch.launchId); wake++)
+    await vi.advanceTimersByTimeAsync(100);
+  assert.equal(receipts.standaloneSession(launch.launchId), options.sessionHint);
+  fs.appendFileSync(file, jsonLines(records(options.sessionHint!)));
+  ready(run);
+  const output = jsonLines([{ ...JSON.parse(claudeResult(options.sessionHint)), permission_denials: denials }]);
+  if (exit) {
+    fs.writeSync(stdout, output);
+    child.emit('close', 0, null);
+  } else {
+    await vi.advanceTimersByTimeAsync(options.deadlineMs);
+    fs.appendFileSync(receipts.artifact(launch.launchId, 'stdout.log'), output);
+  }
+  const status = (await supervised) as ReturnType<DispatchReceipts['status']>;
+  return { ...run, id: launch.launchId, status, event: receipts.latest(launch.launchId)! };
+}
+const curlDenial = (reason: string | null) => ({
+  tool: 'Bash',
+  operation: 'curl -sL https://docs.example.com/guide',
+  reason,
+});
+
+test('a successful run with one blocked curl keeps its outcome and report and prints the call with its reason', async () => {
+  const { id, receipts, status, event, options, file } = await blockedRun();
+  assert.deepEqual(status.events[0].denials, [curlDenial('Example Category')]);
+  assert.equal('moreDenials' in status.events[0], false);
+  assert.deepEqual([event.outcome, event.availability], ['succeeded', 'available']);
+  assert.deepEqual(event.nativeEnding, {
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    sessionId: options.sessionHint,
+  });
+  const result = receipts.result(id, event.eventId) as typeof event & { text: string };
+  assert.equal(result.text, 'Report');
+  assert.deepEqual(result.denials, status.events[0].denials);
+  assert.doesNotMatch(JSON.stringify([status, result]), /config"|classifier|example_category|call-1/);
+
+  // The launch closed, and a later monitor returns the saved event without the output or the transcript.
+  assert.equal(fs.statSync(receipts.artifact(id, 'stdout.log')).size, 0);
+  fs.rmSync(file);
+  assert.deepEqual(await superviseStandalone(receipts, id, true, undefined, frozenRuntime()), status);
+});
+
+test('a run without a blocked call reads no transcript for a reason and prints no list', async () => {
+  let accepted = 0;
+  let furthest = 0;
+  const { status } = await blockedRun({
+    denials: [],
+    ready: ({ file, receipts, launch }) => {
+      accepted = receipts.startup(launch.launchId)!.bytes;
+      const read = fs.readSync;
+      const { ino } = fs.statSync(file, { bigint: true });
+      vi.spyOn(fs, 'readSync').mockImplementation((...args: unknown[]) => {
+        const count = Reflect.apply(read, fs, args);
+        if (fs.fstatSync(args[0] as number, { bigint: true }).ino === ino)
+          furthest = Math.max(furthest, (args[4] as number) + count);
+        return count;
+      });
+    },
+  });
+  assert.equal(status.events[0].outcome, 'succeeded');
+  assert.doesNotMatch(JSON.stringify(status), /denials/i);
+  assert.equal(furthest, accepted, 'the checks read the accepted opening and nothing after it');
+});
+
+test('nine blocked calls print eight and one more, each with the reason of its own record', async () => {
+  const { status } = await blockedRun({
+    denials: Array.from({ length: 9 }, (_, index) => ({ ...blockedCurl, tool_use_id: `call-${index}` })),
+    records: (sessionId) => [
+      { type: 'assistant', sessionId, message: { role: 'assistant', content: '"toolDenialKind" call-3' } },
+      claudeDenialRecord({ id: 'call-3', sessionId, reason: '[Third].' }),
+      claudeDenialRecord({ id: 'call-1', sessionId, reason: '[First].' }),
+      claudeDenialRecord({ id: 'call-2', sessionId, reason: 'Unknown layout.' }),
+      claudeDenialRecord({ id: 'call-4', sessionId: session, reason: '[Another session].' }),
+    ],
+    bounds: { frameBytes: 65536, readBytes: 61, workBytes: 65536 },
+  });
+  const [event] = status.events;
+  assert.deepEqual(
+    event.denials?.map((one) => one.reason),
+    [null, 'First', null, 'Third', null, null, null, null],
+  );
+  assert.equal(event.moreDenials, 1);
+});
+
+test('the reason read parses a line once for all its calls and skips a line above 64 KiB', async () => {
+  const lineBytes = 64 * 1024;
+  const padded = (record: object, bytes: number) => {
+    const line = { ...record, padding: '' };
+    line.padding = 'x'.repeat(bytes - Buffer.byteLength(JSON.stringify(line)));
+    return line;
+  };
+  const parsed = vi.spyOn(JSON, 'parse');
+  const { status } = await blockedRun({
+    denials: Array.from({ length: 8 }, (_, index) => ({ ...blockedCurl, tool_use_id: `call-${index}` })),
+    records: (sessionId) => [
+      { type: 'every-call', sessionId, toolDenialKind: 'other', text: 'call-0 call-1 call-2 call-3 call-4 call-5' },
+      padded(claudeDenialRecord({ id: 'call-0', sessionId, reason: '[Above].' }), lineBytes + 1),
+      padded(claudeDenialRecord({ id: 'call-1', sessionId, reason: '[At the limit].' }), lineBytes),
+      claudeDenialRecord({ id: 'call-2', sessionId, reason: '[After].' }),
+    ],
+  });
+  const reasons = status.events[0].denials?.map((one) => one.reason);
+  assert.deepEqual(reasons, [null, 'At the limit', 'After', null, null, null, null, null]);
+  assert.equal(parsed.mock.calls.filter(([text]) => text.startsWith('{"type":"every-call"')).length, 1);
+});
+
+test('a supervisor that stops during the reason read leaves an ending that a later monitor publishes once', async () => {
+  let run: ReturnType<typeof claudePrintFixture> | undefined;
+  let publishing = false;
+  let recovered: ReturnType<DispatchReceipts['status']> | undefined;
+  const reopen = () => new DispatchReceipts(run!.home);
+  const monitor = () => superviseStandalone(reopen(), run!.launch.launchId, true, undefined, frozenRuntime());
+  const stopped = blockedRun({
+    records: (sessionId) => [
+      { type: 'system', sessionId, content: 'x'.repeat(2048) },
+      claudeDenialRecord({ sessionId }),
+    ],
+    bounds: { frameBytes: 4096, readBytes: 512, workBytes: 65536 },
+    ready: (fixture) => {
+      run = fixture;
+      const accept = run.receipts.standaloneSession.bind(run.receipts);
+      vi.spyOn(run.receipts, 'standaloneSession').mockImplementation((...args) => {
+        const accepted = accept(...args);
+        if (args.length > 1) publishing = true;
+        return accepted;
+      });
+    },
+    runtime: {
+      yield: async () => {
+        if (!publishing || recovered) return;
+        // The stopped supervisor writes nothing more, and its process ID names no process.
+        const ended = () => {
+          throw new Error('The supervisor stopped.');
+        };
+        vi.spyOn(run!.receipts, 'publish').mockImplementation(ended);
+        vi.spyOn(run!.receipts, 'observation').mockImplementation(ended);
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+          throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+        });
+        const id = run!.launch.launchId;
+        const { events, observation } = reopen().status(id);
+        assert.deepEqual(events, []);
+        assert.deepEqual([observation?.exitCode, observation?.signal, observation?.monitor], [0, null, 'observing']);
+        assert.equal(reopen().refresh(id), null);
+        recovered = (await monitor()) as typeof recovered;
+      },
+    },
+  });
+  await assert.rejects(stopped);
+  const [event, ...others] = recovered!.events;
+  assert.deepEqual([event.outcome, event.availability, others.length], ['succeeded', 'available', 0]);
+  assert.deepEqual(event.denials, [curlDenial('Example Category')]);
+  assert.equal(recovered!.observation?.monitor, 'finished');
+  assert.equal((reopen().result(run!.launch.launchId, event.eventId) as { text: string }).text, 'Report');
+  assert.deepEqual(((await monitor()) as typeof recovered)!.events, recovered!.events);
+});
+
+test('an ending that does not save publishes the blocked calls without a reason', async () => {
+  const { status } = await blockedRun({
+    ready: ({ receipts }) => {
+      const save = receipts.observation.bind(receipts);
+      vi.spyOn(receipts, 'observation').mockImplementation((id, value) => {
+        if (value?.exitCode === 0 && !receipts.latest(id)) throw new Error('The observation did not save.');
+        return save(id, value);
+      });
+    },
+  });
+  assert.deepEqual([status.events[0].outcome, status.observation?.monitor], ['succeeded', 'finished']);
+  assert.deepEqual(status.events[0].denials, [curlDenial(null)]);
+});
+
+test.each([
+  'over budget',
+  'cancelled',
+  'cancelled in the last slice',
+  'late',
+  'late in the last slice',
+  'changing',
+  'rewritten opening',
+  'unreadable',
+  'missing',
+] as const)(
+  'reason read %s: it leaves the reason empty and the outcome, report and closing as they are',
+  async (state) => {
+    // The opening is long, so its check yields before the read of the reasons yields.
+    let file = '';
+    let publishing = false;
+    let clock = 0;
+    let reads = 0;
+    const controller = new AbortController();
+    const reasonRead = () => {
+      if (!publishing) return;
+      if (state === 'cancelled') controller.abort();
+      if (state === 'late') clock = 1_000;
+      if (state === 'changing') fs.appendFileSync(file, '\n');
+    };
+    const { id, receipts, status } = await blockedRun({
+      records: (sessionId) => [
+        { type: 'system', sessionId, content: 'x'.repeat(state === 'over budget' ? 65536 : 2048) },
+        claudeDenialRecord({ sessionId }),
+      ],
+      bounds: { frameBytes: 4096, readBytes: 512, workBytes: 65536 },
+      runtime: {
+        signal: controller.signal,
+        now: () => clock,
+        yield: async () => reasonRead(),
+      },
+      ready: (run) => {
+        file = run.file;
+        const open = fs.openSync;
+        const read = fs.readSync;
+        const startup = run.receipts.startup.bind(run.receipts);
+        // The reason read is the first reader of the startup record after the session is accepted a second time.
+        const accept = run.receipts.standaloneSession.bind(run.receipts);
+        vi.spyOn(run.receipts, 'standaloneSession').mockImplementation((...args) => {
+          const accepted = accept(...args);
+          if (args.length > 1) publishing = true;
+          if (publishing && state === 'missing') fs.renameSync(file, file + '.held');
+          return accepted;
+        });
+        vi.spyOn(run.receipts, 'startup').mockImplementation((...args) => {
+          const held = startup(...args);
+          return publishing && state === 'rewritten opening' && held ? { ...held, sha256: 'f'.repeat(64) } : held;
+        });
+        vi.spyOn(fs, 'openSync').mockImplementation((target, ...rest) => {
+          if (publishing && target === file) reads++;
+          if (state === 'unreadable' && publishing && target === file)
+            throw Object.assign(new Error('Native transcript unavailable'), { code: 'EACCES' });
+          return Reflect.apply(open, fs, [target, ...rest]);
+        });
+        vi.spyOn(fs, 'readSync').mockImplementation((...args: unknown[]) => {
+          const count = Reflect.apply(read, fs, args);
+          if (publishing && state.endsWith('in the last slice')) {
+            const slice = fs.fstatSync(args[0] as number);
+            if (slice.ino === fs.statSync(file).ino && (args[4] as number) + count === slice.size) {
+              if (state.startsWith('late')) clock = 1_000;
+              else controller.abort();
+            }
+          }
+          return count;
+        });
+      },
+    });
+    const [event] = status.events;
+    if (state === 'over budget') assert.equal(reads, 1, 'a transcript above the allowance is not read in part');
+    assert.deepEqual(event.denials, [curlDenial(null)]);
+    assert.deepEqual([event.outcome, event.availability], ['succeeded', 'available']);
+    assert.equal((receipts.result(id, event.eventId) as { text: string }).text, 'Report');
+    assert.equal(receipts.startupRefused(id), false);
+    assert.equal(fs.statSync(receipts.artifact(id, 'stdout.log')).size, 0);
+  },
+);
+
+test('a resumed observation keeps the blocked calls that its checkpoint holds', async () => {
+  const { id, receipts, home, event, file } = await blockedRun({ exit: false });
+  assert.equal(event.availability, 'pending');
+  assert.equal(event.denials, undefined);
+  const resume = () => superviseStandalone(new DispatchReceipts(home), id, true, undefined, frozenRuntime());
+  // Without its transcript the first pass publishes nothing and saves its position after the result line.
+  fs.renameSync(file, file + '.held');
+  await resume();
+  assert.equal(receipts.latest(id)!.eventId, event.eventId);
+  const saved = receipts.scan(id) as { offset: number };
+  assert.equal(saved.offset, fs.statSync(receipts.artifact(id, 'stdout.log')).size);
+  fs.renameSync(file + '.held', file);
+  await resume();
+  const recovered = receipts.latest(id)!;
+  assert.deepEqual(recovered.denials, [curlDenial('Example Category')]);
+  assert.equal(recovered.availability, 'available');
+  await resume();
+  assert.equal(receipts.latest(id)!.eventId, recovered.eventId);
+});
+
 test('registry disappearance, blocked grace, malformed snapshots and colliding IDs retain uncertainty', () => {
   const state = { started: 0, seen: false, blockedAt: null, errors: 0 };
   assert.equal(registryStep(state, '[]', session, 59_999).done, false);

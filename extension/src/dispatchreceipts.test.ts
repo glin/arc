@@ -17,6 +17,7 @@ import { HostedDispatch, type SavedDispatchResponse } from './dispatchhost';
 import { payloadSha256 } from './sessionwrites';
 import { openReadWindow, closeReadWindow } from './readmeter';
 import type { NativeEvent } from './agentwire';
+import { claudeBlockedCalls, claudeDenialFields } from './claudedenials';
 import { savedDispatchResponse, savedDispatchRevision, SESSION_READ_LIMITS } from './sessionreads';
 import { revisionOf, type SessionFile } from './transcript';
 import { ClaudeWire } from './claudewire';
@@ -3770,6 +3771,88 @@ test('changed report observations remain unread after an older event is consumed
   assert.equal((receipts.result(launch.launchId, first.eventId) as { text: string }).text, 'Report');
   assert.equal(receipts.refresh(launch.launchId), null);
 });
+// The largest list of blocked calls that an event can hold.
+const fullDenials = () => {
+  const char = '漢';
+  const list = Array.from({ length: 20 }, (_, index) => ({
+    tool_name: char.repeat(100),
+    tool_use_id: `call-${index}`,
+    tool_input: { command: char.repeat(300) },
+  }));
+  return claudeDenialFields(
+    claudeBlockedCalls(list),
+    new Map(list.map((one) => [one.tool_use_id, char.repeat(300)] as const)),
+  );
+};
+const deniedReport = (receipts: DispatchReceipts, id: string, text = 'Report') =>
+  receipts.publish(
+    id,
+    { outcome: 'succeeded', availability: 'available', nativeEnding: ending, askId: null, ...fullDenials() },
+    text,
+  );
+
+test('a full list of blocked calls stays with its event through refresh, claim, acknowledgment and result', () => {
+  const { receipts, launch } = fixture();
+  const id = launch.launchId;
+  const { denials, moreDenials } = fullDenials();
+  assert.equal(moreDenials, 12);
+  const first = deniedReport(receipts, id);
+  fs.writeFileSync(receipts.status(id).reportSource!, 'Changed');
+  const changed = receipts.refresh(id)!;
+  const reopened = new DispatchReceipts(path.dirname(receipts.root));
+  for (const [event, text] of [
+    [first, 'Report'],
+    [changed, 'Changed'],
+  ] as const) {
+    assert.equal(event.outcome, 'succeeded');
+    const claim = reopened.claim(id, event.eventId, origin, 'owner') as { token: string };
+    assert.doesNotMatch(JSON.stringify(claim), /denials|漢/i);
+    const disposition = '"'.repeat(16 * 1024);
+    const ack = reopened.ack(id, event.eventId, origin, 'owner', claim.token, disposition);
+    assert.doesNotMatch(JSON.stringify(ack), /denials|漢/i);
+    const result = reopened.result(id, event.eventId) as DispatchEvent & { text: string };
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 48 * 1024);
+    assert.deepEqual([result.denials, result.moreDenials, result.text], [denials, moreDenials, text]);
+  }
+  assert.deepEqual(
+    reopened.status(id).events.map((event) => [event.eventId, event.denials, event.moreDenials]),
+    [first, changed].map((event) => [event.eventId, denials, moreDenials]),
+  );
+});
+
+test('an event without blocked calls lists none, also after a refresh', () => {
+  const { receipts, launch } = fixture();
+  report(receipts, launch.launchId);
+  fs.writeFileSync(receipts.status(launch.launchId).reportSource!, 'Changed');
+  const changed = receipts.refresh(launch.launchId)!;
+  assert.doesNotMatch(
+    JSON.stringify([changed, receipts.status(launch.launchId), receipts.result(launch.launchId, changed.eventId)]),
+    /denials/i,
+  );
+});
+
+test('status pages of events with full lists of blocked calls name each event once', () => {
+  const { receipts, launch } = fixture();
+  const ids = Array.from({ length: 20 }, (_, index) =>
+    index % 5 ? deniedReport(receipts, launch.launchId).eventId : report(receipts, launch.launchId).eventId,
+  );
+  for (const limit of [1, 7, 128]) {
+    const found: string[] = [];
+    let pages = 0;
+    let cursor: string | undefined;
+    do {
+      const page = receipts.status(launch.launchId, cursor, limit);
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 44 * 1024);
+      assert.ok(page.events.length > 0 && page.events.length <= limit);
+      found.push(...page.events.map((event) => event.eventId));
+      cursor = page.next ?? undefined;
+      pages++;
+    } while (cursor);
+    assert.deepEqual(found, ids);
+    assert.ok(pages > 1);
+  }
+});
+
 test('report text and serialized text both respect reply allowances', () => {
   const { receipts, launch } = fixture();
   for (const text of ['x'.repeat(16_001), '\u0001'.repeat(16_000)]) {

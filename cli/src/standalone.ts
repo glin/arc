@@ -33,6 +33,12 @@ import {
 import { savedDispatchResponse } from '../../extension/src/sessionreads.ts';
 import { LAUNCH_ENV_NAMES, childEnv, editorExecutableValue } from '../../extension/src/agenthost.ts';
 import { shortenTo } from '../../extension/src/domain/text.ts';
+import {
+  claudeBlockedCalls,
+  claudeDenialFields,
+  claudeDenialReason,
+  type ClaudeBlockedCalls,
+} from '../../extension/src/claudedenials.ts';
 import { enumerateRolloutFilesAsync, openingRecordOf, CODEX_OPENING_BYTES } from '../../extension/src/codex.ts';
 
 const execute = promisify(execFile);
@@ -46,6 +52,11 @@ const LOG_STALL_MS = 60_000;
 const PRODUCER_END_MS = 30_000;
 // The retries of a close that finds the launch's write lock busy, for example while an agent claims the result.
 const CLOSE_RETRY_MS = 5_000;
+// The longest read of the reasons for blocked calls, which runs before the outcome publishes.
+const DENIAL_READ_MS = 1_000;
+// The longest transcript line that the read parses. A denial record holds its text twice, the lead and advice once
+// more, and a short envelope. Without the reason these take about 4 KiB.
+const DENIAL_LINE_BYTES = 64 * 1024;
 type ReadBounds = { frameBytes: number; readBytes: number; workBytes?: number };
 interface ObservationRuntime {
   wait?: (milliseconds: number) => Promise<void>;
@@ -131,6 +142,8 @@ export interface FinalObservation {
   evidence: unknown;
   // A slash launch that ended with no model work. It may leave no transcript to witness.
   commandOnly?: true;
+  // The calls that Claude's result lists as blocked. They never change the other fields.
+  blocked?: ClaudeBlockedCalls;
 }
 
 // Exec frames identify one invocation. They do not create a hosted submission identity.
@@ -145,6 +158,7 @@ export class StandaloneFrames {
   private started = false;
   private invalid = false;
   private count = 0;
+  private blocked: ClaudeBlockedCalls | null = null;
   constructor(
     private readonly provider: 'claude' | 'codex',
     private readonly expected: string | null,
@@ -163,6 +177,7 @@ export class StandaloneFrames {
       started: this.started,
       invalid: this.invalid,
       count: this.count,
+      blocked: this.blocked,
     };
   }
   restore(state: ReturnType<StandaloneFrames['snapshot']>): void {
@@ -207,6 +222,7 @@ export class StandaloneFrames {
           ? row.result
           : null;
       this.ending = { type: row.type, subtype: row.subtype, is_error: row.is_error, sessionId: this.sessionId };
+      this.blocked = claudeBlockedCalls(row.permission_denials);
     } else {
       if (row.type === 'thread.started') this.identity(row.thread_id);
       else if (row.type === 'turn.started') {
@@ -264,6 +280,7 @@ export class StandaloneFrames {
       availability: available ? 'available' : 'unavailable',
       text: available ? this.text : null,
       evidence: this.ending,
+      ...(this.blocked ? { blocked: this.blocked } : {}),
     };
   }
 }
@@ -1226,6 +1243,102 @@ function claudeStartup(
   };
 }
 
+// The path of the accepted transcript still leads through the folders that the launch recorded.
+function startupInPlace(held: StandaloneStartup, options: StandaloneOptions, runtime: ObservationRuntime): boolean {
+  safeDispatchPath(held.file, runtime.platform);
+  const parent = fs.statSync(held.ancestor, { bigint: true });
+  return `${parent.dev}:${parent.ino}` === held.directory && fs.realpathSync.native(options.cwd) === held.cwd;
+}
+
+// Reads the recorded reasons of blocked calls in one pass of the transcript that the launch accepted. The pass checks
+// the folders before and after it, the file identity and an unchanged revision at each slice, and the digest of the
+// opening. It does not compare the revision again after the last slice. Any failure gives no reason and refuses
+// nothing. It runs after the last source check, never exhausts the shared work, and stops at the first check after its
+// deadline, which is at most half of the time left.
+async function denialReasons(
+  receipts: DispatchReceipts,
+  id: string,
+  final: FinalObservation,
+  options: StandaloneOptions,
+  bounds: ReadBounds,
+  runtime: ObservationRuntime,
+  work: ObservationWork,
+): Promise<Map<string, string | null>> {
+  const none = new Map<string, string | null>();
+  const wanted = new Set(final.blocked?.calls.flatMap((call) => call.id ?? []));
+  if (!wanted.size) return none;
+  try {
+    const held = receipts.startup(id);
+    if (!held || receipts.startupRefused(id) || !startupInPlace(held, options, runtime)) return none;
+    const started = runtime.now();
+    const deadline = started + Math.min(DENIAL_READ_MS, (work.deadline - started) / 2);
+    const found = new Map<string, string | null>();
+    const stopped = () => work.cancelled || runtime.now() >= deadline;
+    const inspect = (line: Buffer) => {
+      if (!line.includes('"toolDenialKind"')) return;
+      const named = [...wanted].filter((call) => !found.has(call) && line.includes(call));
+      if (!named.length) return;
+      let row;
+      try {
+        row = JSON.parse(line.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (row?.sessionId !== final.sessionId) return;
+      for (const call of named) {
+        const reason = claudeDenialReason(row, call);
+        if (reason) found.set(call, reason);
+      }
+    };
+    const buffer = Buffer.alloc(Math.min(bounds.readBytes, READ_BYTES));
+    const opening = createHash('sha256');
+    let partial: Buffer[] = [];
+    let partialBytes = 0;
+    let offset = 0;
+    let revision: ReturnType<typeof revisionOf> | null = null;
+    while (true) {
+      if (stopped()) return none;
+      const qualified = readQualifiedOpening(held.file, (fd) => {
+        const stat = fs.fstatSync(fd, { bigint: true });
+        const left = Number(stat.size) - offset;
+        if (`${stat.dev}:${stat.ino}` !== held.identity || stat.size < BigInt(held.bytes) || left > work.remaining)
+          return null;
+        const length = Math.min(buffer.length, left);
+        if (length && !work.reserve(length)) return null;
+        return { count: length && fs.readSync(fd, buffer, 0, length, offset), left };
+      });
+      if (!qualified || (revision && !isDeepStrictEqual(revision, qualified.revision))) return none;
+      revision = qualified.revision;
+      const { count, left } = qualified.value;
+      if (left && !count) return none;
+      const chunk = buffer.subarray(0, count);
+      if (offset < held.bytes) opening.update(chunk.subarray(0, held.bytes - offset));
+      offset += count;
+      let start = 0;
+      for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
+        if (partialBytes + end - start <= DENIAL_LINE_BYTES)
+          inspect(Buffer.concat([...partial, chunk.subarray(start, end)]));
+        partial = [];
+        partialBytes = 0;
+        start = end + 1;
+      }
+      partialBytes += count - start;
+      if (partialBytes > DENIAL_LINE_BYTES) partial = [];
+      else if (start < count) partial.push(Buffer.from(chunk.subarray(start)));
+      if (count === left || (found.size === wanted.size && offset >= held.bytes)) break;
+      await runtime.yield();
+    }
+    return opening.digest('hex') === held.sha256 &&
+      startupInPlace(held, options, runtime) &&
+      !receipts.startupRefused(id) &&
+      !stopped()
+      ? found
+      : none;
+  } catch {
+    return none;
+  }
+}
+
 async function startupContinuous(
   receipts: DispatchReceipts,
   id: string,
@@ -1244,11 +1357,7 @@ async function startupContinuous(
     if (receipts.startupRefused(id)) return false;
     const held = candidate ?? receipts.startup(id) ?? receipts.sourceCandidate(id);
     if (!held) return true;
-    const checkPaths = () => {
-      safeDispatchPath(held.file, runtime.platform);
-      const parent = fs.statSync(held.ancestor, { bigint: true });
-      return `${parent.dev}:${parent.ino}` === held.directory && fs.realpathSync.native(options.cwd) === held.cwd;
-    };
+    const checkPaths = () => startupInPlace(held, options, runtime);
     if (!checkPaths()) return refuse();
     const buffer = Buffer.alloc(Math.min(bounds.readBytes, READ_BYTES));
     const work = sharedWork ?? new ObservationWork(deadline, runtime, bounds.workBytes ?? 64 * 1024 * 1024);
@@ -2247,6 +2356,25 @@ export async function superviseStandalone(
       throw error;
     }
   };
+  // Saves how the worker ended, so a later monitor can publish the outcome if this process stops before it does.
+  // The monitor state stays as the running worker left it until the event exists.
+  const saveEnding = () => {
+    try {
+      receipts.observation(id, { ...observation, monitor: 'observing' });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // A pending source check still needs the shared work, so its launch publishes without reasons. So does a launch whose
+  // ending does not save. A recovery starts from the saved ending.
+  const denialFields = async (observed: FinalObservation) =>
+    claudeDenialFields(
+      observed.blocked,
+      observed.blocked && sourceState === 'ready' && (recovery || saveEnding())
+        ? await denialReasons(receipts, id, observed, options, bounds, runtime, observationWork)
+        : undefined,
+    );
   let capture: ReturnType<typeof liveLogCapture> | undefined;
   let pendingWitness: (() => Promise<WitnessState>) | undefined;
   let sourceState: WitnessState | undefined;
@@ -2522,6 +2650,7 @@ export async function superviseStandalone(
             availability: recovered.availability,
             nativeEnding: recovered.evidence,
             askId: null,
+            ...(await denialFields(recovered)),
           },
           recovered.text,
         );
@@ -2844,7 +2973,13 @@ export async function superviseStandalone(
       last.report?.sha256 !== (final.text === null ? undefined : payloadSha256(final.text))
     )
       await publishOutcome(
-        { outcome: final.outcome, availability: final.availability, nativeEnding: final.evidence, askId: null },
+        {
+          outcome: final.outcome,
+          availability: final.availability,
+          nativeEnding: final.evidence,
+          askId: null,
+          ...(await denialFields(final)),
+        },
         final.text,
       );
     const status = await finishObservation();

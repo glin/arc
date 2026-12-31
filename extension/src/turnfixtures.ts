@@ -1724,6 +1724,35 @@ export const claudeCliResult = (over: Record<string, unknown> = {}): Record<stri
   ...over,
 });
 
+// The transcript record of a call that Claude's auto mode blocked, as Claude Code 2.1.358 writes it.
+export function claudeDenialRecord({
+  id = 'call-1',
+  sessionId = CLAUDE_CLI_SESSION,
+  reason = '[Example Category].',
+  after = '',
+}: { id?: string; sessionId?: string; reason?: string; after?: string } = {}) {
+  const lead = 'Permission for this action was denied by the example classifier. Reason: ';
+  const advice = ' Continue with other work. Ask before you try this action again.';
+  const text = lead + reason + advice + after;
+  return {
+    type: 'user',
+    uuid: `denial-${id}`,
+    isSidechain: false,
+    sessionId,
+    message: { role: 'user', content: [{ type: 'tool_result', content: text, is_error: true, tool_use_id: id }] },
+    toolUseResult: `Error: ${text}`,
+    toolDenialKind: 'automode-blocked',
+    toolRefusal: { lead, advice },
+    permissionDecision: {
+      decision: 'reject',
+      source: 'config',
+      reasonType: 'classifier',
+      reasonCode: 'classifier:auto-mode',
+      classifierCategory: 'example_category',
+    },
+  };
+}
+
 export const claudeCliHeredocCommand = `set -eu
 claude -p --model claude-haiku-5-5 --output-format json <<'EOF'
 Example prompt that isn't long.

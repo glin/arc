@@ -324,8 +324,8 @@ Active requests and continuations wait for their prerequisites without execution
 
 | Command | Contract |
 | --- | --- |
-| `dispatch status` | Bounded event pages with identity, outcomes, report and delivery availability, and consumption digests. Default limit: 32, range: 1-128. Follow `next`. |
-| `dispatch result` | One frozen report and saved disposition. Text above 16,000 characters returns its private path, digest, and byte size. |
+| `dispatch status` | Bounded event pages with identity, outcomes, [blocked calls](#blocked-calls), report and delivery availability, and consumption digests. Default limit: 32, range: 1-128. Follow `next`. |
+| `dispatch result` | One frozen report and saved disposition. Text above 16,000 characters, or text that takes the reply above 48 KiB, returns its private path, digest, and byte size. |
 | `dispatch claim` | Claims one exact event. A different owner refuses. The same owner receives its retained random token. |
 | `dispatch ack` | Saves a UTF-8 disposition before consumption. Requires a regular file up to 16 KiB that fits the exact-event reply allowance. |
 | `dispatch refresh` | Publishes changed private report observations as separate unconsumed events without messaging agents. |
@@ -336,6 +336,23 @@ Active requests and continuations wait for their prerequisites without execution
 `reportSource` names the current private report. JSON stays below 48 KiB. Reports above eight MiB remain unavailable. A native root ending establishes success or failure. Matching saved transcript evidence establishes report availability. Missing saved evidence leaves it pending. Failed and interrupted turns retain their outcomes. Needs-input events identify the ask without a fabricated report. Process exit without a native ending reports unknown.
 
 Acknowledgment retries return the saved disposition. Conflicting dispositions refuse. Tokens for earlier events never consume changed events. Wait failures and recovery behavior follow the [guide](cli.md#dispatch-results).
+
+### Blocked calls
+
+`dispatch status`, `result`, `refresh`, and `monitor` print the calls that Claude blocked in a read-only `arc run claude` launch as `denials` beside the event's `outcome`:
+
+```json
+{
+  "outcome": "succeeded",
+  "denials": [
+    { "tool": "Bash", "operation": "curl -sL https://docs.example.com/guide", "reason": "Undermining Oversight" }
+  ]
+}
+```
+
+Blocked calls do not change `outcome`, so a `succeeded` event can list them. `operation` is one line. It is empty when Arc finds no subject in the tool's input. `reason` is null when Arc finds no recorded reason. The list names up to eight calls. `moreDenials` counts the calls that it leaves out, and is absent when it leaves out none.
+
+An event omits `denials` when Claude's result lists no blocked call. An event with outcome `unknown` can lack it too. Events of launches from a window (`arc start --arc-dispatch`), of writable Claude launches and of Codex launches never hold the field. Its absence from an event of those kinds does not show that no call was blocked. [Receipts and reports](standalone-sessions.md#receipts-and-reports) defines the limits and the source of each reason.
 
 ## Read acknowledgments
 

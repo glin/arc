@@ -17,6 +17,7 @@ import { meterRead } from './readmeter';
 import { isCompressedRollout } from './compressedrollouts';
 import { comparableKeyPath, repositoryKeyRoot, validKeyPath } from './repositorykey';
 import type { ClaudeDispatchSessionReference, SessionFile } from './transcript';
+import type { ClaudeDenialFields } from './claudedenials';
 
 export const DISPATCH_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 export const DISPATCH_TEXT_LIMIT = 16_000;
@@ -126,7 +127,9 @@ export interface StandaloneSourceBaseline {
   state: 'ready' | 'unavailable';
   binary?: { file: string; identity: string; bytes: number; count: number; sha256: string };
 }
-export interface DispatchEvent {
+// Only an event of a read-only `arc run claude` launch can hold `denials`. It lacks them when Claude's result lists
+// no blocked call, when Arc accepts no result, or when an Arc version that did not record them wrote it.
+export interface DispatchEvent extends ClaudeDenialFields {
   launchId: string;
   eventId: string;
   assignment: 1;
@@ -3376,7 +3379,14 @@ export class DispatchReceipts {
     if (payloadSha256(text) === last.report.sha256) return null;
     return this.publish(
       id,
-      { outcome: last.outcome, availability: 'available', nativeEnding: last.nativeEnding, askId: null },
+      {
+        outcome: last.outcome,
+        availability: 'available',
+        nativeEnding: last.nativeEnding,
+        askId: null,
+        ...(last.denials ? { denials: last.denials } : {}),
+        ...(last.moreDenials ? { moreDenials: last.moreDenials } : {}),
+      },
       text,
     );
   }
