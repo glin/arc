@@ -933,7 +933,7 @@ export function emptyTimeline(state: {
   loading?: string | null;
 }): EmptyTimeline {
   if (!state.folders) {
-    return { message: 'No folder is open, so there is no session to show.' };
+    return { message: 'No folder is open.' };
   }
   if (!state.session) {
     return { message: 'No sessions in this project yet.' };

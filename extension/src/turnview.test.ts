@@ -632,7 +632,7 @@ test('the panel always has a session to show, whatever it was asked for', () => 
 
 test('an empty session says why without describing the workspace parse set', () => {
   assert.deepEqual(emptyTimeline({ folders: 0, session: false }), {
-    message: 'No folder is open, so there is no session to show.',
+    message: 'No folder is open.',
   });
   assert.deepEqual(emptyTimeline({ folders: 1, session: false }), {
     message: 'No sessions in this project yet.',
@@ -646,10 +646,7 @@ test('an empty session says why without describing the workspace parse set', () 
   assert.deepEqual(emptyTimeline({ folders: 1, session: true, loading: 'Parser repair' }), {
     message: 'Loading the newest turn from Parser repair.',
   });
-  assert.equal(
-    emptyTimeline({ folders: 0, session: true }).message,
-    'No folder is open, so there is no session to show.',
-  );
+  assert.equal(emptyTimeline({ folders: 0, session: true }).message, 'No folder is open.');
 });
 
 test('newest-turn loading stays visible when a compaction card is already drawn', () => {
