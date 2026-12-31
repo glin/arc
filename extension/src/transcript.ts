@@ -9296,11 +9296,13 @@ function noteClaudeToolCalls(state: ClaudeUsageReducerState, message: { content?
 export function noteClaudeToolResultLine(state: ClaudeUsageReducerState, line: string): void {
   if (line.indexOf('"tool_result"') < 0 || !/"type"\s*:\s*"user"/.test(line)) return;
   for (const match of line.matchAll(CLAUDE_TOOL_RESULT_ID)) {
+    const id = match[1];
     const seen = (state.seenToolResults ??= []);
-    if (seen.includes(match[1])) continue;
-    seen.push(match[1]);
+    if (seen.includes(id)) continue;
+    // A regular expression capture can share the whole line. The copied id lets the line be collected.
+    seen.push(Buffer.from(id, 'utf16le').toString('utf16le'));
     seen.splice(0, Math.max(0, seen.length - CLAUDE_TOOL_CALL_LIMIT));
-    const index = state.toolCalls?.findIndex((call) => call.id === match[1]) ?? -1;
+    const index = state.toolCalls?.findIndex((call) => call.id === id) ?? -1;
     const kind = index >= 0 ? state.toolCalls!.splice(index, 1)[0].kind : 'other';
     const held = (state.pendingToolResults ??= []);
     if (held.length < CLAUDE_TOOL_CALL_LIMIT) held.push(kind);

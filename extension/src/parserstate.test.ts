@@ -1,5 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { buildSync } from 'esbuild';
 import {
   RETAINED_REQUESTS,
   cloneParserState,
@@ -70,3 +72,70 @@ test('a cloned parser state answers size and membership on every set it holds', 
   assert.equal(state.committed.size, 1, 'the state handed over is not edited');
   assert.equal(state.usageState.seenRequests.size, 1, 'the state handed over is not edited');
 });
+
+test(
+  'the Claude usage reducer keeps tool result ids without retaining their lines',
+  { tags: ['subprocess'], timeout: 60_000 },
+  () => {
+    const script = buildSync({
+      stdin: {
+        contents: `
+        const assert = require('node:assert/strict');
+        const { createClaudeUsageLineReducer } = require('./transcript.ts');
+        const ids = Array.from({ length: 128 }, (_, index) => 'toolu_' + String(index).padStart(26, '0'));
+
+        function resultLine(id, size) {
+          const start = '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"' + id + '","content":"';
+          const end = '"}]}}';
+          const bytes = Buffer.alloc(size, 'x');
+          bytes.write(start);
+          bytes.write(end, size - end.length);
+          return bytes.toString();
+        }
+
+        function fill(reducer, size) {
+          for (const id of ids) reducer.pushLine(resultLine(id, size));
+        }
+
+        function heapUsed() {
+          // V8 keeps the subject of the last regular expression match.
+          /x/.test('x');
+          global.gc();
+          global.gc();
+          return process.memoryUsage().heapUsed;
+        }
+
+        function measure(size) {
+          const reducer = createClaudeUsageLineReducer();
+          const before = heapUsed();
+          fill(reducer, size);
+          const snapshot = reducer.snapshot();
+          return { reducer, snapshot, growth: heapUsed() - before };
+        }
+
+        fill(createClaudeUsageLineReducer(), 256);
+        const small = measure(256);
+        const large = measure(128 * 1024);
+        assert.deepEqual(small.snapshot.seenToolResults, ids);
+        assert.deepEqual(large.snapshot.seenToolResults, ids);
+        console.log(JSON.stringify({ smallGrowth: small.growth, largeGrowth: large.growth }));
+      `,
+        resolveDir: __dirname,
+      },
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      write: false,
+    }).outputFiles[0].text;
+    const result = execFileSync(process.execPath, ['--expose-gc', '--input-type=commonjs', '-'], {
+      input: script,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    const { smallGrowth, largeGrowth } = JSON.parse(result) as { smallGrowth: number; largeGrowth: number };
+    assert.ok(
+      largeGrowth - smallGrowth <= 4 * 1024 ** 2,
+      `Heap grew by ${smallGrowth} bytes with small lines and ${largeGrowth} bytes with large lines`,
+    );
+  },
+);
