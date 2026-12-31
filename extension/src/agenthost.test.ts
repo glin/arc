@@ -14220,7 +14220,16 @@ test('Claude first-input readiness ends after provider work and session exit', a
   }
 });
 
+function clearInheritedClaudeCacheLifetimeForTest(): void {
+  const inherited = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'CLAUDE_CODE_PROMPT_CACHE_TTL');
+  for (const [key] of inherited) delete process.env[key];
+  onTestFinished(() => {
+    for (const [key, value] of inherited) process.env[key] = value;
+  });
+}
+
 test('closed sends resume with saved settings and keep first input distinct from idle evidence', async () => {
+  clearInheritedClaudeCacheLifetimeForTest();
   for (const agent of ['claude', 'codex'] as const) {
     const { host, children, commands, envs } = fakeHost();
     const id = 'session-7';
@@ -17210,11 +17219,7 @@ test('the Remote Control item follows a Claude clear and leaves with an exited o
 });
 
 test('Claude plans set a requested cache lifetime over launch values and keep the delegated default', () => {
-  const inherited = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'CLAUDE_CODE_PROMPT_CACHE_TTL');
-  for (const [key] of inherited) delete process.env[key];
-  onTestFinished(() => {
-    for (const [key, value] of inherited) process.env[key] = value;
-  });
+  clearInheritedClaudeCacheLifetimeForTest();
   const planned = (options: { agentRun?: boolean; cacheLifetime?: '5m' | '1h' }, env: Record<string, string> = {}) =>
     claudePlan({ ...CLAUDE, env }, { cwd: WS, sessionId: 'session', ...options }).env;
   for (const cacheLifetime of ['5m', '1h'] as const)
