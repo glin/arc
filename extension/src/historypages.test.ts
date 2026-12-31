@@ -23,6 +23,13 @@ import {
   HistoryPage,
   HistoryPageOutcome,
   admitHistoryRecords,
+  afterFarPage,
+  farHistoryControl,
+  followingStart,
+  farPageTurns,
+  historyPartReads,
+  withoutFarCursor,
+  type HistoryCursorPosition,
   admitFarPage,
   afterHistoryPage,
   historyGap,
@@ -48,6 +55,7 @@ import {
   historyOfOtherPath,
   loadedHistoryRevision,
 } from './historypages.ts';
+import { turnsBeforeGap } from './agentspend.ts';
 import { ClaudeHistoryCursor, readClaudeHistoryPageAsync, readClaudeHistoryTargetAsync } from './claudehistory.ts';
 import {
   CodexHistoryCursor,
@@ -65,6 +73,7 @@ import { turnKey } from './turnread.ts';
 import { EXPORT_LIMITS, ExportLimitError } from './exportlimits.ts';
 import {
   readSemanticHistoryPageAsync,
+  readSemanticHistoryPage,
   readSemanticHistoryTargetAsync,
   readStableRange,
   type HistoryTarget,
@@ -634,15 +643,39 @@ const page = (starts: number[], compactions: number[] = []) => ({
   compactions: compactions.map((minute) => compaction({ at: at(minute) })),
 });
 
+type FarCursor = HistoryCursorPosition & { name?: string };
+
+const farCursor = (pageEnd: number, over: Partial<FarCursor> = {}): FarCursor => ({
+  revision: { size: 900, mtimeMs: 5 },
+  pageEnd,
+  fragment: { length: 0 },
+  heldRecords: [],
+  ...over,
+});
+
 function held<Cursor = string>(over: Partial<SessionHistory<Cursor>> = {}): SessionHistory<Cursor> {
   return { ...startSessionHistory<Cursor>({ sessionId: 'sess', size: 900, mtimeMs: 5 }, 100), ...over };
 }
 
 test('a far page leaves the reading in order as it was, and puts the gap before its newest record', () => {
   const tail = page([50, 51]);
-  const before = held({ cursor: 'c1', requests: 2, emptyRuns: 1, oldestPageStart: 700, scanTailTurnKeys: ['k'] });
-  const after = admitFarPage(before, { ...page([10, 11], [12]), ownedRange: { start: 0, end: 300 } }, tail, 200);
-  const { pages, usedAt: _usedAt, ...rest } = after;
+  const before = held({
+    cursor: farCursor(700),
+    requests: 2,
+    emptyRuns: 1,
+    oldestPageStart: 700,
+    scanTailTurnKeys: ['k'],
+  });
+  const cursor = farCursor(200, {
+    fragment: { length: 7 },
+    heldRecords: [{ text: 'é'.repeat(45) }],
+    firstBytes: { bytes: { length: 3 } },
+  });
+  const read = { ...page([10, 11], [12]), cursor, ownedRange: { start: 200, end: 300 } };
+  const after = admitFarPage(before, read, tail, 3, 200);
+  const { pages, far, usedAt: _usedAt, ...rest } = after;
+  assert.deepEqual(far, { cursor, generation: 3, requests: 0, emptyRuns: 0, failed: false });
+  assert.equal(historyBytes(pages), historyPageBytes(read) + 100, 'the size leaves out what the cursor holds');
   const { pages: _pages, usedAt: _at, ...was } = before;
   assert.deepEqual(rest, was);
   assert.equal(historyGap(pages), `sess:compact:${at(12)}`);
@@ -664,22 +697,43 @@ test('a far page leaves the reading in order as it was, and puts the gap before 
   assert.equal(olderHistoryControl(state)?.auto, true);
   const control = olderHistoryControl({ ...state, gap: historyGap(pages) });
   assert.deepEqual([control?.auto, control?.gap], [false, historyGap(pages)]);
+  assert.equal(control?.name, 'Load older turns between the loaded turns. 4 turns loaded now.');
+  // Both parts can fail or load at once, so the names of the other states name the place too.
+  const named = (over: Partial<typeof state>) => {
+    const { label, name } = olderHistoryControl({ ...state, ...over, gap: 'k' })!;
+    return [label, name];
+  };
+  assert.deepEqual(named({ busy: true }), ['Loading older turns.', 'Loading older turns between the loaded turns.']);
+  assert.deepEqual(named({ failed: true }), [
+    'Older turns did not load. Try again.',
+    'Older turns did not load. Try again. These turns are between the loaded turns.',
+  ]);
+  assert.equal(olderHistoryControl({ ...state, failed: true })?.name, undefined);
   const grown = retainDisplacedWindow(after, tail, page([51, 52]), 300);
   assert.equal(historyGap(grown.pages), historyGap(pages), 'a new turn dropped the far page');
   assert.equal(historyGap(restartHistoryCoverage(after, { size: 950, mtimeMs: 6 }, 300).pages), historyGap(pages));
+  // Two turns of the page share a start and a key, so one is kept. The page still touches no loaded turn.
+  const shared = admitFarPage(before, { ...read, ...page([10, 10, 11]) }, tail, 3, 200);
+  assert.deepEqual([shared.far?.cursor, historyGap(shared.pages)], [cursor, `sess:${at(11)}`]);
+  // The host accepted growth while the target read ran.
+  const bare = { ...read, cursor: farCursor(200) };
+  const late = admitFarPage({ ...before, size: 950, mtimeMs: 6 }, bare, tail, 3, 200);
+  assert.deepEqual(late.far?.cursor?.revision, { size: 950, mtimeMs: 6 });
 });
 
 test('pages in order close the gap when they reach the far page, and each turn stays once', () => {
   const tail = page([50]);
-  const far = admitFarPage(held(), { ...page([10, 11, 12]), ownedRange: { start: 0, end: 300 } }, tail, 200);
-  const read = (from: SessionHistory<string>, minutes: number[], start: number, cursor: string | null = 'c') =>
+  const read12 = { ...page([10, 11, 12]), cursor: farCursor(100), ownedRange: { start: 100, end: 300 } };
+  const far = admitFarPage(held<FarCursor>({ emptyRuns: 3 }), read12, tail, 3, 200);
+  const c = farCursor(0);
+  const read = (from: SessionHistory<FarCursor>, minutes: number[], start: number, cursor: FarCursor | null = c) =>
     afterHistoryPage(
       from,
       { kind: 'page', ...page(minutes), cursor, ownedRange: { start, end: 900 }, openRange: null },
       tail,
       300,
     ).history;
-  const minutes = (history: SessionHistory<string>) =>
+  const minutes = (history: SessionHistory<FarCursor>) =>
     history.pages.flatMap((held) => held.turns.map((held) => (held.startedAt - at(0)) / 60_000)).sort((a, b) => a - b);
   const apart = read(far, [30], 600);
   assert.equal(historyGap(apart.pages), `sess:${at(12)}`);
@@ -687,7 +741,7 @@ test('pages in order close the gap when they reach the far page, and each turn s
     const read = page(starts);
     return { ...read, turns: read.turns.map((held) => ({ ...held, prompt: 'Changed' })) };
   };
-  const promptsOf = (history: SessionHistory<string>, starts: number[]) =>
+  const promptsOf = (history: SessionHistory<FarCursor>, starts: number[]) =>
     history.pages
       .flatMap((held) => held.turns)
       .filter((held) => starts.some((start) => held.startedAt === at(start)))
@@ -695,7 +749,7 @@ test('pages in order close the gap when they reach the far page, and each turn s
   const overlapping = changed([12, 20]);
   const joined = afterHistoryPage(
     apart,
-    { kind: 'page', ...overlapping, cursor: 'c', ownedRange: { start: 250, end: 600 }, openRange: null },
+    { kind: 'page', ...overlapping, cursor: c, ownedRange: { start: 250, end: 600 }, openRange: null },
     tail,
     300,
   ).history;
@@ -703,12 +757,18 @@ test('pages in order close the gap when they reach the far page, and each turn s
   assert.deepEqual(minutes(joined), [10, 11, 12, 20, 30]);
   assert.deepEqual(promptsOf(joined, [12]), ['Changed'], 'the far copy stayed in place of the one read in order');
   const rest = changed([10, 11]);
-  const covered = afterHistoryPage(
+  // The gap closed, so the far cursor goes, and the turns in order load automatically again.
+  assert.deepEqual([apart.far?.generation, joined.far, joined.emptyRuns], [3, undefined, 0]);
+  assert.equal(afterHistoryRequest(joined, apart).emptyRuns, 0);
+  assert.equal(joined.cursor, c, 'the two cursors were joined');
+  const reread = afterHistoryPage(
     joined,
-    { kind: 'page', ...rest, cursor: 'c', ownedRange: { start: 100, end: 250 }, openRange: null },
+    { kind: 'page', ...rest, cursor: c, ownedRange: { start: 100, end: 250 }, openRange: null },
     tail,
     300,
-  ).history;
+  );
+  const covered = reread.history;
+  assert.equal(reread.added, 0, 'a page that only replaces far copies counts as new turns');
   assert.deepEqual(minutes(covered), [10, 11, 12, 20, 30]);
   assert.deepEqual(promptsOf(covered, [10, 11]), ['Changed', 'Changed'], 'a far copy stayed after the gap closed');
   const touching = read(far, [20], 300);
@@ -716,6 +776,126 @@ test('pages in order close the gap when they reach the far page, and each turn s
   const whole = read(far, [20], 0, null);
   assert.equal(whole.atBeginning, true);
   assert.equal(historyGap(whole.pages), undefined, 'the whole session is loaded and a gap is still drawn');
+});
+
+test('older pages extend the far page, and the reading in order stays as it was', () => {
+  const tail = page([50]);
+  const target = { ...page([20, 21]), cursor: farCursor(200), ownedRange: { start: 200, end: 300 } };
+  const inOrder = held<FarCursor>({ cursor: farCursor(700), requests: 2, emptyRuns: 1, oldestPageStart: 700 });
+  const jumped = admitFarPage(inOrder, target, tail, 3, 200);
+  const older = (from: SessionHistory<FarCursor>, minutes: number[], cursor: FarCursor | null) =>
+    afterFarPage(
+      from,
+      {
+        kind: 'page',
+        ...page(minutes, [minutes[0]]),
+        cursor,
+        ownedRange: { start: cursor?.pageEnd ?? 0, end: 200 },
+        openRange: null,
+      },
+      tail,
+      300,
+    ).history;
+  const next = farCursor(100, { heldRecords: [{ text: 'x'.repeat(50) }] });
+  const once = older(jumped, [18, 19], next);
+  const minutesOf = (history: SessionHistory<FarCursor>) =>
+    history.pages.map((held) => held.turns.map((held) => (held.startedAt - at(0)) / 60_000));
+  assert.deepEqual(minutesOf(once), [[18, 19, 20, 21]]);
+  assert.deepEqual(once.far, { cursor: next, generation: 3, requests: 1, emptyRuns: 0, failed: false });
+  const { pages: _pages, far: _far, usedAt: _at, ...rest } = once;
+  const { pages: _was, usedAt: _then, ...before } = inOrder;
+  assert.deepEqual(rest, before);
+  // The size grows by the new records and by those of the cursor. The turns from before are not measured again.
+  assert.equal(historyBytes(once.pages), historyBytes(jumped.pages) + historyPageBytes(page([18, 19], [18])) + 50);
+  // The page before a gap borders it with its newest turn only, and no turn takes a successor from another read.
+  assert.deepEqual(
+    turnsBeforeGap(once.pages).map((held) => held.startedAt),
+    [at(21)],
+  );
+  const successor = followingStart(once.pages);
+  assert.deepEqual(once.pages[0].turns.map(successor), [at(19), undefined, at(21), undefined]);
+  const stale = afterFarPage(once, { kind: 'stale' }, tail, 300).history;
+  assert.deepEqual([stale.far?.cursor, stale.far?.emptyRuns, stale.far?.failed], [next, 1, false]);
+  const failed = afterFarPage(once, { kind: 'failed' }, tail, 300).history;
+  assert.deepEqual([failed.far?.cursor, failed.far?.failed, failed.failed], [next, true, false]);
+  assert.equal(older(failed, [17], next).far?.failed, false);
+  const refused = withoutFarCursor(once);
+  assert.deepEqual([minutesOf(refused), refused.far?.cursor], [minutesOf(once), null]);
+  assert.equal(historyBytes(refused.pages), historyBytes(once.pages) - 50);
+  const whole = older(once, [16, 17], null);
+  assert.deepEqual([whole.atBeginning, whole.far?.cursor, historyGap(whole.pages)], [false, null, `sess:${at(21)}`]);
+  // A page in order that misses a far turn leaves that turn.
+  const closed = afterHistoryPage(
+    whole,
+    { kind: 'page', ...page([16, 17, 18, 19, 21]), cursor: null, ownedRange: { start: 0, end: 700 }, openRange: null },
+    tail,
+    400,
+  ).history;
+  assert.deepEqual(minutesOf(closed), [[16, 17, 18, 19, 21], [20]]);
+  assert.deepEqual([closed.far, closed.atBeginning], [undefined, true]);
+});
+
+test('a page before the far page asks for fewer turns when the far turns are large', () => {
+  const mib = 1024 * 1024;
+  for (const [bytes, turns] of [
+    [mib, 10],
+    [16 * mib, 2],
+    [160 * mib, 1],
+  ]) {
+    const read = { ...page([20, 21]), cursor: farCursor(100), ownedRange: { start: 100, end: 100 + bytes } };
+    assert.equal(farPageTurns(admitFarPage(held<FarCursor>(), read, page([50]), 1, 200)), turns);
+  }
+});
+
+test('accepted growth moves the far cursor with a rebase, a restart and an unchanged window', () => {
+  const target = { ...page([20]), cursor: farCursor(200), ownedRange: { start: 200, end: 300 } };
+  const tail = page([50]);
+  const current = { sessionId: 'sess', size: 950, mtimeMs: 6 };
+  const after = (over: Partial<SessionHistory<FarCursor>>, revision = current, cursor = target.cursor) =>
+    historyStateAfterRevision(admitFarPage(held(over), { ...target, cursor }, tail, 3, 200), revision, true, tail, 300)
+      ?.far?.cursor?.revision;
+  const moved = { size: 950, mtimeMs: 6 };
+  assert.deepEqual(after({ cursor: farCursor(700) }), moved);
+  assert.deepEqual(after({ cursor: farCursor(700), scanTailTurnKeys: ['gone'] }), moved);
+  assert.deepEqual(after({}, { ...current, size: 900, mtimeMs: 5 }), { size: 900, mtimeMs: 5 });
+  const compressed = farCursor(200, { bodyHash: 'h', revision: { size: 4000, mtimeMs: 5 } });
+  assert.deepEqual(after({}, current, compressed), { size: 4000, mtimeMs: 5 }, 'a file size replaced a decoded size');
+  assert.equal(after({}, { ...current, size: 800 }), undefined, 'a shorter file kept the far page');
+  // The cursor of a page that was read during the growth moves too, and a compressed one keeps its decoded size.
+  for (const [cursor, revision] of [
+    [farCursor(100), moved],
+    [
+      { ...compressed, revision: { size: 700, mtimeMs: 5 } },
+      { size: 700, mtimeMs: 5 },
+    ],
+  ] as const) {
+    const jumped = { ...admitFarPage(held<FarCursor>(), target, tail, 3, 200), ...moved };
+    const read = { ...page([19]), cursor, ownedRange: { start: 100, end: 200 }, openRange: null };
+    const { history } = afterFarPage(jumped, { kind: 'page', ...read }, tail, 300);
+    assert.deepEqual(history.far?.cursor?.revision, revision);
+  }
+});
+
+test('the controls of the two parts wait for each other and keep their own tokens', () => {
+  const far = { cursor: farCursor(200), generation: 3, requests: 2, emptyRuns: 0, failed: false };
+  const state = { busy: false, waits: false, loadedTurns: 4 };
+  const load = farHistoryControl('sess', far, state);
+  assert.deepEqual(load, {
+    kind: 'load',
+    label: 'Load older turns',
+    name: 'Load older turns. 4 turns loaded now.',
+    auto: true,
+    token: 'sess:far:3:2',
+    part: 3,
+  });
+  assert.equal(farHistoryControl('sess', far, { ...state, waits: true })?.auto, false);
+  assert.equal(farHistoryControl('sess', { ...far, emptyRuns: 3 }, state)?.auto, false);
+  assert.equal(farHistoryControl('sess', { ...far, failed: true }, state)?.kind, 'retry');
+  assert.equal(farHistoryControl('sess', { ...far, cursor: null }, state), null);
+  assert.notEqual(farHistoryControl('sess', { ...far, generation: 4 }, state)?.token, load?.token);
+  assert.equal(historyPartReads({ far: 3 }, undefined), false);
+  assert.equal(historyPartReads({ far: 3, next: {} }, undefined), true);
+  assert.equal(historyPartReads({ next: { far: 3 } }, 3), true);
 });
 
 test('the start of the loaded turns is the lowest byte of the window and the kept pages', () => {
@@ -2110,12 +2290,105 @@ for (const source of ['claude', 'codex'] as const) {
         whole.compactions.filter((entry) => entry.at >= whole.turns[first].startedAt && entry.at < startOf(index + 2)),
         `the compactions of turn ${index + 1}`,
       );
-      assert.equal(page.nextOlderCursor, null);
       assert.equal(page.settledBy, index + 1 < 50 ? 'turns' : 'end', `what settles turn ${index + 1}`);
       const text = fs.readFileSync(file, 'utf8');
       const next = text.indexOf(`"timestamp":"${stamp((index + 2) * 10)}"`);
       const nextStart = next < 0 ? text.length : text.lastIndexOf('\n', next) + 1;
       assert.equal(page.ownedRange.end, nextStart, `the end of turn ${index + 1}`);
+    }
+  });
+
+  test(`pages from the cursor of a ${source} target continue it as pages in order do`, async () => {
+    // Every ninth turn holds a compaction. The Claude session has a subagent whose notice comes three turns later. The
+    // Codex session has turns that a dated context in the next turn proves copied.
+    const compacts = (index: number) => index % 9 === 0;
+    const copied = (index: number) => source === 'codex' && index % 11 === 0;
+    const launch: TargetRecord = {
+      type: 'assistant',
+      timestamp: stamp(170.5),
+      message: {
+        role: 'assistant',
+        id: 'launch',
+        model: 'claude-opus-5',
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'bg4', name: 'Agent', input: { description: 'Trace the submit path' } }],
+      },
+    };
+    let copy: TargetRecord[] = [];
+    const sessionOf = (bodyBytes: number) =>
+      targetSession(
+        source,
+        60,
+        (index, records) => {
+          const held = copy;
+          copy = [];
+          let changed = records;
+          if (copied(index)) {
+            const context = records.find((record) => record.type === 'turn_context')!;
+            copy = [
+              {
+                ...context,
+                timestamp: stamp(index * 10 + 11),
+                payload: { ...context.payload, current_date: '2026-01-01' },
+              },
+            ];
+            changed = records.filter((record) => record !== context);
+          }
+          if (held.length) changed = [...changed.slice(0, 2), ...held, ...changed.slice(2)];
+          if (compacts(index))
+            changed = [...changed.slice(0, -1), ...compactionRecords(source, index * 10 + 2), ...changed.slice(-1)];
+          if (source === 'claude' && index === 17) changed = [changed[0], launch, ...changed.slice(1)];
+          if (source === 'claude' && index === 20) changed = [...changed, noticeRecord(205)];
+          return changed;
+        },
+        bodyBytes,
+      );
+    // The context that earlier subagents still hold depends on how far before its page a read starts, for ordinary pages
+    // of different sizes too.
+    const known = <T extends Turn | Compaction>({ subagentContext: _subagentContext, ...record }: T) => record;
+    // Small turns lie inside one read. The large ones start the page read before the Claude lead ends.
+    for (const [bodyBytes, chunkBytes, targets] of [
+      [200, 700, undefined],
+      [400_000, 1024 * 1024, [12, 28, 31, 45]],
+    ] as const) {
+      const file = sessionOf(bodyBytes);
+      const whole = await pagesInOrder(source, file);
+      assert.equal(whole.turns.length, source === 'codex' ? 55 : 60);
+      if (source === 'claude') assert.equal(whole.turns[16].agents[0]?.status, 'completed');
+      for (const [index, turn] of whole.turns.entries()) {
+        if (targets && !(targets as readonly number[]).includes(index)) continue;
+        const page = await targetPage(source, file, { startedAt: turn.startedAt }, { chunkBytes });
+        const turns = [...page.turns];
+        const compactions = [...page.compactions];
+        let cursor = page.nextOlderCursor as HistoryCursor | null;
+        let end = page.ownedRange.start;
+        assert.equal(cursor === null, end === 0, `turn ${index + 1} has a cursor above byte zero only`);
+        for (let read = 0; cursor; read++) {
+          const options = { chunkBytes, targetTurns: [1, 4, 10, 2][(index + read) % 4] };
+          const result: SemanticHistoryResult =
+            source === 'claude'
+              ? await readClaudeHistoryPageAsync(file, 'sess', cursor as ClaudeHistoryCursor, options)
+              : await readCodexHistoryPageAsync(file, 'sess', cursor as CodexHistoryCursor, options);
+          assert.ok(result.kind === 'page');
+          assert.equal(result.page.ownedRange.end, end, 'a page ends where the page before it starts');
+          assert.ok(result.page.turns.length <= options.targetTurns);
+          turns.unshift(...result.page.turns);
+          compactions.unshift(...result.page.compactions);
+          end = result.page.ownedRange.start;
+          cursor = result.page.nextOlderCursor as HistoryCursor | null;
+        }
+        assert.equal(end, 0);
+        assert.deepStrictEqual(
+          turns.map(known),
+          whole.turns.slice(0, index + 1).map(known),
+          `the turns up to turn ${index + 1}`,
+        );
+        assert.deepStrictEqual(
+          compactions.map(known),
+          whole.compactions.filter((entry) => entry.at < (whole.turns[index + 1]?.startedAt ?? Infinity)).map(known),
+          `the compactions up to turn ${index + 1}`,
+        );
+      }
     }
   });
 
@@ -2858,31 +3131,31 @@ test('a target read checks the bytes at its start and does not depend on the cou
   const line = (time: number, fill = 'x') => JSON.stringify({ time, fill: fill.repeat(300) }) + '\n';
   const body = Array.from({ length: 60 }, (_, index) => line(1000 + index)).join('');
   const timeOf = (text: string) => (text ? (JSON.parse(text) as { time: number }).time : null);
+  const adapterOf = (act: () => void = () => {}): SemanticSourceAdapter<null> => ({
+    source: 'codex',
+    // Runs after the search and before the page read.
+    initialState: () => {
+      act();
+      return null;
+    },
+    accepts: (record) => record.text.length > 0,
+    parse: (records) => ({
+      turns: records.map((record) => ({
+        turn: { ...turn(), startedAt: timeOf(record.text)! },
+        start: record.start,
+        end: record.end,
+      })),
+      compactions: [],
+      openRange: null,
+      adapterState: null,
+    }),
+  });
   const read = (act: () => void, counted = (records: number) => records, limits: TargetOptions['limits'] = {}) => {
     fs.writeFileSync(file, body);
-    const adapter: SemanticSourceAdapter<null> = {
-      source: 'codex',
-      // Runs after the search and before the page read.
-      initialState: () => {
-        act();
-        return null;
-      },
-      accepts: (record) => record.text.length > 0,
-      parse: (records) => ({
-        turns: records.map((record) => ({
-          turn: { ...turn(), startedAt: timeOf(record.text)! },
-          start: record.start,
-          end: record.end,
-        })),
-        compactions: [],
-        openRange: null,
-        adapterState: null,
-      }),
-    };
     return readSemanticHistoryTargetAsync(
       file,
       'sess',
-      () => adapter,
+      () => adapterOf(act),
       {
         recordTime: (record) => timeOf(record.text),
         countStarts: (records) => counted(records.length),
@@ -2916,6 +3189,50 @@ test('a target read checks the bytes at its start and does not depend on the cou
       Array.from({ length: returned }, (_, index) => 1021 - returned + index),
     );
     assert.equal(other?.ownedRange.end, page.page?.ownedRange.end);
+    assert.equal(other?.nextOlderCursor?.pageEnd, other?.ownedRange.start, 'the cursor left out a turn of the scan');
+    const rest = readSemanticHistoryPage(
+      file,
+      'sess',
+      adapterOf(),
+      other!.nextOlderCursor as SourceHistoryCursor<null>,
+      {
+        targetTurns: 100,
+      },
+    );
+    assert.deepStrictEqual(
+      rest.page?.turns.map((entry) => entry.startedAt),
+      Array.from({ length: 21 - returned }, (_, index) => 1000 + index),
+    );
+    assert.equal(rest.page?.nextOlderCursor, null);
+  }
+  // The host accepts growth while a far read runs. The next read compares the bytes that the returned cursor holds, and a
+  // cursor without bytes moves to the accepted size.
+  const { page: target } = await read(() => {});
+  const first = target!.nextOlderCursor as SourceHistoryCursor<null>;
+  assert.ok(first.firstBytes?.bytes.length);
+  const bare = { ...first, end: first.pageEnd, heldRecords: [], firstBytes: undefined };
+  const cut = first.pageEnd - 100;
+  const partial = { ...bare, end: cut, fragment: Buffer.from(body.slice(cut, first.pageEnd)) };
+  for (const [cursor, rewritten] of [
+    [first, false],
+    [first, true],
+    [partial, false],
+    [partial, true],
+    [bare, false],
+  ] as const) {
+    fs.writeFileSync(file, (rewritten ? body.replaceAll('x', 'y') : body) + line(1060));
+    const { size, mtimeMs } = fs.statSync(file);
+    const answer = { ...target!, cursor };
+    const none = { turns: [], compactions: [] };
+    const jumped = admitFarPage(held<typeof first>({ size, mtimeMs }), answer, none, 1, 200);
+    const older = afterFarPage(jumped, { ...answer, kind: 'page', openRange: null }, none, 200).history;
+    for (const { far } of [jumped, older]) {
+      const next = readSemanticHistoryPage(file, 'sess', adapterOf(), far!.cursor, { targetTurns: 2 });
+      assert.deepStrictEqual(
+        next.kind === 'stale' ? next.reason : next.page?.turns.map((entry) => entry.startedAt),
+        rewritten ? 'content' : [1008, 1009],
+      );
+    }
   }
   // The older turns are those that fit in the page budget, and a count of zero does not stop the read.
   const lineBytes = Buffer.byteLength(line(1020));

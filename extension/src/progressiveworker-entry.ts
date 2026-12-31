@@ -2905,14 +2905,14 @@ async function execute(
             session.file,
             session.sessionId,
             request.cursor as ClaudeHistoryCursor | null,
-            { signal, targetTurns: 20, heldRevision },
+            { signal, targetTurns: request.targetTurns ?? 20, heldRevision },
             options,
           )
         : await readCodexHistoryPageAsync(
             session.file,
             session.sessionId,
             request.cursor as CodexHistoryCursor | null,
-            { signal, targetTurns: 20, heldRevision, ...bodyOptions },
+            { signal, targetTurns: request.targetTurns ?? 20, heldRevision, ...bodyOptions },
             options,
           ));
     if (result.kind === 'miss')

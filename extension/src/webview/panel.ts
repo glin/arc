@@ -431,7 +431,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     const transient = transientSessionOf(usageState);
     const retained = transient ? { cards: [], sessions: [], transient: transient, showing: showing } : undefined;
     syncCompactControls(sessions, showing);
-    const footers = history.footers(olderHistory);
+    const footers = history.footers(olderHistory, showing);
     // The search root survives redraws, preserving focus on unchanged result rows.
     if (searchRenderer.draw(showing || '')) {
       timelineRenderer.showForeign([searchRenderer.element], footers, retained, showing);

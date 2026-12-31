@@ -21,7 +21,8 @@ interface HistoryOptions {
 }
 
 export interface HistoryOwner {
-  footers(control: PanelOlderHistory): Node[];
+  // `showing` is the session on show, also when it has no control.
+  footers(control: PanelOlderHistory, showing: string | null): Node[];
   drawn(nodes: readonly Node[]): void;
   readonly firstProjectButton: HTMLButtonElement;
   empty(diagnosis: PanelDiagnosis | null, sessions: readonly PanelSessionRow[], firstProject: boolean): Node[];
@@ -42,7 +43,11 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
   firstProjectButton.addEventListener('click', options.startFirstProject);
   let footerPrint: string | null = null;
   let footerNodes: Node[] = [];
-  let olderSeen: string | null = null;
+  let shown: string | null = null;
+  // The last token that each part sent, for the turns in order and for the turns before the far page. The host ends a read
+  // when the reader leaves its session, and the token can be the same after the return, so another session clears them.
+  let olderSeen: { order?: string; far?: string } = {};
+  const partOf = (control: HistoryControl) => (control.part === undefined ? 'order' : 'far');
   let olderObserver: IntersectionObserver | null = null;
   let olderControl: HistoryControl | null = null;
   let olderNode: HTMLElement | null = null;
@@ -52,12 +57,18 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
     if (!control.session || !control.token) {
       return;
     }
-    olderSeen = control.token;
+    olderSeen[partOf(control)] = control.token;
     options.onOlderRequest(source);
-    options.sendToHost({ type: 'loadOlder', session: control.session, token: control.token });
+    options.sendToHost({
+      type: 'loadOlder',
+      session: control.session,
+      token: control.token,
+      ...(control.part === undefined ? {} : { part: control.part }),
+      ...(source === 'auto' ? { auto: true } : {}),
+    });
   };
   const askForOlder = (control: HistoryControl | null) => {
-    if (!control?.auto || !control.token || !control.session || olderSeen === control.token) {
+    if (!control?.auto || !control.token || !control.session || olderSeen[partOf(control)] === control.token) {
       return;
     }
     sendOlderRequest(control, 'auto');
@@ -90,22 +101,27 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
       olderObserver.observe(node);
     }
   };
-  const olderRow = (control: HistoryControl): HTMLElement => {
+  // A redraw returns the focus to the control with the same `id`.
+  const olderRow = (control: HistoryControl, id = 'olderHistory'): HTMLElement => {
     const name = control.name || control.label;
     if (control.kind !== 'load' && control.kind !== 'retry') {
       const note = el('div', 'deeper-note', control.label);
-      actionable(note, name === control.label ? null : name, 'olderHistory');
+      actionable(note, name === control.label ? null : name, id);
       note.tabIndex = -1;
       note.setAttribute('role', 'status');
       return note;
     }
     const button = el('button', 'deeper', control.label);
-    actionable(button, name === control.label ? null : name, 'olderHistory', () => sendOlderRequest(control, 'press'));
+    actionable(button, name === control.label ? null : name, id, () => sendOlderRequest(control, 'press'));
     controls.set(button, control);
     return button;
   };
   return {
-    footers(control) {
+    footers(control, showing) {
+      if (showing !== shown) {
+        shown = showing;
+        olderSeen = {};
+      }
       const print = JSON.stringify(
         control && [
           control.kind,
@@ -116,6 +132,7 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
           control.session,
           control.gap,
           control.newest?.label,
+          control.end,
         ],
       );
       if (print === footerPrint) return footerNodes;
@@ -124,7 +141,8 @@ export function createHistoryOwner(options: HistoryOptions): HistoryOwner {
       if (row && control.gap !== undefined) {
         const gap = el('div', 'gaprow');
         gap.append(el('span', 'deeper-note', BOOKMARK_WORDS.gap), ' ', row);
-        footerNodes = control.newest ? [gap, olderRow(control.newest)] : [gap];
+        const end = control.newest ?? control.end;
+        footerNodes = end ? [gap, olderRow(end, 'olderHistoryEnd')] : [gap];
       } else {
         footerNodes = row ? [row] : [];
       }

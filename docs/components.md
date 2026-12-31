@@ -124,7 +124,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `claudehistory.ts` | Claude semantic-page, target-turn and forward-checkpoint adapter, with resumable revisioned model-attachment recovery | no |
 | `codexrejection.ts` | Reads the commands that Codex rejected before they ran from the output of the script that asked for them | no |
 | `codexhistory.ts` | Codex semantic-page, target-turn and forward-checkpoint adapter, the search for the service tier before a window or page, bounded display-model recovery, and bounded raw parent/child commit ownership coverage | no |
-| `historypages.ts` | Per-session older-history pages, finished turns and compactions displaced from an accepted window of a session that a panel shows, the retention budget, the far page of a bookmark jump and its gap, and the older-turns control | no |
+| `historypages.ts` | Per-session older-history pages, finished turns and compactions displaced from an accepted window of a session that a panel shows, the retention budget, the far page of a bookmark jump, its gap and the pages before it, and the older-turns controls | no |
 | `turnview.ts` | Saved panel state, parse budgets, list selection, empty states, and re-exports | no |
 | `turncard.ts` | Reduces a turn to the card the panel draws, places each compaction below the turn that holds or follows from it, merges each child's recorded files and commits into the card's own rows with the child's session, names each commit's repository and branch, and re-exports shared card-menu projections, turn status rules, and delegated prompt text | no |
 | `turncomments.ts` | Normalizes, stores, and emits comments, then re-exports shared comment rules | no |

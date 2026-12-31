@@ -4309,7 +4309,7 @@ import { claudeSkillPath } from './claudeskillpath.ts';
 import { GuardedAttempt, PROMPT_STOPPED, PromptUnconfirmed, type PromptEntry } from './agentwire.ts';
 import { drawnSessionCards } from './sessiondetails.ts';
 import { railPayload, renderPayload, selectionPayload } from './payload.ts';
-import { historyGap, olderHistoryControl, olderHistoryPossible } from './historypages.ts';
+import { historyGap, historyPartReads, olderHistoryControl, olderHistoryPossible } from './historypages.ts';
 import {
   callSources,
   cssContract,
@@ -15345,6 +15345,7 @@ test('a session list post carries the cost form of the shown session only', () =
     'newestTurnLoading',
     'olderHistoryControl',
     'historyGap',
+    'historyPartReads',
     'olderHistoryPossible',
     'emptyTimeline',
     'readSetting',
@@ -15367,6 +15368,7 @@ test('a session list post carries the cost form of the shown session only', () =
     newestTurnLoading,
     olderHistoryControl,
     historyGap,
+    historyPartReads,
     olderHistoryPossible,
     emptyTimeline,
     (name: string) => (name === 'maxSessions' ? 50 : 'compact'),
@@ -24716,6 +24718,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
     'newestTurnLoading',
     'olderHistoryControl',
     'historyGap',
+    'historyPartReads',
     'olderHistoryPossible',
     'emptyTimeline',
     'readSetting',
@@ -24735,6 +24738,7 @@ test('the live Codex subagent route keeps each panel on the place its shared tra
     newestTurnLoading,
     olderHistoryControl,
     historyGap,
+    historyPartReads,
     olderHistoryPossible,
     emptyTimeline,
     (name: string) => (name === 'maxSessions' ? 50 : 'compact'),
@@ -28518,12 +28522,14 @@ test('showing one session stages that session ahead of retained recent data', ()
 });
 
 test('one older page is read at a time, for the session on screen alone', () => {
-  const from = panelHostSource.indexOf('private async loadOlderHistory(sessionId: string): Promise<void> {');
+  const from = panelHostSource.indexOf(
+    'private async loadOlderHistory(sessionId: string, far?: number): Promise<void> {',
+  );
   assert.notEqual(from, -1, 'older history is requested some other way, so this guard is blind');
   const body = memberFrom(panelHostSource, from);
   sourceMatch(
     body,
-    /if \(this\.historyRequest\) \{ return; \}/,
+    /const running = this\.historyRequest; if \(running\) \{[\s\S]*?return; \}/,
     'a second request runs beside the first, reading the same bytes and merging the same turns',
   );
   sourceMatch(
@@ -28548,7 +28554,7 @@ test('one older page is read at a time, for the session on screen alone', () => 
   );
   sourceMatch(
     body,
-    /if \(!historyRequestContinues\(outcome, applied\)\) \{ break; \}/,
+    /if \(far !== undefined \|\| !historyRequestContinues\(outcome, applied\)\) \{ break; \}/,
     'the rule that ends a request is written here, where no test can run it',
   );
   sourceMatch(
@@ -28558,7 +28564,7 @@ test('one older page is read at a time, for the session on screen alone', () => 
   );
   sourceMatch(
     body,
-    /if \(settled\) \{ this\.history\.set\(sessionId, afterHistoryRequest\(settled, before\)\); \}/,
+    /if \(settled && far === undefined\) \{ this\.history\.set\(sessionId, afterHistoryRequest\(settled, before\)\); \}/,
     'the automatic trigger is bounded by the reads inside one request rather than by requests',
   );
   // Read the current history state again after awaiting a page.
@@ -39643,7 +39649,7 @@ test('selection and accepted worker results avoid unnecessary catalog walks', ()
   const reusing = [...panelHostSource.matchAll(/this\.refresh(?:From|As)\('[^']+', (?:true|false), true\b/g)];
   assert.equal(
     reusing.length,
-    31,
+    33,
     `${reusing.length} refresh callers reuse the held catalog. Selection, older-page loading, bookmark jumps, ` +
       'the accepted selected-worker follow-up, row delta recovery, repeated-record coverage, the listing after the cold opening pass, a poll at unchanged ' +
       'directories, a compressed facts batch, the redraw of a shown row that a batch changed, and the commit and model list updates, which change cards and no session row, must not repeat catalog enumeration.',
@@ -39673,7 +39679,9 @@ test('selection and accepted worker results avoid unnecessary catalog walks', ()
     'rail enrichment cannot reuse the held catalog or name the files that stale metadata outran',
   );
   // Older-history loading requests an immediate selected-only refresh.
-  const olderAt = panelHostSource.indexOf('private async loadOlderHistory(sessionId: string): Promise<void> {');
+  const olderAt = panelHostSource.indexOf(
+    'private async loadOlderHistory(sessionId: string, far?: number): Promise<void> {',
+  );
   assert.notEqual(olderAt, -1, 'older history is requested some other way, so this guard is blind');
   const older = memberFrom(panelHostSource, olderAt);
   sourceMatch(

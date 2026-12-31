@@ -453,6 +453,12 @@ import {
   historyRecordsOutside,
   followingStart,
   historyGap,
+  afterFarPage,
+  farHistoryControl,
+  olderHistoryToken,
+  farPageTurns,
+  historyPartReads,
+  withoutFarCursor,
   admitFarPage,
   loadedHistoryStart,
   loadedTurn,
@@ -528,7 +534,7 @@ import { storedAssetsForPrompt } from './promptassets';
 import { emptyTrail, renamePlace, visitPlace } from './turnplaces';
 import { adoptLabelSession, labelsOf } from './turnlabels';
 import { isSearch, searchScope, searchScopeName, searchTurns, type SearchEntry } from './turnsearch.ts';
-import { dispatchPanelToHost, parsePanelToHost } from './webview/protocol.ts';
+import { dispatchPanelToHost, parsePanelToHost, type PanelToHost } from './webview/protocol.ts';
 import { createHistoryOwner } from './webview/history-control.ts';
 import { createSelectionPaint } from './webview/selection-paint.ts';
 import {
@@ -8112,7 +8118,7 @@ function completeDiscoveryHarness(
     const RAIL_NAME_LIMIT = 200; const COMPRESSED_ROWS_APPLY_MS = 2_000;
     const TRANSCRIPT_TURN_LIMIT = 40; const TRANSCRIPT_TAIL_BYTES = 1024;
     const renderPayload = ${scope.realRenderPayload ? 'realRenderPayload' : "(value) => ({ type: 'render', ...value, ...value.rail })"}; const olderHistoryPossible = () => false;
-    const olderHistoryControl = ({ gap }) => (gap === undefined ? null : { kind: 'load', label: '', gap }); const syntheticDraftRows = ${scope.rowDrafts ? 'rowDrafts' : "(drafts) => drafts.map((draft) => ({ ...draft, id: draft.draftId, label: 'New session' }))"};
+    const olderHistoryControl = ({ gap, busy }) => (gap === undefined ? null : { kind: busy ? 'busy' : 'load', label: '', gap }); const syntheticDraftRows = ${scope.rowDrafts ? 'rowDrafts' : "(drafts) => drafts.map((draft) => ({ ...draft, id: draft.draftId, label: 'New session' }))"};
     const prunePlaces = (trail) => trail; const visitPlace = (trail) => trail;
     let railPayload = () => ({ rail: [], labels: [], views: [], railFilters: [], stats: {} });
     export class Harness {
@@ -8263,6 +8269,12 @@ function completeDiscoveryHarness(
     'followingStart',
     'turnKey',
     'historyGap',
+    'afterFarPage',
+    'farHistoryControl',
+    'olderHistoryToken',
+    'farPageTurns',
+    'historyPartReads',
+    'withoutFarCursor',
     'admitFarPage',
     'loadedHistoryStart',
     'loadedTurn',
@@ -8345,6 +8357,12 @@ function completeDiscoveryHarness(
     followingStart,
     turnKey,
     historyGap,
+    afterFarPage,
+    farHistoryControl,
+    olderHistoryToken,
+    farPageTurns,
+    historyPartReads,
+    withoutFarCursor,
     admitFarPage,
     loadedHistoryStart,
     loadedTurn,
@@ -8824,6 +8842,12 @@ function selectedWindowHarness(
     'followingStart',
     'turnKey',
     'historyGap',
+    'afterFarPage',
+    'farHistoryControl',
+    'olderHistoryToken',
+    'farPageTurns',
+    'historyPartReads',
+    'withoutFarCursor',
     'admitFarPage',
     'loadedHistoryStart',
     'loadedTurn',
@@ -8895,6 +8919,12 @@ function selectedWindowHarness(
     followingStart,
     turnKey,
     historyGap,
+    afterFarPage,
+    farHistoryControl,
+    olderHistoryToken,
+    farPageTurns,
+    historyPartReads,
+    withoutFarCursor,
     admitFarPage,
     loadedHistoryStart,
     loadedTurn,
@@ -14038,6 +14068,77 @@ test('loading older turns repaints the selected panel while a catalog refresh is
   assert.equal(queued, 0, 'the older-turn status waited behind the busy catalog refresh');
 });
 
+type OlderRequest = Extract<PanelToHost, { type: 'loadOlder' }>;
+
+// The older-turns controls of one panel, without a page. `intersect` brings the last one into view.
+function olderFooter(send: (message: OlderRequest) => void) {
+  class Button extends EventTarget {
+    dataset = {};
+    setAttribute() {}
+    append() {}
+  }
+  const sources: string[] = [];
+  let intersect: (() => void) | undefined;
+  const footer = createHistoryOwner({
+    document: { createElement: () => new Button() } as unknown as Document,
+    sendToHost: (message) => {
+      assert.ok(message.type === 'loadOlder');
+      send(message);
+    },
+    onOlderRequest: (source) => sources.push(source),
+    hidden: new Set(),
+    hiddenEmpty: '',
+    startFirstProject: () => {},
+    observe: (_target, callback) =>
+      ({
+        observe() {
+          intersect = () =>
+            callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        },
+        disconnect() {
+          intersect = undefined;
+        },
+      }) as unknown as IntersectionObserver,
+  });
+  return { footer, sources, intersect: () => intersect?.() };
+}
+
+// A panel that shows one session of a host. `draw` takes the controls from the state of the host. `scroll` brings the end
+// of the list into view and returns the requests that the panel sent for it, which the test delivers. `leave` shows a
+// session without a control.
+function olderPanel(provider: any, sessionId: string) {
+  let sent: OlderRequest[] = [];
+  const { footer, intersect } = olderFooter((message) => sent.push(message));
+  const draw = () => {
+    const held = provider.history.get(sessionId) as SessionHistory<unknown> | undefined;
+    const request = provider.historyRequest;
+    const { loadedTurns } = provider.readWindows.get(sessionId);
+    const control = olderHistoryControl({
+      sessionId,
+      possible: true,
+      paged: !!held?.requests,
+      atBeginning: held?.atBeginning ?? false,
+      busy: request?.sessionId === sessionId && historyPartReads(request, undefined),
+      waits: !!request && request.sessionId !== sessionId,
+      failed: held?.failed ?? false,
+      emptyRuns: held?.emptyRuns ?? 0,
+      requests: held?.requests ?? 0,
+      loadedTurns,
+      gap: historyGap(held?.pages ?? []),
+    });
+    const end = provider.farControl(sessionId, loadedTurns);
+    footer.drawn(footer.footers(control && { ...control, session: sessionId, ...(end && { end }) }, sessionId));
+  };
+  const leave = () => footer.drawn(footer.footers(null, 'without control'));
+  const scroll = () => {
+    sent = [];
+    intersect();
+    return sent;
+  };
+  draw();
+  return { draw, scroll, leave };
+}
+
 function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
   const provider = selectedWindowHarness(
     async () => null,
@@ -14122,33 +14223,10 @@ function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
     provider.cache.set(session.file, { revision: next.revision, read: next.value.read });
   };
 
-  class Button extends EventTarget {
-    dataset = {};
-    setAttribute() {}
-  }
   const posts: string[] = [];
-  const sources: string[] = [];
-  let intersect: (() => void) | undefined;
-  const footer = createHistoryOwner({
-    document: { createElement: () => new Button() } as unknown as Document,
-    sendToHost: (message) => {
-      assert.ok(message.type === 'loadOlder' && message.session === session.sessionId && message.token);
-      posts.push(message.token);
-    },
-    onOlderRequest: (source) => sources.push(source),
-    hidden: new Set(),
-    hiddenEmpty: '',
-    startFirstProject: () => {},
-    observe: (_target, callback) =>
-      ({
-        observe() {
-          intersect = () =>
-            callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
-        },
-        disconnect() {
-          intersect = undefined;
-        },
-      }) as unknown as IntersectionObserver,
+  const { footer, sources, intersect } = olderFooter((message) => {
+    assert.ok(message.session === session.sessionId && message.token);
+    posts.push(message.token);
   });
   const request = async (explicit = false) => {
     const state = current();
@@ -14163,14 +14241,14 @@ function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
       requests: state.requests,
       loadedTurns: tail.turns.length + historyRecordsOutside(state.pages, tail).turns.length,
     });
-    const nodes = footer.footers(control && { ...control, session: session.sessionId });
+    const nodes = footer.footers(control && { ...control, session: session.sessionId }, session.sessionId);
     footer.drawn(nodes);
     const before = posts.length;
     if (explicit) {
       nodes[0].dispatchEvent(new Event('click'));
     } else {
-      intersect?.();
-      intersect?.();
+      intersect();
+      intersect();
     }
     if (posts.length === before) return false;
     assert.equal(posts.length, before + 1);
@@ -14200,7 +14278,15 @@ function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
 
 // One session whose tail holds a turn at 100. The worker answers a target request and each page request in turn.
 function bookmarkJumpFixture() {
-  const fixture = olderFooterFixture(false, ['loadBookmarkedTurn', 'readHistoryTarget', 'countHistoryAttempt']);
+  const fixture = olderFooterFixture(false, [
+    'loadBookmarkedTurn',
+    'readHistoryTarget',
+    'countHistoryAttempt',
+    'requestOlderHistory',
+    'stopBookmarkJump',
+    'farControl',
+    'trimOlderHistory',
+  ]);
   const { provider, session } = fixture;
   const at = (startedAt: number, promptId?: string) =>
     turn({
@@ -14247,7 +14333,9 @@ function bookmarkJumpFixture() {
   };
 }
 
-const orderedPage = (turns: Turn[], start: number, end: number, cursor: unknown = { pageEnd: start }) =>
+const pageCursor = (pageEnd: number) => ({ pageEnd, revision: {}, fragment: Buffer.alloc(0), heldRecords: [] });
+
+const orderedPage = (turns: Turn[], start: number, end: number, cursor: unknown = pageCursor(start)) =>
   ({
     kind: 'page',
     turns,
@@ -14268,6 +14356,305 @@ test('a jump to a far turn loads its page alone, and a second jump takes its pla
   assert.equal(provider.historyRequest, null);
   assert.equal(await jump(4), 'loaded');
   assert.deepEqual(requests, [20, 5], 'a loaded turn was read again');
+});
+
+// A session with a far page of the turns 20 and 21 whose cursor starts at byte 200. A held read answers when the test
+// releases it.
+async function farPageFixture() {
+  const fixture = bookmarkJumpFixture();
+  const { provider, session, at, target, jump, current } = fixture;
+  target(orderedPage([at(20), at(21)], 200, 300, { ...pageCursor(200), revision: provider.revisionOf(session) }));
+  assert.equal(await jump(21), 'loaded');
+  const reads: { cursor: any; targetTurns?: number; answer: (page: HistoryPageOutcome<any> | null) => void }[] = [];
+  const answerTarget = provider.progressiveWorker.run;
+  provider.progressiveWorker.run = (request: any, generation: number, signal: AbortSignal) =>
+    request.target
+      ? answerTarget(request, generation)
+      : new Promise((resolve) => {
+          const { cursor, targetTurns } = request;
+          const answer = (page: HistoryPageOutcome<any> | null) =>
+            resolve(
+              page && {
+                generation,
+                revision: provider.revisionOf(session),
+                value: { kind: 'page', page, recoveryBytes: 0 },
+              },
+            );
+          signal.addEventListener('abort', () => answer(null));
+          reads.push({ cursor, targetTurns, answer });
+        });
+  const far = () => current().far!;
+  const load = (part?: number): Promise<void> => provider.loadOlderHistory(session.sessionId, part);
+  return { ...fixture, reads, far, load };
+}
+
+test('older turns load before a far page from its own cursor, and the reading in order stays where it was', async () => {
+  const { load, far, reads, at, starts, current, append, provider } = await farPageFixture();
+  const before = current();
+  const first = load(far().generation);
+  assert.equal(reads[0].cursor.pageEnd, 200);
+  assert.equal(reads[0].targetTurns, 10);
+  // The file grows during the read, and again after it.
+  const { revision } = reads[0].cursor;
+  append();
+  reads[0].answer(orderedPage([at(18), at(19)], 100, 200, { ...pageCursor(100), revision }));
+  await first;
+  assert.deepEqual(starts(), [18, 19, 20, 21]);
+  assert.equal(far().cursor!.revision.size, 1100);
+  append();
+  const second = load(far().generation);
+  assert.deepEqual([reads[1].cursor.pageEnd, reads[1].cursor.revision.size], [100, 1200]);
+  reads[1].answer(orderedPage([at(17)], 0, 100, null));
+  await second;
+  assert.deepEqual(starts(), [17, 18, 19, 20, 21]);
+  assert.deepEqual(
+    [current().cursor, current().requests, current().atBeginning],
+    [before.cursor, before.requests, false],
+  );
+  // Nothing is left to load there, and the request does not fall through to the turns in order.
+  let refreshes = 0;
+  provider.refreshFrom = () => refreshes++;
+  await load(far().generation);
+  await load(far().generation + 1);
+  assert.deepEqual([reads.length, provider.historyRequest, refreshes], [2, null, 0]);
+});
+
+test('a second jump during a far read takes the place of the far page only once it loads', async () => {
+  const { load, far, reads, at, starts, current, jump, miss, target } = await farPageFixture();
+  const first = far();
+  const running = load(first.generation);
+  miss('absent');
+  assert.equal(await jump(7), 'absent');
+  await running;
+  assert.deepEqual([starts(), far().requests, far().emptyRuns], [[20, 21], first.requests + 1, 0]);
+  assert.equal(far().failed, false, 'an aborted read shows the retry');
+  assert.equal(current().requests, 0, 'the aborted far read counts for the turns in order');
+  // Two turns of this page share a start, and only the first one is kept.
+  target(orderedPage([at(4, 'one'), at(4, 'two')], 40, 60));
+  assert.equal(await jump(4, 'two'), 'absent');
+  assert.deepEqual([starts(), current().far?.generation], [[20, 21], first.generation], 'a failed jump took the turns');
+  const again = load(first.generation);
+  target(orderedPage([at(4), at(5)], 40, 60));
+  assert.equal(await jump(5), 'loaded');
+  reads[1].answer(orderedPage([at(19)], 100, 200));
+  await again;
+  assert.deepEqual([starts(), far().cursor!.pageEnd, far().requests], [[4, 5], 40, 0]);
+  assert.notEqual(far().generation, first.generation);
+  await load(first.generation);
+  assert.equal(reads.length, 2, 'a request for the first far page read the second one');
+});
+
+test('a jump to a loaded turn leaves the running far read alone', async () => {
+  const { load, far, reads, at, starts, jump } = await farPageFixture();
+  const running = load(far().generation);
+  assert.equal(await jump(20), 'loaded');
+  reads[0].answer(orderedPage([at(19)], 100, 200));
+  await running;
+  assert.deepEqual(starts(), [19, 20, 21]);
+});
+
+test('a press on one part waits while the other part reads, and runs once if its part is still there', async () => {
+  const { load, far, reads, at, starts, provider } = await farPageFixture();
+  const running = load(far().generation);
+  // A second panel asks for the part that already reads.
+  await load(far().generation);
+  await load();
+  await load();
+  assert.deepEqual([reads.length, provider.historyRequest.next], [1, { far: undefined }]);
+  reads[0].answer(orderedPage([at(19)], 100, 200));
+  await running;
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].cursor, null, 'the waiting press did not read the turns in order');
+  // The page in order reaches the far page, so a press that waits for the far page loads nothing.
+  await load(far().generation);
+  reads[1].answer(orderedPage([at(50)], 300, 600));
+  await vi.waitFor(() => assert.equal(provider.historyRequest, null));
+  assert.deepEqual([starts().sort((a, b) => a - b), reads.length], [[19, 20, 21, 50], 2]);
+});
+
+test('a press on the far page waits while a jump runs, and loads once after Escape', async () => {
+  const { load, far, reads, at, starts, provider, session } = await farPageFixture();
+  let release = () => {};
+  provider.catalogSettled = () => new Promise<void>((resolve) => (release = resolve));
+  provider.codexPriming = true;
+  const jump = provider.loadBookmarkedTurn({ session: session.sessionId, startedAt: 5, request: 'stopped' });
+  await load(far().generation);
+  assert.equal(reads.length, 0);
+  provider.codexPriming = false;
+  provider.stopBookmarkJump('stopped');
+  release();
+  assert.equal(await jump, 'failed');
+  assert.equal(reads.length, 1);
+  reads[0].answer(orderedPage([at(19)], 100, 200));
+  await vi.waitFor(() => assert.equal(provider.historyRequest, null));
+  assert.deepEqual([starts(), reads.length], [[19, 20, 21], 1]);
+});
+
+test('an automatic request runs only while nothing reads, and a refused one is sent again after that read', async () => {
+  const { provider, session } = bookmarkJumpFixture();
+  const other = { ...session, sessionId: 'other', file: 'other.jsonl' };
+  provider.allSessions = () => [session, other];
+  provider.hosts.push({ visible: () => true });
+  provider.hostSessions.set(provider.hosts[1], other.sessionId);
+  provider.readWindows.set(other.sessionId, { loadedTurns: 1 });
+  const reads: { session: string; end: () => void }[] = [];
+  provider.readOlderHistoryPage = (source: typeof session) =>
+    new Promise((resolve) => reads.push({ session: source.sessionId, end: () => resolve({ kind: 'stale' }) }));
+  const panels = [session, other].map(({ sessionId }) => olderPanel(provider, sessionId));
+  // Both panels ask before either one draws the state of the other read.
+  const [[first], [refused]] = panels.map((panel) => panel.scroll());
+  const reading = provider.requestOlderHistory(first);
+  await provider.requestOlderHistory(refused);
+  // A second panel asks for the part that already reads.
+  await provider.requestOlderHistory(first);
+  panels[1].draw();
+  assert.deepEqual(panels[1].scroll(), [], 'a panel asked while another session reads');
+  reads[0].end();
+  await reading;
+  assert.deepEqual([reads.length, provider.history.get(session.sessionId).requests], [1, 1]);
+  panels[1].draw();
+  const [again] = panels[1].scroll();
+  assert.ok(again, 'the refused request was never sent again');
+  const second = provider.requestOlderHistory(again);
+  reads[1].end();
+  await second;
+  // A repeat of the first request arrives after its reply.
+  await provider.requestOlderHistory(first);
+  assert.deepEqual(
+    reads.map((read) => read.session),
+    [session.sessionId, other.sessionId],
+  );
+});
+
+test('an automatic request never waits behind the other part or a jump, and never fills the gap', async () => {
+  const { load, far, reads, at, provider, session, target, jump, starts } = await farPageFixture();
+  const panel = olderPanel(provider, session.sessionId);
+  const [late] = panel.scroll();
+  const gap = load();
+  await provider.requestOlderHistory(late);
+  reads[0].answer(orderedPage([at(80)], 500, 600));
+  await gap;
+  assert.equal(reads.length, 1, 'an automatic request waited as a press does');
+  panel.draw();
+  const [again] = panel.scroll();
+  assert.equal(again?.part, far().generation, 'the refused request was never sent again');
+  const failing = provider.requestOlderHistory(again);
+  reads[1].answer({ kind: 'failed' });
+  await failing;
+  await provider.requestOlderHistory(again);
+  assert.equal(reads.length, 2, 'a repeat of a failed request read again in place of a press');
+
+  const near = bookmarkJumpFixture();
+  const drawn = olderPanel(near.provider, session.sessionId);
+  const [order] = drawn.scroll();
+  near.miss('absent');
+  const jumping = near.jump(5);
+  await near.provider.requestOlderHistory(order);
+  assert.equal(await jumping, 'absent');
+  drawn.draw();
+  const [afterJump] = drawn.scroll();
+  assert.ok(afterJump, 'a request during a jump was never sent again');
+  near.target(orderedPage([at(20)], 200, 300));
+  assert.equal(await near.jump(20), 'loaded');
+  await near.provider.requestOlderHistory(afterJump);
+  assert.deepEqual(near.requests, [5, 20], 'an automatic request loaded turns of the gap');
+  target(orderedPage([at(4), at(5)], 40, 60));
+  assert.equal(await jump(5), 'loaded');
+  await provider.requestOlderHistory(again);
+  assert.deepEqual([reads.length, starts()], [2, [80, 4, 5]]);
+});
+
+test('a session that the reader left during a read loads by itself again after the return', async () => {
+  for (const part of ['order', 'far', 'dropped']) {
+    const fixture = await (part === 'far' ? farPageFixture() : bookmarkJumpFixture());
+    const { provider, session, starts, at } = fixture;
+    let answer = (_page: HistoryPageOutcome<any>) => {};
+    provider.readOlderHistoryPage = () => new Promise((resolve) => (answer = resolve));
+    const panel = olderPanel(provider, session.sessionId);
+    const before = starts();
+    const [request] = panel.scroll();
+    const running = provider.requestOlderHistory(request);
+    // The memory limit can drop the history before the host sees that the reader left.
+    if (part === 'dropped') provider.dropOlderHistory(session.sessionId);
+    provider.trimOlderHistory([]);
+    panel.leave();
+    answer(orderedPage([at(19)], 100, 200));
+    await running;
+    assert.deepEqual([starts(), provider.historyRequest], [before, null], part);
+    panel.draw();
+    const [again] = panel.scroll();
+    assert.deepEqual(again, request, `${part}: the end of the list stopped loading`);
+    panel.draw();
+    assert.deepEqual(panel.scroll(), [], `${part}: the panel sent the request twice in one stay`);
+    const second = provider.requestOlderHistory(again);
+    answer(orderedPage([at(19)], 100, 200));
+    await second;
+    assert.ok(starts().includes(19), part);
+  }
+});
+
+test('a jump that the reader left counts as no page read, so a session that is wholly loaded shows no control', async () => {
+  const { provider, session, jump, lose } = bookmarkJumpFixture();
+  lose(() => provider.trimOlderHistory([]));
+  assert.equal(await jump(5), 'failed');
+  const requests: number = provider.history.get(session.sessionId)?.requests ?? 0;
+  const control = olderHistoryControl({
+    sessionId: session.sessionId,
+    possible: false,
+    paged: requests > 0,
+    atBeginning: false,
+    busy: provider.historyRequest !== null,
+    failed: false,
+    emptyRuns: 0,
+    requests,
+    loadedTurns: 1,
+  });
+  assert.equal(control, null);
+});
+
+test('a failed far read keeps its turns and its cursor, and a refused cursor keeps only the turns', async () => {
+  const { load, far, reads, starts, current } = await farPageFixture();
+  const { generation, cursor } = far();
+  const answer = async (page: HistoryPageOutcome<any>) => {
+    const running = load(generation);
+    reads.at(-1)!.answer(page);
+    await running;
+  };
+  await answer({ kind: 'failed' });
+  assert.deepEqual([far().failed, current().failed, far().cursor, starts()], [true, false, cursor, [20, 21]]);
+  await answer({ kind: 'stale' });
+  assert.equal(far().cursor, cursor, 'a lost reply took the cursor');
+  await answer({ kind: 'stale', reason: 'cursor' });
+  assert.deepEqual([far().cursor, starts()], [null, [20, 21]]);
+  const changed = await farPageFixture();
+  const running = changed.load(changed.far().generation);
+  changed.reads[0].answer({ kind: 'stale', reason: 'content' });
+  await running;
+  assert.deepEqual([changed.starts(), changed.current().far], [[], undefined], 'a changed file kept the far turns');
+});
+
+test('a request that replaces far copies goes on until it adds a turn, within its page limit', async () => {
+  const { load, far, reads, at, starts, append, current, provider, session } = await farPageFixture();
+  const grown = load(far().generation);
+  append();
+  reads[0].answer(orderedPage([at(18), at(19)], 100, 200));
+  await grown;
+  provider.readWindows.set(session.sessionId, { loadedTurns: 40 });
+  const running = load();
+  reads[1].answer(orderedPage([at(21), at(50)], 250, 600));
+  await running;
+  assert.deepEqual([current().far, starts().sort((a, b) => a - b)], [undefined, [18, 19, 20, 21, 50]]);
+  const next = load();
+  for (const [index, page] of [
+    orderedPage([at(20)], 200, 250),
+    orderedPage([at(18), at(19)], 100, 200),
+    orderedPage([at(17)], 50, 100),
+  ].entries()) {
+    await vi.waitFor(() => assert.equal(reads.length, index + 3));
+    reads[index + 2].answer(page);
+  }
+  await next;
+  assert.deepEqual([reads.length, starts().sort((a, b) => a - b)], [5, [17, 18, 19, 20, 21, 50]]);
 });
 
 test.each(['near', 'limit', 'unsettled'] as const)(
@@ -31844,8 +32231,9 @@ test('the row of a gap stays while the newest turns load and after that read fai
   for (const [kind, label] of [
     ['busy', 'Loading the newest turn from'],
     ['failed', 'Could not read this session.'],
+    ['read', ''],
   ]) {
-    const provider = completeDiscoveryHarness();
+    const provider = completeDiscoveryHarness(undefined, false, ['farControl']);
     const selected = {
       file: 'selected.jsonl',
       sessionId: 'selected',
@@ -31862,13 +32250,14 @@ test('the row of a gap stays while the newest turns load and after that read fai
     provider.discovery = Promise.resolve(true);
     const key = `selected:${far.startedAt}`;
     provider.drawnCards = [{ key: 'recorded-card' }, { key }];
-    provider.progressiveCurrent = () => kind === 'failed';
+    provider.progressiveCurrent = () => kind !== 'busy';
     provider.history = new Map([
       [
         'selected',
         {
           ...startSessionHistory(selected, 0),
           pages: [{ turns: [far], compactions: [], bytes: 1, far: { end: 1 } }],
+          far: { cursor: {}, generation: 7, requests: 1, emptyRuns: 0, failed: false },
         },
       ],
     ]);
@@ -31889,8 +32278,32 @@ test('the row of a gap stays while the newest turns load and after that read fai
     await provider.refresh(true, true, true, true);
     const { olderHistory } = provider.messages.at(-1);
     assert.deepEqual([olderHistory.kind, olderHistory.gap], ['load', key], kind);
-    assert.equal(olderHistory.newest.kind, kind);
-    assert.ok(olderHistory.newest.label.startsWith(label), olderHistory.newest.label);
+    if (kind !== 'read') {
+      assert.equal(olderHistory.end, undefined, 'the end of the list holds two rows');
+      assert.equal(olderHistory.newest.kind, kind);
+      assert.ok(olderHistory.newest.label.startsWith(label), olderHistory.newest.label);
+      continue;
+    }
+    // The part that reads, or that waits for its press, is busy. The other one sends no automatic request.
+    const states: unknown[] = [];
+    for (const request of [
+      null,
+      { sessionId: 'selected', far: 7 },
+      { sessionId: 'selected' },
+      { sessionId: 'selected', next: { far: 7 } },
+    ]) {
+      provider.historyRequest = request;
+      await provider.refresh(true, true, true, true);
+      const { kind: order, end } = provider.messages.at(-1).olderHistory;
+      states.push([order, end.kind, end.auto, end.part]);
+    }
+    assert.deepEqual(states, [
+      ['load', 'load', true, 7],
+      ['load', 'busy', undefined, 7],
+      ['busy', 'load', false, 7],
+      ['busy', 'busy', undefined, 7],
+    ]);
+    provider.historyRequest = null;
   }
 });
 

@@ -15701,7 +15701,8 @@ test('a page request with a target answers with that turn as the newest one, or 
       assert.ok(page?.value.kind === 'page' && page.value.page.kind === 'page', String(pagePrompts(page)));
       assert.equal(page.value.page.turns.at(-1)?.startedAt, target.startedAt);
       assert.ok(page.value.page.turns.length >= 10);
-      assert.equal(page.value.page.cursor, null);
+      const start = page.value.page.ownedRange.start;
+      assert.equal(page.value.page.cursor?.pageEnd, start || undefined);
       assert.equal(page.value.page.openRange, null);
       assert.equal(page.value.settled, true);
       assert.ok((page.value.recoveryBytes ?? 0) > 0, 'the search bytes are not reported');
@@ -20634,7 +20635,44 @@ test.skipIf(!zstdCompress)(
         const reason = compressed?.value.kind === 'target-miss' ? compressed.value.reason : 'none';
         assert.equal(compressed?.value.kind, kind, `the compressed copy answered with the miss reason ${reason}`);
         if (kind === 'page') assert.equal((pagePrompts(compressed) as string[]).at(-1), 'request 30');
-        assert.deepStrictEqual(compressed?.value, plain?.value);
+        const cursorOf = (result: ProgressiveResult | null) =>
+          result?.value.kind === 'page' && result.value.page.kind === 'page' ? result.value.page.cursor : null;
+        const cursor = cursorOf(compressed);
+        const plainCursor = cursorOf(plain);
+        if (kind === 'page') {
+          assert.ok(cursor && plainCursor, 'a target page has no cursor for the turns before it');
+          assert.equal(cursor.bodyFile, pair.compressed);
+          // Pages of the asked size go on from the cursor of either copy, down to the first turn.
+          for (const [file, from] of [
+            [pair.plain, plainCursor],
+            [pair.compressed, cursor],
+          ] as const) {
+            const prompts: string[] = [];
+            const sizes: number[] = [];
+            for (let next: ProgressiveCursor | null = from; next;) {
+              const older: ProgressiveResult | null = await worker.run(
+                { kind: 'page', input: pair.input(file), cursor: next, targetTurns: 7 },
+                1,
+                new AbortController().signal,
+              );
+              const read = pagePrompts(older) as string[];
+              prompts.unshift(...read);
+              sizes.push(read.length);
+              next = cursorOf(older);
+            }
+            assert.deepStrictEqual(
+              prompts,
+              Array.from({ length: 19 }, (_, index) => `request ${index + 1}`),
+            );
+            assert.deepStrictEqual(sizes, [7, 7, 5]);
+          }
+        }
+        // The two copies differ only in the file and the positions that their cursors name.
+        const values = [compressed, plain].map((result) => {
+          if (result?.value.kind !== 'page' || result.value.page.kind !== 'page') return result?.value;
+          return { ...result.value, page: { ...result.value.page, cursor: null } };
+        });
+        assert.deepStrictEqual(values[0], values[1]);
       }
       // The decode drops the long record of turn 2, which can change any turn. Without the drop, later turns settle turn 30,
       // and the end of the file settles turn 58.

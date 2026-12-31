@@ -2717,7 +2717,7 @@ test('a comment editor holds a replacement view that a session change draws at o
     );
     await page.evaluate(`window.__olderNotify([{isIntersecting:true}])`);
     assert.deepEqual(await page.evaluate(`window.__posted.filter(message => message.type === 'loadOlder')`), [
-      { type: 'loadOlder', session: 's1', token: 'drawn-history' },
+      { type: 'loadOlder', session: 's1', token: 'drawn-history', auto: true },
     ]);
     assert.equal(await page.locator(`[data-key=${JSON.stringify(key)}]`).count(), 1);
     assert.equal(await page.locator('.quoteslot .notearea').inputValue(), 'Keep this comment draft.');
@@ -2753,8 +2753,8 @@ test('a comment editor holds a replacement view that a session change draws at o
     );
     await page.evaluate(`window.__olderNotify([{isIntersecting:true}])`);
     assert.deepEqual(await page.evaluate(`window.__posted.filter(message => message.type === 'loadOlder')`), [
-      { type: 'loadOlder', session: 's1', token: 'drawn-history' },
-      { type: 'loadOlder', session: 's1', token: 'pending-history' },
+      { type: 'loadOlder', session: 's1', token: 'drawn-history', auto: true },
+      { type: 'loadOlder', session: 's1', token: 'pending-history', auto: true },
     ]);
 
     const noted = renderPayload() as Payload;
@@ -8454,6 +8454,99 @@ test('a jump to a far turn waits in its row, then draws the gap and moves to the
       await page.evaluate((held) => document.activeElement?.closest('article')?.dataset.key === held, key),
       true,
     );
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the turns before a far page load at the end of the list, beside the control of the gap', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    const { far } = bookmarkedPayload();
+    const gap = far.olderHistory as object;
+    const end = { kind: 'load', label: 'Load older turns', session: 's1', part: 7 };
+    const draw = (order: object, last: object | undefined) =>
+      post(page, { ...far, olderHistory: { ...gap, ...order, ...(last && { end: last }) } });
+    await openBookmarkPage(page, { ...far, olderHistory: { ...gap, end: { ...end, auto: false, token: 'far:1' } } });
+    const rows = () =>
+      page.evaluate(() =>
+        Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '.timeline-gap [data-control], .gaprow ~ *, [data-control^="olderHistory"]',
+          ),
+        )
+          .filter((node) => node.dataset.control)
+          .map((node) => [node.dataset.control, node.tagName, !!node.closest('.gaprow')]),
+      );
+    assert.deepEqual(await rows(), [
+      ['olderHistory', 'BUTTON', true],
+      ['olderHistoryEnd', 'BUTTON', false],
+    ]);
+    const last = page.locator('[data-control="olderHistoryEnd"]');
+    await last.scrollIntoViewIfNeeded();
+    // The control waits while the gap reads, so its token stays unused. It loads by itself when that read ends.
+    await page.evaluate(SETTLED);
+    assert.deepEqual(await sentOf(page, 'loadOlder'), []);
+    await draw({ token: 't3' }, { ...end, auto: true, token: 'far:1' });
+    await page.waitForFunction(`window.__posted.some(message => message.type === 'loadOlder')`);
+    await draw({ kind: 'load', token: 't3' }, { kind: 'busy', label: 'Loading older turns.', session: 's1', part: 7 });
+    assert.equal(await last.textContent(), 'Loading older turns.');
+    assert.equal(await page.locator('.gaprow [data-control]').textContent(), 'Load older turns');
+    // The gap keeps its own token, so a press there does not use up the token of the end.
+    await page.locator('.gaprow button').click();
+    await draw({ token: 't4' }, { ...end, auto: true, token: 'far:2' });
+    await page.waitForFunction(`window.__posted.filter(message => message.type === 'loadOlder').length === 3`);
+    await page.locator('.gaprow button').click();
+    await draw({ token: 't5' }, { ...end, auto: true, token: 'far:2' });
+    await page.evaluate(SETTLED);
+    assert.deepEqual(await sentOf(page, 'loadOlder'), [
+      { type: 'loadOlder', session: 's1', token: 'far:1', part: 7, auto: true },
+      { type: 'loadOlder', session: 's1', token: 't3' },
+      { type: 'loadOlder', session: 's1', token: 'far:2', part: 7, auto: true },
+      { type: 'loadOlder', session: 's1', token: 't4' },
+    ]);
+    // A redraw keeps the focus on the control that held it.
+    const focused = () => page.evaluate(() => (document.activeElement as HTMLElement).dataset.control);
+    await last.focus();
+    await draw({ token: 't6' }, { ...end, kind: 'retry', auto: false, token: 'far:3' });
+    assert.equal(await focused(), 'olderHistoryEnd');
+    await page.locator('.gaprow button').focus();
+    await draw({ token: 't7' }, { ...end, auto: false, token: 'far:4' });
+    assert.equal(await focused(), 'olderHistory');
+    // The far page starts at the first turn, so the end of the list holds no row. The focus goes to the last card, and the
+    // page does not scroll to it.
+    await draw({ token: 't8' }, { kind: 'busy', label: 'Loading older turns.', session: 's1', part: 7 });
+    await last.focus();
+    // The window is too low for the last card, so the page would scroll to it.
+    await page.setViewportSize({ width: 1280, height: 200 });
+    const place = () => page.evaluate(() => document.scrollingElement!.scrollTop);
+    const scrolled = await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      return document.scrollingElement!.scrollTop;
+    });
+    const lastCard = page.locator('article.turn').last();
+    assert.ok(
+      (await lastCard.boundingBox())!.y > 200,
+      'the last card must start below the view before the focus moves',
+    );
+    await draw({ token: 't8' }, undefined);
+    assert.deepEqual(await rows(), [['olderHistory', 'BUTTON', true]]);
+    const focusedCard = () =>
+      page.evaluate(() => document.activeElement?.closest<HTMLElement>('article.turn')?.dataset.key);
+    assert.equal(await focusedCard(), (far.cards as { key: string }[]).at(-1)!.key);
+    assert.equal(await place(), scrolled);
+    // The gap closes, so the control of the turns in order takes the end of the list and the focus.
+    await draw({ token: 't9' }, { ...end, auto: false, token: 'far:5' });
+    await last.focus();
+    await post(page, { ...far, olderHistory: { ...gap, gap: undefined, auto: false, token: 't10' } });
+    assert.deepEqual(await rows(), [['olderHistory', 'BUTTON', false]]);
+    assert.equal(await focused(), 'olderHistory');
   } finally {
     await browser.close();
   }

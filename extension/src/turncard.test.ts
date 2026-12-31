@@ -15859,9 +15859,10 @@ test.each(['claude', 'codex'] as const)(
 test('a receipt-only session reserved in the gap before a far page shows on no turn', () => {
   const tail = { turns: [receiptTurns[2]], compactions: [] };
   const history = admitFarPage(
-    startSessionHistory({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
-    { turns: receiptTurns.slice(0, 2), compactions: [], ownedRange: { start: 0, end: 10 } },
+    startSessionHistory<never>({ sessionId: RECEIPT_PARENT, size: 0, mtimeMs: 0 }, NOW),
+    { turns: receiptTurns.slice(0, 2), compactions: [], cursor: null, ownedRange: { start: 0, end: 10 } },
     tail,
+    1,
     NOW,
   );
   const retained = historyRecordsOutside(history.pages, tail).turns;

@@ -1304,11 +1304,15 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
 
     restorePlace(anchor);
     restoreSelection(selection);
-    const nextFooterControl = heldFooterControl
-      ? Array.from((gapped ? gapNode : footer).querySelectorAll<HTMLElement>('[data-control]')).find(
-          (node) => node.dataset.control === heldFooterControl,
-        )
-      : null;
+    const footerControls = heldFooterControl
+      ? [gapNode, footer].flatMap((place) => Array.from(place.querySelectorAll<HTMLElement>('[data-control]')))
+      : [];
+    // The control before the far turns leaves for the control that takes the end of the list, or for the last card. The
+    // control in the gap loads other turns.
+    const heldEnd = heldFooterControl === 'olderHistoryEnd';
+    const nextFooterControl =
+      footerControls.find((node) => node.dataset.control === heldFooterControl) ??
+      (heldEnd ? footerControls.find((node) => !node.closest('.gaprow')) : undefined);
     if (visibleControl(nextFooterControl)) {
       normalizeRoving(visibleControl(priorStop) ? priorStop : sharedFallback());
       nextFooterControl.focus({ preventScroll: true });
@@ -1320,10 +1324,15 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     if (held && !cardRestoredFocus && (!held.isConnected || options.document.activeElement !== held)) {
       const controls = options.rovingControls();
       const survivingTurn = survivingTurnControl(oldCardKeys, heldCardIndex);
+      const drawnKeys = heldEnd
+        ? Array.from(tree.querySelectorAll<HTMLElement>('article.turn:not(.clive)'), (card) => card.dataset.key || '')
+        : [];
+      const lastCard = survivingTurnControl(drawnKeys, drawnKeys.length);
       const fallback =
         (visibleControl(held) ? held : null) ||
         labelFallback(heldLabelSession, heldLabel) ||
         survivingTurn ||
+        lastCard ||
         (heldCardIndex >= 0 ? sharedFallback() : controls[Math.min(Math.max(heldIndex, 0), controls.length - 1)]) ||
         null;
       normalizeRoving(fallback || priorStop);

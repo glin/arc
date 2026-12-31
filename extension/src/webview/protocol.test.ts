@@ -812,6 +812,10 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
     parsed: { type: 'loadOlder', session: 's1', token: 's1:0:40' },
   },
   {
+    raw: { type: 'loadOlder', session: 's1', token: 's1:far:7:0', part: 7, auto: true },
+    parsed: { type: 'loadOlder', session: 's1', token: 's1:far:7:0', part: 7, auto: true },
+  },
+  {
     raw: { type: 'openLink', href: './notes.md', beside: true },
     parsed: { type: 'openLink', href: './notes.md', beside: true },
   },
@@ -1478,6 +1482,7 @@ test('a malformed message from the panel is refused', () => {
     { type: 'perf', kind: 'render', ms: Number.POSITIVE_INFINITY },
     { type: 'openLink', href: { href: './notes.md' } },
     { type: 'loadOlder' },
+    { type: 'loadOlder', session: 's1', token: 't', part: 'far' },
     { type: 'revealTurn', session: 's1', startedAt: 'x', request: 'r1' },
     { type: 'bookmark', change: { op: 'other', sessionId: 's1', startedAt: 5 } },
     { type: 'removeFile', session: 's1' },

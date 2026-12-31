@@ -306,6 +306,14 @@ export interface SemanticHistoryOptions {
   heldRevision?: (revision: FileRevision) => void;
 }
 
+// Which turn a page starts with. It gets the newest turns that the scan can return, where the oldest of them starts, and
+// the parse that they come from. The answer is an index into those turns.
+type PageStartChoice<State> = (
+  newest: SemanticParse<State>['turns'],
+  start: number,
+  parsed: SemanticParse<State>,
+) => number;
+
 export const CONTENT_ANCHOR_BYTES = 4096;
 const DEFAULT_FORWARD_BYTES = 4 * 1024 * 1024;
 export const EVIDENCE_RECORD_BYTES = 256 * 1024;
@@ -860,6 +868,7 @@ function* scanSemanticHistoryPage<State>(
   adapter: SemanticSourceAdapter<State>,
   initial: SourceHistoryCursor<State> | null,
   options: SemanticHistoryOptions = {},
+  choosePageStart?: PageStartChoice<State>,
 ): Generator<void, SemanticHistoryResult<State>, void> {
   if (options.signal?.aborted) return { kind: 'cancelled', page: null, openRange: null };
   if (JSON.stringify(initial?.exportLimits) !== JSON.stringify(options.exportLimits)) initial = null;
@@ -1159,7 +1168,7 @@ function* scanSemanticHistoryPage<State>(
       continue;
     }
 
-    const selected = complete.slice(-targetTurns);
+    const newest = complete.slice(-targetTurns);
     if (limits) {
       const ranges = [...parsed.turns, ...(parsed.unfinished ? [parsed.unfinished] : [])].sort(
         (a, b) => a.start - b.start,
@@ -1169,7 +1178,10 @@ function* scanSemanticHistoryPage<State>(
         if (end - ranges[index].start > limits.turnBytes) throw new ExportLimitError('turn', limits.turnBytes);
       }
     }
-    const pageStart = atBeginning && complete.length <= targetTurns ? 0 : (selected[0]?.start ?? semanticEnd);
+    const startOf = (entries: typeof complete) =>
+      atBeginning && entries.length === complete.length ? 0 : (entries[0]?.start ?? semanticEnd);
+    const selected = choosePageStart ? newest.slice(choosePageStart(newest, startOf(newest), parsed)) : newest;
+    const pageStart = startOf(selected);
     const selectedRanges = new Set(selected.map(({ start, end }) => `${start}:${end}`));
     const turns = selected.map(({ turn }) => turn);
     const compactions = parsed.compactions
@@ -1574,33 +1586,42 @@ function* scanSemanticHistoryTarget<State>(
     };
     // The page holds its turns without their ranges, so keep the ranges of the parse that the page comes from.
     let parsed!: SemanticParse<State>;
-    const ranged: SemanticSourceAdapter<State> = {
-      ...adapter,
-      parse: (records, state, pageEnd) => (parsed = adapter.parse(records, state, pageEnd)),
+    let newestStart = 0;
+    let shared!: SemanticParse<State>['turns'];
+    let matches!: SemanticParse<State>['turns'];
+    // The scan can hold more older turns than the page returns, because an open turn counts as a start and a repeated read
+    // asks for twice the turns. The scan itself starts the page at the oldest turn that this read returns, so that its
+    // cursor starts at the older edge of the page.
+    const choosePageStart: PageStartChoice<State> = (newest, start, parse) => {
+      parsed = parse;
+      newestStart = start;
+      shared = newest.filter(({ turn }) => turn.startedAt === target.startedAt);
+      // An empty prompt ID, in the target or in a turn, means that there is none.
+      matches =
+        target.promptId && shared.some(({ turn }) => turn.promptId)
+          ? shared.filter(({ turn }) => turn.promptId === target.promptId)
+          : shared;
+      return matches.length === 1 ? Math.max(0, newest.indexOf(matches[0]) - olderTurns) : 0;
     };
-    const result = yield* scanSemanticHistoryPage(file, sessionId, ranged, cursor, {
-      ...options,
-      targetTurns,
-      heldRevision: hold,
-    });
+    const result = yield* scanSemanticHistoryPage(
+      file,
+      sessionId,
+      adapter,
+      cursor,
+      { ...options, targetTurns, heldRevision: hold },
+      choosePageStart,
+    );
     // The caller sent no cursor that a stale answer could refuse.
     if (result.kind === 'stale' && result.reason === 'cursor') return ended('stale');
     if (result.kind !== 'page') return result;
     recoveryBytes += result.page.recoveryBytes ?? 0;
     const { page } = result;
     // The count was too low, so the page can lack the target.
-    if (page.ownedRange.start > offset) {
+    if (newestStart > offset) {
       leastTurns = targetTurns * 2;
       continue;
     }
     const { turns, compactions, openRange } = parsed;
-    const paged = new Set(page.turns);
-    const shared = turns.filter(({ turn }) => paged.has(turn) && turn.startedAt === target.startedAt);
-    // An empty prompt ID, in the target or in a turn, means that there is none.
-    const matches =
-      target.promptId && shared.some(({ turn }) => turn.promptId)
-        ? shared.filter(({ turn }) => turn.promptId === target.promptId)
-        : shared;
     const reached = matches.length === 1 ? matches[0] : shared.at(-1);
     // The parse orders the turns. The range of a later Codex turn can start before the target, at its `turn_context`.
     // Without a turn at the time, the turn that starts at `offset` is a later one.
@@ -1621,13 +1642,7 @@ function* scanSemanticHistoryTarget<State>(
       match.end,
       Math.min(page.ownedRange.end, ...[...later, ...(openRange ? [openRange] : [])].map(({ start }) => start)),
     );
-    const older = turns.slice(0, turns.indexOf(match) + 1).filter(({ turn }) => paged.has(turn));
-    // The page read can return more, because an open turn counts as a start and a repeated read asks for twice the turns.
-    const kept = older.slice(-(olderTurns + 1));
-    const pageStart = Math.min(
-      ...(kept.length < older.length ? [] : [page.ownedRange.start]),
-      ...kept.map(({ start }) => start),
-    );
+    const pageStart = page.ownedRange.start;
     reportHeld();
     const settledBy = later.length > TARGET_LATER_TURNS ? 'turns' : end === size && newest.size === size ? 'end' : null;
     return {
@@ -1636,12 +1651,11 @@ function* scanSemanticHistoryTarget<State>(
       page: {
         ...page,
         ownedRange: { start: pageStart, end: pageEnd },
-        turns: kept.map(({ turn }) => turn),
+        turns: page.turns.slice(0, page.turns.indexOf(match.turn) + 1),
         compactions: compactions
           .filter((entry) => entry.start >= pageStart && entry.end <= pageEnd)
           .map(({ compaction }) => compaction),
         recoveryBytes,
-        nextOlderCursor: null,
       },
       openRange: null,
     };

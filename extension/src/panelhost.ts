@@ -839,11 +839,17 @@ import {
   historyPageReads,
   historyRecordsOutside,
   followingStart,
+  afterFarPage,
+  farHistoryControl,
+  olderHistoryToken,
+  farPageTurns,
   historyGap,
+  historyPartReads,
   admitFarPage,
   loadedHistoryStart,
   loadedTurn,
   historyRequestContinues,
+  withoutFarCursor,
   retainDisplacedWindow,
   olderHistoryControl,
   olderHistoryPossible,
@@ -2543,12 +2549,15 @@ export class PanelProvider implements vscode.Disposable {
   private retainedHistoryFailures?: Map<string, { key: string; revision: FileRevision }>;
   // The one page read allowed to be in flight, and the generation that discards a result
   // whose session, transcript or provider moved while it ran.
-  // `reveal` names the bookmark jump that the request serves.
+  // `reveal` names the bookmark jump that the request serves. `far` names the far page whose older turns the request
+  // loads, and its absence means the turns in order. `next` is a press on the other part of the session that waits.
   private historyRequest: {
     sessionId: string;
     controller: AbortController;
     generation: number;
     reveal?: string;
+    far?: number;
+    next?: { far?: number };
   } | null = null;
   private historyGeneration = 0;
   // The navigation trail shared by this provider's hosts. A window reload starts a new trail.
@@ -16476,7 +16485,9 @@ export class PanelProvider implements vscode.Disposable {
             }),
             paged: held !== undefined && held.requests > 0,
             atBeginning: held?.atBeginning ?? false,
-            busy: this.historyRequest?.sessionId === selectedSession.sessionId,
+            busy:
+              this.historyRequest?.sessionId === selectedSession.sessionId &&
+              historyPartReads(this.historyRequest, undefined),
             waits: !!this.historyRequest && this.historyRequest.sessionId !== selectedSession.sessionId,
             gap,
             failed: held?.failed ?? false,
@@ -16484,11 +16495,17 @@ export class PanelProvider implements vscode.Disposable {
             requests: held?.requests ?? 0,
             loadedTurns: window.loadedTurns,
           });
+          // The status of the newest turns takes the end of the list.
+          const end =
+            gap !== undefined &&
+            !discoveryLoading.history &&
+            this.farControl(selectedSession.sessionId, window.loadedTurns);
           return control
             ? {
                 ...control,
                 session: selectedSession.sessionId,
                 ...(discoveryLoading.history ? { newest: discoveryLoading.history } : {}),
+                ...(end && { end }),
               }
             : null;
         })();
@@ -24749,9 +24766,48 @@ export class PanelProvider implements vscode.Disposable {
     return changed;
   }
 
+  // The control of the turns before the far page of a session, or null when no older turn can load there.
+  private farControl(sessionId: string, loadedTurns: number) {
+    const far = this.history.get(sessionId)?.far;
+    if (!far) return null;
+    const request = this.historyRequest;
+    const busy = request?.sessionId === sessionId && historyPartReads(request, far.generation);
+    const control = farHistoryControl(sessionId, far, { busy, waits: !!request && !busy, loadedTurns });
+    return control && { ...control, session: sessionId };
+  }
+
+  // Answer a request of a panel for older turns of its session. An automatic request runs only while nothing reads, with
+  // the present token of its part, and not for the turns of a gap. It never waits as a press does.
+  private async requestOlderHistory(msg: Extract<PanelToHost, { type: 'loadOlder' }>): Promise<void> {
+    const { session, part } = msg;
+    if (!msg.auto) return this.loadOlderHistory(session, part);
+    const window = this.readWindows.get(session);
+    const held = this.history.get(session);
+    if (!window || msg.token !== olderHistoryToken(session, held, window.loadedTurns, part)) return;
+    const running = this.historyRequest;
+    const gap = part === undefined && held?.far !== undefined;
+    if (!running && !gap) return this.loadOlderHistory(session, part);
+    // The part that reads gets a new token when its read ends. A jump gives none.
+    if (running?.sessionId === session && !running.reveal && historyPartReads(running, part)) return;
+    // The panel sends a token once, so the refused request counts as an attempt.
+    this.countHistoryAttempt(session, part);
+  }
+
   // Load one older history page at a time. Bounded repeated reads skip initial pages containing only turns already present in the tail.
-  private async loadOlderHistory(sessionId: string): Promise<void> {
-    if (this.historyRequest) {
+  // `far` names the far page whose older turns load, one page for each request. A far page that is gone loads nothing.
+  private async loadOlderHistory(sessionId: string, far?: number): Promise<void> {
+    const gone = () => {
+      const held = this.history.get(sessionId)?.far;
+      return far !== undefined && (held?.generation !== far || !held.cursor);
+    };
+    if (gone()) return;
+    const running = this.historyRequest;
+    if (running) {
+      // A press on the part that does not read waits, once.
+      if (running.sessionId === sessionId && !historyPartReads(running, far)) {
+        running.next = { far };
+        this.refreshFrom('history', true, true, null, true, true);
+      }
       return;
     }
     const selected = () =>
@@ -24762,12 +24818,19 @@ export class PanelProvider implements vscode.Disposable {
       this.codexPriming ||
       (this.catalogWalkRunning && !this.catalog?.sessions.some((held) => held.sessionId === sessionId));
     let walked = false;
+    let next: () => { far?: number } | undefined = () => undefined;
     if (waited) {
       if (!selected().has(sessionId) || !this.readWindows.has(sessionId) || this.history.get(sessionId)?.atBeginning) {
         return;
       }
-      const waiting = { sessionId, controller: new AbortController(), generation: ++this.historyGeneration };
+      const waiting: NonNullable<typeof this.historyRequest> = {
+        sessionId,
+        controller: new AbortController(),
+        generation: ++this.historyGeneration,
+        far,
+      };
       this.historyRequest = waiting;
+      next = () => waiting.next;
       this.refreshFrom('history', true, true, null, true, true);
       walked = await this.catalogSettled();
       if (this.historyRequest !== waiting) {
@@ -24786,13 +24849,18 @@ export class PanelProvider implements vscode.Disposable {
     ) {
       // A press that waited takes back the loading status it sent.
       if (waited) {
+        const pressed = next();
+        if (pressed) void this.loadOlderHistory(sessionId, pressed.far);
         this.refreshFrom('history', true, true, null, true, true);
       }
       return;
     }
     const controller = new AbortController();
     const generation = ++this.historyGeneration;
-    this.historyRequest = { sessionId, controller, generation };
+    const own: NonNullable<typeof this.historyRequest> = { sessionId, controller, generation, far, next: next() };
+    this.historyRequest = own;
+    const cursorOf = (history: SessionHistory<HistoryCursor>) =>
+      far === undefined ? history.cursor : (history.far?.cursor ?? null);
     // Publish loading before the page read, reusing the catalog.
     this.refreshFrom('history', true, true, null, true, true);
     const before = this.history.get(sessionId) ?? startSessionHistory<HistoryCursor>(session, Date.now());
@@ -24805,18 +24873,27 @@ export class PanelProvider implements vscode.Disposable {
         }
         // Read retained history anew after each await because a refresh can replace its pages or cursor.
         const held = this.history.get(sessionId) ?? startSessionHistory<HistoryCursor>(session, Date.now());
-        if (held.atBeginning) {
+        if (held.atBeginning || gone()) {
           break;
         }
-        let outcome = await this.readOlderHistoryPage(session, held.cursor, controller.signal);
+        let outcome = await this.readOlderHistoryPage(
+          session,
+          cursorOf(held),
+          controller.signal,
+          far === undefined ? undefined : farPageTurns(held),
+        );
         if (this.historyRequest?.generation !== generation) {
           return;
         }
         const current = this.history.get(sessionId) ?? held;
+        // The reply extends only the far page and the cursor that it started from. A new window rebases that cursor.
+        if (far !== undefined && (gone() || cursorOf(current)?.pageEnd !== cursorOf(held)?.pageEnd)) {
+          break;
+        }
         const contentChanged = outcome.kind === 'stale' && outcome.reason === 'content';
         // A window accepted during a read from a cursor can restart coverage and clear the cursor. The reply then reads
         // below a turn that left the tail, so the next attempt reads again from the restarted history.
-        if (!contentChanged && held.cursor !== null && current.cursor === null) {
+        if (far === undefined && !contentChanged && held.cursor !== null && current.cursor === null) {
           continue;
         }
         // A window accepted during the read replaces the tail, so the page is admitted against the window drawn now.
@@ -24838,7 +24915,7 @@ export class PanelProvider implements vscode.Disposable {
           if (relation === 'unknown') outcome = { kind: 'stale' };
         }
         // A first page binds the pages to the revision of the drawn window, which the next accepted window extends.
-        const applied = afterHistoryPage(
+        const applied = (far === undefined ? afterHistoryPage : afterFarPage)(
           this.history.get(sessionId) ? current : historyAtWindow(current, drawn?.revision),
           outcome,
           tail,
@@ -24854,7 +24931,7 @@ export class PanelProvider implements vscode.Disposable {
         if (outcome.kind === 'stale') {
           const live = this.revisionOf(session);
           const stuck = !contentChanged && staleCursorIsStuck(applied.history, live);
-          const cursor = current.cursor;
+          const cursor = cursorOf(current);
           const replaced =
             (stuck || contentChanged) &&
             (loadedHistoryRevision(current, session.file, drawn?.revision, live, isCompressedRollout(session.file)) ===
@@ -24867,7 +24944,11 @@ export class PanelProvider implements vscode.Disposable {
             if (restarted) this.history.set(sessionId, restarted);
             break;
           }
-          if (
+          if (far !== undefined) {
+            if (stuck && cursorOf(held) === cursor && outcome.reason === 'cursor') {
+              this.history.set(sessionId, withoutFarCursor(kept));
+            }
+          } else if (
             stuck &&
             cursor &&
             held.cursor === cursor &&
@@ -24876,16 +24957,23 @@ export class PanelProvider implements vscode.Disposable {
             this.history.set(sessionId, restartHistoryCoverage(kept, kept, kept.usedAt));
           }
         }
-        if (!historyRequestContinues(outcome, applied)) {
+        if (far !== undefined || !historyRequestContinues(outcome, applied)) {
           break;
         }
       }
       // Convert read failures to settled history state so loading does not remain active.
     } catch {
       const held = this.history.get(sessionId) ?? before;
+      // An error marks the part that ran, and a later jump can have replaced the far page.
+      if (gone()) return;
       this.history.set(
         sessionId,
-        afterHistoryPage(held, { kind: 'failed' }, { turns: [], compactions: [] }, Date.now()).history,
+        (far === undefined ? afterHistoryPage : afterFarPage)(
+          held,
+          { kind: 'failed' },
+          { turns: [], compactions: [] },
+          Date.now(),
+        ).history,
       );
     } finally {
       if (this.historyRequest?.generation === generation) {
@@ -24893,16 +24981,22 @@ export class PanelProvider implements vscode.Disposable {
       }
     }
     const settled = this.history.get(sessionId);
-    if (settled) {
+    if (settled && far === undefined) {
       this.history.set(sessionId, afterHistoryRequest(settled, before));
     }
+    if (own.next) void this.loadOlderHistory(sessionId, own.next.far);
     void this.completeSelectedWindow(sessionId, this.selectionGeneration);
     this.refreshFrom('history', true, true, null, true, true);
   }
 
-  // Give the control of a session a new token without a page read.
-  private countHistoryAttempt(sessionId: string): void {
+  // Give the control of one part of a session a new token without a page read.
+  private countHistoryAttempt(sessionId: string, far?: number): void {
     let held = this.history.get(sessionId);
+    if (far !== undefined) {
+      if (held?.far?.generation === far)
+        this.history.set(sessionId, { ...held, far: { ...held.far, requests: held.far.requests + 1 } });
+      return;
+    }
     if (!held) {
       const session = this.allSessions(true).find((candidate) => candidate.sessionId === sessionId);
       if (!session) return;
@@ -24944,13 +25038,34 @@ export class PanelProvider implements vscode.Disposable {
     request: string;
   }): Promise<TurnRevealOutcome> {
     const sessionId = target.session;
-    // The page does not repeat an automatic request with the same token, so the ended request counts as an attempt.
-    const ended = this.historyRequest?.sessionId;
-    this.historyRequest?.controller.abort();
-    if (ended !== undefined) this.countHistoryAttempt(ended);
+    const wanted = { key: turnKey({ sessionId, startedAt: target.startedAt }), promptId: target.promptId };
+    const foundIn = (source: SessionFile, history = this.history.get(sessionId)) =>
+      loadedTurn(
+        [...(this.cache.get(source.file)?.read.turns ?? []), ...(history?.pages ?? []).flatMap((page) => page.turns)],
+        wanted,
+      );
+    const ended = this.historyRequest;
+    if (ended) {
+      // A jump to a loaded turn leaves the running read alone.
+      const listed = this.allSessions(true).find((candidate) => candidate.sessionId === sessionId);
+      const loaded = listed && foundIn(listed);
+      if (loaded) {
+        this.refreshFrom('history', true, true, null, true, true);
+        return loaded;
+      }
+      // The page does not repeat an automatic request with the same token, so the ended request counts as an attempt.
+      ended.controller.abort();
+      this.countHistoryAttempt(ended.sessionId, ended.far);
+    }
     const controller = new AbortController();
     const generation = ++this.historyGeneration;
-    const own = { sessionId, controller, generation, reveal: target.request };
+    const own: NonNullable<typeof this.historyRequest> = {
+      sessionId,
+      controller,
+      generation,
+      reveal: target.request,
+      next: ended?.sessionId === sessionId ? ended.next : undefined,
+    };
     this.historyRequest = own;
     try {
       let session = this.allSessions(true).find((candidate) => candidate.sessionId === sessionId);
@@ -24961,15 +25076,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       if (!session) return 'failed';
       const source = session;
-      const wanted = { key: turnKey({ sessionId, startedAt: target.startedAt }), promptId: target.promptId };
-      const found = () =>
-        loadedTurn(
-          [
-            ...(this.cache.get(source.file)?.read.turns ?? []),
-            ...(this.history.get(sessionId)?.pages ?? []).flatMap((page) => page.turns),
-          ],
-          wanted,
-        );
+      const found = () => foundIn(source);
       const held = () => this.history.get(sessionId) ?? startSessionHistory<HistoryCursor>(source, Date.now());
       // The history that a page joins, or null when the file of the drawn window changed or cannot be read.
       const joins = (drawn: { revision: FileRevision } | undefined) => {
@@ -25009,8 +25116,11 @@ export class PanelProvider implements vscode.Disposable {
         const drawn = this.cache.get(source.file);
         const current = joins(drawn);
         if (!current || !drawn) return 'failed';
-        this.keepHistory(source, admitFarPage(current, answer.page, drawn.read, Date.now()), drawn, true);
-        return found() ?? 'failed';
+        // Of two turns with one start time the page keeps one, which can be the other turn.
+        const jumped = admitFarPage(current, answer.page, drawn.read, generation, Date.now());
+        const outcome = foundIn(source, jumped) ?? 'failed';
+        if (outcome === 'loaded') this.keepHistory(source, jumped, drawn, true);
+        return outcome;
       }
       // Each page starts before the one read before it, so the walk ends at the start of the session.
       let start = Infinity;
@@ -25057,10 +25167,21 @@ export class PanelProvider implements vscode.Disposable {
     } finally {
       if (this.historyRequest === own) {
         this.historyRequest = null;
+        if (own.next) void this.loadOlderHistory(sessionId, own.next.far);
         void this.completeSelectedWindow(sessionId, this.selectionGeneration);
         this.refreshFrom('history', true, true, null, true, true);
       }
     }
+  }
+
+  // End the bookmark jump of a request. A press that waited for it runs now.
+  private stopBookmarkJump(request: string): void {
+    if (this.historyRequest?.reveal !== request) return;
+    const { sessionId, controller, next } = this.historyRequest;
+    controller.abort();
+    this.historyRequest = null;
+    if (next) void this.loadOlderHistory(sessionId, next.far);
+    this.refreshFrom('history', true, true, null, true, true);
   }
 
   // Read the page that ends with a target turn, without the turns after it.
@@ -25131,6 +25252,7 @@ export class PanelProvider implements vscode.Disposable {
     session: SessionFile,
     cursor: HistoryCursor | null,
     signal: AbortSignal,
+    targetTurns?: number,
   ): Promise<HistoryPageOutcome<HistoryCursor>> {
     const generation = this.historyGeneration;
     // A page of a compressed rollout opens its body in the worker.
@@ -25140,6 +25262,7 @@ export class PanelProvider implements vscode.Disposable {
         kind: 'page',
         input: this.progressiveInput(session),
         cursor,
+        ...(targetTurns === undefined ? {} : { targetTurns }),
       },
       generation,
       signal,
@@ -27017,19 +27140,14 @@ export class PanelProvider implements vscode.Disposable {
           if (!showing || msg.session !== showing) {
             return;
           }
-          void this.loadOlderHistory(showing);
+          void this.requestOlderHistory(msg);
         },
         revealTurn: async (msg) => {
           const showing = this.hostSessions.get(host) ?? this.showing;
           const outcome = msg.session === showing ? await this.loadBookmarkedTurn(msg) : 'failed';
           void this.sendToHost(host, { type: 'turnReveal', session: msg.session, request: msg.request, outcome });
         },
-        stopReveal: (msg) => {
-          if (this.historyRequest?.reveal !== msg.request) return;
-          this.historyRequest.controller.abort();
-          this.historyRequest = null;
-          this.refreshFrom('history', true, true, null, true, true);
-        },
+        stopReveal: (msg) => this.stopBookmarkJump(msg.request),
         // Apply one bookmark change to the saved list and send the whole list to every panel.
         bookmark: (msg) => {
           const turn = this.turnsByKey.get(turnKey(msg.change));

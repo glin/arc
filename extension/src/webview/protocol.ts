@@ -189,6 +189,10 @@ export interface PanelHistoryControl {
   gap?: string;
   // The state of the newest turn, which stays at the end of the list while the control stands at a gap.
   newest?: PanelHistoryControl;
+  // The control of the turns before the far page, at the end of the list while this control stands at a gap.
+  end?: PanelHistoryControl;
+  // The far page whose older turns the control loads. Absent for the turns that load in order.
+  part?: number;
 }
 
 export type PanelOlderHistory = PanelHistoryControl | null;
@@ -569,7 +573,9 @@ export type PanelToHost =
   // Panel usage metrics: the counts since the page last posted, and its committed queries in commit order.
   | { type: 'panelUsageMetrics'; counts: Record<string, number>; queries: string[]; focus?: UsageFocusReport }
   | { type: 'search'; text: string; retained?: boolean }
-  | { type: 'loadOlder'; session: string; token: string }
+  // `part` names the far page whose older turns load. Absent loads the turns in order. `auto` marks a request that no
+  // press sent.
+  | { type: 'loadOlder'; session: string; token: string; part?: number; auto?: true }
   // Load the bookmarked turn. `stopReveal` ends the same request.
   | { type: 'revealTurn'; session: string; startedAt: number; promptId?: string; request: string }
   | { type: 'stopReveal'; request: string }
@@ -1674,7 +1680,14 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
     case 'search':
       return { type: 'search', text: textOr(m.text, ''), ...(m.retained === true ? { retained: true } : {}) };
     case 'loadOlder':
-      return isString(m.session) ? { type: 'loadOlder', session: m.session, token: textOr(m.token, '') } : null;
+      if (!isString(m.session) || (m.part !== undefined && !isFiniteNumber(m.part))) return null;
+      return {
+        type: 'loadOlder',
+        session: m.session,
+        token: textOr(m.token, ''),
+        ...(m.part === undefined ? {} : { part: m.part }),
+        ...(m.auto === true ? { auto: true } : {}),
+      };
     case 'revealTurn':
       return isString(m.session) && Number.isFinite(m.startedAt) && isString(m.request)
         ? {

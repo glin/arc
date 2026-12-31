@@ -10,6 +10,11 @@ import { settingDefault } from './settings';
 // Target number of complete turns per older-history page.
 export const HISTORY_PAGE_TURNS = 20;
 
+// A page that extends the far page holds at most this many turns, and fewer when that many turns of the mean size of the
+// far page pass the byte limit.
+const FAR_PAGE_TURNS = 10;
+const FAR_PAGE_BYTES = 16 * 1024 * 1024;
+
 // A failed stat keeps the pages. A missing drawn window counts as a replacement.
 export function loadedHistoryRevision(
   history: { file?: string; size: number; mtimeMs: number },
@@ -61,8 +66,9 @@ export interface HistoryPage {
   fromWindow?: true;
   // The page of a target read. `end` is the byte where the turn after the target starts. Turns between it and the turns
   // that load in order are not loaded until `reached`. A page read in order replaces its copies of the turns that both
-  // hold, also after that. A session holds at most one far page.
-  far?: { end: number; reached?: true };
+  // hold, also after that. A session holds at most one far page. `cursorBytes` is the size of the text and the file
+  // bytes that the cursor of its older turns holds.
+  far?: { end: number; reached?: true; cursorBytes?: number };
   // By turn key, the start of the turn that directly followed a retained turn in the read that held both. A turn
   // without an entry has no known successor. `retainDisplacedWindow` and `afterHistoryPage` record successors.
   following?: ReadonlyMap<string, number>;
@@ -73,6 +79,35 @@ export interface HistoryCoverage {
   ownedRange: { start: number; end: number };
   openRange: { start: number; end: number } | null;
   tailTurnKeys: string[];
+}
+
+// Where the turns before the far page load from. It exists while turns between the far page and the turns that load in
+// order are not loaded. A page read in order that reaches the far page ends it, and goes on through the far page itself.
+export interface FarHistory<Cursor> {
+  // Null once the far page starts at the first turn, or after its cursor was refused.
+  cursor: Cursor | null;
+  // Names the far page. A new jump gives another number.
+  generation: number;
+  // Page reads that ended, as `SessionHistory` counts them for the reading in order.
+  requests: number;
+  emptyRuns: number;
+  failed: boolean;
+}
+
+// Whether a page request reads one part of its session, or holds a press on that part. `far` names a far page, and its
+// absence means the turns that load in order.
+export function historyPartReads(request: { far?: number; next?: { far?: number } }, far: number | undefined): boolean {
+  return request.far === far || (request.next !== undefined && request.next.far === far);
+}
+
+// The part of a cursor that this module reads.
+export interface HistoryCursorPosition {
+  revision: { size: number; mtimeMs: number };
+  pageEnd: number;
+  fragment: { length: number };
+  firstBytes?: { bytes: { length: number } } | null;
+  heldRecords: readonly { text: string }[];
+  bodyHash?: string;
 }
 
 // Retained history beyond the ordinary tail for one session.
@@ -99,6 +134,7 @@ export interface SessionHistory<Cursor> {
   // A cursor reset discards the pages before the scan reaches a lower byte.
   pagesDropped?: true;
   failed: boolean;
+  far?: FarHistory<Cursor>;
   // Last viewing time used to order unprotected sessions for eviction.
   usedAt: number;
 }
@@ -196,10 +232,32 @@ export function historyAfterRevision(
   return 'reset';
 }
 
+// The far cursor at a revision that the host accepted. The size of a compressed cursor is the size of its decoded text,
+// which no size of the file replaces.
+function farCursorAt<Cursor extends { revision: { size: number; mtimeMs: number }; bodyHash?: string }>(
+  cursor: Cursor | null,
+  { size, mtimeMs }: { size: number; mtimeMs: number },
+): Cursor | null {
+  return cursor && !cursor.bodyHash ? { ...cursor, revision: { ...cursor.revision, size, mtimeMs } } : cursor;
+}
+
+// The cursor that a far read returned. It names the revision at which the read started, and the host can have accepted
+// growth since then. The next read proves that growth by the bytes that the cursor holds, and it compares them only while
+// the cursor names the older revision. A cursor of a plain file without such bytes moves to the accepted size, because it
+// is otherwise refused. A compressed cursor keeps its decoded revision.
+function farCursorAfterRead<Cursor extends HistoryCursorPosition>(
+  held: { size: number; mtimeMs: number },
+  cursor: Cursor | null,
+): Cursor | null {
+  if (!cursor || cursor.fragment.length || cursor.firstBytes || held.size <= cursor.revision.size) return cursor;
+  return farCursorAt(cursor, held);
+}
+
 // Apply the revision decision to retained pages and their cursor.
 export function historyStateAfterRevision<
   Cursor extends {
     revision: { size: number; mtimeMs: number };
+    bodyHash?: string;
   },
 >(
   held: SessionHistory<Cursor>,
@@ -211,6 +269,9 @@ export function historyStateAfterRevision<
   const answer = historyAfterRevision(held, current, selected, tail);
   if (answer === 'reset') {
     return null;
+  }
+  if (held.far && (held.size !== current.size || held.mtimeMs !== current.mtimeMs)) {
+    held = { ...held, far: { ...held.far, cursor: farCursorAt(held.far.cursor, current) } };
   }
   if (answer === 'restart') {
     return restartHistoryCoverage(held, current, at);
@@ -405,11 +466,13 @@ export function followingStart(pages: readonly HistoryPage[]): (turn: Turn) => n
 
 // Measure serialized turns and compactions for the retained budget.
 // Use the fallback per-record charge when serialization fails.
-export function historyPageBytes(page: { turns: readonly Turn[]; compactions: readonly Compaction[] }): number {
+// The far page also carries the records of its cursor.
+export function historyPageBytes(page: Pick<HistoryPage, 'turns' | 'compactions' | 'far'>): number {
+  const held = page.far?.cursorBytes ?? 0;
   try {
-    return Buffer.byteLength(JSON.stringify({ turns: page.turns, compactions: page.compactions }));
+    return held + Buffer.byteLength(JSON.stringify({ turns: page.turns, compactions: page.compactions }));
   } catch {
-    return (page.turns.length + page.compactions.length) * HISTORY_UNMEASURED_RECORD_BYTES;
+    return held + (page.turns.length + page.compactions.length) * HISTORY_UNMEASURED_RECORD_BYTES;
   }
 }
 
@@ -437,6 +500,7 @@ export type HistoryPageOutcome<Cursor> =
 
 // Advance the cursor and retain identities absent from the tail and older pages.
 // Stale reads preserve pages and cursor. Failed reads set the retry state. Both increment the attempt count.
+// `added` counts the turns that no window and no page held, so a page that only replaces far copies adds none.
 export function afterHistoryPage<Cursor>(
   held: SessionHistory<Cursor>,
   outcome: HistoryPageOutcome<Cursor>,
@@ -457,7 +521,6 @@ export function afterHistoryPage<Cursor>(
     [...tail.turns.map(turnKey), ...tail.compactions.map(compactionKey), ...historyRecordKeys(inOrder)],
     outcome,
   );
-  const added = admitted.turns.length;
   // One page read is contiguous, so it gives the start of the next turn for each turn it adds except its newest. Of two
   // turns that share a start, the later one records that start.
   const following = new Map<string, number>();
@@ -476,6 +539,9 @@ export function afterHistoryPage<Cursor>(
       : inOrder;
   const far = held.pages.find((page) => page.far);
   const pages = far ? [...loaded, ...farPageAfter(far, outcome)] : loaded;
+  const farKeys = far && new Set(far.turns.map(turnKey));
+  const added = farKeys ? admitted.turns.filter((turn) => !farKeys.has(turnKey(turn))).length : admitted.turns.length;
+  const closed = held.far && !pages.some((page) => page.far && !page.far.reached);
   const retainedTurnKeys = new Set(pages.flatMap((page) => page.turns.map(turnKey)));
   const tailTurnKeys = tail.turns.map(turnKey);
   const tailTurnKeySet = new Set(tailTurnKeys);
@@ -504,6 +570,7 @@ export function afterHistoryPage<Cursor>(
       scanTailTurnKeys: outcome.cursor === null ? [] : scanTailTurnKeys,
       requests: held.requests + 1,
       failed: false,
+      ...(closed && { far: undefined, emptyRuns: 0 }),
       usedAt: at,
     },
     added,
@@ -519,38 +586,135 @@ function farPageAfter(
   const rest = admitHistoryRecords([...read.turns.map(turnKey), ...read.compactions.map(compactionKey)], page);
   const shared = rest.turns.length < page.turns.length;
   if (!rest.turns.length && !rest.compactions.length) return [];
-  const kept = shared || rest.compactions.length < page.compactions.length ? { ...page, ...rest } : page;
-  if (kept !== page) kept.bytes = historyPageBytes(kept);
-  const far = page.far!;
-  return [shared || read.ownedRange.start <= far.end ? { ...kept, far: { ...far, reached: true } } : kept];
+  const { end, reached } = page.far!;
+  const reaches = shared || read.ownedRange.start <= end;
+  if (rest.compactions.length === page.compactions.length && !shared && (reached || !reaches)) return [page];
+  const kept: HistoryPage = { ...page, ...rest, ...(reached || reaches ? { far: { end, reached: true } } : {}) };
+  return [{ ...kept, bytes: historyPageBytes(kept) }];
 }
+
+// An adapter can shorten a record, so its text can be smaller than its range in the file.
+const cursorBytes = (cursor: HistoryCursorPosition | null) =>
+  cursor
+    ? cursor.heldRecords.reduce(
+        (sum, { text }) => sum + Buffer.byteLength(text),
+        cursor.fragment.length + (cursor.firstBytes?.bytes.length ?? 0),
+      )
+    : 0;
 
 // Hold the page of a target read as the far page, in place of the one before it. The turns that load in order, their
 // cursor, their coverage and their request counts stay as they are. A page that shares a turn with the loaded turns
-// has no gap before it.
-export function admitFarPage<Cursor>(
+// has no gap before it. `generation` names the far page.
+export function admitFarPage<Cursor extends HistoryCursorPosition>(
   held: SessionHistory<Cursor>,
-  page: { turns: readonly Turn[]; compactions: readonly Compaction[]; ownedRange: { start: number; end: number } },
+  page: {
+    turns: readonly Turn[];
+    compactions: readonly Compaction[];
+    cursor: Cursor | null;
+    ownedRange: { start: number; end: number };
+  },
   tail: { turns: readonly Turn[]; compactions: readonly Compaction[] },
+  generation: number,
   at: number,
 ): SessionHistory<Cursor> {
   const inOrder = held.pages.filter((candidate) => !candidate.far);
-  const admitted = admitHistoryRecords(
-    [...tail.turns.map(turnKey), ...tail.compactions.map(compactionKey), ...historyRecordKeys(inOrder)],
-    page,
-  );
+  const loaded = new Set([
+    ...tail.turns.map(turnKey),
+    ...tail.compactions.map(compactionKey),
+    ...historyRecordKeys(inOrder),
+  ]);
+  const admitted = admitHistoryRecords(loaded, page);
   const following = new Map<string, number>();
   recordSuccessors(page.turns, new Set(admitted.turns.map(turnKey)), following);
+  // Two turns of the page can share a key, so a turn that was not admitted does not prove that the page touches the
+  // loaded turns.
+  const reached = page.turns.some((turn) => loaded.has(turnKey(turn)));
   const far: HistoryPage = {
     ...admitted,
-    bytes: historyPageBytes(admitted),
-    far: {
-      end: page.ownedRange.end,
-      ...(admitted.turns.length === page.turns.length ? {} : { reached: true as const }),
-    },
+    bytes: 0,
+    far: { end: page.ownedRange.end, ...(reached ? { reached } : { cursorBytes: cursorBytes(page.cursor) }) },
     ...(following.size ? { following } : {}),
   };
-  return { ...held, pages: admitted.turns.length ? [...inOrder, far] : inOrder, usedAt: at };
+  far.bytes = historyPageBytes(far);
+  return {
+    ...held,
+    pages: admitted.turns.length ? [...inOrder, far] : inOrder,
+    far:
+      reached || !admitted.turns.length
+        ? undefined
+        : {
+            cursor: farCursorAfterRead(held, page.cursor),
+            generation,
+            requests: 0,
+            emptyRuns: 0,
+            failed: false,
+          },
+    usedAt: at,
+  };
+}
+
+// Keep the turns of the far page after a refusal of its cursor. No more turns load before them until the turns in order
+// reach them.
+export function withoutFarCursor<Cursor>(held: SessionHistory<Cursor>): SessionHistory<Cursor> {
+  if (!held.far) return held;
+  const pages = held.pages.map((page) => {
+    if (!page.far) return page;
+    return { ...page, far: { ...page.far, cursorBytes: 0 }, bytes: page.bytes - (page.far.cursorBytes ?? 0) };
+  });
+  return { ...held, pages, far: { ...held.far, cursor: null } };
+}
+
+// The most turns that the next page before the far page asks for.
+export function farPageTurns(held: SessionHistory<HistoryCursorPosition>): number {
+  const page = held.pages.find((candidate) => candidate.far);
+  const cursor = held.far?.cursor;
+  if (!page?.far || !cursor || !page.turns.length) return FAR_PAGE_TURNS;
+  const mean = Math.max(1, (page.far.end - cursor.pageEnd) / page.turns.length);
+  return Math.min(FAR_PAGE_TURNS, Math.max(1, Math.floor(FAR_PAGE_BYTES / mean)));
+}
+
+// Extend the far page with the page read from its cursor. The reading in order stays as it is. A page moves the cursor
+// down, so it counts as progress. A stale read keeps the cursor and a failed one sets the retry state.
+export function afterFarPage<Cursor extends HistoryCursorPosition>(
+  held: SessionHistory<Cursor>,
+  outcome: HistoryPageOutcome<Cursor>,
+  tail: { turns: readonly Turn[]; compactions: readonly Compaction[] },
+  at: number,
+): { history: SessionHistory<Cursor>; added: number } {
+  const page = held.pages.find((candidate) => candidate.far);
+  if (!held.far || !page?.far) return { history: held, added: 0 };
+  const requests = held.far.requests + 1;
+  if (outcome.kind !== 'page') {
+    const failed = held.far.failed || outcome.kind === 'failed';
+    const far = { ...held.far, requests, failed, emptyRuns: held.far.emptyRuns + 1 };
+    return { history: { ...held, far, usedAt: at }, added: 0 };
+  }
+  const admitted = admitHistoryRecords(
+    [...tail.turns.map(turnKey), ...tail.compactions.map(compactionKey), ...historyRecordKeys(held.pages)],
+    outcome,
+  );
+  // The newest turn of the page records no successor, as between two pages that are read in order.
+  const following = new Map(page.following);
+  recordSuccessors(outcome.turns, new Set(admitted.turns.map(turnKey)), following);
+  const heldBytes = cursorBytes(outcome.cursor);
+  const grown: HistoryPage = {
+    ...page,
+    turns: [...admitted.turns, ...page.turns],
+    compactions: [...admitted.compactions, ...page.compactions],
+    // Measuring the whole page would serialize every far turn again for each page.
+    bytes: page.bytes + historyPageBytes(admitted) + heldBytes - (page.far.cursorBytes ?? 0),
+    far: { ...page.far, cursorBytes: heldBytes },
+    ...(following.size ? { following } : {}),
+  };
+  return {
+    history: {
+      ...held,
+      pages: held.pages.map((candidate) => (candidate === page ? grown : candidate)),
+      far: { ...held.far, cursor: farCursorAfterRead(held, outcome.cursor), requests, emptyRuns: 0, failed: false },
+      usedAt: at,
+    },
+    added: admitted.turns.length,
+  };
 }
 
 // The key of the first card of the far page in `drawn`, the card keys in timeline order. The gap is before that card.
@@ -603,7 +767,8 @@ export function historyRequestContinues<Cursor>(
 }
 
 // An earlier byte resets the count and clears the drop marker. Page admission resets the count.
-// After a cursor reset discards pages, readmission preserves the count. Other requests increment it.
+// After a cursor reset discards pages, readmission preserves the count. Other requests increment it. A request that
+// reaches the far page keeps the count that the page left.
 export function afterHistoryRequest<Cursor>(
   held: SessionHistory<Cursor>,
   before: SessionHistory<Cursor>,
@@ -611,6 +776,7 @@ export function afterHistoryRequest<Cursor>(
   if ((held.oldestPageStart ?? Infinity) < (before.oldestPageStart ?? Infinity)) {
     return { ...held, emptyRuns: 0, pagesDropped: undefined };
   }
+  if (before.far && !held.far && held.pages.length) return held;
   const requested = (pages: readonly HistoryPage[]) => pages.filter((page) => !page.fromWindow && !page.far).length;
   const added = requested(held.pages) > requested(before.pages);
   const emptyRuns = added ? (held.pagesDropped ? before.emptyRuns : 0) : before.emptyRuns + 1;
@@ -676,10 +842,24 @@ export interface OlderHistoryControl {
   token?: string;
   // The key of the card that follows turns that are not loaded. The control then stands before that card.
   gap?: string;
+  // The far page whose older turns the control loads. Absent for the turns that load in order.
+  part?: number;
 }
 
 function turnWord(count: number): string {
   return `${count} turn${count === 1 ? '' : 's'}`;
+}
+
+// The token of the control of one part, or undefined when that far page is gone. A panel sends an automatic request once
+// for each token, and the host runs it only while the token is the present one.
+export function olderHistoryToken(
+  sessionId: string,
+  held: { requests: number; far?: { generation: number; requests: number } } | undefined,
+  loadedTurns: number,
+  part?: number,
+): string | undefined {
+  if (part === undefined) return `${sessionId}:${held?.requests ?? 0}:${loadedTurns}`;
+  return held?.far?.generation === part ? `${sessionId}:far:${part}:${held.far.requests}` : undefined;
 }
 
 export function olderHistoryControl(state: {
@@ -695,9 +875,11 @@ export function olderHistoryControl(state: {
   loadedTurns: number;
   gap?: string;
 }): OlderHistoryControl | null {
-  const gap = state.gap === undefined ? {} : { gap: state.gap };
+  const inGap = state.gap !== undefined;
+  const gap = inGap ? { gap: state.gap } : {};
   if (state.busy) {
-    return { kind: 'busy', label: 'Loading older turns.', ...gap };
+    const label = 'Loading older turns.';
+    return { kind: 'busy', label, ...gap, ...(inGap && { name: 'Loading older turns between the loaded turns.' }) };
   }
   if (state.paged && state.atBeginning) {
     return {
@@ -708,14 +890,16 @@ export function olderHistoryControl(state: {
   if (!state.paged && !state.possible && state.gap === undefined) {
     return null;
   }
-  const token = `${state.sessionId}:${state.requests}:${state.loadedTurns}`;
+  const token = olderHistoryToken(state.sessionId, state, state.loadedTurns);
   if (state.failed) {
+    const label = 'Older turns did not load. Try again.';
     return {
       kind: 'retry',
-      label: 'Older turns did not load. Try again.',
+      label,
       auto: false,
       token,
       ...gap,
+      ...(inGap && { name: `${label} These turns are between the loaded turns.` }),
     };
   }
   return {
@@ -723,9 +907,36 @@ export function olderHistoryControl(state: {
     label: 'Load older turns',
     name: `Load older turns. ${turnWord(state.loadedTurns)} loaded now.`,
     // A far page is short, so the control beside it is often in view and would load every turn of the gap.
-    // While another read runs, an automatic request would be refused and would use its token.
-    auto: !state.waits && state.gap === undefined && state.emptyRuns < HISTORY_EMPTY_RUN_LIMIT,
+    // While another read runs, the host refuses an automatic request, so the panel sends none.
+    auto: !state.waits && !inGap && state.emptyRuns < HISTORY_EMPTY_RUN_LIMIT,
     token,
     ...gap,
+    ...(inGap && {
+      name: `Load older turns between the loaded turns. ${turnWord(state.loadedTurns)} loaded now.`,
+    }),
   };
+}
+
+// The control at the end of the list while the far page has older turns. Its token names the far page, because a second
+// jump can load as many turns as the first.
+export function farHistoryControl(
+  sessionId: string,
+  far: FarHistory<unknown>,
+  state: { busy: boolean; waits: boolean; loadedTurns: number },
+): OlderHistoryControl | null {
+  if (!far.cursor) return null;
+  const { failed, emptyRuns, requests } = far;
+  const control = olderHistoryControl({
+    sessionId,
+    possible: true,
+    paged: true,
+    atBeginning: false,
+    failed,
+    emptyRuns,
+    requests,
+    ...state,
+  });
+  if (!control) return null;
+  const token = olderHistoryToken(sessionId, { requests, far }, state.loadedTurns, far.generation);
+  return { ...control, part: far.generation, ...(control.token === undefined ? {} : { token }) };
 }

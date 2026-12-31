@@ -531,9 +531,16 @@ export type ProgressiveRequest =
       // True when the last page is the newest window, so no later turn follows its last turn.
       endsAtNewest?: boolean;
     }
-  | { kind: 'page'; input: ProgressiveInput; cursor: ProgressiveCursor | null; target?: undefined }
+  // `targetTurns` is the most turns that the page returns. Absent asks for 20.
+  | {
+      kind: 'page';
+      input: ProgressiveInput;
+      cursor: ProgressiveCursor | null;
+      target?: undefined;
+      targetTurns?: number;
+    }
   // The page ends with the target turn.
-  | { kind: 'page'; input: ProgressiveInput; cursor: null; target?: HistoryTarget };
+  | { kind: 'page'; input: ProgressiveInput; cursor: null; target?: HistoryTarget; targetTurns?: undefined };
 // A backfill batch as the host receives it.
 export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPost & { backfillMs: number };
 
