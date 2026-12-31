@@ -39,6 +39,7 @@ import { panelAgentRun } from './src/domain/session-query.ts';
 import { parseSessionLink } from './src/domain/session-link.ts';
 import { installMenu } from './scripts/web-demo-menu.ts';
 import { resumeCommand } from './src/domain/resume.ts';
+import { responseMarkdown } from './src/view/response-texts.ts';
 import { demoHost } from './scripts/web-demo-host.ts';
 window.__ARC_DEMO_SAMPLES__.host = demoHost;
 window.__ARC_DEMO_SAMPLES__.labelRules = { labelCounts, labelEditorReply, labelsOf, railLabelFields, setSessionLabels };
@@ -50,6 +51,7 @@ window.__ARC_DEMO_SAMPLES__.isSendChord = isSendChord;
 window.__ARC_DEMO_SAMPLES__.navigationShortcut = navigationShortcut;
 window.__ARC_DEMO_SAMPLES__.parseSessionLink = parseSessionLink;
 window.__ARC_DEMO_SAMPLES__.resumeCommand = resumeCommand;
+window.__ARC_DEMO_SAMPLES__.responseMarkdown = responseMarkdown;
 window.__ARC_DEMO_SAMPLES__.installMenu = installMenu;`,
     resolveDir: path.join(__dirname, '..'),
     loader: 'ts',

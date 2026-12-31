@@ -1,4 +1,5 @@
 import { canMarkRead } from '../domain/read.ts';
+import { hasResponseText } from './response-texts.ts';
 
 export const TURN_MENU_SECTIONS = {
   read: 'arcTurnRead',
@@ -28,10 +29,10 @@ export interface TurnMenuContext {
 }
 
 export function turnMenuSection(
-  card: { kind: string; live?: boolean; summary?: string },
+  card: { kind: string; live?: boolean; summary?: string; replies?: readonly unknown[] },
   isRead: boolean,
 ): string | null {
-  const summary = typeof card.summary === 'string' && card.summary.trim() !== '';
+  const summary = hasResponseText(card);
   if (card.kind === 'compaction') {
     return summary ? TURN_MENU_SECTIONS.compaction : null;
   }
@@ -45,7 +46,14 @@ export function turnMenuSection(
 }
 
 export function turnMenuContext(
-  card: { kind: string; live?: boolean; summary?: string; key: string; sessionId: string },
+  card: {
+    kind: string;
+    live?: boolean;
+    summary?: string;
+    replies?: readonly unknown[];
+    key: string;
+    sessionId: string;
+  },
   isRead: boolean,
   where: TurnMenuNode,
   hasComments: boolean,

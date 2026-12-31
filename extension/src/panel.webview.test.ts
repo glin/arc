@@ -11836,30 +11836,122 @@ test('the browser clock owns one relative ladder and one duration rule', () => {
   assert.equal(formatDuration(3_570_000), '1h 0m');
 });
 
-test('copying a summary copies the markdown, not the rendered html', () => {
-  // Clipboard messages must exclude rendered summary HTML.
+test('no clipboard message of the panel sends rendered html', () => {
   const copies = `${script}\n${queueLiveSource}`.match(/type: 'copy'[^}]*}/g) ?? [];
   assert.ok(copies.length > 0, 'no clipboard message found in the panel source');
   for (const call of copies) {
     sourceDoesNotMatch(call, /summaryHtml/, `a clipboard message sends rendered html: ${call}`);
   }
-  // The host copies card.summary for the native summary-menu action.
-  const marker = 'public async copySummary(key: string)';
-  const from = panelHostSource.indexOf(marker);
-  assert.notEqual(from, -1, `panelhost.ts no longer contains "${marker}", so nothing copies a summary`);
-  const copySummary = memberFrom(panelHostSource, from);
-  sourceMatch(
-    copySummary,
-    /this\.copyText\(card\.summary\)/,
-    'the summary copy writes something other than the markdown the card carries',
-  );
-  sourceDoesNotMatch(copySummary, /summaryHtml/, 'the summary copy writes rendered html');
-  // Missing cards and empty summaries leave the clipboard unchanged.
-  sourceMatch(
-    copySummary,
-    /if \(!card \|\| !card\.summary\) \{ return; \}/,
-    'a card that cannot be found, or holds no summary, still reaches the clipboard',
-  );
+});
+
+test('Copy Response copies the markdown of the texts that the Response setting draws, in their order', async () => {
+  const said = (text: string, at: number, toReader = false) => ({
+    sourceId: text,
+    kind: 'commentary' as const,
+    text,
+    at,
+    stepsBefore: 0,
+    status: 'done' as const,
+    ...(toReader ? { toReader: true as const } : {}),
+  });
+  const answer = (text: string, at: number) => ({ text, at, stepsBefore: 0 });
+  const lines = (...texts: string[]) => texts.join('\n\n---\n\n');
+  // Each row gives the copied text under Latest reply, Replies, and Replies and messages. An empty text copies nothing.
+  const turns: [string, Parameters<typeof turn>[0], [string, string, string]][] = [
+    [
+      'a finished turn',
+      {
+        summary: '**Second**\n',
+        answers: [answer('_First_', 2), answer('**Second**\n', 4)],
+        updates: [said('Between `them`', 3)],
+      },
+      ['**Second**\n', lines('**Second**\n', '_First_'), lines('**Second**\n', 'Between `them`', '_First_')],
+    ],
+    [
+      'a Codex message newer than the answer',
+      { agent: 'codex', summary: 'Answer', answers: [answer('Answer', 2)], updates: [said('Also this', 3, true)] },
+      ['Also this', lines('Also this', 'Answer'), lines('Also this', 'Answer')],
+    ],
+    [
+      'a running turn with replies and no summary',
+      {
+        agent: 'codex',
+        finished: false,
+        summary: '',
+        updates: [said('Told one', 2, true), said('Working', 3), said('Told two', 4, true)],
+      },
+      ['Told two', lines('Told two', 'Told one'), lines('Told two', 'Working', 'Told one')],
+    ],
+    [
+      'a message with a response and no listed reply',
+      { summary: 'Answer', answers: [answer('Answer', 4)], updates: [said('Working', 2)] },
+      ['Answer', 'Answer', lines('Answer', 'Working')],
+    ],
+    ['a message alone', { finished: false, summary: '', updates: [said('Working', 2)] }, ['', '', '']],
+  ];
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    live: {},
+    turnsByKey: new Map(),
+    dispatchedCostsForTurn: () => [],
+    cardCacheExpiryWarning: () => null,
+    withActivity: (one: unknown) => one,
+  });
+  const cards = turns.map(([name, of, copied]) => {
+    const card = provider.renderTurnCard(
+      turn({ sessionId: name, ...of }),
+      of?.finished === false,
+      'Source session',
+      5,
+      [],
+      new Set(),
+      new Map(),
+      new Map(),
+      () => ({}),
+      () => ({}),
+    );
+    return { name, card, copied };
+  });
+  const summary = 'What *carried* over\n';
+  const compacted = provider.renderCompactionCard(compaction({ summary }), 'Source session', 5);
+  cards.push({ name: 'a compaction', card: compacted, copied: [summary, summary, summary] });
+  provider.cards = cards.map(({ card }) => card);
+
+  const { getConfiguration } = vscode.workspace;
+  const { clipboard } = vscode.env;
+  const { setStatusBarMessage } = vscode.window;
+  let response = '';
+  const writes: string[] = [];
+  Object.assign(vscode.workspace, {
+    getConfiguration: () => ({ get: (key: string) => (key === 'timeline.response' ? response : null) }),
+  });
+  Object.assign(vscode.env, { clipboard: { writeText: async (text: string) => void writes.push(text) } });
+  Object.assign(vscode.window, { setStatusBarMessage: () => ({ dispose() {} }) });
+  try {
+    for (const { name, card, copied } of cards) {
+      for (const [index, value] of ['latest', 'replies', 'replies-and-messages', 'typed by hand'].entries()) {
+        response = value;
+        writes.length = 0;
+        await provider.copySummary(card.key);
+        // An unknown value draws the latest reply.
+        const wanted = copied[index] ?? copied[0];
+        assert.deepEqual(writes, wanted ? [wanted] : [], `${name}, ${value}`);
+      }
+      const command = card.kind === 'compaction' ? 'arc.copyCompactionSummary' : 'arc.copyTurnSummary';
+      for (const where of ['head', 'body'] as const) {
+        const offered = menuGroups(manifestMenu(manifest), { ...turnMenuContext(card, false, where, false)! })
+          .flat()
+          .some((entry) => entry.command === command);
+        assert.equal(offered, copied[0] !== '', `the ${where} menu of ${name} does not match its response`);
+      }
+    }
+    writes.length = 0;
+    await provider.copySummary('a card that is gone');
+    assert.deepEqual(writes, []);
+  } finally {
+    Object.assign(vscode.workspace, { getConfiguration });
+    Object.assign(vscode.env, { clipboard });
+    Object.assign(vscode.window, { setStatusBarMessage });
+  }
 });
 
 test('the panel answers every message the contract declares', () => {

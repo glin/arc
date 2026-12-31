@@ -230,7 +230,7 @@
       }
       case 'arc.copyTurnSummary':
       case 'arc.copyCompactionSummary':
-        copy(card?.summary);
+        if (card) copy(sample.responseMarkdown(card, layout.response));
         break;
       case 'arc.commentOnTurn':
         if (card && card.sessionId === session && session === selected) deliver({ type: 'openComment', key: card.key });

@@ -34,6 +34,20 @@ describe('portable saved-session site', () => {
     };
     model.sessions[0].pages[1] = await writer.spool(messages);
     await openCodexTurn(writer, model);
+    const several = await writer.readSpool<ExportPage>(model.sessions[0].pages[2]);
+    const [replied] = several.turns;
+    replied.blocks = [
+      ...[1, 2, 3].map((n) => ({
+        key: `reply-${n}`,
+        kind: 'answer' as const,
+        text: `Reply **${n}**`,
+        at: replied.startedAt + n,
+        sourceOrder: n + 1,
+        notResponse: null,
+      })),
+      ...replied.blocks,
+    ];
+    model.sessions[0].pages[2] = await writer.spool(several);
     await projectSessionSite(model, writer, exportBrowserAssets());
     directory = (await writer.publish(async () => {})).directory;
     server = createServer((request, response) => {
@@ -237,6 +251,32 @@ describe('portable saved-session site', () => {
       expect(errors).toEqual([]);
       await page.close();
     }
+  });
+
+  it('copies every reply that a card draws, oldest first, with the ones behind its control', async (t) => {
+    if (!browser) t.skip('Edge or Chrome is required');
+    const page = await browser!.newPage();
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(`${base}/index.html`);
+    // The Windows clipboard stores line breaks as CRLF.
+    const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'));
+    const copy = async (key: string) => {
+      const head = page.locator(`article[data-key="${key}"] .head`);
+      await head.click({ button: 'right' });
+      await page.locator('.demo-menu').getByRole('menuitem', { name: 'Copy Response' }).click({ timeout: 5_000 });
+    };
+    await page.locator('article[data-key="root-19"] .head').click();
+    await page.locator('article[data-key="root-19"] .earlierreplies').waitFor();
+    await copy('root-19');
+    await expect.poll(clipboard).toBe(['Reply **1**', 'Reply **2**', 'Reply **3**', 'Answer 19'].join('\n\n---\n\n'));
+    await copy('root-18');
+    await expect.poll(clipboard).toBe('Answer 18');
+    // An open Codex turn has a reply and no response of its own.
+    await page.locator('#rail button.railcard').filter({ hasText: 'Linked session' }).click();
+    await page.locator('article[data-key="child-0"]').waitFor();
+    await copy('child-0');
+    await expect.poll(clipboard).toBe('The final answer.\n\n![a shot](shot.png) and [a file](src/a.ts)');
+    await page.close();
   });
 
   it('uses the production relationship navigation and local layout without mutation controls', async (t) => {

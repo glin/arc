@@ -3,6 +3,7 @@ import type { CardView } from './payload-contracts.ts';
 import { parsePanelToHost, type RenderMessage } from './protocol.ts';
 import { DEFAULT_AUTO_COMPACT } from '../view/idle-compaction.ts';
 import { DEFAULT_TIMELINE_LAYOUT } from '../view/timeline-layout.ts';
+import { responseMarkdown } from '../view/response-texts.ts';
 import { STATIC_PAGE_RAIL_WIDTH } from '../view/static-page.ts';
 import { installMenu, type MenuEntry } from './static-menu.ts';
 import { sessionMenuTimes } from '../view/time.ts';
@@ -262,7 +263,8 @@ installMenu(document, window.__arcExportMenu, (command, context) => {
   if (command === 'arc.copySessionId') void navigator.clipboard?.writeText(session);
   if (command === 'arc.copyTurnSummary' || command === 'arc.copyCompactionSummary') {
     const card = cards.find((value) => value.key === context.key);
-    if (card) void navigator.clipboard?.writeText(card.summary);
+    const text = card && responseMarkdown(card, 'saved-page');
+    if (text) void navigator.clipboard?.writeText(text);
   }
 });
 const header = document.querySelector<HTMLElement>('.demo-header')!;

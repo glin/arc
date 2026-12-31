@@ -48,12 +48,8 @@ import {
   singleCommitGroup,
   writtenCommitRows,
 } from './card-rows.ts';
-import {
-  cardBodyColumns,
-  type CardBodyPart,
-  type ResponseTexts,
-  type TimelineLayout,
-} from '../view/timeline-layout.ts';
+import { cardBodyColumns, type CardBodyPart, type TimelineLayout } from '../view/timeline-layout.ts';
+import { idsInResponse, responseTexts, textsOf } from '../view/response-texts.ts';
 import type { ActivityRow, CardView, ReplyView } from './payload-contracts.ts';
 
 export type { CardChip } from './stat-chip.ts';
@@ -783,33 +779,6 @@ function saidText(card: CardView, row: ActivityRow): SaidText {
   return { id: row.id!, reply: isReply(row), part, html: html ?? '', absolute: row.absolute };
 }
 
-// What the response draws: the newest reply on top, and under it the earlier texts that the setting names, newest first.
-// `top` is absent when the card lists no replies. Without any reply, the messages stay in Activity. So does an answer that
-// is no reply, such as a repeated notice, under every value.
-export function responseTexts(
-  card: Pick<CardView, 'replies' | 'activity' | 'summaryHtml'>,
-  shown: ResponseTexts,
-): { top?: ReplyView; earlier: ActivityRow[] } {
-  const top = card.replies?.at(-1);
-  if (shown === 'latest' || (!top && !card.summaryHtml)) return { top, earlier: [] };
-  const listed = new Set(card.replies?.map((reply) => reply.id));
-  const earlier = (card.activity ?? []).filter(
-    (row) =>
-      row.kind === 'message' &&
-      row.id !== top?.id &&
-      (listed.has(row.id ?? '') || (shown === 'replies-and-messages' && row.messageKind === 'commentary')),
-  );
-  return { top, earlier: earlier.reverse() };
-}
-
-// The texts that the response draws, by id. Activity holds one line of each.
-function idsInResponse(card: CardView, options: CardRenderOptions): Set<string> {
-  // A saved page draws every listed reply in the response.
-  if (options.readOnly) return new Set(card.replies?.map((reply) => reply.id));
-  const { top, earlier } = responseTexts(card, options.layout().response);
-  return new Set([top?.id, ...earlier.map((row) => row.id)].filter((id) => id !== undefined));
-}
-
 export type ActivityFilter = 'everything' | 'messages' | 'replies' | 'unshown';
 
 // The rows of one Activity view. `unshown` holds the messages and replies that the response does not draw. Only
@@ -1257,7 +1226,8 @@ function ActivitySection({
   // Suppress synthetic clicks during a keyboard Shift action to avoid applying the bulk action twice.
   const keyed = useRef(false);
   const listId = disclosureId(card, 'activity');
-  const inResponse = idsInResponse(card, options);
+  // Activity holds one line of each text that the response draws.
+  const inResponse = new Set(idsInResponse(card, options.readOnly ? 'saved-page' : options.layout().response));
   const all = card.activity ?? [];
   const allMessages = activityRows(all, 'messages', inResponse);
   const unshown = activityRows(all, 'unshown', inResponse);
@@ -2101,12 +2071,6 @@ function withRecordRows(card: CardView, chip: ChipView): ChipView {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
-
-// The replies and messages of a card. A response that no list holds has the id `summary`.
-function textsOf(card: CardView): { id: string; text: string }[] {
-  const response = card.replies?.find((reply) => reply.part === 'summary')?.id ?? 'summary';
-  return [...(card.saidMessages ?? []), ...(card.summary ? [{ id: response, text: card.summary }] : [])];
-}
 
 // A message that Codex records takes another id than its live copy, and so does a lone response that joins a list. `onMove`
 // gets both ids. A text can also change its place between the top, the texts under it and Activity. Its element goes in

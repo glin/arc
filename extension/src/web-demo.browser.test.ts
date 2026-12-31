@@ -1530,6 +1530,20 @@ describe('read-only web demo', () => {
     );
     expect(summary).toContain('Finished sessions stay unread');
     await expect.poll(clipboard).toBe(summary);
+    // The copy follows the Response setting of the page, and the closed card offers it too.
+    await page.locator('.sessionlayout').click();
+    await page.locator('[data-control="layout:response:replies"]').click();
+    await page.locator('#list .turn .earliertexts .saidtext').first().waitFor();
+    await page.keyboard.press('Escape');
+    await heading.click();
+    await page.locator('#list .turn .turnmenu').first().click();
+    await menu.getByRole('menuitem', { name: 'Copy Response' }).click();
+    await expect
+      .poll(clipboard)
+      .toBe(
+        `${summary}\n\n---\n\nThe first regression test passes. Switching views keeps both unread marks until you open a result.`,
+      );
+    await heading.click();
 
     await response.evaluate((node) => {
       const range = document.createRange();

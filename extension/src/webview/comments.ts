@@ -45,6 +45,7 @@ export interface CommentCard {
   headline: string;
   startedAt: number;
   summary?: string;
+  replies?: readonly unknown[];
   marks?: Array<{ word: string }>;
 }
 

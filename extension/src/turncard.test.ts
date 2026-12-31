@@ -10179,7 +10179,7 @@ test('a turn is marked read once it has finished, and a running one or a compact
 });
 
 test('a card names the section its own menu is matched on, from both of the two axes', () => {
-  // Menu section identity combines read-state availability with summary-copy availability.
+  // Menu section identity combines read-state availability with response-copy availability.
 
   const finished = toCard(turn({ summary: 'Done.' }), false, NOW);
   assert.equal(turnMenuSection(finished, false), 'arcTurnUnreadSummary');

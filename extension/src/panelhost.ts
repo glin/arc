@@ -178,6 +178,7 @@ import { baselineUri, turnFileUri, PATCH_SCHEME } from './uris';
 import { readSetting, writeSetting } from './config';
 import { autoCompactSettings, idleCompactMinimum, saveAutoCompact } from './view/idle-compaction';
 import { saveTimelineLayout, timelineLayout } from './view/timeline-layout';
+import { responseMarkdown } from './view/response-texts';
 import { relativeChangeAt } from './view/time';
 import { exportSavedSession, savedExportSource, writeSavedSession } from './sessionexport';
 import type { ExportIdentity, ExportReaderState } from './domain/export-model';
@@ -14807,13 +14808,15 @@ export class PanelProvider implements vscode.Disposable {
     void vscode.window.setStatusBarMessage('Arc: Copied.', 1500);
   }
 
-  // Copy the card summary when its key and summary are available.
+  // Copy the Markdown of the texts that the card's response draws. A card with no such text copies nothing.
   public async copySummary(key: string): Promise<void> {
     const card = this.cards.find((c) => c.key === key);
-    if (!card || !card.summary) {
+    if (!card) {
       return;
     }
-    await this.copyText(card.summary);
+    // `timelineLayout` gives an unknown value the default that the panel draws.
+    const { response } = timelineLayout({ response: readSetting('timeline.response') });
+    await this.copyText(responseMarkdown(card, response));
   }
 
   // Reset panel preferences after confirmation. Clear host state before instructing browsers to save their reset copies.

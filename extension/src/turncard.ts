@@ -810,7 +810,7 @@ function marksOf(turn: Turn, added: number, removed: number, waiting: Waiting): 
 // Compactions carry no read state.
 export { canMarkRead } from './domain/read.ts';
 
-// Native menu section names encode read-state and summary-copy availability.
+// Native menu section names encode read-state and response-copy availability.
 // Cards without either capability carry no section.
 // A compaction has its own section, because its text is a summary and a turn's is a response.
 export const TURN_MENU_SECTIONS = {
@@ -818,7 +818,7 @@ export const TURN_MENU_SECTIONS = {
 } as const;
 
 export function turnMenuSection(
-  card: { kind: string; live?: boolean; summary?: string },
+  card: { kind: string; live?: boolean; summary?: string; replies?: readonly unknown[] },
   isRead: boolean,
 ): string | null {
   return sharedTurnMenuSection(card, isRead);
@@ -829,11 +829,11 @@ export type TurnMenuNode = SharedTurnMenuNode;
 
 // Native menu context shared by a card's head and body.
 // Both nodes carry the same turn identity and menu section.
-// Comment availability is independent of summary-copy and read-state availability.
+// Comment availability is independent of response-copy and read-state availability.
 // The head suppresses editor menu entries. The response body retains native Copy.
 // A descendant link supplies its own nearer context.
 export function turnMenuContext(
-  card: { kind: string; live?: boolean; summary?: string; key: string; sessionId: string },
+  card: Parameters<typeof sharedTurnMenuContext>[0],
   isRead: boolean,
   where: TurnMenuNode,
   hasComments: boolean,

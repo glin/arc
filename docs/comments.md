@@ -70,7 +70,7 @@ A clicked block without a selection keeps Add Comment and shows neither redirect
 
 ## Copying and markdown
 
-`copySummary` in `panelhost.ts` copies the card's stored Markdown.
+`copySummary` in `panelhost.ts` copies stored Markdown, never rendered HTML. [Card and disclosure contracts](turn-cards.md#card-and-disclosure-contracts) owns which texts it copies.
 
 Quote extraction and offset calculation must agree after markup changes, including visually unchanged wrappers.
 

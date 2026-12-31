@@ -264,6 +264,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/stat-detail.ts` | Browser-safe cost-line suffix shared by host and panel renderers, including cached-input share and request scale. Selects which line-count figures appear. Defines the subagent-row figures sent over the wire | no |
 | `view/export-facts.ts` | Browser-safe readable labels and exact captured values with shared figure formatting | no |
 | `view/idle-compaction.ts` | Browser-safe idle compaction setting values, defaults, sizes, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
+| `view/response-texts.ts` | Browser-safe choice of the texts that a card's response draws, and the Markdown that Copy Response copies from them | no |
 | `view/timeline-layout.ts` | Browser-safe Timeline layout values, defaults, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
 | `view/time.ts` | Browser-safe relative-time ladder with compact and verbose recency formatters, including `formatRelativeShort` for a compact session list row and the instant at which a relative age changes its wording, the cache-span figure, the duration formatter, and the clock and day wording of a time, including the times in the exported page's session menu | no |
 | `view/tokens.ts` | Browser-safe compact token-count formatter shared by host and panel renderers | no |
