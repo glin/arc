@@ -2710,6 +2710,54 @@ test('a session is busy from the prompt until the turn ends', async () => {
   assert.equal(session.state().busy, false);
 });
 
+test('a Claude model pick and the prompt after it wait for the running turn', async () => {
+  const { session, child } = await claudeSessionOpen();
+  await session.prompt('first');
+  const beforePick = child.sent().length;
+  const changing = session.setModel('opus');
+  const next = session.prompt('next');
+
+  const modelSent = () =>
+    child
+      .sent()
+      .slice(beforePick)
+      .some((line) => (line.request as { subtype: string } | undefined)?.subtype === 'set_model');
+  assert.equal(modelSent(), false, 'Claude received set_model before the running turn ended');
+  assert.deepEqual(sentTexts(child), ['first']);
+
+  child.say(COMPLETED_RESULT);
+  await vi.waitFor(() => assert.equal(modelSent(), true));
+  assert.deepEqual(sentTexts(child), ['first']);
+  child.answerControl('set_model', {});
+  await Promise.all([changing, next]);
+  assert.deepEqual(sentTexts(child), ['first', 'next']);
+});
+
+test('Stop releases the latest Claude model pick before prompts sent after Stop', async () => {
+  const { session, child } = await claudeSessionOpen();
+  await session.prompt('first');
+  await session.setModel('sonnet');
+  await session.setModel('opus');
+  const stopping = session.interrupt();
+  const second = session.prompt('second');
+  const third = session.prompt('third');
+  assert.deepEqual(sentTexts(child), ['first']);
+  child.answerControl('interrupt', {});
+  await stopping;
+  const models = child
+    .sent()
+    .map((line) => line.request as { subtype?: string; model?: string } | undefined)
+    .filter((request) => request?.subtype === 'set_model');
+  assert.deepEqual(
+    models.map((request) => request?.model),
+    ['opus'],
+  );
+  assert.deepEqual(sentTexts(child), ['first']);
+  child.answerControl('set_model', {});
+  await Promise.all([second, third]);
+  assert.deepEqual(sentTexts(child), ['first', 'second', 'third']);
+});
+
 test('a Claude effort change waits for the running turn and never ends it', async () => {
   const { host, children, events, states } = fakeHost();
   const starting = host.session('one', claudePlan(CLAUDE, { cwd: WS }));
@@ -3013,20 +3061,27 @@ test('a model change carries the effort level the new model offers and drops the
 
   await session.prompt('hello');
   await session.setEffort('high');
-  const changing = session.setModel('opus');
+  await session.setModel('opus');
+  const next = session.prompt('on the picked model');
+  assert.deepEqual(effortSends(children[0]), []);
+  children[0].say(COMPLETED_RESULT);
+  assert.deepEqual(effortSends(children[0]), []);
+  assert.deepEqual(sentTexts(children[0]), ['hello']);
   children[0].answerControl('set_model', {});
-  await changing;
 
   // `pickedEffort` is the rule the panel applies to the stored level on a model change. The
   // session is told the same answer, so the level it holds cannot drift from the stored one.
   assert.equal(pickedEffort('high', A_MODEL_LIST, 'opus'), 'high');
-  await session.setEffort('high');
-  children[0].say(COMPLETED_RESULT);
-  assert.deepEqual(effortSends(children[0]), ['/effort high']);
   // The command books its turn one step after the write. Its own result cannot reach a
   // session that has not booked it, so the test waits for the booking to be published.
   const written = states.length;
-  await vi.waitFor(() => assert.ok(states.length > written, 'the effort command booked no turn'));
+  await vi.waitFor(() => {
+    assert.deepEqual(effortSends(children[0]), ['/effort high']);
+    assert.ok(states.length > written, 'the effort command booked no turn');
+  });
+  await next;
+  assert.deepEqual(sentTexts(children[0]), ['hello', '/effort high', 'on the picked model']);
+  children[0].say(COMPLETED_RESULT);
   children[0].say(COMPLETED_RESULT);
   assert.equal(session.state().busy, false);
 
@@ -19315,18 +19370,17 @@ test('a Claude process receives its stored speed after it initializes', async ()
 test('a Claude model change leaves Fast first, and restores it only after a refused model', async () => {
   const run = async (failure: { model?: Error; effort?: Error }, fast = true) => {
     const log: string[] = [];
-    const child = { setFastMode: async (on: boolean) => void log.push(`fast ${on}`) } as unknown as AgentSession;
     const step = (name: string, error?: Error) => async () => {
       log.push(name);
       if (error) throw error;
     };
-    const host = {
-      withActivity: async <T>(_key: string, work: (session: AgentSession) => Promise<T>) => await work(child),
-      retireSession: step('retire'),
-    };
-    await changeModelLeavingFast(host, 'k', fast, step('model', failure.model), step('effort', failure.effort)).catch(
-      () => log.push('failed'),
-    );
+    await changeModelLeavingFast(
+      async (on) => void log.push(`fast ${on}`),
+      step('retire'),
+      fast,
+      step('model', failure.model),
+      step('effort', failure.effort),
+    ).catch(() => log.push('failed'));
     return log;
   };
   assert.deepEqual(await run({}), ['fast false', 'model', 'effort']);

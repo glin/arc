@@ -949,15 +949,15 @@ export function claudeFastModel(models: readonly ModelChoice[], model: string): 
   return row?.fastMode && !sameModelIdentity(row.resolvedModel ?? row.value, FAST_REJECTED_MODEL) ? row : null;
 }
 
-// The speed of the next turn, as a price tier. Undefined means that the reader chose none. A running Claude process keeps
-// the speed it last accepted, whatever is stored, also after a `/model` typed in the session. Without one, the next launch
-// decides.
+// A pending model uses its saved speed for the next turn. Otherwise a live Claude process uses the speed it last accepted.
+// Without a live process the next launch decides. Undefined means that the reader chose no speed.
 export function selectedTier(state: SpeedState): ServiceTier | 'fast' | 'standard' | undefined {
   const { settings, models } = state;
   if (state.agent !== 'claude') return settings.serviceTier;
-  const fast = settings.childFast ?? launchFastMode(state);
+  const childFast = settings.pendingModel ? undefined : settings.childFast;
+  const fast = childFast ?? launchFastMode(state);
   if (!fast) return fast === undefined ? undefined : 'standard';
-  const model = settings.childFast ? runningClaudeModel(state) : '';
+  const model = childFast ? runningClaudeModel(state) : '';
   return model && !canRunFast(models, model) ? 'standard' : 'fast';
 }
 
@@ -990,7 +990,8 @@ function launchClaudeModel({ settings, models, defaults }: SpeedState): string |
 }
 
 // The model that the next Claude turn runs, as far as Arc knows. Empty when it does not.
-const nextClaudeModel = (state: SpeedState): string => runningClaudeModel(state) || launchClaudeModel(state) || '';
+const nextClaudeModel = (state: SpeedState): string =>
+  (state.settings.pendingModel ? '' : runningClaudeModel(state)) || launchClaudeModel(state) || '';
 
 // The resolved model that `/fast` can turn Fast on for, or null.
 function nextFastModel(state: SpeedState): string | null {
@@ -1008,7 +1009,7 @@ export function pickLeavesFast(state: SpeedState, picked: string): boolean {
 function pickKeepsFast(state: SpeedState, picked: string): boolean {
   const { fastMode, fastModel, childFast } = state.settings;
   if (!fastMode || childFast === false) return false;
-  const running = childFast ? runningClaudeModel(state) : '';
+  const running = childFast && !state.settings.pendingModel ? runningClaudeModel(state) : '';
   const on = running ? (claudeModelRow(state.models, running)?.resolvedModel ?? running) : fastModel;
   return sameModelIdentity(pickedModelId(state.models, picked), on);
 }
@@ -1204,6 +1205,7 @@ export interface ComposerState {
   notice?: string | null;
   // Whether a turn is running in this session now.
   running: boolean;
+  modelChangeWaiting?: boolean;
   // Whether background subagents or workflows run in this session. The reader can stop them while no turn runs.
   backgroundAgents?: boolean;
   // A clear waits for both agent acceptance and the successor session. It stays outside
@@ -3036,8 +3038,11 @@ function stateAfterModelPick(state: ComposerState, model: ModelPick): ComposerSt
       selectedModel: model.value,
       selectedEffort: effort,
       effortModel: effort ? model.value : '',
-      // A running Claude child takes the model at once.
-      pendingModel: state.agent === 'claude' && childFast !== undefined ? null : model.value,
+      // An idle Claude child takes the model at once.
+      pendingModel:
+        state.agent === 'claude' && childFast !== undefined && !state.running && !state.modelChangeWaiting
+          ? null
+          : model.value,
       childModel: null,
       ...(state.agent === 'claude' &&
         pickLeavesFast(state, model.value) && {
@@ -3668,12 +3673,13 @@ export function sendAction(state: ComposerState): SendMeaning {
   // Codex also holds input during other compactions and clear.
   const compacting = codexControlRunning(state);
   // A running agent takes a prompt mid-turn only when the local queue is empty, so the queue stays first in, first out.
-  // A Claude answer to an open request joins the running turn, which comes before any queued record.
+  // A Claude answer to an open request can pass the queue unless a model pick is waiting.
   const answersOpenRequest =
     state.agent === 'claude' && Boolean(state.asks?.some((ask) => ask.kind !== 'question' || !ask.recovery));
   const waiting = state.queued.some((entry) => !queueEntryAside(entry));
   const takesNow =
     !state.clearing &&
+    !state.modelChangeWaiting &&
     !manual &&
     !compacting &&
     ((!state.running && !waiting) ||

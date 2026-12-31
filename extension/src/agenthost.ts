@@ -397,6 +397,7 @@ export interface SessionState {
   cwd: string;
   sessionId: string | null;
   busy: boolean;
+  modelChangeWaiting?: true;
   asks: Ask[];
   commands: PromptEntry[];
   commandScope: string;
@@ -1602,15 +1603,14 @@ export class AgentSession {
   // Answers the driver is still sending to an ask that outlived its turn. The session counts
   // as busy until each settles, so the child is not retired while an answer is on its way.
   private readonly delivering = new Set<string>();
-  // The effort level a reader picked while a turn was running, waiting for that turn to end.
-  // A second pick replaces the held level, avoiding an extra command turn.
+  // Picks wait for the running turn. A second pick for the same setting replaces the first.
+  private heldModel: ((send: (model: string) => Promise<void>) => Promise<void>) | null = null;
   private heldEffort: string | null = null;
-  // What a prompt sent while a pick is held waits on: the held level reaching the child, or
-  // the pick being dropped. It exists only while a pick is held and a prompt waits for it.
-  private effortSent: { promise: Promise<void>; release: () => void } | null = null;
-  // The prompts waiting on the pick above. Each is booked as preparing, so the session reads
-  // as working, but none of them is work the held level has to wait for.
-  private readonly promptsBehindEffort = new Set<{ id: number }>();
+  private settingsSent: { promise: Promise<void>; release: () => void } | null = null;
+  private drainingSettings = false;
+  private applyingModel = false;
+  // These prompts count as preparing, but the held picks go out before them.
+  private readonly promptsBehindSettings = new Set<{ id: number }>();
   // The prompts whose files Arc still reads, with those behind them. A held pick goes out ahead of them.
   private readonly promptsReading = new Set<{ id: number }>();
   // The Stops that wait for Claude's answer. Each receives the prompts that Claude removed before it read them.
@@ -1786,7 +1786,8 @@ export class AgentSession {
       agent: this.agent,
       cwd: this.cwd,
       sessionId: this.driver.sessionId(),
-      busy: this.busy || this.delivering.size > 0,
+      busy: this.busy || this.applyingModel || this.delivering.size > 0,
+      ...(this.heldModel || this.applyingModel ? { modelChangeWaiting: true } : {}),
       asks: [...this.asks.values()],
       commands: this.commands,
       commandScope: this.commandScope,
@@ -1915,15 +1916,17 @@ export class AgentSession {
     }
     this.busy = true;
     this.changed();
-    // A prompt joins a running turn at once, although a held effort pick waits for that turn to end. Any other prompt
-    // follows the command, so it runs at the selected level.
-    const behindEffort = this.effortSent !== null && !this.takesPromptNow();
-    if (behindEffort) {
-      this.promptsBehindEffort.add(submitted);
+    // An effort pick alone still lets a prompt join the running turn.
+    const behindSettings =
+      this.settingsSent && (this.heldModel || this.applyingModel || !this.takesPromptNow())
+        ? this.settingsSent.promise
+        : null;
+    if (behindSettings) {
+      this.promptsBehindSettings.add(submitted);
       try {
-        await this.effortSent!.promise;
+        await behindSettings;
       } finally {
-        this.promptsBehindEffort.delete(submitted);
+        this.promptsBehindSettings.delete(submitted);
       }
       if (this.exited) {
         this.lastError = this.lastError ?? 'the agent is no longer running, so the prompt was not sent';
@@ -1933,7 +1936,7 @@ export class AgentSession {
     }
     try {
       // A Stop during the wait cancels this prompt the way it cancels one queued in the child.
-      if (behindEffort && !this.driver.hasOpenTurns && !this.preparingTurns.has(submitted)) {
+      if (behindSettings && !this.driver.hasOpenTurns && !this.preparingTurns.has(submitted)) {
         throw new Error(PROMPT_STOPPED);
       }
       this.acceptingPrompts += 1;
@@ -1996,8 +1999,8 @@ export class AgentSession {
       // A prompt that Stop kept back is no failure of the session.
       if ((error as Error).message !== PROMPT_STOPPED) this.lastError = refusal;
       this.changed();
-      // A prompt refusal can leave the session idle. A successful held effort send retains this diagnostic.
-      this.drainHeldEffort();
+      // A prompt refusal can leave the session idle. Applying held settings retains this diagnostic on success.
+      this.drainHeldSettings();
       throw new Error(refusal, { cause: error });
     }
   }
@@ -2022,8 +2025,7 @@ export class AgentSession {
       this.busy ||
       this.delivering.size > 0 ||
       (this.asks.size > 0 && (!questionId || !this.guardedQuestion(questionId))) ||
-      this.heldEffort !== null ||
-      this.effortSent !== null ||
+      this.settingsSent !== null ||
       this.preparingTurns.size > 0 ||
       this.openTurns.size > 0 ||
       this.acceptingPrompts > 0 ||
@@ -2058,8 +2060,7 @@ export class AgentSession {
       !this.busy ||
       this.asks.size ||
       this.delivering.size ||
-      this.heldEffort !== null ||
-      this.effortSent !== null ||
+      this.settingsSent !== null ||
       this.preparingTurns.size ||
       this.acceptingPrompts ||
       this.compactionUnresolved() ||
@@ -2196,7 +2197,7 @@ export class AgentSession {
         this.openTurns.delete(submitted);
         this.busy = this.countedBusy();
         this.changed();
-        this.drainHeldEffort();
+        this.drainHeldSettings();
       } else {
         if (!this.preparingTurns.delete(submitted)) {
           throw new Error(words.lost);
@@ -2220,8 +2221,7 @@ export class AgentSession {
         ? `the agent would not ${words.refused}: ${cause}`
         : `the agent would not ${words.refused} and gave no reason`;
       this.changed();
-      // Send a held effort pick after a refusal. The failed send has already cleared its own pick.
-      this.drainHeldEffort();
+      this.drainHeldSettings();
       throw error;
     }
   }
@@ -2265,8 +2265,8 @@ export class AgentSession {
         ? `the agent would not clear the session: ${cause}`
         : 'the agent would not clear the session and gave no reason';
       this.changed();
-      // A clear refusal can leave the session idle. A successful held effort send retains this diagnostic.
-      this.drainHeldEffort();
+      // A clear refusal can leave the session idle. Applying held settings retains this diagnostic on success.
+      this.drainHeldSettings();
       throw error;
     }
   }
@@ -2315,9 +2315,10 @@ export class AgentSession {
       this.changed();
     }
     try {
-      await answered;
-    } finally {
-      this.stopping.delete(stop);
+      await answered.finally(() => this.stopping.delete(stop));
+    } catch (error) {
+      this.drainHeldSettings();
+      throw error;
     }
     if (interrupted) {
       if (
@@ -2342,7 +2343,7 @@ export class AgentSession {
       // An accepted Stop leaves the session idle before the CLI says so.
       this.agentRunning = false;
       this.busy = this.countedBusy();
-      this.drainHeldEffort();
+      this.drainHeldSettings();
       this.changed();
     }
     for (const id of responses) this.respondingTurns.delete(id);
@@ -2470,11 +2471,26 @@ export class AgentSession {
     return await this.driver.fastAvailability();
   }
 
-  // The model this session runs on, from now on.
   async setModel(model: string): Promise<void> {
-    if (this.driver.setModel) {
+    if (this.driver.setModel && !this.holdModelChange((send) => send(model))) {
       await this.driver.setModel(model);
     }
+  }
+
+  // Holds the entire model change, including any speed change that must precede its control request.
+  holdModelChange(change: (send: (model: string) => Promise<void>) => Promise<void>): boolean {
+    if (
+      this.agent !== 'claude' ||
+      !this.driver.setModel ||
+      this.exited ||
+      (!this.busy && !this.applyingModel && !this.stopping.size)
+    ) {
+      return false;
+    }
+    this.heldModel = change;
+    this.holdSettings();
+    this.changed();
+    return true;
   }
 
   // Changes effort through the driver. An effort command that starts a turn waits until existing work ends.
@@ -2493,32 +2509,32 @@ export class AgentSession {
       if (this.heldEffort === null) {
         return;
       }
-      this.dropHeldEffort();
+      this.heldEffort = null;
+      if (!this.heldModel && !this.drainingSettings) this.releaseSettings();
       this.changed();
       return;
     }
-    if (this.busy) {
+    if (this.busy || this.applyingModel || this.stopping.size) {
       this.heldEffort = effort;
-      if (!this.effortSent) {
-        let release!: () => void;
-        const promise = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        this.effortSent = { promise, release };
-      }
+      this.holdSettings();
       this.changed();
       return;
     }
-    this.dropHeldEffort();
     await this.sendEffort(effort);
   }
 
-  // Forgets the held pick and lets the prompts waiting on it go. A prompt released this way
-  // runs at the level the child already has.
-  private dropHeldEffort(): void {
-    this.heldEffort = null;
-    const sent = this.effortSent;
-    this.effortSent = null;
+  private holdSettings(): void {
+    if (this.settingsSent) return;
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.settingsSent = { promise, release };
+  }
+
+  private releaseSettings(): void {
+    const sent = this.settingsSent;
+    this.settingsSent = null;
     sent?.release();
   }
 
@@ -2536,23 +2552,40 @@ export class AgentSession {
     );
   }
 
-  // Sends a held effort pick once no other work remains. Endings, accepted Stop requests, and refused submissions all drain it.
-  // Mark the session busy before publishing state. Prompts waiting on the pick follow the effort command.
-  // A successful send retains the prior diagnostic. A failed send replaces it with the effort refusal.
-  private drainHeldEffort(): void {
-    const held = this.heldEffort;
-    if (held === null || this.exited || this.runningBesideHeldPrompts()) {
+  // Endings, accepted Stops, and refused submissions release held settings before waiting prompts.
+  private drainHeldSettings(): void {
+    if (!this.settingsSent || this.exited || this.drainingSettings || this.runningBesideHeldPrompts()) return;
+    if (!this.heldModel && this.heldEffort === null) {
+      this.releaseSettings();
       return;
     }
-    const sent = this.effortSent;
+    this.drainingSettings = true;
+    void this.sendHeldSettings().finally(() => {
+      this.drainingSettings = false;
+      if (this.exited) return;
+      if (this.heldModel || this.heldEffort !== null) this.drainHeldSettings();
+      else this.releaseSettings();
+      this.changed();
+    });
+  }
+
+  private async sendHeldSettings(): Promise<void> {
+    while (this.heldModel && !this.exited && !this.runningBesideHeldPrompts()) {
+      const change = this.heldModel;
+      this.heldModel = null;
+      this.applyingModel = true;
+      try {
+        await change((model) => this.driver.setModel!(model));
+      } catch (error) {
+        if (!this.exited) this.lastError = (error as Error).message;
+      } finally {
+        this.applyingModel = false;
+      }
+    }
+    if (this.exited || this.runningBesideHeldPrompts()) return;
+    const effort = this.heldEffort;
     this.heldEffort = null;
-    this.effortSent = null;
-    this.busy = true;
-    void this.sendEffort(held, false)
-      .catch(() => {
-        this.changed();
-      })
-      .finally(() => sent?.release());
+    if (effort !== null) await this.sendEffort(effort, false).catch(() => {});
   }
 
   // Whether this session is working on anything other than prompts that a held pick goes out ahead of.
@@ -2560,11 +2593,11 @@ export class AgentSession {
     if (this.driver.hasOpenTurns) {
       return this.busy;
     }
-    if (this.openTurns.size > 0 || this.agentRunning) {
+    if (this.openTurns.size > 0 || this.agentRunning || this.stopping.size > 0) {
       return true;
     }
     return [...this.preparingTurns].some(
-      (turn) => !this.promptsBehindEffort.has(turn) && !this.promptsReading.has(turn),
+      (turn) => !this.promptsBehindSettings.has(turn) && !this.promptsReading.has(turn),
     );
   }
 
@@ -2573,7 +2606,7 @@ export class AgentSession {
   private takesPromptNow(): boolean {
     return (
       this.stopping.size === 0 &&
-      this.promptsBehindEffort.size === 0 &&
+      this.promptsBehindSettings.size === 0 &&
       (this.agentRunning || [...this.openTurns].some((turn) => !this.commandTurns.has(turn)))
     );
   }
@@ -2853,7 +2886,7 @@ export class AgentSession {
       }
       // Before the report, so that nothing reading this session sees it idle with a pick still waiting.
       const settledOutcomes = this.settleIdle();
-      this.drainHeldEffort();
+      this.drainHeldSettings();
       this.report({
         kind: 'sessionState',
         state: 'idle',
@@ -3085,12 +3118,11 @@ export class AgentSession {
     if (event.kind === 'error') {
       this.lastError = event.message;
     }
-    // Before the ending is reported, so that nothing reading this session sees it idle with
-    // a pick still waiting. A prompt the reader sent in the meantime goes after the command.
+    // Apply held settings before reporting the ending and releasing waiting prompts.
     if (event.kind === 'turnEnd') {
       this.turnEnds += 1;
       if (endedTurnId !== undefined) this.respondingTurns.delete(endedTurnId);
-      this.drainHeldEffort();
+      this.drainHeldSettings();
     }
     this.report(event, endedTurnId, dispatchTurnId);
     for (const turnId of alsoEnded) this.report(event, turnId);
@@ -3124,7 +3156,10 @@ export class AgentSession {
       this.lastError = error;
     }
     // After the diagnostic, because a prompt waiting on the pick reads it when it is let go.
-    this.dropHeldEffort();
+    this.heldModel = null;
+    this.heldEffort = null;
+    this.applyingModel = false;
+    this.releaseSettings();
     this.driver.close(error ?? 'the agent is no longer running');
     this.asks.clear();
     this.changed();
@@ -4173,7 +4208,8 @@ export interface ModelChange {
 }
 
 // Resolves selected and pending settings after a model change.
-// Live Claude sessions leave no pending model. Codex and sessions without a live child retain a pending model.
+// An accepted live Claude change clears the pending model. A held pick uses the same settings as a pick for the next launch.
+// Codex keeps a pending model until a turn records it.
 // An effort drop clears pending effort and requests a live-child notification.
 // Surviving effort retains its existing pending state.
 // A Claude change records when it was accepted, so an earlier turn's model never answers for it.
@@ -4231,13 +4267,12 @@ export function sessionLaunchModel(
 // A refused model restores Fast when `fast` is true. After any other failure the process may already run the new model,
 // so it is retired and the next prompt starts from the saved settings.
 export async function changeModelLeavingFast(
-  host: Pick<AgentHost, 'withActivity' | 'retireSession'>,
-  key: string,
+  setFast: (on: boolean) => Promise<void>,
+  retire: () => Promise<void>,
   fast: boolean,
   setModel: () => Promise<void>,
   setEffort: () => Promise<void>,
 ): Promise<void> {
-  const setFast = (on: boolean) => host.withActivity(key, (child) => child.setFastMode(on));
   let kept = false;
   try {
     await setFast(false);
@@ -4253,7 +4288,7 @@ export async function changeModelLeavingFast(
     await setEffort();
   } catch (error) {
     // Retirement waits for a running turn. The failure does not.
-    if (!kept) void host.retireSession(key).catch(() => {});
+    if (!kept) void retire().catch(() => {});
     throw error;
   }
 }
@@ -4311,7 +4346,7 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
         if (!live) return null;
         let refusal: string | null = null;
         try {
-          await steps.host.withActivity(live.key, (active) => active.setFastMode(on));
+          await steps.host.withActivity(live.key, (active) => active.setFastMode(on), { waitForRetirement: false });
         } catch (error) {
           // A process that refuses Fast keeps its earlier speed, so the earlier selection returns and the process stays.
           // A refused Off retires it, because Fast can bill.
@@ -4360,13 +4395,19 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
         commit: (serviceTier) => steps.commit(session, serviceTier),
         evidence: async () => {
           const live = child();
-          const applied = live ? await steps.host.withActivity(live.key, (active) => active.nextServiceTier()) : null;
+          const applied = live
+            ? await steps.host.withActivity(live.key, (active) => active.nextServiceTier(), {
+                waitForRetirement: false,
+              })
+            : null;
           return applied ?? (await steps.idleEvidence(cwd, model));
         },
         stage: async (tier) => {
           const live = child();
           if (live) {
-            const adopt = await steps.host.withActivity(live.key, (active) => active.stageServiceTier(tier));
+            const adopt = await steps.host.withActivity(live.key, (active) => active.stageServiceTier(tier), {
+              waitForRetirement: false,
+            });
             if (adopt) return adopt;
           }
           // A child retiring or exiting answers null without checking the speed. The next launch reads this catalog.
@@ -4377,7 +4418,7 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
         },
         retire: async () => {
           const live = child();
-          if (live) await steps.host.retireSession(live.key);
+          if (live) void steps.host.retireSession(live.key).catch(() => {});
         },
       });
       if (result.outcome === 'changed') steps.published();
@@ -4685,10 +4726,14 @@ export class AgentHost {
           });
         },
         (backgroundReleased) => {
-          if (this.settlingQuestions.size && session.state().exited) this.forgetSettling(session);
+          const state = session.state();
+          if (this.settlingQuestions.size && state.exited) this.forgetSettling(session);
           if (this.replacedOpenings.has(session)) return;
+          const hosted = this.sessions.get(key) === session;
           if (backgroundReleased) this.applyRetirementEligibility(key, session);
-          else this.applyTargetedRetirementEligibility(key, session);
+          else this.applyTargetedRetirementEligibility(key, session, state);
+          // Retirement reports the exit while disposing a live child.
+          if (hosted && !state.exited && this.sessions.get(key) !== session) return;
           const { exited, sessionId } = session.state();
           if (sessionId && session.firstTurn() === 'had') this.unsavedSessions.delete(sessionId);
           else if (exited && sessionId && session.firstTurn() === 'pending') this.unsavedSessions.add(sessionId);
@@ -4896,10 +4941,15 @@ export class AgentHost {
 
   // Holds a child for one process operation. A lease cancels retirement before the caller
   // can await. Its release starts a new full idle window when the child remains eligible.
-  async withActivity<T>(key: string, work: (session: AgentSession) => Promise<T>): Promise<T | null> {
+  // A settings turn skips a pending retirement so it can release settings the child is waiting for.
+  async withActivity<T>(
+    key: string,
+    work: (session: AgentSession) => Promise<T>,
+    { waitForRetirement = true }: { waitForRetirement?: boolean } = {},
+  ): Promise<T | null> {
     const targeted = this.targetedRetirements.get(key);
     if (targeted) {
-      await targeted.promise;
+      if (waitForRetirement) await targeted.promise;
       return null;
     }
     const opening = this.starting.get(key);

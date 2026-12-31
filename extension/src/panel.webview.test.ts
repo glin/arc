@@ -2936,6 +2936,8 @@ import {
   retireDraftProfile,
   openDraftMcp,
   changeModelLeavingFast,
+  sessionFastToggle,
+  settingTurns,
   pickedEffort,
   sessionLaunchModel,
   pickedModel,
@@ -4073,6 +4075,7 @@ import {
   draftProfileAfterPick,
   draftSpeedAfter,
   launchSpeed,
+  toggleClaudeFast,
   effortRefusal,
   pickLeavesFast,
   acceptedSessionSettings,
@@ -4125,7 +4128,14 @@ import {
 } from './composerview.ts';
 import { claudePdfOverBudget, unsupportedPromptAsset, normalizePromptAssetBook } from './promptassets.ts';
 import type { StoredPromptAsset } from './promptassets.ts';
-import type { ComposerState, SessionProfile, SessionSettingBook, LivePress, NewSessionDraft } from './composerview.ts';
+import type {
+  ComposerState,
+  SessionProfile,
+  SessionSettingBook,
+  SessionSettingSelection,
+  LivePress,
+  NewSessionDraft,
+} from './composerview.ts';
 import {
   DRAFT_SESSION_PREFIX,
   LABELLED_SESSION_LIMIT,
@@ -19604,6 +19614,7 @@ function sessionLaunchPlans(
     host: { find: () => null },
     publishPicks() {},
     sessionSettings,
+    withSessionSettings,
     sessionLaunchModel,
     pickedModel,
     pickedEffort,
@@ -19621,6 +19632,7 @@ function sessionLaunchPlans(
     'const modelFor =',
     'const effortFor =',
     'const claudeSpeedState =',
+    'const heldModelPicks =',
     'const setModelFor =',
     'const setEffortFor =',
     'const existingSessionPlan =',
@@ -20164,13 +20176,18 @@ test('a session cache budget change evicts by budget alone, never by a stale cat
 
 test('live process operations hold an AgentHost activity lease', () => {
   const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  for (const operation of ['setModel', 'setEffort']) {
-    sourceMatch(
-      extensionSource,
-      new RegExp(`withActivity\\([^\\n]+\\((\\w+)\\) => \\1\\.${operation}\\(`),
-      `${operation} can outlive the process retirement guard`,
-    );
-  }
+  const model = statementFrom(extensionSource, extensionSource.indexOf('const setModelFor ='));
+  const modelActivity = statementFrom(model, model.indexOf('const handled ='));
+  sourceMatch(
+    modelActivity,
+    /withActivity\([^,]+,\s*async \((\w+)\) => [\s\S]*\1\.setModel\(/,
+    'an idle model pick can outlive the process retirement guard',
+  );
+  sourceMatch(
+    extensionSource,
+    /withActivity\([^\n]+\((\w+)\) => \1\.setEffort\(/,
+    'setEffort can outlive the process retirement guard',
+  );
   const permissionAt = extensionSource.indexOf('const setAskModeFor = async');
   const permission = extensionSource.slice(permissionAt, extensionSource.indexOf('const setModelFor', permissionAt));
   sourceMatch(
@@ -41678,7 +41695,11 @@ class StopChild implements ChildLike {
 
 // An agent host whose children publish to the panel through the link that the extension connects.
 // Each child passes the prompts it reads to `onPrompt`.
-function linkedAgentHost(panel: unknown, onPrompt: ((text: string, child: StopChild) => void) | null = null) {
+function linkedAgentHost(
+  panel: unknown,
+  onPrompt: ((text: string, child: StopChild) => void) | null = null,
+  onStateChange?: ConstructorParameters<typeof AgentHost>[0]['onStateChange'],
+) {
   const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
   for (const connection of [
     'const hostedLink = hostedPanelLink(panel);',
@@ -41698,7 +41719,10 @@ function linkedAgentHost(panel: unknown, onPrompt: ((text: string, child: StopCh
       return child;
     },
     onEvent: () => link.publish(host),
-    onStateChange: () => link.publish(host),
+    onStateChange: (state) => {
+      onStateChange?.(state);
+      link.publish(host);
+    },
     onBusyStop: link.onBusyStop,
   });
   // Opens the session `Sess` and sends it a prompt, so the child is busy.
@@ -41730,7 +41754,7 @@ function linkedAgentHost(panel: unknown, onPrompt: ((text: string, child: StopCh
     await vi.waitFor(() => assert.equal(session.state().busy, true));
     return { session, child, delivery };
   };
-  return { host, busy };
+  return { host, busy, children };
 }
 
 // Arc closes a busy child when its window closes, through the stop callback that the extension connects to the host.
@@ -49090,6 +49114,86 @@ async function claudeBehindPanel(readerCompaction = false) {
   );
   return { provider, say, type, sentTexts, host, written, session, hosted, reports };
 }
+
+function answerClaudeControl(
+  say: (record: object) => void,
+  written: Record<string, any>[],
+  subtype: string,
+  error?: string,
+) {
+  const requestId = written.filter((line) => line.request?.subtype === subtype).at(-1)?.request_id;
+  assert.ok(requestId, `Claude did not receive ${subtype}`);
+  say({
+    type: 'control_response',
+    response: error
+      ? { subtype: 'error', request_id: requestId, error }
+      : { subtype: 'success', request_id: requestId, response: {} },
+  });
+}
+
+test.each(['normal end', 'Stop with idle first', 'Stop with model answer first'] as const)(
+  'the reader queue drains once after a held model pick and %s',
+  async (ending) => {
+    const { say, written, type, sentTexts, session, reports } = await claudeBehindPanel();
+    try {
+      await type('first');
+      await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first']));
+      reports.running();
+      await session.setModel('opus');
+      await type('/compact');
+      const idle = () => say({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+      if (ending === 'normal end') {
+        reports.endTurn();
+      } else {
+        const stopped = session.interrupt();
+        answerClaudeControl(say, written, 'interrupt');
+        await stopped;
+        if (ending === 'Stop with idle first') idle();
+      }
+      assert.deepEqual(sentTexts(), ['first']);
+      answerClaudeControl(say, written, 'set_model');
+      if (ending === 'Stop with model answer first') {
+        await vi.waitFor(() => assert.ok(!session.state().busy || sentTexts().length > 1));
+        idle();
+      }
+      await vi.waitFor(() =>
+        assert.deepEqual(sentTexts(), ['first', '/compact'], 'the waiting /compact stayed in the queue'),
+      );
+      reports.endTurn();
+      idle();
+      assert.deepEqual(sentTexts(), ['first', '/compact'], 'the waiting /compact left twice');
+    } finally {
+      void session.dispose();
+    }
+  },
+);
+
+test('both prompts after a held model pick appear in the waiting queue outside the running turn', async () => {
+  const { provider, type, sentTexts, session, reports, say, written } = await claudeBehindPanel();
+  try {
+    await type('first');
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first']));
+    reports.running();
+    await session.setModel('opus');
+    await type('second');
+    await type('third');
+    const state = provider.stateFor('source');
+    const waiting = composerView(state)?.queue.map((card) => card.text);
+    reports.endTurn();
+    answerClaudeControl(say, written, 'set_model');
+    await vi.waitFor(() => assert.ok(sentTexts().includes('second')));
+    reports.endTurn();
+    await vi.waitFor(() => assert.deepEqual(sentTexts(), ['first', 'second', 'third']));
+    assert.deepEqual(waiting, ['second', 'third'], 'both prompts must appear as waiting cards');
+    assert.deepEqual(
+      state.live.filter((press: { text: string }) => press.text === 'second' || press.text === 'third'),
+      [],
+      'a waiting prompt appeared in the running turn',
+    );
+  } finally {
+    void session.dispose();
+  }
+});
 
 test.each([false, true])(
   'a queued agent message reaches Claude when its turn ends while a background subagent still runs, hidden saved question = %s',
@@ -59264,6 +59368,7 @@ test('an effort press on a session is checked against the model that applies whe
   let book = withSessionSettings({}, 's', { ...sessionSettings({}, 's'), selectedModel: 'a', selectedEffort: 'low' });
   const sent: string[] = [];
   const scope = {
+    heldModelPicks: new WeakMap(),
     panel: {
       effortModelFor: (_session: string, settings: { selectedModel: string }) => settings.selectedModel,
       modelsFor: (_agent: string, _cwd: string | null, _values: string[], models: unknown[]) => models,
@@ -59567,6 +59672,27 @@ test('a Servers opening that waits for an earlier process starts at the speed th
   assert.deepEqual(children[1].speeds, [false]);
 });
 
+// Run the settings picks that the window connects to its Model control.
+function windowModelPicker(scope: Record<string, unknown>) {
+  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
+  const declarations = ['setModelFor', 'setEffortFor'].map((name) =>
+    statementFrom(source, source.indexOf(`const ${name} =`)),
+  );
+  const code = esbuild.transformSync(`${declarations.join('\n')} return { setModelFor, setEffortFor };`, {
+    loader: 'ts',
+  }).code;
+  return new Function(...Object.keys(scope), code)(...Object.values(scope)) as {
+    setModelFor(agent: 'claude' | 'codex', session: string, model: string): Promise<void>;
+    setEffortFor(
+      agent: 'claude' | 'codex',
+      session: string,
+      effort: string,
+      model: string,
+      cwd: string | null,
+    ): Promise<void>;
+  };
+}
+
 test.each([
   {
     name: 'the saved model while Fast is on another',
@@ -59583,6 +59709,38 @@ test.each([
     fast: true,
   },
   { name: 'another model without a process', pick: 'claude-opus-5-6', idle: true, log: [], fast: false },
+  {
+    name: 'another model during a turn',
+    pick: 'claude-opus-5-6',
+    busy: true,
+    log: ['fast false', 'model claude-opus-5-6'],
+    fast: false,
+  },
+  {
+    name: 'another model before the process closes',
+    pick: 'claude-opus-5-6',
+    busy: true,
+    closes: true,
+    log: [],
+    fast: false,
+  },
+  {
+    name: 'another model and then Fast during a Standard turn',
+    pick: 'claude-opus-5-6',
+    busy: true,
+    stored: false,
+    chooseFast: true,
+    log: ['fast true', 'model claude-opus-5-6'],
+    fast: true,
+  },
+  {
+    name: 'a model that Claude refuses after the turn',
+    pick: 'claude-opus-5-6',
+    busy: true,
+    refused: true,
+    log: ['fast false', 'model claude-opus-5-6', 'fast true'],
+    fast: true,
+  },
   // Claude refused Off, so the process still runs fast.
   {
     name: 'another model while the saved speed is Standard',
@@ -59600,7 +59758,7 @@ test.each([
     fast: false,
   },
 ])('a Claude session that picks $name keeps Fast only on its model', async (entry) => {
-  const { pick, refused, idle, log, fast, stored = true } = entry;
+  const { pick, refused, idle, busy, closes, log, fast, chooseFast, stored = true } = entry;
   const rows = ['claude-opus-5', 'claude-opus-5-6'].map((value) => ({
     value,
     resolvedModel: value,
@@ -59612,16 +59770,27 @@ test.each([
   // A /model typed in the session left the saved model behind the running one.
   let book = withSessionSettings({}, 's', {
     ...sessionSettings({}, 's'),
-    selectedModel: idle ? 'claude-opus-5' : 'claude-opus-5-6',
+    selectedModel: idle || busy ? 'claude-opus-5' : 'claude-opus-5-6',
     fastMode: stored,
     fastModel: 'claude-opus-5',
   });
   const before = book;
   const calls: string[] = [];
+  let exited = false;
+  let childFast = !chooseFast;
+  const held: { apply?: (send: (model: string) => Promise<void>) => Promise<void> } = {};
   const child = {
     key: 'k',
-    state: () => ({ fastMode: true }),
-    setFastMode: async (on: boolean) => void calls.push(`fast ${on}`),
+    state: () => ({ fastMode: childFast, exited }),
+    holdModelChange: (change: NonNullable<typeof held.apply>) => {
+      if (!busy) return false;
+      held.apply = change;
+      return true;
+    },
+    setFastMode: async (on: boolean) => {
+      calls.push(`fast ${on}`);
+      childFast = on;
+    },
     setModel: async (model: string) => {
       calls.push(`model ${model}`);
       if (refused) throw new ControlRefused('no');
@@ -59629,8 +59798,12 @@ test.each([
     setEffort: async () => {},
   };
   const scope = {
-    panel: { invalidateContext() {} },
+    panel: { invalidateContext() {}, effortModelFor: () => 'claude-opus-5' },
     pickedModel,
+    pickedEffort,
+    heldModelPicks: new WeakMap(),
+    inSettingTurn: (_session: string, work: () => Promise<void>) => work(),
+    reportFailures: (work: () => Promise<void>) => void work().catch(() => {}),
     models: new ModelBook({ claude: { models: rows, readAt: 0 } }),
     host: {
       find: () => (idle ? null : child),
@@ -59638,6 +59811,7 @@ test.each([
       retireSession: async () => void calls.push('retire'),
     },
     sessionSettings,
+    withSessionSettings,
     settingBook: () => book,
     persistSettingBook: async (next: SessionSettingBook) => void (book = next),
     claudeSpeedState: (): SpeedState => ({
@@ -59647,31 +59821,368 @@ test.each([
         confirmedModel: null,
         confirmedEffort: null,
         ...sessionSettings(book, 's'),
-        ...(idle ? {} : { childFast: true, childModel: { model: 'claude-opus-5', attachment: null } }),
+        ...(idle
+          ? {}
+          : {
+              childFast,
+              childModel: sessionSettings(book, 's').pendingModel ? null : { model: 'claude-opus-5', attachment: null },
+            }),
       },
     }),
     pickLeavesFast,
+    launchSpeed,
+    ControlRefused,
     acceptedSessionSettings,
     modelChange,
     changeModelLeavingFast,
     publishPicks() {},
   };
-  const source = fs.readFileSync(path.join(__dirname, 'extension.ts'), 'utf8');
-  const code = esbuild.transformSync(
-    `${statementFrom(source, source.indexOf('const setModelFor ='))} return setModelFor;`,
-    { loader: 'ts' },
-  ).code;
-  const setModelFor = new Function(...Object.keys(scope), code)(...Object.values(scope));
+  const { setModelFor } = windowModelPicker(scope);
   const changing = setModelFor('claude', 's', pick);
-  if (refused) {
+  if (busy) {
+    await changing;
+    assert.deepEqual(calls, []);
+    assert.equal(sessionSettings(book, 's').pendingModel, pick);
+    assert.equal(sessionLaunchModel('claude', book, 's', null), pick);
+    const { provider } = fullIdHost(path.resolve('Held-Model'));
+    provider.picks = book;
+    provider.models.claude = rows;
+    provider.onReadChildFast = () => childFast;
+    const state = provider.stateForRow({ id: 's', label: 'Session', agentKey: 'claude' });
+    const control = composerView(state)?.picks.find((choice) => choice.control === 'model');
+    assert.equal(control?.label, pick);
+    assert.match(control?.name ?? '', /Model selected for the next turn/);
+    if (closes) {
+      assert.equal(control?.suffixSpeed, undefined, 'the held model still shows Fast');
+      assert.match(control?.hintDetail ?? '', /Standard selected for the next turn/);
+      const nextTurn = { provider: 'anthropic', model: 'claude-opus-5', serviceTier: 'fast' };
+      assert.equal(prospectiveNextTurn({ ...state, nextTurn })?.basis.serviceTier, 'standard');
+      assert.equal(sessionSettings(book, 's').fastMode, false, 'the next launch still has Fast saved');
+    }
+    if (chooseFast) {
+      const result = await toggleClaudeFast({
+        state: scope.claudeSpeedState,
+        target: 'fast',
+        check: async () => null,
+        commit: async (fields) => {
+          book = withSessionSettings(book, 's', { ...sessionSettings(book, 's'), ...fields });
+        },
+        apply: child.setFastMode,
+        retire: async () => assert.fail('Claude accepted Fast'),
+        changed: '',
+      });
+      assert.deepEqual(result, { outcome: 'changed', tier: 'fast' });
+    }
+    assert.ok(held.apply);
+    exited = closes === true;
+    const applying = held.apply(child.setModel);
+    if (refused) {
+      await assert.rejects(applying, ControlRefused);
+      assert.equal(sessionSettings(book, 's').selectedModel, 'claude-opus-5');
+    } else {
+      await applying;
+      assert.equal(sessionSettings(book, 's').selectedModel, pick);
+    }
+    assert.equal(sessionSettings(book, 's').pendingModel, closes ? pick : null);
+  } else if (refused) {
     await assert.rejects(changing, ControlRefused);
     assert.equal(book, before, 'a refused pick changed the saved settings');
   } else {
     await changing;
     assert.equal(sessionSettings(book, 's').selectedModel, pick);
   }
+  if (chooseFast) assert.equal(sessionSettings(book, 's').fastMode, true, 'the held pick turned off the chosen Fast');
   assert.deepEqual(calls, log);
   assert.equal(sessionSettings(book, 's').fastMode, fast);
+});
+
+function liveClaudeModelPicker(host: AgentHost, initial: Partial<ReturnType<typeof sessionSettings>> = {}) {
+  const first = 'claude-opus-5';
+  const second = 'claude-opus-5-6';
+  const session = 'Sess';
+  const rows = [first, second].map((value, index) => ({
+    value,
+    resolvedModel: value,
+    label: value,
+    description: '',
+    efforts: (index ? ['high', 'max'] : ['high']).map((effort) => ({
+      value: effort,
+      label: effort,
+      description: '',
+    })),
+    fastMode: true,
+  }));
+  let book = withSessionSettings({}, session, {
+    ...sessionSettings({}, session),
+    selectedModel: first,
+    ...initial,
+  });
+  const settings = () => sessionSettings(book, session);
+  const errors: Error[] = [];
+  const turns = settingTurns();
+  const models = new ModelBook();
+  models.note('claude', { models: rows, readAt: 0 });
+  const claudeSpeedState = (): SpeedState => ({
+    agent: 'claude',
+    models: rows,
+    settings: {
+      confirmedModel: null,
+      confirmedEffort: null,
+      ...settings(),
+      childFast: host.find('claude', session)?.state().fastMode,
+      childModel: { model: first, attachment: null },
+    },
+  });
+  const toggle = sessionFastToggle({
+    claude: {
+      state: claudeSpeedState,
+      check: async () => null,
+      commit: async (id, fields) =>
+        void (book = withSessionSettings(book, id, { ...sessionSettings(book, id), ...fields })),
+    },
+    turns,
+    models,
+    read: () => book,
+    commit: async () => assert.fail('expected a Claude speed pick'),
+    idleEvidence: async () => null,
+    host,
+    published() {},
+  });
+  const { setModelFor, setEffortFor } = windowModelPicker({
+    panel: {
+      invalidateContext() {},
+      effortModelFor: (_session: string, selection: SessionSettingSelection) => selection.selectedModel || first,
+      modelsFor: () => rows,
+    },
+    pickedModel,
+    pickedEffort,
+    heldModelPicks: new WeakMap(),
+    inSettingTurn: turns,
+    reportFailures: (work: () => Promise<void>) => void work().catch((error: Error) => errors.push(error)),
+    models,
+    host,
+    sessionSettings,
+    withSessionSettings,
+    settingBook: () => book,
+    persistSettingBook: async (next: SessionSettingBook) => void (book = next),
+    claudeSpeedState,
+    pickLeavesFast,
+    launchSpeed,
+    acceptedSessionSettings,
+    effortRefusal,
+    modelChange,
+    changeModelLeavingFast,
+    ControlRefused,
+    publishPicks() {},
+  });
+  return {
+    first,
+    second,
+    settings,
+    errors,
+    pick: () => turns(session, () => setModelFor('claude', session, second)),
+    standard: () => toggle(session, null, () => first, 'claude', 'standard'),
+    effort: (level: string) =>
+      turns(session, () => setEffortFor('claude', session, level, settings().selectedModel, null)),
+  };
+}
+
+test('changing away from Fast lets a real host finish retirement and send the waiting prompts in order', async () => {
+  const { provider } = queueRecoveryProvider();
+  Object.assign(provider, {
+    sessionRows: [{ id: 'Sess', label: 'Session', agentKey: 'claude' }],
+    exitedSinceKeys: new Map(),
+    exitedNow: new Set(),
+    clearReopenedStop() {},
+    admittedRunSource: () => undefined,
+  });
+  const read: { text: string; child: StopChild }[] = [];
+  const { host, busy, children } = linkedAgentHost(
+    provider,
+    (text, child) => read.push({ text, child }),
+    (state) => {
+      if (state.exited && state.sessionId) void provider.recoverUnavailableAgentMessages(state.sessionId, true);
+    },
+  );
+  const cwd = path.resolve('Held-Fast');
+  const { session, child, delivery } = await busy('claude', cwd, 'first');
+  const { pick, settings } = liveClaudeModelPicker(host, { fastMode: true, fastModel: 'claude-opus-5' });
+  const say = (message: object) => child.say(message);
+  const reports = claudeBackgroundReports(say, () => ({}));
+  provider.onSendPrompt = async (_agent: string, id: string, _cwd: string, prompt: { text: string }) => {
+    await host.withSessionActivity(
+      session.key,
+      () =>
+        claudePlan(
+          { command: 'claude', leadingArgs: [], env: {} },
+          { cwd, resume: id, model: settings().selectedModel },
+        ),
+      (active) => active.prompt(prompt.text),
+    );
+    return { delivered: true, reason: '', session: id } satisfies PromptDelivery;
+  };
+  try {
+    await delivery;
+    const fast = session.setFastMode(true);
+    answerClaudeControl(say, child.sent(), 'apply_flag_settings');
+    await fast;
+    await pick();
+    const retired = host.retireSession(session.key);
+    provider.sendPrompt('second', 'Sess', 1);
+    provider.sendPrompt('third', 'Sess', 2);
+    assert.deepEqual(
+      composerView(provider.stateFor('Sess'))?.queue.map((card) => card.text),
+      ['second', 'third'],
+    );
+    reports.endTurn();
+    await vi.waitFor(() =>
+      assert.equal(
+        child
+          .sent()
+          .filter((line) => line.request?.subtype === 'apply_flag_settings')
+          .at(-1)?.request.settings.fastMode,
+        false,
+        'Fast off never reached the retiring Claude process',
+      ),
+    );
+    answerClaudeControl(say, child.sent(), 'apply_flag_settings');
+    await vi.waitFor(() => assert.ok(child.sent().some((line) => line.request?.subtype === 'set_model')));
+    answerClaudeControl(say, child.sent(), 'set_model');
+    await vi.waitFor(() => assert.equal(session.state().exited, true));
+    child.kill();
+    await retired;
+    await vi.waitFor(() => assert.ok(children[1]?.sent().length, 'queued prompts did not start a replacement child'));
+    const replacement = children[1];
+    const sayNext = (message: object) => replacement.say(message);
+    answerClaudeControl(sayNext, replacement.sent(), 'initialize');
+    await vi.waitFor(() =>
+      assert.deepEqual(
+        read.map((entry) => entry.text),
+        ['first', 'second'],
+      ),
+    );
+    const nextReports = claudeBackgroundReports(sayNext, () => ({}));
+    nextReports.endTurn();
+    provider.flushQueue('Sess', true);
+    await vi.waitFor(() =>
+      assert.deepEqual(
+        read.map((entry) => entry.text),
+        ['first', 'second', 'third'],
+      ),
+    );
+    nextReports.endTurn();
+    provider.flushQueue('Sess', true);
+    await vi.waitFor(() => assert.deepEqual(provider.queues.Sess ?? [], []));
+    assert.deepEqual(read, [
+      { text: 'first', child },
+      { text: 'second', child: replacement },
+      { text: 'third', child: replacement },
+    ]);
+    assert.equal(settings().fastMode, false);
+  } finally {
+    for (const child of children) child.kill();
+    host.dispose();
+  }
+});
+
+test.each(['effort', 'speed'] as const)(
+  'a pending retirement lets the %s and held model picks settle',
+  async (setting) => {
+    const panel = { setRunning() {}, setExited() {}, noteHostedStop() {} };
+    const { host, busy } = linkedAgentHost(panel);
+    const { session, child, delivery } = await busy('claude', path.resolve('Held-Retirement'), 'first');
+    const { pick, effort, standard, settings, second } = liveClaudeModelPicker(host);
+    const say = (message: object) => child.say(message);
+    try {
+      await delivery;
+      await pick();
+      const retired = host.retireSession(session.key);
+      const choosing = setting === 'effort' ? effort('max') : standard();
+      void choosing.catch(() => {});
+      claudeBackgroundReports(say, () => ({})).endTurn();
+      await vi.waitFor(() =>
+        assert.ok(
+          child.sent().some((line) => line.request?.subtype === 'set_model'),
+          `held model stalled behind the ${setting} pick`,
+        ),
+      );
+      answerClaudeControl(say, child.sent(), 'set_model');
+      await choosing;
+      await vi.waitFor(() => assert.equal(session.state().exited, true));
+      child.kill();
+      await retired;
+      assert.equal(settings().selectedModel, second);
+      if (setting === 'effort') assert.equal(settings().selectedEffort, 'max');
+      else assert.equal(settings().fastMode, false);
+    } finally {
+      child.kill();
+      host.dispose();
+    }
+  },
+);
+
+test.each([
+  { name: 'the earlier effort', saved: true },
+  { name: 'the default effort without saved settings', saved: false },
+])('a refused held model keeps $name when Claude cannot use the newer one', async ({ saved }) => {
+  const read: string[] = [];
+  const panel = { setRunning() {}, setExited() {}, noteHostedStop() {} };
+  const { host, busy } = linkedAgentHost(panel, (text) => read.push(text));
+  const { child, delivery } = await busy('claude', path.resolve('Held-Effort'), 'first');
+  const { pick, effort, first, settings, errors } = liveClaudeModelPicker(host, saved ? {} : { selectedModel: '' });
+  const say = (message: object) => child.say(message);
+  try {
+    await delivery;
+    if (saved) await effort('high');
+    await pick();
+    await effort('max');
+    claudeBackgroundReports(say, () => ({})).endTurn();
+    await vi.waitFor(() => assert.ok(child.sent().some((line) => line.request?.subtype === 'set_model')));
+    answerClaudeControl(say, child.sent(), 'set_model', 'model unavailable');
+    await vi.waitFor(() => assert.equal(errors.length, 1));
+    assert.equal(settings().selectedModel, saved ? first : '');
+    assert.equal(settings().selectedEffort, saved ? 'high' : '', 'a refused model changed the earlier effort');
+    assert.deepEqual(
+      read,
+      saved ? ['first', '/effort high'] : ['first'],
+      'Claude received effort from the refused model',
+    );
+  } finally {
+    child.kill();
+    host.dispose();
+  }
+});
+
+test('an idle model pick that meets a busy child stays pending and rolls back on refusal', async () => {
+  const panel = { setRunning() {}, setExited() {}, noteHostedStop() {} };
+  const { host, busy } = linkedAgentHost(panel);
+  const { child, session, delivery } = await busy('claude', path.resolve('Held-After-Opening'), 'first');
+  const { pick, first, second, settings, errors } = liveClaudeModelPicker(host);
+  const say = (message: object) => child.say(message);
+  const reports = claudeBackgroundReports(say, () => ({}));
+  try {
+    await delivery;
+    reports.endTurn();
+    const activity = host.withActivity.bind(host);
+    vi.spyOn(host, 'withActivity').mockImplementationOnce((key, work) =>
+      activity(key, async (live) => {
+        await live.prompt('started while the pick waited for the child');
+        return await work(live);
+      }),
+    );
+    await pick();
+    assert.equal(settings().pendingModel, second, 'a pick that waits for the turn was saved as accepted');
+    reports.endTurn();
+    await vi.waitFor(() => assert.ok(child.sent().some((line) => line.request?.subtype === 'set_model')));
+    answerClaudeControl(say, child.sent(), 'set_model', 'model unavailable');
+    await vi.waitFor(() => assert.equal(errors.length, 1));
+    assert.equal(settings().selectedModel, first);
+    assert.equal(settings().pendingModel, null);
+    assert.equal(session.state().busy, false);
+  } finally {
+    child.kill();
+    host.dispose();
+  }
 });
 
 test('a Fast Codex draft that moves to Claude carries no speed into the setup or the price', async () => {

@@ -16,6 +16,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { QuestionRecovery, questionContinuation, questionIdentity } from './questionrecovery';
 import { CompactionFailed, GuardedAttempt, PROMPT_STOPPED, type AgentPrompt } from './agentwire';
+import { ControlRefused } from './claudewire';
 import { QuestionEvidenceReader } from './questionrecords';
 import {
   arcHome,
@@ -71,7 +72,6 @@ import {
   codexIdlePlan,
   codexPlan,
   codexRenamePlan,
-  ModelChange,
   modelChange,
   renameAgentSession,
   pickedEffort,
@@ -117,6 +117,7 @@ import {
   sessionSettingStore,
   acceptedPermissionMode,
   SessionSettingBook,
+  type SessionSettingSelection,
   idleChoice,
   requestedIdleChoice,
   sessionSettings,
@@ -1360,43 +1361,149 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const claudeSpeedState = (session: string, cwd: string | null) =>
     panel.claudeSpeedState(session, sessionSettings(settingBook(), session), cwd);
 
+  const heldModelPicks = new WeakMap<AgentSession, { previous: SessionSettingSelection }>();
+
   const setModelFor = async (agent: AgentName, session: string, model: string): Promise<void> => {
     panel.invalidateContext(session);
     const value = pickedModel(model, models.get(agent));
+    const list = () => models.get(agent);
+    const current = () => sessionSettings(settingBook(), session);
+    const speed = () => claudeSpeedState(session, null);
+    const leavingFast = () => agent === 'claude' && pickLeavesFast(speed(), value);
+    const change = (live: boolean) => modelChange(agent, value, current().selectedEffort, list(), live);
+    const save = async (fields: Partial<SessionSettingSelection>) => {
+      const book = settingBook();
+      await persistSettingBook(withSessionSettings(book, session, { ...sessionSettings(book, session), ...fields }));
+      publishPicks();
+    };
+    const retire = (child: AgentSession) => host.retireSession(child.key);
+    const applyLeavingFast = (
+      child: AgentSession,
+      restoreFast: boolean,
+      send: () => Promise<void>,
+      effort: () => Promise<void>,
+    ) =>
+      changeModelLeavingFast(
+        (on) => child.setFastMode(on),
+        () => retire(child),
+        restoreFast,
+        send,
+        effort,
+      );
+
+    const hold = (child: AgentSession): Promise<void> | null => {
+      const previous = heldModelPicks.get(child)?.previous ?? current();
+      const pick = { previous };
+      if (
+        !child.holdModelChange((send) =>
+          inSettingTurn(session, async () => {
+            if (heldModelPicks.get(child) !== pick) return;
+            heldModelPicks.delete(child);
+            const state = child.state();
+            if (state.exited || (state.sessionId && state.sessionId !== session)) return;
+
+            let applied = false;
+            try {
+              const sendModel = () => send(value);
+              const next = launchSpeed(speed(), value);
+              if (state.fastMode && !next.fastMode) await applyLeavingFast(child, false, sendModel, async () => {});
+              else await sendModel();
+              applied = true;
+              const decided = change(true);
+              if (!decided.effort) await child.setEffort('');
+              await save(decided.settings);
+            } catch (error) {
+              if (!applied && !child.state().exited) {
+                const now = current();
+                const next = speed();
+                const catalog = list() ?? (next.models.length ? { models: [...next.models], readAt: 0 } : null);
+                const model = panel.effortModelFor(session, previous) ?? previous.selectedModel;
+                const allowed = model && catalog && pickedEffort(now.selectedEffort, catalog, model);
+                const effort = allowed ? now : previous;
+                const savedSpeed = { ...next, settings: { ...next.settings, childFast: undefined } };
+                const speedChoice =
+                  now.fastPickedAt === previous.fastPickedAt || pickLeavesFast(savedSpeed, previous.selectedModel)
+                    ? previous
+                    : now;
+                await child.setEffort(effort.pendingEffort ?? '');
+                const restoredFast = speedChoice.fastMode === true;
+                const childFast = child.state().fastMode;
+                if (error instanceof ControlRefused && childFast !== undefined && childFast !== restoredFast) {
+                  await child.setFastMode(restoredFast).catch(() => void retire(child).catch(() => {}));
+                }
+                await save({
+                  selectedModel: previous.selectedModel,
+                  pendingModel: previous.pendingModel,
+                  modelPickedAt: previous.modelPickedAt,
+                  selectedEffort: effort.selectedEffort,
+                  effortModel: allowed ? model : previous.effortModel,
+                  pendingEffort: effort.pendingEffort,
+                  fastMode: speedChoice.fastMode,
+                  fastModel: speedChoice.fastModel,
+                  fastPickedAt: speedChoice.fastPickedAt,
+                });
+              }
+              reportFailures(async () => {
+                throw error;
+              });
+              throw error;
+            }
+          }),
+        )
+      )
+        return null;
+      heldModelPicks.set(child, pick);
+      // A held pick is also the next launch's settings. Keep the timestamp of the last explicit speed choice.
+      return save({ ...change(false).settings, ...(leavingFast() ? { fastMode: false } : {}) }).catch((error) => {
+        heldModelPicks.delete(child);
+        throw error;
+      });
+    };
+
     const live = host.find(agent, session);
-    // Fast belongs to the model it was chosen on.
-    const speed = agent === 'claude' ? claudeSpeedState(session, null) : null;
-    const leavingFast = speed !== null && pickLeavesFast(speed, value);
-    // Read the current effort choice after the model request settles, so a choice made during that request remains current.
-    // Persist the model only after live controls accept it. A refusal retains the last confirmed settings.
-    let change: ModelChange | null = null;
-    await acceptedSessionSettings(
-      settingBook,
-      persistSettingBook,
-      session,
-      () => ({ ...change!.settings, ...(leavingFast ? { fastMode: false, fastPickedAt: Date.now() } : {}) }),
-      async () => {
-        const setModel = async () => {
-          if (live) await host.withActivity(live.key, (child) => child.setModel(value));
-        };
-        const setEffort = async () => {
-          const held = sessionSettings(settingBook(), session).selectedEffort;
-          const decided = modelChange(agent, value, held, models.get(agent), Boolean(live));
-          change = decided;
-          if (live && decided.tellChild) {
-            await host.withActivity(live.key, (child) => child.setEffort(decided.effort));
+    if (live) {
+      const held = hold(live);
+      if (held) return await held;
+      const handled = await host.withActivity(
+        live.key,
+        async (child) => {
+          const held = hold(child);
+          if (held) {
+            await held;
+            return true;
           }
-        };
-        if (live && leavingFast) {
-          const fast = speed.settings.fastMode === true && live.state().fastMode === true;
-          await changeModelLeavingFast(host, live.key, fast, setModel, setEffort);
-        } else {
-          await setModel();
-          await setEffort();
-        }
-      },
-    );
-    publishPicks();
+          const leave = leavingFast();
+          let deferred = false;
+          let fields: Partial<SessionSettingSelection> = {};
+          const send = async () => {
+            // A prompt can start while the process leaves Fast.
+            const held = hold(child);
+            if (held) {
+              deferred = true;
+              await held;
+            } else await child.setModel(value);
+          };
+          const effort = async () => {
+            if (deferred) return;
+            const decided = change(true);
+            if (decided.tellChild) await child.setEffort(decided.effort);
+            fields = decided.settings;
+          };
+          if (leave) {
+            const fast = current().fastMode === true && child.state().fastMode === true;
+            await applyLeavingFast(child, fast, send, effort);
+          } else {
+            await send();
+            await effort();
+          }
+          if (!deferred) await save({ ...fields, ...(leave ? { fastMode: false, fastPickedAt: Date.now() } : {}) });
+          return true;
+        },
+        { waitForRetirement: false },
+      );
+      if (handled) return;
+    }
+    await save({ ...change(false).settings, ...(leavingFast() ? { fastMode: false, fastPickedAt: Date.now() } : {}) });
   };
 
   const setEffortFor = async (
@@ -1408,14 +1515,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   ): Promise<void> => {
     // An earlier press can have changed the model, or failed to, after the reader pressed this effort.
     const held = sessionSettings(settingBook(), session);
+    const live = host.find(agent, session);
     // Empty when the panel knows no catalog row for the model in use, which then takes no effort.
-    const known = panel.effortModelFor(session, held);
+    const known = live && heldModelPicks.has(live) ? held.selectedModel : panel.effortModelFor(session, held);
     const model = known ?? settledModel;
     // The menu can show a list that Arc saved earlier, so the check reads the list that the menu shows.
     const rows = [...panel.modelsFor(agent, cwd, [held.selectedModel, model], models.lists()[agent] ?? [])];
     const value = known === '' ? '' : pickedEffort(effort, rows.length ? { models: rows, readAt: 0 } : null, model);
     if (effort && !value) throw new Error(effortRefusal(rows, model, effort));
-    const live = host.find(agent, session);
     const update = {
       selectedEffort: value,
       // The next launch runs the picked model, which can differ from the running child's.
@@ -1424,7 +1531,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     };
     await acceptedSessionSettings(settingBook, persistSettingBook, session, update, async () => {
       if (live) {
-        await host.withActivity(live.key, (session) => session.setEffort(value));
+        await host.withActivity(live.key, (session) => session.setEffort(value), { waitForRetirement: false });
       }
     });
     publishPicks();
@@ -2775,7 +2882,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   panel.onDraftFastChanged = async (draft, fastMode) => {
     const key = draftProcessKey(draft.draftId);
     try {
-      await host.withActivity(key, (child) => child.setFastMode(fastMode));
+      await host.withActivity(key, (child) => child.setFastMode(fastMode), { waitForRetirement: false });
     } catch {
       // Retirement waits for a running turn. The command does not.
       void host.retireSession(key).catch(() => {});

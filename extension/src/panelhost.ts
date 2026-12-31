@@ -8510,6 +8510,7 @@ export class PanelProvider implements vscode.Disposable {
       returningPrompts: this.returningPrompts,
       history: promptHistory(this.promptsBySession.get(row.id) ?? [], this.sentPrompts[row.id] ?? []),
       running: this.running.has(activityKey),
+      modelChangeWaiting: this.hostedObservations?.get(activityKey)?.modelChangeWaiting,
       backgroundAgents: this.hostedObservations?.get(activityKey)?.backgroundAgents === true,
       clearing: this.clearSettlements?.has(row.id) ?? false,
       comments: this.saved.comments,
@@ -8654,7 +8655,12 @@ export class PanelProvider implements vscode.Disposable {
   // The model that an effort press on this session applies to, under its saved settings. Null without a panel row.
   public effortModelFor(session: string, settings: SessionSettingSelection): string | null {
     const state = this.stateFor(session, true);
-    return state && effortModelOf(state, settings);
+    if (!state) return null;
+    if (settings.modelPickedAt !== state.settings.modelPickedAt) {
+      const reply = this.composerRuntime?.get(session)?.lastReply ?? null;
+      state.settings.childModel = this.childModel(state.agent, session, reply, settings.modelPickedAt);
+    }
+    return effortModelOf(state, settings);
   }
 
   // A launch can wait for an earlier process to exit, so the speed comes from the draft as it is now, or from `adopted`,
@@ -9695,6 +9701,7 @@ export class PanelProvider implements vscode.Disposable {
   // Update running sessions by `runningKey`. An agent can run several sessions simultaneously.
   // `hosted` names every hosted child when the host publishes it.
   public setRunning(keys: readonly string[], hosted?: readonly HostedSessionObservation[]): void {
+    const previous = this.hostedObservations;
     if (hosted) this.observeHostedSessions(hosted);
     for (const session of this.catalog?.sessions ?? []) {
       if (keys.includes(runningKey(session.agent, session.sessionId)))
@@ -9723,6 +9730,14 @@ export class PanelProvider implements vscode.Disposable {
     // Refresh cards and the session list only when running membership changes.
     if (moved) {
       this.refreshFrom('running', true);
+    }
+    // A model control starts no turn. Its answer can be the last report before the queue is ready.
+    if (hosted && previous) {
+      for (const [key, before] of previous) {
+        if (!before.modelChangeWaiting || next.has(key)) continue;
+        const current = this.hostedObservations?.get(key);
+        if (!current?.modelChangeWaiting && !current?.exited) this.flushQueue(key.slice('claude:'.length), true);
+      }
     }
   }
 
@@ -11588,6 +11603,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     if (
       state.running ||
+      state.modelChangeWaiting ||
       state.clearing ||
       !state.queued.length ||
       this.fastToggles?.has(session) ||
@@ -12683,6 +12699,7 @@ export class PanelProvider implements vscode.Disposable {
             settings: carrySpeed(captured.settings, current.settings),
             submittedRecoveryId: attempt.id,
             running: current.running,
+            modelChangeWaiting: current.modelChangeWaiting,
             live: current.live,
             clearing: current.clearing,
             queued: current.queued,
@@ -13053,10 +13070,11 @@ export class PanelProvider implements vscode.Disposable {
         else delete this.assets[state.sessionId];
       }
       const drain =
-        !state.running &&
-        state.queued.length > 0 &&
-        !state.queued.some(queueEntryBlocksLater) &&
-        sendAction({ ...state, onScreen: text, queued: [] }) === 'send';
+        state.modelChangeWaiting ||
+        (!state.running &&
+          state.queued.length > 0 &&
+          !state.queued.some(queueEntryBlocksLater) &&
+          sendAction({ ...state, onScreen: text, queued: [] }) === 'send');
       void this.writeReaderQueue(state.sessionId, drain);
       this.answerOpenAsks(state.sessionId, meant);
       void this.post({ type: 'usage', usage: this.usagePayload() });

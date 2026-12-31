@@ -47,6 +47,7 @@ export function hostedPanelLink(panel: HostedPanel): HostedPanelLink {
             token,
             busy: state.busy,
             exited: state.exited,
+            ...(state.modelChangeWaiting ? { modelChangeWaiting: true } : {}),
             ...(state.effortCacheRebuild ? { effortCacheRebuild: state.effortCacheRebuild } : {}),
             ...(state.backgroundAgents ? { backgroundAgents: true } : {}),
           });
