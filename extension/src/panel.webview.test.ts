@@ -1936,11 +1936,11 @@ test('clicked local links open outside workspace folders through their existing 
     previewFails = true;
     await open(`${skill}#appendix`, 2);
     assert.equal(opened.length, beforePreview);
-    assert.equal(notices.pop(), `Arc: VS Code did not open ${skillPath} in Markdown Preview.`);
+    assert.equal(notices.pop(), `Arc: could not open ${skillPath} in Markdown Preview.`);
     previewFails = false;
     for (const [name, notice] of [
       ['image.png', 'Arc: did not open'],
-      ['page.html', 'Arc: VS Code did not open'],
+      ['page.html', 'Arc: could not open'],
     ]) {
       const file = paths.join(paths.dirname(text), name);
       const before = external.length;
@@ -29583,7 +29583,7 @@ test('local HTML and Markdown response links use their readers', () => {
   const htmlBranch = opener.slice(html, markdown);
   sourceMatch(
     htmlBranch,
-    /Arc: VS Code did not open \$\{uri\.fsPath\} in the integrated browser\./,
+    /Arc: could not open \$\{uri\.fsPath\} in the integrated browser\./,
     'a browser failure does not name the local file and browser action',
   );
   sourceDoesNotMatch(htmlBranch, /showTextDocument/, 'a browser failure falls back to raw HTML in the text editor');
@@ -29597,7 +29597,7 @@ test('local HTML and Markdown response links use their readers', () => {
   );
   sourceMatch(
     markdownBranch,
-    /Arc: VS Code did not open \$\{uri\.fsPath\} in Markdown Preview\./,
+    /Arc: could not open \$\{uri\.fsPath\} in Markdown Preview\./,
     'a Markdown Preview failure does not name the local file and reader',
   );
   sourceDoesNotMatch(
@@ -58555,7 +58555,7 @@ test('explicit link actions dispatch only their validated destination and retain
     browserRefuses = true;
     await open(anchored, 2);
     assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', browserSection]]);
-    assert.equal(notices.pop(), `Arc: VS Code did not open ${report} in the integrated browser.`);
+    assert.equal(notices.pop(), `Arc: could not open ${report} in the integrated browser.`);
     await open(anchored, 2, false, 'integrated');
     assert.deepEqual(calls.splice(0), [['workbench.action.browser.open', browserSection]]);
     assert.equal(notices.pop(), `Arc: did not open ${report}. VS Code refused the file`);

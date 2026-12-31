@@ -1375,9 +1375,7 @@ async function openLink(
             browserUri.toString(htmlFragment === null),
           );
         } catch {
-          void vscode.window.showInformationMessage(
-            `Arc: VS Code did not open ${uri.fsPath} in the integrated browser.`,
-          );
+          void vscode.window.showInformationMessage(`Arc: could not open ${uri.fsPath} in the integrated browser.`);
         }
         return;
       }
@@ -1392,7 +1390,7 @@ async function openLink(
         try {
           await vscode.commands.executeCommand('vscode.openWith', previewUri, 'vscode.markdown.preview.editor', column);
         } catch {
-          void vscode.window.showInformationMessage(`Arc: VS Code did not open ${uri.fsPath} in Markdown Preview.`);
+          void vscode.window.showInformationMessage(`Arc: could not open ${uri.fsPath} in Markdown Preview.`);
         }
         return;
       }
@@ -23943,7 +23941,7 @@ export class PanelProvider implements vscode.Disposable {
       }
     }
     if (!this.canOpenCommit) {
-      void vscode.window.showInformationMessage('Arc: This version of VS Code cannot open commits.');
+      void vscode.window.showInformationMessage('Arc: This editor cannot open commits.');
       return;
     }
     const unidentified = () =>

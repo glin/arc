@@ -539,7 +539,7 @@ test('a request saves a choice only when it differs from the VS Code setting', a
           name,
         );
         const words =
-          kept === undefined ? `${reply.status}, as in the VS Code setting.` : `${reply.status} for this session.`;
+          kept === undefined ? `${reply.status}, as in the editor setting.` : `${reply.status} for this session.`;
         assert.ok(reply.reason.startsWith(`Compact when idle is ${words}`), `${name}: ${reply.reason}`);
       }
 });

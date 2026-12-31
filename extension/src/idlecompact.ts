@@ -67,7 +67,7 @@ export async function idleCompactRequest(
     ports.apply(session);
   }
   const { on, own } = idleChoice(ports.saved(session), ports.setting());
-  const state = `Compact when idle is ${on ? 'on' : 'off'}${own ? ' for this session' : ', as in the VS Code setting'}.`;
+  const state = `Compact when idle is ${on ? 'on' : 'off'}${own ? ' for this session' : ', as in the editor setting'}.`;
   return {
     version: 1,
     session,

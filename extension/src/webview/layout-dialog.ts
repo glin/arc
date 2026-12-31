@@ -28,7 +28,7 @@ export const SETTINGS_DIALOG_WORDS = {
   hintDetail: 'Timeline layout and idle compaction, for all sessions',
   // The dialog of a saved page has no Response section and no idle compaction.
   savedHintDetail: 'How an open turn shows its subagents, commits, files, and prompt',
-  openEditor: 'Open in VS Code settings',
+  openEditor: 'Open in Settings',
 } as const;
 
 export interface LayoutDialogOptions {
