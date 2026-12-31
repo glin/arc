@@ -3,7 +3,7 @@
     https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE */
 import { h } from 'preact';
 
-// The panel's chevrons, its Stop icon, its grip, its globe and its bookmark, with each shape as its icon set draws it. `extension/icons/README.md` credits
+// The panel's chevrons, its Stop icon, its grip, its globe, its close mark and its bookmark, with each shape as its icon set draws it. `extension/icons/README.md` credits
 // both sets.
 
 // The VS Code codicons `chevron-down`, `chevron-up` and `chevron-right`.
@@ -29,6 +29,14 @@ const GLOBE =
 // The VS Code codicon `bookmark`.
 const BOOKMARK =
   'M3.77942 13.9187C3.44716 14.1405 3.00177 13.9024 3.00177 13.5029V4.01167C3.00177 2.9085 3.89502 2.01365 4.99819 2.01168L10.9982 2.00092C12.1028 1.99895 12.9998 2.89277 13.0018 3.99734V13.5029C13.0018 13.9024 12.5564 14.1405 12.2241 13.9187L8.00177 11.0994L3.77942 13.9187ZM12.0018 4.00092L11.9948 3.88252C11.9362 3.38529 11.5128 3.00001 11 3.00092L4.99998 3.01168C4.44839 3.01266 4.00177 3.46009 4.00177 4.01167V12.5678L7.72412 10.0824C7.89221 9.97018 8.11133 9.97018 8.27942 10.0824L12.0018 12.5678V4.00092Z';
+
+// Fluent System Icons `ic_fluent_bookmark_16_filled`. The codicon set has no filled bookmark.
+const BOOKMARK_FILLED =
+  'M3.7796 13.9178C3.44735 14.1396 3.00195 13.9015 3.00195 13.5019V4.01076C3.00195 2.90759 3.8952 2.01274 4.99837 2.01076L10.9984 2C12.1029 1.99803 13 2.89186 13.002 3.99643V13.5019C13.002 13.9015 12.5566 14.1396 12.2243 13.9178L8.00195 11.0985L3.7796 13.9178Z';
+
+// The VS Code codicon `close`.
+const CLOSE =
+  'M13.85 13.1502C14.05 13.3502 14.05 13.6602 13.85 13.8602C13.75 13.9602 13.62 14.0102 13.5 14.0102C13.38 14.0102 13.24 13.9602 13.15 13.8602L8 8.71023L2.85 13.8602C2.75 13.9602 2.62 14.0102 2.5 14.0102C2.38 14.0102 2.24 13.9602 2.15 13.8602C1.95 13.6602 1.95 13.3502 2.15 13.1502L7.3 8.00023L2.15 2.85023C1.95 2.65023 1.95 2.34023 2.15 2.14023C2.35 1.94023 2.66 1.94023 2.86 2.14023L8.01 7.29023L13.16 2.14023C13.36 1.94023 13.67 1.94023 13.87 2.14023C14.07 2.34023 14.07 2.65023 13.87 2.85023L8.72 8.00023L13.87 13.1502H13.85Z';
 
 const BOX = { viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' };
 
@@ -103,7 +111,14 @@ export function stopIcon() {
   return h('svg', { ...BOX }, h('path', { d: STOP }));
 }
 
-// The mark of the bookmark button, set and unset.
-export function bookmarkIcon() {
-  return h('svg', { ...BOX, width: 16, height: 16 }, h('path', { d: BOOKMARK }));
+// The mark of the bookmark button: filled while the turn is bookmarked, and an outline otherwise.
+export function bookmarkIcon(set: boolean) {
+  return h('svg', { ...BOX, width: 16, height: 16 }, h('path', { d: set ? BOOKMARK_FILLED : BOOKMARK }));
+}
+
+// The mark of a button that removes its row.
+export function closeIcon(document: Document): SVGSVGElement {
+  const icon = iconNode(document, 'closeicon');
+  pathNode(document, icon, CLOSE);
+  return icon;
 }

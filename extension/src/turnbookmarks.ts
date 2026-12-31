@@ -2,13 +2,7 @@
 
 import { shortenTo } from './domain/text';
 import { turnKey } from './turnread';
-import {
-  BOOKMARK_HEADLINE_LIMIT,
-  BOOKMARK_LIMIT,
-  BOOKMARKS_PER_SESSION,
-  type BookmarkChange,
-  type TurnBookmark,
-} from './view/bookmarks';
+import { BOOKMARK_HEADLINE_LIMIT, type BookmarkChange, type TurnBookmark } from './view/bookmarks';
 
 const ID_LIMIT = 200;
 
@@ -42,7 +36,7 @@ function normalizeBookmark(raw: unknown): TurnBookmark | null {
   };
 }
 
-// Keep one valid bookmark for each turn, and the ones set last where a limit cuts the list.
+// Keep one valid bookmark for each turn.
 export function normalizeBookmarks(raw: unknown): TurnBookmark[] {
   if (!Array.isArray(raw)) return [];
   const kept = new Map<string, TurnBookmark>();
@@ -50,21 +44,12 @@ export function normalizeBookmarks(raw: unknown): TurnBookmark[] {
     const bookmark = normalizeBookmark(item);
     if (bookmark) kept.set(turnKey(bookmark), bookmark);
   }
-  const counts = new Map<string, number>();
-  return [...kept.values()]
-    .reverse()
-    .filter(({ sessionId }) => {
-      const count = (counts.get(sessionId) ?? 0) + 1;
-      counts.set(sessionId, count);
-      return count <= BOOKMARKS_PER_SESSION;
-    })
-    .slice(0, BOOKMARK_LIMIT)
-    .reverse();
+  return [...kept.values()];
 }
 
-// A set at the limit of the session or of the whole list changes nothing. A set for a turn with another prompt replaces
-// the bookmark of its start time. A headline or a removal for such a turn changes nothing. The prompt of the card that
-// sent the change counts before `current`, the prompt of the turn as the host holds it now.
+// A set for a turn with another prompt replaces the bookmark of its start time. A headline or a removal for such a turn
+// changes nothing. The prompt of the card that sent the change counts before `current`, the prompt of the turn as the
+// host holds it now.
 export function applyBookmark(
   held: readonly TurnBookmark[],
   change: BookmarkChange,
@@ -85,9 +70,6 @@ export function applyBookmark(
       place === index ? { ...bookmark, headline: headlineOf(change.headline) } : bookmark,
     );
   }
-  const full =
-    held.length >= BOOKMARK_LIMIT ||
-    held.filter(({ sessionId }) => sessionId === change.sessionId).length >= BOOKMARKS_PER_SESSION;
-  if (change.op === 'headline' || full) return [...held];
+  if (change.op === 'headline') return [...held];
   return normalizeBookmarks([...held, { ...change, promptId, at }]);
 }

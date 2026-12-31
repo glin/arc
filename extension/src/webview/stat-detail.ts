@@ -1,4 +1,4 @@
-import { summaryMark } from './icons.ts';
+import { closeIcon, summaryMark } from './icons.ts';
 import { formatCacheSpan, formatRelative } from '../view/time.ts';
 import {
   cacheHitText,
@@ -69,6 +69,9 @@ interface DetailHead {
   group?: boolean;
   // Turn the label into a button when the list declares actions.
   nameAction?: DetailNameAction;
+  // Draw a button after the entry that removes it, shown while the pointer or the keyboard focus is on the entry.
+  // `prompt` redraws the button when the row stands for another prompt, though it reads the same.
+  removeAction?: { key: string; prompt?: string; name: string; hint: string; run(): void };
   // A meter under the head that fills to `share`, then aligned rows with no bars, before the lines.
   breakdown?: { share?: number; rows: AlignedRowView[]; more?: MoreView };
 }
@@ -418,6 +421,31 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     fragment.appendChild(document.createTextNode(line.trail));
     return fragment;
   };
+  const removeButton = (action: NonNullable<DetailHead['removeAction']>) => {
+    const button = el('button', 'chippopremove sessionmenu');
+    button.type = 'button';
+    button.setAttribute('aria-label', action.name);
+    button.setAttribute('data-hint', action.hint);
+    button.dataset.remove = action.key;
+    button.append(closeIcon(document));
+    // A pointer press leaves the focus where the reader has it.
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    // A held Enter repeats the key, and a button clicks on each repeat.
+    button.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    });
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      // The second click of a double-click lands on the button that moved under the pointer.
+      if (event.detail > 1) return;
+      // A selection in the list holds back the redraw that takes the row out.
+      if (options.selectionWithin?.(pop)) document.getSelection()?.removeAllRanges();
+      // With the focus in the list, the redraw gives it to the button that takes this one's place.
+      if (pop.contains(document.activeElement)) button.focus({ preventScroll: true });
+      action.run();
+    });
+    return button;
+  };
   const detailHead = (entry: DetailHead, className: string, withActions = false) => {
     const head = el('div', className);
     const press = withActions ? entry.nameAction : undefined;
@@ -486,6 +514,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     if (entry.status) {
       head.append(' ', el('span', 'chippopstatus', entry.status));
     }
+    if (withActions && entry.removeAction) head.append(' ', removeButton(entry.removeAction));
     return head;
   };
   // The press a line with an action draws, shared by sub-items and lead lines.
@@ -559,9 +588,11 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   };
   // Arrow keys reach label actions, record-row buttons, the Context action, and the worktree link.
   const POP_PRESSES = '.chippopnamelink, .chippoprows button, .context-actions button, .sessionworktreelink';
+  // Remove buttons make their own column, which the arrow keys walk apart from the other presses.
+  const REMOVES = '.chippopremove';
   // The Tab walk holds presses, row figure stops, rows without links, the cost tabs, the View more
   // expander, the Context disclosures and the notes disclosure. The arrow keys walk presses alone.
-  const POP_TAB_STOPS = `${POP_PRESSES}, .chippoprows [tabindex="0"], .poptabs [tabindex="0"], .costmore summary, .context-messages summary, .chippopnotes summary`;
+  const POP_TAB_STOPS = `${POP_PRESSES}, ${REMOVES}, .chippoprows [tabindex="0"], .poptabs [tabindex="0"], .costmore summary, .context-messages summary, .chippopnotes summary`;
   // Every action the reader can reach inside the popover, in reading order.
   const actionButtons = () => Array.from(pop.querySelectorAll<HTMLElement>(POP_PRESSES));
   // Every stop Tab takes inside the popover, in reading order.
@@ -1061,8 +1092,11 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       '.costmore summary',
     ].find((selector) => pop.querySelector(selector) === document.activeElement);
     const active = document.activeElement;
-    const row = active instanceof HTMLElement && pop.contains(active) ? active.dataset.row : undefined;
-    const place = row === undefined ? -1 : [...pop.querySelectorAll('[data-row]')].indexOf(active as HTMLElement);
+    const held = active instanceof HTMLElement && pop.contains(active) ? active : null;
+    // A row has a name press and can have a remove button. The focus keeps to its column.
+    const column = held?.dataset.remove === undefined ? 'row' : 'remove';
+    const row = held?.dataset[column];
+    const place = row === undefined ? -1 : [...pop.querySelectorAll(`[data-${column}]`)].indexOf(held!);
     // Removing a focused row or action resets the scroll position, so a list of rows takes its own back.
     const scrolled = drawnPrint === null ? 0 : pop.scrollTop;
     redrawing = true;
@@ -1075,8 +1109,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
         target.focus({ preventScroll: true });
       }
       if (row !== undefined) {
-        const rows = [...pop.querySelectorAll<HTMLElement>('[data-row]')];
-        const kept = rows.find((node) => node.dataset.row === row);
+        const rows = [...pop.querySelectorAll<HTMLElement>(`[data-${column}]`)];
+        const kept = rows.find((node) => node.dataset[column] === row);
         const neighbor = pop.classList.contains('chippop-bookmarks') ? rows[Math.min(place, rows.length - 1)] : rows[0];
         const target = kept ?? neighbor;
         target?.focus({ preventScroll: true });
@@ -1537,11 +1571,13 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const button = target.closest<HTMLButtonElement>(POP_PRESSES);
+      const button = target.closest<HTMLButtonElement>(`${POP_PRESSES}, ${REMOVES}`);
       if (!button) {
         return;
       }
-      const buttons = actionButtons();
+      const buttons = button.matches(REMOVES)
+        ? Array.from(pop.querySelectorAll<HTMLElement>(REMOVES))
+        : actionButtons();
       const at = buttons.indexOf(button);
       event.preventDefault();
       event.stopPropagation();

@@ -2,14 +2,7 @@
 // the jump to a bookmarked turn.
 
 import { turnKey } from '../domain/read.ts';
-import {
-  BOOKMARK_LIMIT,
-  BOOKMARK_WORDS,
-  BOOKMARKS_PER_SESSION,
-  bookmarkCount,
-  type TurnBookmark,
-  type TurnRevealOutcome,
-} from '../view/bookmarks.ts';
+import { BOOKMARK_WORDS, bookmarkCount, type TurnBookmark, type TurnRevealOutcome } from '../view/bookmarks.ts';
 import { formatClock, formatDay, formatWhen } from '../view/time.ts';
 import type { PanelCard, PanelToHost } from './protocol.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
@@ -19,8 +12,6 @@ type TurnCard = Pick<PanelCard, 'key' | 'sessionId' | 'startedAt' | 'promptId' |
 
 export interface CardBookmarks {
   has(card: Pick<TurnCard, 'key' | 'promptId'>): boolean;
-  // Why the card cannot take a bookmark, or undefined when it can.
-  full(card: Pick<TurnCard, 'key' | 'sessionId'>): string | undefined;
   toggle(card: TurnCard): void;
   subscribe(changed: () => void): () => void;
 }
@@ -44,6 +35,8 @@ interface BookmarkOptions {
   // A draw waits for the reader to finish a comment or a selection.
   waiting(): boolean;
   redrawFigure(): void;
+  // Focus a control of the session heading that stays after its bookmark figure left.
+  focusHeading(sessionId: string): void;
 }
 
 // How long a loaded turn can take to be drawn, apart from a draw that waits for the reader, before the row says that it did not load.
@@ -63,7 +56,6 @@ const dateOf = (at: number): string => {
 };
 
 export function createBookmarks(options: BookmarkOptions): Bookmarks {
-  let held: readonly TurnBookmark[] = [];
   let print = '[]';
   let byTurn = new Map<string, TurnBookmark>();
   let bySession = new Map<string, TurnBookmark[]>();
@@ -130,6 +122,31 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
     if (!jump) return;
     jump.loaded = setTimeout(() => (options.waiting() ? awaitDraw() : end(BOOKMARK_WORDS.failed)), DRAW_DEADLINE_MS);
   };
+  // The bookmark as saved names its turn, so a turn that Arc cannot find or load can still lose it.
+  const remove = (bookmark: TurnBookmark) => {
+    const { sessionId, startedAt, promptId, headline } = bookmark;
+    options.sendToHost({
+      type: 'bookmark',
+      change: { op: 'remove', sessionId, startedAt, ...(promptId ? { promptId } : {}), headline },
+    });
+    // The reply of the running jump can come before the list without this bookmark.
+    if (jump?.key === turnKey(bookmark)) stop();
+  };
+  // The session of the open list, and the session whose list or figure holds the focus.
+  const viewed = (): { listed?: string; focused?: string } => {
+    const { element } = options.list;
+    const listed = listOpen()
+      ? byTurn.get(element.querySelector<HTMLElement>('[data-row]')?.dataset.row ?? '')?.sessionId
+      : undefined;
+    const active = element.ownerDocument.activeElement as HTMLElement | null;
+    const focused =
+      listed && element.contains(active)
+        ? listed
+        : active?.dataset.metric === 'bookmarks'
+          ? active.closest<HTMLElement>('.sessionrow')?.dataset.session
+          : undefined;
+    return { listed, focused };
+  };
   const press = (key: string) => {
     const bookmark = byTurn.get(key);
     if (!bookmark || jump || land(bookmark)) return;
@@ -147,12 +164,6 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
 
   return {
     has: (card) => names(byTurn.get(card.key), card),
-    full(card) {
-      // A new bookmark takes the place of one for another prompt at the same start.
-      if (byTurn.has(card.key)) return undefined;
-      if ((bySession.get(card.sessionId)?.length ?? 0) >= BOOKMARKS_PER_SESSION) return BOOKMARK_WORDS.full;
-      return held.length >= BOOKMARK_LIMIT ? BOOKMARK_WORDS.allFull : undefined;
-    },
     toggle(card) {
       options.sendToHost({
         type: 'bookmark',
@@ -173,7 +184,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       const nextPrint = JSON.stringify(next);
       if (nextPrint === print) return;
       print = nextPrint;
-      held = next;
+      const { listed, focused } = viewed();
       byTurn = new Map(next.map((bookmark) => [turnKey(bookmark), bookmark]));
       bySession = new Map();
       for (const bookmark of next) {
@@ -183,7 +194,12 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       }
       for (const own of bySession.values()) own.sort((a, b) => b.startedAt - a.startedAt);
       for (const changed of listeners) changed();
+      if (jump && !names(byTurn.get(jump.key), jump.bookmark)) stop();
+      if (failure && !byTurn.has(failure.key)) failure = null;
       redraw();
+      // The figure leaves with the last bookmark of its session, and takes the list with it.
+      if (listed && !bySession.has(listed)) options.list.dismiss();
+      if (focused && !bySession.has(focused)) options.focusHeading(focused);
     },
     figure(session) {
       const own = bySession.get(session);
@@ -215,6 +231,13 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
                 detail: `${when}\n${BOOKMARK_WORDS.go}`,
                 ...(jump ? { disabled: true } : {}),
                 run: () => press(key),
+              },
+              removeAction: {
+                key,
+                ...(bookmark.promptId ? { prompt: bookmark.promptId } : {}),
+                name: `${BOOKMARK_WORDS.remove}: ${headline}, ${when}`,
+                hint: BOOKMARK_WORDS.remove,
+                run: () => remove(bookmark),
               },
             };
           }),

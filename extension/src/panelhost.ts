@@ -14846,7 +14846,7 @@ export class PanelProvider implements vscode.Disposable {
         detail:
           'This deletes pins, labels, saved views, saved filters, and saved account usage figures. Every existing turn is marked as read, and archived sessions are unarchived. View menu choices, quick filters, the Active window, the list width, the prompt box size, and open cards go back to their defaults.' +
           ' It also deletes comments that are not in a draft or a waiting prompt.' +
-          ' Drafts, waiting prompts, and pinned setups stay. You cannot undo this.',
+          ' Drafts, waiting prompts, pinned setups, and bookmarks stay. You cannot undo this.',
       },
       'Reset',
     );

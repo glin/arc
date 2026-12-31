@@ -4,7 +4,7 @@ import { applyBookmark, normalizeBookmarks } from './turnbookmarks.ts';
 import { createBookmarks } from './webview/bookmarks.ts';
 import { parsePanelToHost } from './webview/protocol.ts';
 import { normalizePanelState } from './turnview.ts';
-import { BOOKMARK_HEADLINE_LIMIT, BOOKMARK_LIMIT, BOOKMARKS_PER_SESSION, type TurnBookmark } from './view/bookmarks.ts';
+import { BOOKMARK_HEADLINE_LIMIT, type TurnBookmark } from './view/bookmarks.ts';
 
 const change = (op: 'set' | 'remove' | 'headline', startedAt = 5, headline = 'Done') => ({
   op,
@@ -23,14 +23,13 @@ test('a bookmark is set once, renamed and removed', () => {
   assert.deepEqual(applyBookmark([], change('headline'), undefined, 12), [], 'a late rename set a removed bookmark');
 });
 
-test('a full session takes no other bookmark, and neither does a full list', () => {
+test('a session takes bookmarks past 100, the list takes them past 1,000, and a saved list keeps them all', () => {
   const session = (sessionId: string, count: number): TurnBookmark[] =>
     Array.from({ length: count }, (_, startedAt) => ({ sessionId, startedAt, headline: '', at: startedAt }));
-  const full = session('s1', BOOKMARKS_PER_SESSION);
-  assert.deepEqual(applyBookmark(full, change('set', 5000), undefined, 1), full);
-  const sessions = Array.from({ length: BOOKMARK_LIMIT / BOOKMARKS_PER_SESSION }, (_, at) => `other-${at}`);
-  const all = sessions.flatMap((sessionId) => session(sessionId, BOOKMARKS_PER_SESSION));
-  assert.deepEqual(applyBookmark(all, change('set'), undefined, 1), all);
+  assert.equal(applyBookmark(session('s1', 100), change('set', 5000), undefined, 1).length, 101);
+  const all = Array.from({ length: 10 }, (_, at) => session(`other-${at}`, 100)).flat();
+  assert.equal(applyBookmark(all, change('set'), undefined, 1).length, 1001);
+  assert.equal(normalizeBookmarks([...all, ...session('s1', 101)]).length, 1101);
 });
 
 test('a turn with another prompt at the same start replaces the bookmark and does not rename it', () => {
@@ -66,6 +65,8 @@ test('a late removal or rename from a card with another prompt leaves the bookma
   assert.deepEqual(late('remove', 'p1'), saved);
   assert.deepEqual(late('headline', 'p1'), saved);
   assert.deepEqual(late('remove', 'p2'), []);
+  // The prompt of the change counts before the prompt that the host holds.
+  assert.deepEqual(applyBookmark(saved, { ...change('remove'), promptId: 'p2' }, 'p3', 10), []);
   assert.equal(late('set', 'p1')[0].promptId, 'p1');
 });
 
@@ -82,7 +83,9 @@ test('a jump waits past its deadline while the reader holds the draw, and says s
     const element = {
       hidden: false,
       classList: { contains: () => true },
-      ownerDocument: { createElement: () => status, body: { append() {} } },
+      querySelector: () => null,
+      contains: () => false,
+      ownerDocument: { createElement: () => status, body: { append() {} }, activeElement: null },
     } as unknown as HTMLElement;
     const went: string[] = [];
     let drawn: { promptId?: string } | undefined = { promptId: 'p1' };
@@ -98,9 +101,10 @@ test('a jump waits past its deadline while the reader holds the draw, and says s
       drawnCard: () => drawn,
       waiting: () => waiting,
       redrawFigure() {},
+      focusHeading() {},
     });
     bookmarks.adopt([{ sessionId: 's1', startedAt: 5, promptId: 'p2', headline: 'Done', at: 1 }]);
-    const jump = () => {
+    let jump = () => {
       bookmarks.figure('s1')!.detailList!.entries![0].nameAction!.run({} as MouseEvent);
       bookmarks.answered({ session: 's1', request, outcome: 'loaded' });
     };
@@ -116,6 +120,16 @@ test('a jump waits past its deadline while the reader holds the draw, and says s
     jump();
     vi.advanceTimersByTime(10_000);
     assert.deepEqual([went.length, status.textContent], [1, 'This turn did not load. Try again.']);
+    // A removed row ends its jump at once, so a reply that comes before the new list moves nothing.
+    jump = () => {
+      const entry = bookmarks.figure('s1')!.detailList!.entries![0];
+      entry.nameAction!.run({} as MouseEvent);
+      drawn = { promptId: 'p2' };
+      entry.removeAction!.run();
+      bookmarks.answered({ session: 's1', request, outcome: 'loaded' });
+    };
+    jump();
+    assert.deepEqual([went.length, status.textContent], [1, '']);
   } finally {
     vi.unstubAllGlobals();
     vi.useRealTimers();

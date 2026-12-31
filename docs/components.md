@@ -50,7 +50,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/development-state.ts` | Development reload choice, browser-state preference, and render-driven scroll restoration | no |
 | `webview/development.ts` | Vite browser entry that patches CSS and reloads one panel lifetime for component updates | no |
 | `webview/main.ts` | Packaged browser entry | no |
-| `webview/icons.ts` | The panel's chevrons, the shared fold mark, the Stop icon, the grip, and the globe | no |
+| `webview/icons.ts` | The panel's chevrons, the shared fold mark, the Stop icon, the grip, the globe, the bookmark marks, and the close mark | no |
 | `webview/link-icons.ts` | Page-lifetime file icon requests for link hints, with the host's answers kept by path until the theme changes | no |
 | `webview/native-menu.ts` | Shared three-dot artwork, and native context-menu dispatch for session, turn, and saved-view headings, and Shift+F10 on a Mac for session list cards and turn headings | no |
 | `webview/navigation.ts` | Timeline-scoped roving key and focus listeners, shared supplementary movement decisions, membership of the timeline walk, mouse history navigation, and back-to-top behavior | no |
@@ -128,7 +128,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `turnview.ts` | Saved panel state, parse budgets, list selection, empty states, and re-exports | no |
 | `turncard.ts` | Reduces a turn to the card the panel draws, places each compaction below the turn that holds or follows from it, merges each child's recorded files and commits into the card's own rows with the child's session, names each commit's repository and branch, and re-exports shared card-menu projections, turn status rules, and delegated prompt text | no |
 | `turncomments.ts` | Normalizes, stores, and emits comments, then re-exports shared comment rules | no |
-| `turnbookmarks.ts` | Normalizes the saved bookmarks and applies one change with the limits | no |
+| `turnbookmarks.ts` | Normalizes the saved bookmarks and applies one change | no |
 | `turnread.ts` | Owns unread counts, completed identity mapping admission, retained-tail decisions, and current records for each session, then re-exports shared read rules | no |
 | `turnrail.ts` | Host session rows and ordering, the session that started each dispatched or subagent row, and re-exports of shared session list projections | no |
 | `turnsearch.ts` | Host turn-content search and snippets using full scoped catalog identity resolution and re-exports shared session-query rules and projections | no |
@@ -248,7 +248,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/card-words.ts` | Browser-safe card and control wording, including prompt box visibility and height names, shared by typed panel owners | no |
 | `view/comment-size.ts` | Browser-safe width limits, line counts, and side choice for the comment box and the comment list | no |
 | `view/comments.ts` | Browser-safe comment contracts, names, grouping, and quote anchor matching | no |
-| `view/bookmarks.ts` | Browser-safe bookmark contracts, limits and words | no |
+| `view/bookmarks.ts` | Browser-safe bookmark contracts, the headline limit and words | no |
 | `view/composer-editing.ts` | Browser-safe prompt-history announcements | no |
 | `view/composer-size.ts` | Browser-safe prompt floor clamping, keyboard movement, and line counts | no |
 | `view/cost.ts` | Browser-safe money wording for a cost estimate | no |

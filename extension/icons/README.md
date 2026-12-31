@@ -20,6 +20,8 @@ The [`globe`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/g
 
 The [`bookmark`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/bookmark.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
 
+The [`close`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/close.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
+
 ## Stop icon
 
 The Stop button draws `ic_fluent_stop_16_filled` from [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons), with its shape unchanged, under the MIT license:
@@ -47,3 +49,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Set bookmark
+
+A set bookmark button draws `ic_fluent_bookmark_16_filled` from [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons), with its shape unchanged, under the MIT license that the Stop icon section quotes.

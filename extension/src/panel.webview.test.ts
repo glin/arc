@@ -25942,7 +25942,11 @@ test('queued browser preferences and reset preserve initial-name operations whil
     refresh: async () => {},
   });
   const warning = (vscode.window as any).showWarningMessage;
-  (vscode.window as any).showWarningMessage = async () => 'Reset';
+  let detail = '';
+  (vscode.window as any).showWarningMessage = async (_message: string, options: { detail: string }) => {
+    detail = options.detail;
+    return 'Reset';
+  };
   const record = (session: string, possibleWrite: boolean) => ({
     provider: 'codex' as const,
     session,
@@ -25970,6 +25974,7 @@ test('queued browser preferences and reset preserve initial-name operations whil
     assert.deepEqual(f.writes.at(-1).initialNames, retained);
     assert.equal('initialNames' in webviewPanelState(f.provider.saved), false);
     await f.provider.forgetState();
+    assert.match(detail, /Drafts, waiting prompts, pinned setups, and bookmarks stay\./);
     assert.deepEqual(f.provider.saved.initialNames, retained);
     assert.deepEqual(f.writes.at(-1).initialNames, retained);
     const listener = vi.spyOn(PanelProvider.prototype as any, 'wireEditorListeners').mockImplementation(() => {});

@@ -653,6 +653,13 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     drawnCard: (key) => timelineRenderer.drawn(key),
     waiting: () => timelineRenderer.waiting(),
     redrawFigure: () => timelineRenderer.refreshHeadings(),
+    focusHeading(sessionId) {
+      const title = document.querySelector<HTMLElement>(
+        `.sessionrow[data-session="${CSS.escape(sessionId)}"] button.session`,
+      );
+      title?.focus({ preventScroll: true });
+      if (title) hints.press(title);
+    },
   });
   const cardOptions: CardRendererOptions = {
     bookmarks: kernel.readOnly ? undefined : bookmarks,

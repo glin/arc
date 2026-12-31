@@ -906,6 +906,11 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.running .glyph { color: var(--busy) }',
   '.session { color: var(--vscode-foreground) }',
   '.session:hover { color: var(--vscode-textLink-foreground) }',
+  '.sessionmenu { color: var(--idle) }',
+  '.sessionmenu.sessionpin.is-archived { color: var(--notice) }',
+  '.sessionmenu.sessionpin.is-pinned { color: var(--notice) }',
+  '.sessionmenu.turnbookmark.is-set { color: var(--notice) }',
+  '.sessionmenu:hover { color: var(--vscode-foreground) }',
   '.sessionstats .warn { color: var(--warn) }',
   '.sessionworktreedestination { color: var(--idle) }',
   '.sessionworktreelink { color: var(--vscode-textLink-foreground) }',
@@ -932,6 +937,19 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   'details:not(.context-messages) > summary:hover { color: var(--vscode-textLink-foreground) }',
   'summary:hover code:not(a code) { color: var(--vscode-textPreformat-foreground, var(--vscode-foreground)) }',
 ];
+
+test('a device without hover shows the remove button of each bookmark row', () => {
+  const panel = fs.readFileSync(path.join(__dirname, 'webview', 'panel.css'), 'utf8');
+  const shown = cssContract(panel).filter(
+    (rule) =>
+      rule.conditions.join() === '@media (hover: none)' &&
+      cssSelectors(rule.selector).includes('.chippop-bookmarks .chippopitem .chippopremove'),
+  );
+  assert.deepEqual(
+    shown.flatMap((rule) => rule.declarations),
+    ['opacity: 1'],
+  );
+});
 
 test('each subagent row state draws its mark and its word in its own tone', () => {
   // Collect colour declarations whose selectors reference row classes or have bare subjects. Enclosing conditions distinguish scoped rules.

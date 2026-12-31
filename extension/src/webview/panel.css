@@ -1295,9 +1295,6 @@ button.railtermmore:hover {
 .has-turnmenu > .turnmenu {
   width: var(--turn-action-width);
 }
-.turnbookmark[aria-disabled='true'] {
-  cursor: default;
-}
 /* A set mark keeps the notice tone under the pointer, as the pin of the session heading does. */
 .sessionmenu.turnbookmark.is-set {
   color: var(--notice);
@@ -1307,12 +1304,15 @@ button.railtermmore:hover {
 .has-turnmenu:focus-within > .turnbookmark,
 .turn:hover .has-turnmenu > .turnmenu,
 .compaction:hover .has-turnmenu > .turnmenu,
-.has-turnmenu:focus-within > .turnmenu {
+.has-turnmenu:focus-within > .turnmenu,
+.chippopitem:hover .chippopremove,
+.chippopitem:has(:focus-visible) .chippopremove {
   opacity: 1;
 }
 @media (hover: none) {
   .has-turnmenu > .turnbookmark,
-  .has-turnmenu > .turnmenu {
+  .has-turnmenu > .turnmenu,
+  .chippop-bookmarks .chippopitem .chippopremove {
     opacity: 1;
   }
 }
@@ -5002,7 +5002,7 @@ summary:hover code:not(a code) {
 }
 .chippop-bookmarks > .chippoplist {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
   gap: 0 12px;
   padding-left: 0;
   list-style: none;
@@ -5032,6 +5032,16 @@ summary:hover code:not(a code) {
 .chippop-bookmarks .chippopnamelink[aria-disabled='true'] {
   cursor: default;
   text-decoration: none;
+}
+/* The remove button of a row. Its column stays while it is unseen, so the headline never moves. It takes no more
+   height than the text of its row. */
+.chippop-bookmarks .chippopremove {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: center;
+  margin: -0.2em 0 -0.2em -6px;
+  scroll-margin-top: 3em;
+  opacity: 0;
 }
 /* The record the chips index. A chip popover draws the file, subagent and commit rows the
    card body draws, from the same components, so a press reaches the same editor tab from

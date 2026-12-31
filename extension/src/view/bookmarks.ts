@@ -23,15 +23,11 @@ export type BookmarkChange = {
 export const TURN_REVEAL_OUTCOMES = ['loaded', 'absent', 'ambiguous', 'failed'] as const;
 export type TurnRevealOutcome = (typeof TURN_REVEAL_OUTCOMES)[number];
 
-export const BOOKMARKS_PER_SESSION = 100;
-export const BOOKMARK_LIMIT = 1000;
 export const BOOKMARK_HEADLINE_LIMIT = 200;
 
 export const BOOKMARK_WORDS = {
   set: 'Bookmark turn',
   remove: 'Remove bookmark',
-  full: `This session has ${BOOKMARKS_PER_SESSION} bookmarks. Remove one to add another.`,
-  allFull: `${BOOKMARK_LIMIT.toLocaleString('en-US')} bookmarks are saved. Remove one to add another.`,
   heading: 'Bookmarks',
   go: 'Go to this turn',
   untitled: 'Turn without text',

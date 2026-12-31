@@ -16,9 +16,11 @@ The webview cancels both mouse press and release events because workbench listen
 
 ## Bookmarks
 
-The bookmark button of a turn card sets or removes a bookmark without opening the card or marking it read. A read-only export, a live card and a compaction do not draw it. Arc saves up to 100 bookmarks for a session and 1,000 in all. At either limit, an unset button is disabled and its hover says why. A bookmark does not mark a card with the same start time and another prompt ID, and a bookmark set on that card replaces it. The saved panel state holds them, and every open panel shows the same list. Reset Panel State keeps them.
+The bookmark button of a turn card sets or removes a bookmark without opening the card or marking it read. A read-only export, a live card and a compaction do not draw it. The icon is filled while the turn is bookmarked and an outline otherwise. A bookmark does not mark a card with the same start time and another prompt ID, and a bookmark set on that card replaces it. The saved panel state holds them, and every open panel shows the same list. Reset Panel State keeps them.
 
 The session heading shows the number of bookmarks while the session has one. The figure opens a list, newest turn first, with the date and the headline that the bookmark saved. When a finished card is drawn with another headline, the saved one follows it. A press on a row moves to the card, opens it and focuses its disclosure, or the first button of its heading when the card has no disclosure. Enter or Space on the figure opens the list and focuses its first row. A jump keeps the focused row and the scroll position of the list. While an open comment or a selection holds the timeline back, the jump waits for the card.
+
+Each row of the list has a Remove bookmark button that removes its bookmark at once, with no confirmation and no undo. It works when Arc does not find the turn, and removing the row that is being jumped to stops the jump. It shows while the pointer is on its row or the keyboard focus is in the row, and it always shows on a device without hover. Its space stays reserved. A press on it does not start a jump or close the list. The list closes when its last bookmark goes.
 
 When the card is not drawn, the row says `Finding this turn.` while Arc [reads the turn](session-history.md#far-page). Closing the list or selecting another session stops the read. The row then says when Arc did not find the turn, when two turns started at the same time, or when the turn did not load.
 

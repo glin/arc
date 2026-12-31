@@ -2149,7 +2149,6 @@ function Card({
   const hasMenu = !options.readOnly && !options.readonlyBody;
   const marks = hasMenu && card.kind === 'turn' && !card.live ? options.bookmarks : undefined;
   const marked = marks?.has(card) ?? false;
-  const marksFull = marked ? undefined : marks?.full(card);
   const expandable = cardHasBody(card);
   const expanded = expandable && openState.isExpanded();
   const read = options.readonlyBody ? true : options.read!.isRead(card);
@@ -2390,14 +2389,11 @@ function Card({
                 type: 'button',
                 'data-control': `bookmark:${card.key}`,
                 'aria-pressed': String(marked),
-                'aria-disabled': marksFull ? 'true' : undefined,
                 'aria-label': `${BOOKMARK_WORDS.set}: ${card.label}`,
-                'data-hint': marksFull ?? (marked ? BOOKMARK_WORDS.remove : BOOKMARK_WORDS.set),
-                onClick: () => {
-                  if (!marksFull) marks.toggle(card);
-                },
+                'data-hint': marked ? BOOKMARK_WORDS.remove : BOOKMARK_WORDS.set,
+                onClick: () => marks.toggle(card),
               },
-              bookmarkIcon(),
+              bookmarkIcon(marked),
             )
           : null,
         hasMenu

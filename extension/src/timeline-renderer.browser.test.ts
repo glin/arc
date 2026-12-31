@@ -8459,6 +8459,107 @@ test('a jump to a far turn waits in its row, then draws the gap and moves to the
   }
 });
 
+test('the button of a list row removes its bookmark, and the focus stays in the list or its session heading', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    const { near } = bookmarkedPayload();
+    const startedAt = (near.bookmarks as { startedAt: number }[])[0]!.startedAt;
+    const saved = ['Newest', 'Middle', 'Oldest'].map((headline, at) => ({
+      sessionId: 's1',
+      startedAt: startedAt - at * 60_000,
+      promptId: `p${at}`,
+      headline,
+      at,
+    }));
+    await openBookmarkPage(page, { ...near, bookmarks: saved });
+    const list = (bookmarks: typeof saved) => post(page, { type: 'bookmarks', bookmarks });
+    const figure = page.locator('[data-metric="bookmarks"]');
+    const removes = page.locator('.chippop-bookmarks .chippopremove');
+    const names = page.locator('.chippop-bookmarks .chippopnamelink');
+    const opacity = () => removes.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).opacity));
+    const focused = () =>
+      page.evaluate(() => {
+        const node = document.activeElement!;
+        return node === document.body ? 'body' : (node.getAttribute('aria-label') ?? node.className);
+      });
+    // A press pins the list. The button shows on the row under the pointer alone.
+    await figure.click();
+    await removes.first().waitFor();
+    await page.mouse.move(0, 0);
+    assert.deepEqual(await opacity(), ['0', '0', '0']);
+    await names.nth(1).hover();
+    assert.deepEqual(await opacity(), ['0', '1', '0']);
+    assert.match((await removes.nth(1).getAttribute('aria-label'))!, /^Remove bookmark: Middle, /);
+    // A pointer press removes the row, keeps the list, moves no focus and starts no jump.
+    const atRest = await focused();
+    await removes.nth(1).click();
+    const [{ change }] = await sentOf(page, 'bookmark');
+    assert.deepEqual([change.op, change.startedAt, change.promptId], ['remove', saved[1]!.startedAt, 'p1']);
+    await list([saved[0]!, saved[2]!]);
+    // The second click of a double-click lands on the button that moved under the pointer.
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    assert.equal((await sentOf(page, 'bookmark')).length, 1, 'a double-click removed two bookmarks');
+    assert.equal(await page.locator('.chippop-bookmarks.pinned:not([hidden])').count(), 1);
+    assert.equal(await focused(), atRest);
+    assert.equal((await sentOf(page, 'revealTurn')).length, 0);
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0, 0);
+    // The keys remove a row, and the button that takes its place has the focus, or the new last one.
+    await list(saved);
+    await figure.press('Enter');
+    await page.keyboard.press('Tab');
+    assert.match(await focused(), /^Remove bookmark: Newest/);
+    assert.deepEqual(await opacity(), ['1', '0', '0']);
+    await page.keyboard.press('ArrowDown');
+    assert.match(await focused(), /^Remove bookmark: Middle/);
+    const sent = (await sentOf(page, 'bookmark')).length;
+    await page.keyboard.down('Enter');
+    await list([saved[0]!, saved[2]!]);
+    assert.match(await focused(), /^Remove bookmark: Oldest/);
+    // A second press without a release is the repeat of a held key.
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    assert.equal((await sentOf(page, 'bookmark')).length, sent + 1, 'a held Enter removed two bookmarks');
+    await page.keyboard.press('Enter');
+    await list([saved[0]!]);
+    assert.match(await focused(), /^Remove bookmark: Newest/);
+    // With the focus on the name of a row, a press on its button still moves to the button that replaces it.
+    await list(saved);
+    await names.nth(0).focus();
+    await removes.nth(0).click();
+    await list(saved.slice(1));
+    assert.match(await focused(), /^Remove bookmark: Middle/);
+    // A removal of the row that is being jumped to stops the jump.
+    await names.nth(0).click();
+    await removes.nth(0).click();
+    await list(saved.slice(2));
+    const [{ request }] = await sentOf(page, 'revealTurn');
+    assert.deepEqual(await sentOf(page, 'stopReveal'), [{ type: 'stopReveal', request }]);
+    assert.equal(await page.locator('.bookmarkstatus').textContent(), '');
+    // The last bookmark takes the list and the figure with it, and the session heading takes the focus.
+    await removes.nth(0).focus();
+    await page.keyboard.press('Enter');
+    await list([]);
+    assert.equal(await page.locator('.chippop-bookmarks:not([hidden])').count(), 0);
+    assert.equal(await page.evaluate(() => !!document.activeElement?.matches('.sessionrow button.session')), true);
+    // So does a removal from elsewhere while the figure has the focus.
+    await list(saved.slice(0, 1));
+    await figure.focus();
+    await page.keyboard.press('Escape');
+    await list([]);
+    assert.equal(await page.evaluate(() => !!document.activeElement?.matches('.sessionrow button.session')), true);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a closed list and another session each stop the jump, and a late draw moves nothing', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
