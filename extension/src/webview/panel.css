@@ -3093,9 +3093,6 @@ button.railtermremove:hover {
   /* Transparent block borders keep scrolled text inside its vertical inset. */
   border-block-width: calc(var(--field-frame) / 2);
 }
-.notearea::placeholder {
-  color: color-mix(in srgb, var(--vscode-editorWidget-foreground, var(--vscode-foreground)) 78%, transparent);
-}
 .notearea:focus-visible {
   outline: none;
 }
@@ -3925,7 +3922,8 @@ details[open] > summary > .foldmark > .shut {
   border: 0;
   border-radius: 0;
 }
-#prompt::placeholder {
+/* Every text field shows its hint in the color the theme gives placeholders. */
+::placeholder {
   color: var(--vscode-input-placeholderForeground, var(--idle));
 }
 #prompt:focus {

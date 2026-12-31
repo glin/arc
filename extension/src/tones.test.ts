@@ -806,7 +806,6 @@ const SUBAGENT_ROW_TONES: Record<AgentState, { glyph: string; agentstate?: strin
 // Additional colour rules permitted around subagent rows.
 const SUBAGENT_ROW_OTHER_COLOURS = [
   '#prompt { color: var(--vscode-input-foreground, var(--vscode-foreground)) }',
-  '#prompt::placeholder { color: var(--vscode-input-placeholderForeground, var(--idle)) }',
   '.actrow.done .actglyph { color: var(--ok) }',
   '.actrow.run.done .actglyph { color: var(--idle) }',
   '.actrow.run.running { color: var(--vscode-foreground) }',
@@ -818,6 +817,7 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.summary pre code .csel { color: var(--vscode-editor-selectionForeground, var(--vscode-foreground)) }',
   '.summary pre code ::selection { color: var(--vscode-editor-selectionForeground, var(--vscode-foreground)) }',
   '.csel { color: var(--vscode-editor-selectionForeground, inherit) }',
+  '::placeholder { color: var(--vscode-input-placeholderForeground, var(--idle)) }',
   '::selection { color: var(--vscode-editor-selectionForeground, currentcolor) }',
   '.agentrow .agentfacts { color: var(--idle) }',
   '.agentrow .agenthead .namelink { color: inherit }',
@@ -889,7 +889,6 @@ const SUBAGENT_ROW_OTHER_COLOURS = [
   '.notegrip:hover { color: var(--vscode-foreground) }',
   '.quoteslot { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
   '.notearea { color: var(--vscode-input-foreground) }',
-  '.notearea::placeholder { color: color-mix(in srgb, var(--vscode-editorWidget-foreground, var(--vscode-foreground)) 78%, transparent) }',
   '.notequote { color: var(--idle) }',
   '.pop { color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)) }',
   '.projectspendpricing { color: var(--idle) }',
