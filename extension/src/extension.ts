@@ -1150,9 +1150,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const selected = sessionSettings(settingBook(), session).permissionMode;
     return storedAskValue(agent, selected, stored(ASK_MODE_KEY)[agent]);
   }
-  // The fresh list that checks a session's model or effort against `model`. For Claude it adds a name that a reading of the
-  // session's folder resolved. Null keeps the choice without a check. That is the answer while no fresh list exists, and
-  // for a name outside the list until Claude has said what it resolves to.
+  // The fresh list checks a session's effort and any model pick other than a full Claude model ID. For Claude it adds
+  // a name that a reading of the session's folder resolved. Null keeps the choice without a check. That is the answer
+  // while no fresh list exists, and for an unlisted alias until Claude has said what it resolves to.
   const sessionModelList = (agent: string, cwd: string | null, model: string): ModelList | null => {
     const list = models.get(agent);
     if (!list || agent !== 'claude') return list;
@@ -1162,7 +1162,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const modelFor = (agent: string, session?: string, cwd: string | null = null): string => {
     if (session) {
       const { selectedModel } = sessionSettings(settingBook(), session);
-      return sessionLaunchModel(settingBook(), session, sessionModelList(agent, cwd, selectedModel));
+      return sessionLaunchModel(agent, settingBook(), session, sessionModelList(agent, cwd, selectedModel));
     }
     return pickedModel(stored(MODEL_KEY)[agent] ?? '', models.get(agent));
   };

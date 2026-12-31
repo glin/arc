@@ -19586,17 +19586,17 @@ test('a pinned alias starts on the answer of its own folder, and the lookup star
   assert.ok(!JSON.stringify(listing.agents).includes('"sonnet"'), 'the command line listed the alias');
 });
 
-test('a session saved with a resolved alias launches and resumes with that alias and its effort', async () => {
-  const cwd = path.resolve('Alias-Launch');
-  const { provider, reads, answer } = fullIdHost(cwd);
-  const profile: SessionProfile = { ...provider.pinnedSetups[0], permissionMode: '', source: 'recent' };
-  let book: SessionSettingBook = {};
-  let list: import('./agentwire').ModelList | null = { models: provider.models.claude, readAt: 0 };
+function sessionLaunchPlans(
+  provider: ReturnType<typeof fullIdHost>['provider'],
+  modelList: () => import('./agentwire').ModelList | null,
+  settingBook: () => SessionSettingBook,
+  persistSettingBook?: (next: SessionSettingBook) => Promise<void>,
+) {
   const scope = {
     panel: provider,
-    models: { get: () => list, lists: () => ({ claude: provider.models.claude }) },
-    settingBook: () => book,
-    persistSettingBook: async (next: SessionSettingBook) => void (book = next),
+    models: { get: modelList, lists: () => ({ claude: provider.models.claude }) },
+    settingBook,
+    persistSettingBook,
     acceptedSessionSettings,
     effortRefusal,
     modelChange,
@@ -19626,7 +19626,7 @@ test('a session saved with a resolved alias launches and resumes with that alias
     'const existingSessionPlan =',
     'const freshPlanForDraft =',
   ].map((needle) => statementFrom(source, source.indexOf(needle)));
-  const plans = new Function(
+  return new Function(
     ...Object.keys(scope),
     esbuild.transformSync(
       `${code.join('\n')}\nreturn { existingSessionPlan, freshPlanForDraft, setModelFor, setEffortFor };`,
@@ -19635,6 +19635,57 @@ test('a session saved with a resolved alias launches and resumes with that alias
       },
     ).code,
   )(...Object.values(scope));
+}
+
+test('a saved Claude model ID still runs after a restart when the fresh list omits it', async () => {
+  const cwd = path.resolve('Model-Restart');
+  const session = 'saved-session';
+  const selected = 'claude-fable-5-2';
+  const fallback = 'claude-fable-5-1';
+  const picked = modelChange('claude', selected, '', null, true, 1000).settings;
+  const book = withSessionSettings({}, session, { ...sessionSettings({}, session), ...picked });
+  const defaultRow = { value: 'default', resolvedModel: fallback, label: 'Fable 5.1', description: '', efforts: [] };
+  const selectedRow = { ...defaultRow, value: selected, resolvedModel: selected, label: 'Fable 5.2' };
+  const resume = (picks: SessionSettingBook, models: (typeof defaultRow)[]) => {
+    const { provider } = fullIdHost(cwd);
+    provider.picks = picks;
+    provider.models.claude = models;
+    const plans = sessionLaunchPlans(
+      provider,
+      () => ({ models, readAt: 2000 }),
+      () => provider.picks,
+    );
+    const { args } = plans.existingSessionPlan('claude', session, cwd)();
+    const flagAt = args.indexOf('--model');
+    const model = flagAt === -1 ? null : args[flagAt + 1];
+    provider.childModel = () => ({ model: model ?? fallback, attachment: null });
+    const state = provider.stateForRow({ id: session, label: 'Saved session', agentKey: 'claude' });
+    const modelControl = composerView(state)?.picks.find((pick) => pick.control === 'model')?.label;
+    return { model, modelControl };
+  };
+  const expected = { model: selected, modelControl: 'Fable 5.2' };
+  assert.deepEqual(resume(book, [defaultRow, selectedRow]), expected, 'the listed model changed');
+
+  const saved = memoryState();
+  const key = STORED_STATE_KEYS.sessionSettings;
+  await saved.update(key, book);
+  const restored = saved.get(key) as SessionSettingBook;
+  assert.deepEqual(resume(restored, [defaultRow]), expected, 'the fresh list changed the saved model after restart');
+  assert.equal(sessionSettings(restored, session).selectedModel, selected);
+});
+
+test('a session saved with a resolved alias launches and resumes with that alias and its effort', async () => {
+  const cwd = path.resolve('Alias-Launch');
+  const { provider, reads, answer } = fullIdHost(cwd);
+  const profile: SessionProfile = { ...provider.pinnedSetups[0], permissionMode: '', source: 'recent' };
+  let book: SessionSettingBook = {};
+  let list: import('./agentwire').ModelList | null = { models: provider.models.claude, readAt: 0 };
+  const plans = sessionLaunchPlans(
+    provider,
+    () => list,
+    () => book,
+    async (next) => void (book = next),
+  );
   const flags = ({ args }: { args: string[] }) =>
     ['--model', '--effort'].map((flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null));
   const start = () => {
@@ -19714,7 +19765,7 @@ test('a session saved with a resolved alias launches and resumes with that alias
       selectedModel: retired,
       effortModel: retired,
     });
-    assert.deepEqual(resume(), [null, null], `a launch kept ${retired}, which the list lacks`);
+    assert.deepEqual(resume(), [retired, null], `a launch dropped the saved ID ${retired}`);
   }
 });
 

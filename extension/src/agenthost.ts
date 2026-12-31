@@ -54,6 +54,7 @@ import {
   codexModelLabel,
 } from './codexwire';
 import type { ListedModel } from './domain/model-catalog';
+import { fullClaudeId } from './domain/model-identity';
 import {
   WireEvent,
   NativeEvent,
@@ -4215,10 +4216,15 @@ export function settingTurns(): SettingTurns {
   };
 }
 
-// The picked model that the next launch of a saved session requests. An empty answer picks none. `launchSpeed` can still
-// name a model for a launch that sends Fast.
-export function sessionLaunchModel(book: SessionSettingBook, session: string, list: ModelList | null): string {
-  return pickedModel(sessionSettings(book, session).selectedModel, list);
+// Claude decides whether it accepts the saved full ID. Other picks follow the catalog, and Fast can name its own model.
+export function sessionLaunchModel(
+  agent: string,
+  book: SessionSettingBook,
+  session: string,
+  list: ModelList | null,
+): string {
+  const { selectedModel } = sessionSettings(book, session);
+  return agent === 'claude' && fullClaudeId(selectedModel) ? selectedModel : pickedModel(selectedModel, list);
 }
 
 // Changes the model of a Claude session with Fast on. The process leaves Fast first, so the new model never runs fast.
@@ -4345,7 +4351,7 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
   ): Promise<FastToggleResult> =>
     steps.turns(session, async () => {
       if (agent === 'claude') return await claude(session, cwd, speed && (speed === 'standard' ? 'standard' : 'fast'));
-      const model = sessionLaunchModel(steps.read(), session, steps.models.get('codex')) || recordedModel();
+      const model = sessionLaunchModel('codex', steps.read(), session, steps.models.get('codex')) || recordedModel();
       const child = () => steps.host.find('codex', session);
       const result = await toggleFastSelection({
         session,

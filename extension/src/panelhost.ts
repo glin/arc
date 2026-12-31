@@ -2666,7 +2666,7 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   // Whether a saved Claude name is outside the list and no ready reading of this folder says what it resolves to. A
-  // launch then keeps the name and its effort. A full model ID names its own model, so the list alone answers for it.
+  // launch then keeps the name and its effort. A full model ID already names the requested model.
   public unresolvedName(cwd: string | null, value: string, models: readonly ModelChoice[]): boolean {
     if (fullClaudeId(value) || !unlistedModel(models, value)) return false;
     const reading = cwd ? this.heldReading('claude', cwd, value) : undefined;
