@@ -144,6 +144,7 @@ import {
 import {
   applyHiddenParserState,
   cloneParserState,
+  copyParserText,
   retainedParserPayload,
   retainedParserPayloadScan,
   hiddenParserState,
@@ -3589,7 +3590,7 @@ function codexSkillPath(written: string, roots: Map<string, string>): string {
   if (root) {
     return `${root.replace(/[\\/]+$/, '')}/${written.slice(cut + 1)}`;
   }
-  return /^[A-Za-z]:[\\/]/.test(written) || written.startsWith('/') ? written : '';
+  return /^[A-Za-z]:[\\/]/.test(written) || written.startsWith('/') ? copyParserText(written) : '';
 }
 
 function codexSkillCatalog(text: string): Map<string, CodexSkill> {
@@ -3610,9 +3611,10 @@ function codexSkillCatalog(text: string): Map<string, CodexSkill> {
     if (!path) {
       continue;
     }
-    const published = entry[2].trim() || 'no detail given';
-    skills.set(entry[1], {
-      name: entry[1],
+    const published = copyParserText(entry[2].trim() || 'no detail given');
+    const name = copyParserText(entry[1]);
+    skills.set(name, {
+      name,
       // Keep a shortened first line for the row and the full description for its tooltip.
       description: shortenTo(firstLine(published), STEP_DETAIL_LIMIT, STEP_CUT),
       fullDescription: published,

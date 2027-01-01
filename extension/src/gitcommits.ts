@@ -12,6 +12,7 @@ import {
   withoutRejectedCommits,
   type PrintedHeader,
 } from './childartifacts';
+import { copyParserText } from './parserstate';
 import type { ProcessStartSite } from './performancediagnostics';
 import {
   CommitHead,
@@ -401,6 +402,14 @@ export function repositoryOf(dir: string, place: RepositoryPlace, folderIdentiti
 export function parseBranch(stdout: string | null): CommitHead {
   const line = (stdout ?? '').split('\n')[0]?.trim();
   return !line || line === 'HEAD' ? null : { kind: 'branch', name: line };
+}
+
+function copyCommitHead(head: CommitHead): CommitHead {
+  return head?.kind === 'branch' ? { kind: 'branch', name: copyParserText(head.name) } : head;
+}
+
+function copyCommit(commit: RepositoryCommit): RepositoryCommit {
+  return { ...commit, sha: copyParserText(commit.sha), subject: copyParserText(commit.subject) };
 }
 
 // Select commits inside the whole-second call window and the worktree's commit reflog. Reject windows over the log limit.
@@ -895,6 +904,10 @@ export class RepositoryCommits {
     return this.runner.run(dir, [...args]).catch(() => null);
   }
 
+  private rememberExact(key: string, { commit, dir }: ExactAnswer): void {
+    this.exactAnswers.set(key, { commit: copyCommit(commit), dir });
+  }
+
   private async ask(
     intents: CommitIntent[],
     merges: LandingIntent[],
@@ -938,7 +951,7 @@ export class RepositoryCommits {
           }
         }
         if (answer !== undefined && !collision) {
-          this.exactAnswers.set(key, answer);
+          this.rememberExact(key, answer);
         } else {
           this.giveUp(key, 'exact');
         }
@@ -967,7 +980,7 @@ export class RepositoryCommits {
             identity ??= place.commonDir;
           }
         }
-        if (answer && !inconclusive) this.exactAnswers.set(key, answer);
+        if (answer && !inconclusive) this.rememberExact(key, answer);
         else this.giveUp(key, 'exact');
       }
       // Read the branch before each directory's commit log and reuse it within the batch. Retry the window if the branch read fails.
@@ -995,9 +1008,17 @@ export class RepositoryCommits {
           this.giveUp(key, 'window');
           continue;
         }
+        const found = chooseCommits(
+          parseCommitLog(out),
+          intent.from,
+          intent.to,
+          intent.expected,
+          made,
+          intent.witnessedSha,
+        );
         this.answers.set(key, {
-          found: chooseCommits(parseCommitLog(out), intent.from, intent.to, intent.expected, made, intent.witnessedSha),
-          head: parseBranch(branch),
+          found: found.map(copyCommit),
+          head: copyCommitHead(parseBranch(branch)),
         });
       }
       for (const intent of merges) {
@@ -1043,7 +1064,16 @@ export class RepositoryCommits {
           this.giveUp(key, 'landing');
           continue;
         }
-        this.landed.set(key, { found: named });
+        this.landed.set(key, {
+          found: named.map((landing) => ({
+            ...landing,
+            from: copyParserText(landing.from),
+            sha: copyParserText(landing.sha),
+            head: copyCommitHead(landing.head),
+            subject: copyParserText(landing.subject),
+            mergedBranch: landing.mergedBranch === null ? null : copyParserText(landing.mergedBranch),
+          })),
+        });
       }
     } finally {
       for (const key of keys) {

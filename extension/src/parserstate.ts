@@ -9,6 +9,11 @@ export interface ParserLine {
   reduced?: boolean;
 }
 
+// A capture or slice can share its source text. Copy the code units so the source can be collected.
+export function copyParserText(text: string): string {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
 export function retainedParserPayload(value: unknown): number {
   const scan = retainedParserPayloadScan(value);
   for (;;) {

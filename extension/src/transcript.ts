@@ -87,6 +87,7 @@ import {
 import {
   applyHiddenParserState,
   cloneParserState,
+  copyParserText,
   retainedParserPayload,
   retainedParserPayloadScan,
   hiddenParserState,
@@ -4943,12 +4944,14 @@ export function createClaudeRelationshipReducer(
         if (!launches.has(toolUseId) || !/^[A-Za-z0-9-]+$/.test(sessionId)) {
           continue;
         }
-        const held = children.get(sessionId);
-        if (held) {
-          held.add(toolUseId);
-        } else if (linked < (exportPolicy?.relationships ?? MAX_CLAUDE_CHILD_REFERENCES_PER_FILE)) {
+        let held = children.get(sessionId);
+        if (!held && linked < (exportPolicy?.relationships ?? MAX_CLAUDE_CHILD_REFERENCES_PER_FILE)) {
           linked++;
-          children.set(sessionId, new Set([toolUseId]));
+          held = new Set();
+          children.set(copyParserText(sessionId), held);
+        }
+        if (held) {
+          if (!held.has(toolUseId)) held.add(copyParserText(toolUseId));
         } else if (exportPolicy) {
           throw new ExportLimitError('relationships', exportPolicy.relationships);
         }
@@ -4980,7 +4983,7 @@ export function createClaudeRelationshipReducer(
             sessionId: dispatch.sessionId,
             file: null,
             toolUseIds: [resultToolUseId],
-            name: dispatch.name,
+            name: launchKind === 'native' && dispatch.name !== null ? copyParserText(dispatch.name) : dispatch.name,
             owned: dispatch.owned,
           })),
         );
@@ -6887,10 +6890,13 @@ function claudeTaskFields(
       (openings === 1 &&
         closings === 1 &&
         notice.indexOf('<task-notification>') < notice.indexOf('</task-notification>'));
+  if (!framed) return { toolId: null, taskId: null, status: null };
+  const toolId = tag('tool-use-id');
+  const taskId = tag('task-id');
   return {
-    toolId: framed ? tag('tool-use-id') : null,
-    taskId: framed ? tag('task-id') : null,
-    status: framed ? tag('status') : null,
+    toolId: toolId === null ? null : copyParserText(toolId),
+    taskId: taskId === null ? null : copyParserText(taskId),
+    status: tag('status'),
   };
 }
 
@@ -9281,8 +9287,7 @@ export function noteClaudeToolResultLine(state: ClaudeUsageReducerState, line: s
     const id = match[1];
     const seen = (state.seenToolResults ??= []);
     if (seen.includes(id)) continue;
-    // A regular expression capture can share the whole line. The copied id lets the line be collected.
-    seen.push(Buffer.from(id, 'utf16le').toString('utf16le'));
+    seen.push(copyParserText(id));
     seen.splice(0, Math.max(0, seen.length - CLAUDE_TOOL_CALL_LIMIT));
     const index = state.toolCalls?.findIndex((call) => call.id === id) ?? -1;
     const kind = index >= 0 ? state.toolCalls!.splice(index, 1)[0].kind : 'other';
@@ -12181,16 +12186,19 @@ function applyClaudeTaskNotification(
   const completion = state.taskEvidence?.completions.at(-1);
   const confirmed = completion?.kind === 'child' && !completion.ambiguous;
   const agent = id && confirmed ? state.launched.get(id[1]) : undefined;
+  const finished = status && status[1] !== 'running';
+  const resultId = finished && confirmed && id && knownSubagentLaunch(state.subagents, id[1]) ? id[1] : null;
+  const idToKeep = agent || resultId !== null ? (task?.[1] ?? resultId) : null;
+  const keptId = idToKeep === null ? null : copyParserText(idToKeep);
   // A finished subagent's notice enters context whole, its frame included. A notice whose call
   // launched no subagent, such as a background command, is not subagent text.
-  if (status && status[1] !== 'running') {
-    if (confirmed && id && knownSubagentLaunch(state.subagents, id[1])) {
-      const key = task?.[1] ?? id[1];
+  if (finished) {
+    if (resultId !== null && keptId !== null) {
       const frame = raw.includes('<system-reminder>') ? 0 : CLAUDE_NOTICE_FRAME_BYTES;
-      const name = agent?.description ?? claudeAgentName(state, key);
+      const name = agent?.description ?? claudeAgentName(state, keptId);
       addSubagentResult(
         state.subagents,
-        key,
+        keptId,
         name,
         estimateClaudeSubagentTokens(raw, frame),
         delivery.form,
@@ -12203,13 +12211,13 @@ function applyClaudeTaskNotification(
   }
   if (agent && status) {
     agent.status = status[1];
-    if (status[1] !== 'running') {
+    if (finished) {
       agent.closedAt = at;
     }
   }
   // Read reported tokens, tools, and duration from the completion notice when present.
   if (agent) {
-    agent.id = task ? task[1] : agent.id;
+    agent.id = task ? keptId : agent.id;
     const tokens = /<subagent_tokens>(\d+)<\/subagent_tokens>/.exec(raw);
     const tools = /<tool_uses>(\d+)<\/tool_uses>/.exec(raw);
     const took = /<duration_ms>(\d+)<\/duration_ms>/.exec(raw);
@@ -12225,7 +12233,7 @@ function applyClaudeTaskNotification(
     }
   }
   // Finish tool pairing only for a recognized launched row with a nonrunning status.
-  if (agent && id && status && status[1] !== 'running') {
+  if (agent && id && finished) {
     finishClaudeTool(state, id[1], true);
   }
 }
@@ -12244,7 +12252,7 @@ function applyClaudeAgentResultText(
   }
   const result = claudeAgentResultText(content);
   if (result.agentId) {
-    agent.id = result.agentId;
+    agent.id = copyParserText(result.agentId);
   }
   if (result.background) {
     return;
