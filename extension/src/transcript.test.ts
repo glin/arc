@@ -14,6 +14,9 @@ import { beforeAll, describe, test, vi } from 'vitest';
 import { agentRunAnswer } from './turnrail';
 import {
   commandTextRegions,
+  KEPT_MASK_CHARS,
+  keptMaskOf,
+  maskQuoted,
   readClaudeSubagentMetas,
   enumerateClaudeChildSources,
   enumerateClaudeChildSourceSteps,
@@ -9960,6 +9963,41 @@ test('reading a command costs work in step with its length', () => {
       assert.deepEqual(claudeLaunchKind(counted, 'bash'), { kind: 'receipt', count: 1 });
     });
     assert.ok(read < command.length * 24, `a backtick command of ${command.length} characters read ${read}`);
+  }
+});
+
+// Each command masks differently in at least two of Bash, PowerShell and no shell.
+const DIALECT_COMMANDS = [
+  'echo ok # git commit -m "x"',
+  'echo `git commit -m x` done',
+  'Write-Output "a\\"; git commit -m x',
+  "cat <<'EOF' # note\ngit push\nEOF\ngit commit -m x",
+  "$m = @'\ngit push\n'@\ngit commit -m $m # note",
+  'echo ${x:-"a b"} @(a|b); git commit -m "a \ud800 b"',
+];
+const DIALECTS = ['bash', 'powershell', undefined] as const;
+
+test('a kept command mask equals a fresh scan in each dialect and without a shell', () => {
+  for (const [index, command] of DIALECT_COMMANDS.entries()) {
+    const fresh = DIALECTS.map((shell) => maskQuoted(command, shell));
+    assert.ok(new Set(fresh).size > 1, `command ${index} masks alike everywhere`);
+    for (const order of [DIALECTS, [...DIALECTS].reverse()]) {
+      for (const shell of order) assert.equal(keptMaskOf(command, shell), maskQuoted(command, shell));
+    }
+  }
+  assert.equal(commandTextRegions(DIALECT_COMMANDS[3], 'bash').length, 2);
+});
+
+test('command masks stay right after the kept text passes its limit', () => {
+  const command = DIALECT_COMMANDS[0];
+  assert.equal(keptMaskOf(command, 'bash'), maskQuoted(command, 'bash'));
+  // Each command and its mask hold three eighths of the limit, so the third command passes it.
+  for (const name of ['a', 'b', 'c']) {
+    const long = `echo ${name} "${'x'.repeat((KEPT_MASK_CHARS * 3) / 16)}"; git commit -m x`;
+    assert.equal(keptMaskOf(long, 'bash'), maskQuoted(long, 'bash'));
+  }
+  for (const shell of DIALECTS) {
+    for (const each of DIALECT_COMMANDS) assert.equal(keptMaskOf(each, shell), maskQuoted(each, shell));
   }
 });
 

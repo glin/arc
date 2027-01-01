@@ -7547,7 +7547,7 @@ const FILL = '\u0001';
 // `<<-` allows leading delimiter tabs. Arithmetic shifts and `<<<` do not open heredocs.
 // Launch discovery also tracks comments, parameter expansions, and conditional operands.
 // With `regions`, the scan also reports heredoc or here-string text, and an extended glob does not end it.
-function maskQuoted(command: string, shell?: ClaudeShellDialect, regions?: CommandRegion[]): string {
+export function maskQuoted(command: string, shell?: ClaudeShellDialect, regions?: CommandRegion[]): string {
   const launchSyntax = shell !== undefined;
   const out = command.split('');
   const open: { kind: string; word: boolean }[] = [];
@@ -7884,6 +7884,31 @@ function maskQuoted(command: string, shell?: ClaudeShellDialect, regions?: Comma
   return out.join('');
 }
 
+// The masks of commands by dialect. A command without a known shell has an entry of its own, because it masks differently
+// from each dialect.
+const keptMasks = new Map<ClaudeShellDialect | undefined, Map<string, string>>();
+// The most characters that the kept commands and their masks hold together. Past it, all of them go.
+export const KEPT_MASK_CHARS = 8 * 1024 * 1024;
+let keptMaskChars = 0;
+
+// The mask that `maskQuoted` gives without regions. One read asks for the mask of the same command many times.
+export function keptMaskOf(command: string, shell?: ClaudeShellDialect): string {
+  const kept = keptMasks.get(shell)?.get(command);
+  if (kept !== undefined) return kept;
+  const masked = maskQuoted(command, shell);
+  keptMaskChars += command.length + masked.length;
+  if (keptMaskChars > KEPT_MASK_CHARS) {
+    keptMasks.clear();
+    keptMaskChars = 0;
+    return masked;
+  }
+  let masks = keptMasks.get(shell);
+  if (!masks) keptMasks.set(shell, (masks = new Map()));
+  // A slice shares the memory of the text that it comes from, so the key is a copy.
+  masks.set(command.split('').join(''), masked);
+  return masked;
+}
+
 // One heredoc opener, one run of heredoc bodies with their closing lines, or one PowerShell here-string. `word` is where
 // an opener's delimiter word starts.
 export interface CommandRegion {
@@ -7946,7 +7971,7 @@ function commandSegments(
   command: string,
   shell?: ClaudeShellDialect,
 ): { text: string; masked: string; offset: number }[] {
-  const m = maskQuoted(command, shell);
+  const m = keptMaskOf(command, shell);
   const parts: { text: string; masked: string; offset: number }[] = [];
   let start = 0;
   for (let i = 0; i < m.length; i++) {
@@ -8630,7 +8655,7 @@ export function mergeStatusIsReadable(command: string): boolean {
 }
 
 function gitStatusIsReadable(command: string, call: RegExp): boolean {
-  const masked = maskQuoted(command);
+  const masked = keptMaskOf(command);
   if (CONDITIONAL.test(masked) || masked.includes('||')) {
     return false;
   }
@@ -8694,7 +8719,7 @@ function literalEchoOutput(command: string): string | null {
 // a success witness only when it directly follows the one commit in the success arm and the
 // fallback is fixed text that cannot itself look like that log.
 function witnessedCommitSha(command: string, stdout: string): string | null {
-  const masked = maskQuoted(command);
+  const masked = keptMaskOf(command);
   if (CONDITIONAL.test(masked) || DRY_RUN.test(masked) || OWN_DATE.test(masked) || NEGATED.test(masked)) {
     return null;
   }
