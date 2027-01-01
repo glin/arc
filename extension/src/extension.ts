@@ -208,7 +208,7 @@ let windowChannel: WindowChannel | null = null;
 let snapshotSetup: ClaudePluginOffer | undefined;
 let panelProvider: PanelProvider | null = null;
 // Closes the agent children of this window. Deactivation runs it before the panel closes.
-let closeAgentChildren: (() => void) | null = null;
+let closeAgentChildren: (() => Promise<void>) | null = null;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const activationAt = performance.now();
@@ -929,7 +929,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       host.setIdleDuration(readSetting('agentIdleMinutes') * 60_000);
     }),
   );
-  closeAgentChildren = () => host.dispose();
+  closeAgentChildren = () => {
+    host.dispose();
+    return host.closeCodexService();
+  };
   context.subscriptions.push({ dispose: () => host.dispose() });
   context.subscriptions.push({
     dispose: () => {
@@ -3782,9 +3785,10 @@ async function copyLink(arg: unknown): Promise<void> {
 
 export function deactivate(): Thenable<void> {
   // The panel saves a stop record for each busy child that closes here. VS Code disposes the panel after this call.
-  closeAgentChildren?.();
+  const serviceReturned = closeAgentChildren?.();
   const recording = usageRecorder?.dispose();
   return Promise.all([
+    serviceReturned,
     recording,
     stopSharedUsage?.(),
     snapshotSetup?.dispose(),

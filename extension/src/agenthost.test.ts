@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AskAnswer } from './agentwire';
+import type { AskAnswer, RemoteControlResult } from './agentwire';
 import { readClaudeAccountKey } from './claudeprofile';
 import { afterEach, onTestFinished, test, vi } from 'vitest';
 import assert from 'node:assert';
@@ -196,6 +196,7 @@ import {
 } from './sessionwrites';
 import { queuedSubmissionBookFits } from './turnview';
 import { claudeBackgroundReports } from '../test/claude-background';
+import { FakeCodexService } from '../test/codexservice';
 import * as ts from '../test/source-parser.mjs';
 import { LaunchPolicyStore } from './launchpolicystore.ts';
 import * as esbuild from 'esbuild';
@@ -1897,6 +1898,8 @@ function fakeHost(
     onNativeObservation?: import('./agenthost').HostOptions['onNativeObservation'];
     onStateChange?: (state: SessionState) => void;
     recoverySource?: import('./agenthost').HostOptions['recoverySource'];
+    // Without one, no Codex background service runs.
+    service?: FakeCodexService;
     onBusyStop?: import('./agenthost').HostOptions['onBusyStop'];
   } = {},
 ): {
@@ -1914,6 +1917,8 @@ function fakeHost(
   const commands: string[][] = [];
   const envs: Record<string, string>[] = [];
   const tokens: (string | undefined)[] = [];
+  const service = lifecycle.service ?? new FakeCodexService();
+  if (!lifecycle.service) service.version = null;
   const host = new AgentHost({
     openingDeadlineMs,
     now,
@@ -1927,7 +1932,10 @@ function fakeHost(
     platform: lifecycle.platform,
     recoverySource: lifecycle.recoverySource,
     onBusyStop: lifecycle.onBusyStop,
-    spawner: (_command, args, _cwd, env, _agent, _cli, _inherited, sessionToken) => {
+    serviceFiles: service.files,
+    spawner: (command, args, cwd, env, _agent, _cli, inherited, sessionToken) => {
+      const exchange = service.spawn(command, args, cwd, env, inherited);
+      if (exchange) return exchange;
       commands.push(args);
       envs.push(env);
       tokens.push(sessionToken);
@@ -16861,12 +16869,13 @@ async function answerCodexRemote(child: FakeChild, method: string, result: objec
 }
 
 // Codex children with Remote Control support in one window, each idle in its own session.
-async function codexRemoteHost(sessions: string[], policy?: LaunchPolicy) {
+async function codexRemoteHost(sessions: string[], policy?: LaunchPolicy, service?: FakeCodexService) {
   const timer = new FakeAgentHostTimer();
   const events: SessionEvent[] = [];
   const fixture = fakeHost(undefined, undefined, {
     idleDurationMs: 120,
     timer,
+    service,
     onEvent: (event) => events.push(event),
   });
   for (const session of sessions) {
@@ -16910,15 +16919,240 @@ async function codexRemoteHost(sessions: string[], policy?: LaunchPolicy) {
   return { ...fixture, timer, events, rc, status, signIn, askedAccount, connect };
 }
 
-test('a connected Codex session holds its child, and a second session refuses and names it', async () => {
-  const { host, children, timer, rc, connect } = await codexRemoteHost(['a', 'b']);
+type CodexRemoteHost = Awaited<ReturnType<typeof codexRemoteHost>>;
+const remoteOutcome = (answer: unknown) => (answer as { result: RemoteControlResult }).result;
+const disableCodexRemote = (child: FakeChild) =>
+  answerCodexRemote(child, 'remoteControl/disable', { status: 'disabled' });
+// A session connected after it took the connection from the background service.
+async function takenCodexRemote(sessions = ['a', 'b']): Promise<CodexRemoteHost & { service: FakeCodexService }> {
+  const service = new FakeCodexService();
+  const fixture = await codexRemoteHost(sessions, undefined, service);
+  const result = remoteOutcome(await fixture.connect(fixture.children[0], fixture.rc('a')));
+  assert.deepEqual([result.outcome, 'movedFrom' in result && result.movedFrom], ['connected', 'terminal']);
+  assert.deepEqual(service.changes(), ['disable']);
+  return { ...fixture, service };
+}
+const givenBack = (service: FakeCodexService) =>
+  vi.waitFor(() => assert.deepEqual(service.changes(), ['disable', 'enable']));
+
+// Codex gives one app-server of the account the connection. This child reports `errored` until the service lets go.
+test('a Codex toggle connects while the background service of the terminal is connected', async () => {
+  vi.useFakeTimers();
+  try {
+    const service = new FakeCodexService();
+    const { children, rc, signIn, status } = await codexRemoteHost(['a'], undefined, service);
+    const pending = rc('a');
+    await signIn(children[0]);
+    await answerCodexRemote(children[0], 'remoteControl/enable', { status: 'connecting', environmentId: 'env' });
+    if (service.status === 'connected') {
+      status(children[0], 'errored');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await answerCodexRemote(children[0], 'remoteControl/disable', { status: 'disabled' });
+    } else {
+      status(children[0], 'connected');
+      await answerCodexRemote(children[0], 'remoteControl/client/list', { data: [{ deviceType: 'phone' }] });
+    }
+    assert.deepEqual(remoteOutcome(await pending), {
+      outcome: 'connected',
+      url: null,
+      late: false,
+      pairing: { kind: 'paired' },
+      movedFrom: 'terminal',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a connected Codex session holds its child, and a second session takes the connection from it', async () => {
+  const { host, children, timer, events, rc, connect } = await codexRemoteHost(['a', 'b']);
   const later: unknown[][] = [];
-  const connected = (await connect(children[0], rc('a', undefined, later))) as { result: object; session: string };
-  assert.deepEqual([(connected.result as { outcome: string }).outcome, connected.session], ['connected', 'a']);
-  assert.deepEqual((await rc('b')).result, { outcome: 'held', session: 'a' });
-  assert.deepEqual(codexRemoteRequests(children[1]), []);
+  await connect(children[0], rc('a', undefined, later));
+  const moving = rc('b');
+  const connected = connect(children[1], moving);
+  await vi.waitFor(() => assert.equal(codexRemoteRequests(children[0]).at(-1), 'remoteControl/disable'));
+  assert.deepEqual(codexRemoteRequests(children[1]), [], 'the second session enabled before the first was off');
+  await disableCodexRemote(children[0]);
+  const result = remoteOutcome(await connected);
+  assert.deepEqual('movedFrom' in result && result.movedFrom, { session: 'a' });
+  assert.equal(host.get('a')!.remoteControlHeld(), false);
+  assert.ok(events.some(({ key, event }) => key === 'a' && event.kind === 'remoteControl' && event.state === 'off'));
+  assert.deepEqual(later, [], 'the first session reported the move');
   fireActiveTimers(timer);
-  assert.notEqual(host.get('a'), null, 'a connected Codex child retired');
+  assert.equal(host.get('a'), null, 'the first session still held its child');
+  assert.notEqual(host.get('b'), null, 'a connected Codex child retired');
+});
+
+test('a move between sessions keeps the service, which returns after the second one turns off', async () => {
+  const { children, rc, connect, service } = await takenCodexRemote();
+  const moving = connect(children[1], rc('b'));
+  await disableCodexRemote(children[0]);
+  const result = remoteOutcome(await moving);
+  assert.deepEqual('movedFrom' in result && result.movedFrom, { session: 'a' });
+  assert.deepEqual(service.changes(), ['disable'], 'the move gave the service back');
+  const off = rc('b');
+  await disableCodexRemote(children[1]);
+  assert.equal(remoteOutcome(await off).outcome, 'disconnected');
+  await givenBack(service);
+});
+
+test('a toggle of the session that loses the connection answers at once and queues nothing', async () => {
+  const { host, children, rc, connect } = await codexRemoteHost(['a', 'b']);
+  await connect(children[0], rc('a'));
+  const moving = connect(children[1], rc('b'));
+  await vi.waitFor(() => assert.equal(codexRemoteRequests(children[0]).at(-1), 'remoteControl/disable'));
+  const busy = { outcome: 'busy', state: 'disconnecting', turning: 'off' };
+  const answers: unknown[] = [];
+  assert.equal(host.remoteControlAim('a'), 'changing');
+  for (const aim of [undefined, 'off', host.remoteControlAim('a')] as const)
+    void host.remoteControl('a', () => {}, undefined, aim).then((result) => answers.push(result));
+  await vi.waitFor(() => assert.deepEqual(answers, [busy, busy, busy]));
+  await disableCodexRemote(children[0]);
+  assert.equal(remoteOutcome(await moving).outcome, 'connected');
+  // A toggle that waited behind the move would run before this one.
+  const off = rc('b');
+  await disableCodexRemote(children[1]);
+  assert.equal(remoteOutcome(await off).outcome, 'disconnected');
+  assert.deepEqual(codexRemoteRequests(children[0]), ['remoteControl/enable', 'remoteControl/disable']);
+});
+
+test('two moves at once run in order, and a failed one leaves the first session off', async () => {
+  const { host, children, events, rc, signIn, connect, service } = await takenCodexRemote(['a', 'b', 'c']);
+  const failing = rc('b');
+  const moving = rc('c');
+  await signIn(children[1]);
+  await disableCodexRemote(children[0]);
+  await vi.waitFor(() => assert.deepEqual(codexRemoteRequests(children[1]), ['remoteControl/enable']));
+  assert.deepEqual(codexRemoteRequests(children[2]), []);
+  const { id } = children[1].sent().at(-1)!;
+  children[1].say(JSON.stringify({ id, error: { code: 1, message: 'managed policy' } }) + '\n');
+  assert.equal(remoteOutcome(await failing).outcome, 'refused');
+  assert.equal(host.get('a')!.remoteControlHeld(), false);
+  assert.ok(events.some(({ key, event }) => key === 'a' && event.kind === 'remoteControl' && event.state === 'off'));
+  const result = remoteOutcome(await connect(children[2], moving));
+  assert.deepEqual('movedFrom' in result && result.movedFrom, 'terminal');
+  assert.deepEqual(service.changes(), ['disable'], 'the service returned between two queued toggles');
+});
+
+test.each(['unanswered', 'refused'])('an %s disconnect of the first session stops a move', async (kind) => {
+  const { host, children, rc, signIn, service } = await takenCodexRemote();
+  if (kind === 'unanswered') vi.useFakeTimers();
+  try {
+    const moving = rc('b');
+    await signIn(children[1]);
+    await vi.waitFor(() => assert.equal(codexRemoteRequests(children[0]).at(-1), 'remoteControl/disable'));
+    if (kind === 'unanswered') await vi.advanceTimersByTimeAsync(15_000);
+    else {
+      const { id } = children[0].sent().at(-1)!;
+      children[0].say(JSON.stringify({ id, error: { code: 1, message: 'managed policy' } }) + '\n');
+    }
+    assert.deepEqual(
+      remoteOutcome(await moving),
+      kind === 'unanswered' ? { outcome: 'uncertain' } : { outcome: 'refused', reason: 'managed policy', late: false },
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+  assert.deepEqual(codexRemoteRequests(children[1]), []);
+  assert.equal(host.get('a')!.remoteControlHeld(), true);
+  assert.equal(host.get('b')!.remoteControlHeld(), false);
+  assert.deepEqual(service.changes(), ['disable'], 'the service returned while the first session holds');
+});
+
+test('the service returns after a session ends, exits or fails to connect, and once when the window closes', async () => {
+  const ended = await takenCodexRemote();
+  ended.status(ended.children[0], 'disabled');
+  await givenBack(ended.service);
+
+  const exited = await takenCodexRemote();
+  exited.children[0].exit(1);
+  await givenBack(exited.service);
+
+  const service = new FakeCodexService();
+  const failed = await codexRemoteHost(['a'], undefined, service);
+  const pending = failed.rc('a');
+  await failed.signIn(failed.children[0]);
+  await vi.waitFor(() => assert.equal(codexRemoteRequests(failed.children[0]).length, 1));
+  const { id } = failed.children[0].sent().at(-1)!;
+  failed.children[0].say(JSON.stringify({ id, error: { code: 1, message: 'managed policy' } }) + '\n');
+  assert.equal(remoteOutcome(await pending).outcome, 'refused');
+  await givenBack(service);
+
+  const closed = await takenCodexRemote();
+  closed.host.dispose();
+  await closed.host.closeCodexService();
+  assert.deepEqual(closed.service.changes(), ['disable', 'enable']);
+  assert.equal(closed.service.running.size, 0);
+});
+
+test('a closing window waits two seconds for the service', async () => {
+  const { host, service } = await takenCodexRemote();
+  service.silent.add('initialize');
+  vi.useFakeTimers();
+  try {
+    let done = false;
+    host.dispose();
+    const closing = host.closeCodexService().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(1_999);
+    assert.equal(done, false);
+    await vi.advanceTimersByTimeAsync(1);
+    await closing;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a window that closes during a move takes nothing', async () => {
+  const service = new FakeCodexService();
+  service.status = 'disabled';
+  const { host, children, rc, connect, signIn } = await codexRemoteHost(['a', 'b'], undefined, service);
+  await connect(children[0], rc('a'));
+  service.status = 'connected';
+  const moving = rc('b');
+  await signIn(children[1]);
+  await vi.waitFor(() => assert.equal(codexRemoteRequests(children[0]).at(-1), 'remoteControl/disable'));
+  host.dispose();
+  await host.closeCodexService();
+  assert.deepEqual(remoteOutcome(await moving), { outcome: 'closed' });
+  assert.deepEqual(service.changes(), []);
+});
+
+test('a Codex session that cannot connect takes nothing from the service', async () => {
+  const service = new FakeCodexService();
+  const { children, rc, askedAccount } = await codexRemoteHost(['a'], undefined, service);
+  const pending = rc('a');
+  await askedAccount(children[0]);
+  await answerCodexRemote(children[0], 'account/read', { account: { type: 'apiKey' } });
+  assert.deepEqual(remoteOutcome(await pending), { outcome: 'refused', reason: '', late: false, cause: 'signIn' });
+  assert.deepEqual(service.launches, []);
+});
+
+test('a target that changes after the take returns the service and reports a failed connection', async () => {
+  const service = new FakeCodexService();
+  const { children, rc, signIn } = await codexRemoteHost(['a'], undefined, service);
+  const pending = rc('a', () => !service.changes().length);
+  await signIn(children[0]);
+  assert.deepEqual(remoteOutcome(await pending), { outcome: 'refused', reason: '', late: false, cause: 'deadline' });
+  assert.deepEqual(codexRemoteRequests(children[0]), []);
+  await givenBack(service);
+});
+
+test('a second Codex toggle tells the direction of the running one, and a late one tells the state', async () => {
+  const { host, children, rc, signIn, status } = await codexRemoteHost(['a']);
+  const connecting = rc('a');
+  await signIn(children[0]);
+  await answerCodexRemote(children[0], 'remoteControl/enable', { status: 'connected', environmentId: 'env' });
+  assert.deepEqual(remoteOutcome(await rc('a')), { outcome: 'busy', state: 'connected', turning: 'on' });
+  await answerCodexRemote(children[0], 'remoteControl/client/list', { data: [{ deviceType: 'phone' }] });
+  await connecting;
+  const late = () => host.remoteControl('a', () => {}, undefined, 'changing');
+  assert.deepEqual(await late(), { outcome: 'busy', state: 'connected' });
+  const off = rc('a');
+  await vi.waitFor(() => assert.equal(codexRemoteRequests(children[0]).length, 2));
+  assert.deepEqual(remoteOutcome(await rc('a')), { outcome: 'busy', state: 'disconnecting', turning: 'off' });
+  status(children[0], 'disabled');
+  await off;
+  assert.deepEqual(await late(), { outcome: 'busy', state: 'off' });
 });
 
 test('Codex toggles of two sessions run in order, and a second one in the same session answers at once', async () => {
@@ -16926,12 +17160,12 @@ test('Codex toggles of two sessions run in order, and a second one in the same s
   let archived = false;
   const first = rc('a');
   await askedAccount(children[0]);
-  assert.deepEqual((await rc('a')).result, { outcome: 'busy', state: 'connecting' });
+  assert.deepEqual((await rc('a')).result, { outcome: 'busy', state: 'connecting', turning: 'on' });
   const waiting = assert.rejects(
     rc('b', () => !archived),
     { message: REMOTE_CONTROL_TARGET_CHANGED },
   );
-  assert.deepEqual((await rc('b')).result, { outcome: 'busy', state: 'off' });
+  assert.deepEqual((await rc('b')).result, { outcome: 'busy', state: 'off', turning: 'on' });
   archived = true;
   // The answered `/rc` read no account, so the first toggle's own read is the newest one.
   await answerCodexRemote(children[0], 'account/read', { account: { type: 'chatgpt' } });
@@ -17162,18 +17396,22 @@ test('a phone prompt counts as reader input only while Remote Control holds the 
   const panel = {
     onReaderDirected: (session: string) => calls.push(['reader', session]),
     noteRemoteControlReconnecting: (session: string, on: boolean) => calls.push(['mark', session, on]),
+    noteRemoteControlOff: (session: string) => calls.push(['off', session]),
   };
-  const child = (held: boolean) => ({ state: () => ({ sessionId: 's' }), remoteControlHeld: () => held }) as any;
+  const child = (held: boolean) =>
+    ({ agent: 'codex', state: () => ({ sessionId: 's' }), remoteControlHeld: () => held }) as any;
   routeRemoteControlEvent(panel, child(true), { kind: 'foreignPrompt', turnId: 't' });
   routeRemoteControlEvent(panel, child(true), { kind: 'remoteControl', state: 'connected', reconnecting: true });
   routeRemoteControlEvent(panel, child(true), { kind: 'remoteControl', state: 'connected' });
   routeRemoteControlEvent(panel, child(false), { kind: 'foreignPrompt', turnId: 't' });
   routeRemoteControlEvent(panel, child(true), { kind: 'foreignTurn', turnId: 't' });
+  routeRemoteControlEvent(panel, child(false), { kind: 'remoteControl', state: 'off' });
   routeRemoteControlEvent(panel, null, { kind: 'foreignPrompt', turnId: 't' });
   assert.deepEqual(calls, [
     ['reader', 's'],
     ['mark', 's', true],
     ['mark', 's', false],
+    ['off', 's'],
   ]);
 });
 

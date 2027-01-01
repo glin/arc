@@ -9914,7 +9914,8 @@ test('a Remote Control reply names its status, its state, and a reason without t
     assert.deepEqual(reply(result), ['disconnected', 'off', notice(result)]);
   assert.deepEqual(reply({ outcome: 'uncertain' }, true), ['unknown', 'unknown', notice({ outcome: 'uncertain' })]);
   const busy = { outcome: 'busy', state: 'connecting' } as const;
-  assert.deepEqual(reply(busy, true), ['refused', 'unknown', notice(busy)]);
+  assert.deepEqual(reply(busy, true), ['refused', 'unknown', 'Still connecting.']);
+  assert.equal(reply({ ...busy, state: 'disconnecting' }, true)[2], 'Still turning off.');
   for (const [connected, state] of [
     [true, 'on'],
     [false, 'off'],
@@ -11128,20 +11129,30 @@ test('a Codex session words its Remote Control item, Send control and notices fo
   const refused = { outcome: 'refused', reason: 'managed policy', late: false } as const;
   const expiresAt = new Date(2027, 0, 2, 15, 4).getTime();
   const time = new Date(expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const paired =
-    'Arc: Codex Remote Control is on for this session. Open it in the ChatGPT app. Run /remote-control again to turn it off.';
+  const on = 'Arc: Remote Control is on. Open this session in the ChatGPT app.';
+  const silent = "Arc: Codex isn't responding. Reload the window to turn off Remote Control.";
+  const code = { kind: 'code', code: 'AB-12', expiresAt } as const;
+  const pair = `Arc: To pair your phone, enter AB-12 in the ChatGPT app by ${time}.`;
   const gone = 'Arc: Remote Control needs this session to run in this window. No Codex process runs this session here.';
   assert.deepEqual(
     [
       said({ ...connected, pairing: { kind: 'paired' } }),
-      said({ ...connected, pairing: { kind: 'code', code: 'AB-12', expiresAt } }),
       said({ ...connected, pairing: { kind: 'unknown' } }),
+      said({ ...connected, pairing: { kind: 'paired' }, movedFrom: 'terminal' }),
+      said({ ...connected, pairing: { kind: 'paired' }, movedFrom: { session: 's' } }, 'Fix [the](build)'),
+      said({ ...connected, pairing: code }),
+      said({ ...connected, pairing: code, movedFrom: 'terminal' }),
+      said({ ...connected, pairing: code, movedFrom: { session: 's' } }, 'Fix the build'),
       said({ outcome: 'disconnected', late: false }),
       said({ outcome: 'ended', reason: '' }),
       said(refused),
       said({ ...refused, cause: 'deadline' }),
-      said({ outcome: 'held', session: 's' }, 'Fix the build'),
-      said({ outcome: 'busy', state: 'connecting' }),
+      said({ ...refused, cause: 'deadline', errored: true }),
+      said({ outcome: 'busy', state: 'connected', turning: 'on' }),
+      said({ outcome: 'busy', state: 'connected', turning: 'off' }),
+      said({ outcome: 'busy', state: 'connected' }),
+      said({ outcome: 'busy', state: 'off' }),
+      said({ outcome: 'busy', state: 'uncertain' }),
       said({ outcome: 'uncertain' }),
       said({ ...refused, cause: 'version' }),
       said({ ...refused, cause: 'signIn' }),
@@ -11152,16 +11163,24 @@ test('a Codex session words its Remote Control item, Send control and notices fo
       said({ outcome: 'arguments' }),
     ],
     [
-      paired,
-      `Arc: Codex Remote Control is on for this session. No phone is paired. Enter the code AB-12 in the ChatGPT app before ${time}. Run /remote-control again to turn it off.`,
-      `${paired} Arc could not check whether a phone is paired.`,
-      'Arc: Codex Remote Control is off for this session.',
+      on,
+      on,
+      'Arc: Remote Control moved here from the Codex terminal. Open this session in the ChatGPT app.',
+      'Arc: Remote Control moved here from Fix %5Bthe%5D(build).',
+      pair,
+      pair,
+      pair,
+      'Arc: Remote Control is off.',
       'Arc: Codex Remote Control ended for this session.',
       'Arc: Codex did not change Remote Control: managed policy',
-      'Arc: Codex did not connect within 20 seconds. Remote Control in a terminal, the ChatGPT desktop app or another Arc window can hold the connection. Turn it off there and run /rc again.',
-      'Arc: Codex Remote Control is on for Fix the build. Turn it off there first.',
-      'Arc: Codex Remote Control is still changing for this session. Wait for its result.',
-      "Arc: Codex did not answer the Remote Control request. Run /rc again to turn it off. To end the connection for certain, run Developer: Reload Window, which stops this window's Codex processes.",
+      "Arc: Couldn't connect to Remote Control. Try again.",
+      "Arc: Couldn't connect. Remote Control may be on in another app, such as the ChatGPT desktop app or another Arc window. Turn it off there, then try again.",
+      'Arc: Still connecting.',
+      'Arc: Still turning off.',
+      on,
+      'Arc: Remote Control is off.',
+      silent,
+      silent,
       'Arc: Remote Control needs Codex 0.179.0 or later.',
       'Arc: Remote Control needs Codex to be signed in with ChatGPT.',
       'Arc: send a first prompt, then run /rc.',

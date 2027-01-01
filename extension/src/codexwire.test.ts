@@ -6630,7 +6630,7 @@ test(
     }
     const moved = h.wire.toggleRemoteControl(
       () => {},
-      () => {
+      async () => {
         throw new Error('moved');
       },
     );
@@ -6676,6 +6676,12 @@ test(
 
 for (const [name, disable, outcome, state] of [
   ['answered', { status: 'disabled' }, { outcome: 'refused', reason: '', late: false, cause: 'deadline' }, 'off'],
+  [
+    'answered after an error',
+    { status: 'disabled' },
+    { outcome: 'refused', reason: '', late: false, cause: 'deadline', errored: true },
+    'off',
+  ],
   ['refused', 'no', { outcome: 'uncertain' }, 'uncertain'],
   ['unanswered', null, { outcome: 'uncertain' }, 'uncertain'],
 ] as const)
@@ -6683,6 +6689,7 @@ for (const [name, disable, outcome, state] of [
     `the connection deadline sends one disable, here ${name}`,
     remote(async (h) => {
       const toggle = await enabling(h);
+      if (name === 'answered after an error') remoteStatus(h, 'errored');
       vi.advanceTimersByTime(20_000);
       await settled();
       assert.deepEqual(remoteCalls(h), ['enable', 'disable']);

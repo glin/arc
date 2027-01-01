@@ -14334,7 +14334,8 @@ export class PanelProvider implements vscode.Disposable {
   }
 
   private showRemoteControlNotice(result: RemoteControlOutcome, agent: SessionFile['agent'], wasOn = false): void {
-    const holder = result.outcome === 'held' && result.session ? this.listedSessionLabel(result.session) : undefined;
+    const origin = result.outcome === 'connected' && typeof result.movedFrom === 'object' ? result.movedFrom : null;
+    const holder = origin?.session ? this.listedSessionLabel(origin.session) : undefined;
     const notice = remoteControlNotice(result, agent, holder, wasOn);
     if (notice.level === 'info') void vscode.window.showInformationMessage(notice.text);
     else void vscode.window.showWarningMessage(notice.text);

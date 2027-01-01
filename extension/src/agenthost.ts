@@ -53,6 +53,7 @@ import {
   readCachedModels,
   codexModelLabel,
 } from './codexwire';
+import { CodexService, type CodexServiceFiles, type CodexServiceLaunch } from './codexservice';
 import type { ListedModel } from './domain/model-catalog';
 import { fullClaudeId } from './domain/model-identity';
 import {
@@ -76,6 +77,7 @@ import {
   type TurnOutcome,
   type FirstTurn,
   type RemoteControlAim,
+  type RemoteControlOrigin,
   type RemoteControlResult,
   type RemoteControlState,
   PROMPT_REFUSED,
@@ -137,7 +139,11 @@ import {
 
 // The child-process methods used by the host. Tests supply these methods without starting a CLI.
 export interface ChildLike {
-  stdin: { write(chunk: string): void; end(): void };
+  stdin: {
+    write(chunk: string | Uint8Array): void;
+    end(): void;
+    on?(event: 'error', listener: (error: Error) => void): void;
+  };
   stdout: { on(event: 'data', listener: (chunk: string | Buffer) => void): void; setEncoding(encoding: string): void };
   stderr: { on(event: 'data', listener: (chunk: string | Buffer) => void): void; setEncoding(encoding: string): void };
   kill(): void;
@@ -536,12 +542,14 @@ export interface Driver {
   fastMode?(): boolean | undefined;
   // Turns fast mode on, then answers with Claude's reason against it, or null. Only a process without a session runs it.
   fastAvailability?(): Promise<string | null>;
-  // Remote Control on this child. A child without these operations does not support it. Codex runs `confirm` directly
-  // before it connects, and an error from it stops the toggle.
+  // Remote Control on this child. A child without these operations does not support it. Codex runs `prepare` directly
+  // before it connects. A result or an error from it stops the toggle.
   toggleRemoteControl?(
     observer: (result: RemoteControlResult) => void,
-    confirm?: () => void,
+    prepare?: () => Promise<RemoteControlResult | undefined>,
   ): Promise<RemoteControlResult>;
+  // Disconnects this Codex child so that another one can connect. Every Codex child has it.
+  releaseRemoteControl?(): Promise<RemoteControlResult>;
   remoteControlState?(): RemoteControlState;
   // What the child knows about turns of its current thread. Only Codex reports it.
   firstTurn?(): FirstTurn;
@@ -575,6 +583,8 @@ export interface AgentPlan {
   // The same launch without Arc's session plugins, for a child that refused them while running.
   withoutSessionComponents?(): AgentPlan;
   inheritedEnvironment?: NodeJS.ProcessEnv;
+  // How a Codex child reaches the background service of the Codex terminal.
+  service?: CodexServiceLaunch;
   policy?: LaunchPolicy;
   agent: AgentName;
   // The provider session identity supplied by the launch plan. A fresh Codex child receives its identity during opening.
@@ -960,6 +970,14 @@ export function codexPlan(
     args: [...launch.leadingArgs, ...appServerArgs()],
     cwd: options.cwd,
     env: codexEnvironment(launch),
+    service: {
+      command: launch.command,
+      leadingArgs: launch.leadingArgs,
+      cwd: options.cwd,
+      env: codexEnvironment(launch),
+      inheritedEnvironment: prepared?.environment,
+      clientInfo: options.clientInfo,
+    },
     driver(send, emit) {
       const usage = codexUsage({
         send,
@@ -1020,7 +1038,8 @@ export function codexPlan(
         outlivesTurn: (id) => wire.outlivesTurn(id),
         requestTurnRuns: (id) => wire.requestTurnRuns(id),
         admitsThread: (threadId) => wire.admitsThread(threadId),
-        toggleRemoteControl: (observer, confirm) => wire.toggleRemoteControl(observer, confirm),
+        toggleRemoteControl: (observer, prepare) => wire.toggleRemoteControl(observer, prepare),
+        releaseRemoteControl: () => wire.releaseRemoteControl(),
         remoteControlState: () => wire.remoteControlState(),
         firstTurn: () => wire.firstTurn(),
         usageSupported: usage.usageSupported,
@@ -1274,6 +1293,8 @@ export interface HostOptions {
   exitGraceMs?: number;
   // The platform whose rule host disposal follows. Tests inject each supported platform.
   platform?: NodeJS.Platform;
+  // The file reads of the Codex background service check. Tests inject them.
+  serviceFiles?: CodexServiceFiles;
   // The opening-exchange deadline. Tests inject a shorter duration.
   openingDeadlineMs?: number;
   // The session clock. Tests control Stop-ending expiry through this value.
@@ -1589,6 +1610,7 @@ export class AgentSession {
   // The CLI file that this child started from, or null when it is unknown.
   readonly cliFile: CliFile | null;
   readonly driver: Driver;
+  readonly service: CodexServiceLaunch | undefined;
 
   private child?: ChildLike;
   private readonly wrapper: boolean;
@@ -1697,6 +1719,7 @@ export class AgentSession {
     this.cwd = plan.cwd;
     this.commandScope = commandScope(plan.agent, plan.cwd, plan.commandConfiguration);
     this.policy = plan.policy;
+    this.service = plan.service;
     this.driver = plan.driver(
       (line) => this.child!.stdin.write(line),
       (event) => this.handle(event),
@@ -2440,12 +2463,16 @@ export class AgentSession {
   // A fixed launch policy refuses it, because a Remote Control client can change the child's permission mode.
   async toggleRemoteControl(
     observer: (result: RemoteControlResult) => void,
-    confirm?: () => void,
+    prepare?: () => Promise<RemoteControlResult | undefined>,
   ): Promise<RemoteControlResult> {
     if (this.policy) return { outcome: 'policy' };
     return this.driver.toggleRemoteControl
-      ? await this.driver.toggleRemoteControl(observer, confirm)
+      ? await this.driver.toggleRemoteControl(observer, prepare)
       : { outcome: 'unsupported', available: null };
+  }
+
+  async releaseRemoteControl(): Promise<RemoteControlResult> {
+    return await this.driver.releaseRemoteControl!();
   }
 
   // Connecting, connected, disconnecting, and uncertain Remote Control hold the child against ordinary idle retirement.
@@ -4430,17 +4457,24 @@ export function sessionFastToggle(steps: SessionFastToggleSteps) {
 export function routeRemoteControlEvent(
   panel: {
     noteRemoteControlReconnecting(session: string, reconnecting: boolean): void;
+    noteRemoteControlOff(session: string): void;
     onReaderDirected: ((session: string) => void) | null;
   },
-  child: Pick<AgentSession, 'state' | 'remoteControlHeld'> | null,
+  child: Pick<AgentSession, 'agent' | 'state' | 'remoteControlHeld'> | null,
   event: WireEvent,
 ): void {
   const session = child?.state().sessionId;
   if (!child || !session) return;
-  if (event.kind === 'remoteControl') panel.noteRemoteControlReconnecting(session, event.reconnecting === true);
+  // No toggle reports the end of a Codex connection that moved to another session, so the event removes its item.
+  if (event.kind === 'remoteControl' && event.state === 'off' && child.agent === 'codex')
+    panel.noteRemoteControlOff(session);
+  else if (event.kind === 'remoteControl') panel.noteRemoteControlReconnecting(session, event.reconnecting === true);
   // The reader wrote this prompt on the phone.
   if (event.kind === 'foreignPrompt' && child.remoteControlHeld()) panel.onReaderDirected?.(session);
 }
+
+// How long a closing window waits for the give-back of the Codex background service.
+const CLOSING_SERVICE_WAIT_MS = 2_000;
 
 // Owns children started by this window. Other windows read their work from disk.
 export class AgentHost {
@@ -4527,6 +4561,7 @@ export class AgentHost {
   private readonly starting = new Map<string, Promise<AgentSession>>();
   private readonly startingSessions = new Map<string, Promise<AgentSession>>();
   private readonly spawner: Spawner;
+  private readonly codexService: CodexService;
   private readonly timer: AgentHostTimer;
   private readonly retirementTimers = new Map<string, unknown>();
   private readonly retiringKeys = new Map<string, Promise<void>>();
@@ -4558,6 +4593,8 @@ export class AgentHost {
   constructor(private readonly options: HostOptions) {
     this.recovery = options.recovery;
     const spawner = options.spawner ?? spawnCli;
+    // Its processes are no agent children, so the signals of a closing window do not end a give-back.
+    this.codexService = new CodexService(spawner, { platform: options.platform, files: options.serviceFiles });
     this.spawner = (...launch) => {
       const child = spawner(...launch);
       this.runningChildren.add(child);
@@ -4679,8 +4716,10 @@ export class AgentHost {
         (event, turnId, dispatchTurnId) => {
           if (this.replacedOpenings.has(session)) return;
           // A released Remote Control hold starts a new idle window. Later events see the child's settled state.
-          if (event.kind === 'remoteControl' && event.state === 'off')
+          if (event.kind === 'remoteControl' && event.state === 'off') {
             queueMicrotask(() => this.applyRetirementEligibility(key, session));
+            this.returnCodexService();
+          }
           const state = this.sessions.get(key)?.state();
           if (this.recovery && state?.sessionId) {
             const askKey = `${key}:${event.kind === 'ask' ? event.ask.id : event.kind === 'askResolved' ? event.id : ''}`;
@@ -4735,6 +4774,7 @@ export class AgentHost {
           // Retirement reports the exit while disposing a live child.
           if (hosted && !state.exited && this.sessions.get(key) !== session) return;
           const { exited, sessionId } = session.state();
+          if (exited) this.returnCodexService();
           if (sessionId && session.firstTurn() === 'had') this.unsavedSessions.delete(sessionId);
           else if (exited && sessionId && session.firstTurn() === 'pending') this.unsavedSessions.add(sessionId);
           this.options.onStateChange(this.sessions.get(key)?.state() ?? session.state());
@@ -5624,19 +5664,27 @@ export class AgentHost {
   remoteControlAim(sessionId: string): RemoteControlAim {
     const child = this.find('codex', sessionId);
     if (!child) return 'start';
-    if (this.codexRemotePending.has(child)) return 'changing';
+    if (this.codexRemoteTurning(child)) return 'changing';
     return child.remoteControlHeld() ? 'off' : 'on';
   }
 
   // Runs one Codex toggle at a time, because all Codex children of a window share one connection.
   private codexRemoteToggles: Promise<unknown> = Promise.resolve();
-  // The children whose toggle runs or waits its turn. A waiting toggle has not changed its child's own state yet.
-  private readonly codexRemotePending = new Set<AgentSession>();
+  // The children whose toggle runs or waits its turn, with the direction of that toggle. A waiting toggle has not
+  // changed its child's own state yet, and a connected child can still read its pairing.
+  private readonly codexRemotePending = new Map<AgentSession, 'on' | 'off'>();
+
+  // The direction of a change that runs or waits on this child. A child that loses the connection to another session has
+  // no toggle of its own, and its state tells that it is turning off.
+  private codexRemoteTurning(child: AgentSession): 'on' | 'off' | undefined {
+    return this.codexRemotePending.get(child) ?? (child.remoteControlState() === 'disconnecting' ? 'off' : undefined);
+  }
 
   // Toggles Remote Control on the exact live child for `key`. It starts no process. Without a child it answers null, and
-  // so does a retiring or exited Claude child. A Codex toggle waits for the toggles of other sessions, and then refuses while another Codex child holds Remote
-  // Control. A second toggle of the same child answers `busy` at once. A retiring or ended child answers `closed`.
-  // `confirm` runs after that wait and again directly before the connection, and throws when the target changed.
+  // so does a retiring or exited Claude child. A Codex toggle waits for the toggles of other sessions. It then takes the
+  // connection from another Codex child of this window and from the background service. A toggle of
+  // a child that already changes answers `busy` at once. A retiring or ended child answers `closed`.
+  // `confirm` runs after that wait and again before the connection, and throws when the target changed.
   // `aim` keeps the direction that the reader asked for. Without it, a Codex toggle reads the state when its turn comes.
   async remoteControl(
     key: string,
@@ -5646,39 +5694,82 @@ export class AgentHost {
   ): Promise<RemoteControlResult | null> {
     const child = this.sessions.get(key);
     if (child?.agent !== 'codex') return await this.toggleRemoteControl(key, observer);
-    if (aim === 'changing' || this.codexRemotePending.has(child))
-      return { outcome: 'busy', state: child.remoteControlState() };
-    this.codexRemotePending.add(child);
+    const turning = this.codexRemoteTurning(child);
+    if (aim === 'changing' || turning)
+      return { outcome: 'busy', state: child.remoteControlState(), ...(turning ? { turning } : {}) };
+    this.codexRemotePending.set(child, (aim ? aim === 'off' : child.remoteControlHeld()) ? 'off' : 'on');
     const toggle = this.codexRemoteToggles.then(async (): Promise<RemoteControlResult> => {
       if (this.sessions.get(key) !== child || child.state().exited) return { outcome: 'closed' };
       confirm?.();
       const state = child.remoteControlState();
       if (aim === 'off' && state === 'off') return { outcome: 'disconnected', late: false };
       if ((aim === 'on' || aim === 'start') && state !== 'off') return { outcome: 'busy', state };
-      const holder = child.remoteControlHeld()
-        ? undefined
-        : [...this.sessions.values()].find((other) => other.agent === 'codex' && other.remoteControlHeld());
-      if (holder && !child.policy) return { outcome: 'held', session: holder.state().sessionId };
-      return (await this.toggleRemoteControl(key, observer, confirm)) ?? { outcome: 'closed' };
+      this.codexRemotePending.set(child, state === 'off' ? 'on' : 'off');
+      let movedFrom: RemoteControlOrigin | undefined;
+      const result = await this.toggleRemoteControl(key, observer, async () => {
+        confirm?.();
+        const holder = this.codexRemoteHolder(child);
+        if (holder) {
+          movedFrom = { session: holder.state().sessionId };
+          const released = await holder.releaseRemoteControl();
+          if (holder.remoteControlHeld()) return released;
+        }
+        // A child that has ended connects to nothing, so it takes nothing. Closing the window ends every child.
+        if (child.state().exited) return { outcome: 'closed' };
+        if (child.service) await this.codexService.take(child.service);
+        if (this.codexService.holds()) movedFrom ??= 'terminal';
+        try {
+          confirm?.();
+        } catch {
+          // Another session or the terminal can have lost the connection by now, so the result is a failed connection
+          // and not an unchanged one.
+          return { outcome: 'refused', reason: '', late: false, cause: 'deadline' };
+        }
+        return undefined;
+      });
+      if (!result) return { outcome: 'closed' };
+      return result.outcome === 'connected' && movedFrom ? { ...result, movedFrom } : result;
     });
     this.codexRemoteToggles = toggle.catch(() => undefined);
     try {
       return await toggle;
     } finally {
       this.codexRemotePending.delete(child);
+      this.returnCodexService();
     }
+  }
+
+  // The Codex child of this window, other than `except`, whose Remote Control is on or can be on.
+  private codexRemoteHolder(except?: AgentSession): AgentSession | undefined {
+    return [...this.sessions.values()].find(
+      (child) => child !== except && child.agent === 'codex' && child.remoteControlHeld(),
+    );
+  }
+
+  // Gives the connection back to the background service, unless a Codex child of this window holds it by then. It waits
+  // for the toggles, so a move between two sessions gives nothing back, and a later toggle waits for it.
+  private returnCodexService(): void {
+    if (!this.codexService.holds()) return;
+    this.codexRemoteToggles = this.codexRemoteToggles.then(async () => {
+      if (!this.codexRemoteHolder()) await this.codexService.giveBack();
+    });
+  }
+
+  // Gives the connection back while the window closes, and waits for it at most `CLOSING_SERVICE_WAIT_MS`.
+  async closeCodexService(): Promise<void> {
+    await withDeadline(this.codexService.giveBack(), CLOSING_SERVICE_WAIT_MS).catch(() => undefined);
   }
 
   private async toggleRemoteControl(
     key: string,
     observer: (result: RemoteControlResult) => void,
-    confirm?: () => void,
+    prepare?: () => Promise<RemoteControlResult | undefined>,
   ): Promise<RemoteControlResult | null> {
     if (this.targetedRetirements.has(key) || this.retiringKeys.has(key)) return null;
     const session = this.sessions.get(key);
     if (!session || session.state().exited) return null;
     return await this.withActivity(key, (child) =>
-      child === session ? child.toggleRemoteControl(observer, confirm) : Promise.resolve(null),
+      child === session ? child.toggleRemoteControl(observer, prepare) : Promise.resolve(null),
     );
   }
 

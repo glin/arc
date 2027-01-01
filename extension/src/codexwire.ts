@@ -263,8 +263,9 @@ const REMOTE_ANSWER_DEADLINE_MS = 15_000;
 // It is the longest delay that a timer accepts.
 const REMOTE_LATE_ANSWER_MS = 2_147_483_647;
 
-// Every enable and disable is ephemeral. Without it Codex saves the setting for every later Arc child.
-const REMOTE_EPHEMERAL = { ephemeral: true };
+// Every enable and disable is ephemeral. Without it Codex saves the setting for every later Arc child, and the
+// background service saves it for its own later starts.
+export const REMOTE_EPHEMERAL = { ephemeral: true };
 
 // One server request that waits for the reader. Two requests can name the same item, so the request id is its identity.
 interface OpenRequest {
@@ -464,6 +465,8 @@ export class CodexWire {
   private remoteReconnecting = false;
   // True from a requested enable until the state returns to `off`. A connection without it was never asked for.
   private remoteRequested = false;
+  // Codex reported `errored` during the current attempt to connect. It gives no reason.
+  private remoteErrored = false;
   private remoteEnvironment: string | null = null;
   // Counts the enables, so that a late disable answer settles only the connection it was sent for.
   private remoteConnection = 0;
@@ -677,7 +680,7 @@ export class CodexWire {
       CODEX_TIER_READING_FLOOR,
     );
     this.compactionCancelQualified = codexDefaultsQualified(str(result.userAgent), [], CODEX_COMPACTION_CANCEL_FLOOR);
-    this.remoteQualified = codexDefaultsQualified(str(result.userAgent), [], CODEX_REMOTE_CONTROL_FLOOR);
+    this.remoteQualified = codexRemoteControlQualified(result.userAgent);
     this.notify('initialized', {});
     return result;
   }
@@ -2641,23 +2644,30 @@ export class CodexWire {
   }
 
   // Connects Remote Control when it is off. In `connected` and `uncertain` it disconnects. No request starts a turn.
-  // `confirm` runs directly before the enable and throws when the target changed during the reads.
+  // `prepare` runs directly before the enable, after the checks that can refuse it. A result from it ends the toggle
+  // without an enable, and it throws when the target changed during the reads.
   // `observer` receives results that arrive after the toggle settled.
   async toggleRemoteControl(
     observer: (result: RemoteControlResult) => void,
-    confirm?: () => void,
+    prepare?: () => Promise<RemoteControlResult | undefined>,
   ): Promise<RemoteControlResult> {
     if (this.closed) return { outcome: 'closed' };
     if (this.remoteState === 'connecting' || this.remoteState === 'disconnecting')
       return { outcome: 'busy', state: this.remoteState };
-    if (this.remoteState === 'off') return await this.connectRemote(observer, confirm);
+    if (this.remoteState === 'off') return await this.connectRemote(observer, prepare);
     this.remoteObserver = observer;
+    return await this.disconnectRemote();
+  }
+
+  // Disconnects Remote Control so that another child can connect. The caller runs it between toggles and only in
+  // `connected` or `uncertain`. Later results still go to the observer of this child's last toggle.
+  async releaseRemoteControl(): Promise<RemoteControlResult> {
     return await this.disconnectRemote();
   }
 
   private async connectRemote(
     observer: (result: RemoteControlResult) => void,
-    confirm?: () => void,
+    prepare?: () => Promise<RemoteControlResult | undefined>,
   ): Promise<RemoteControlResult> {
     if (!this.remoteQualified) return { outcome: 'refused', reason: '', late: false, cause: 'version' };
     this.setRemoteState('connecting');
@@ -2668,7 +2678,11 @@ export class CodexWire {
         return { outcome: 'refused', reason: '', late: false, cause: 'signIn' };
       }
       await this.strayDisable;
-      confirm?.();
+      const stopped = await prepare?.();
+      if (stopped) {
+        this.setRemoteState('off');
+        return this.closed ? { outcome: 'closed' } : stopped;
+      }
     } catch (error) {
       this.setRemoteState('off');
       if (this.closed) return { outcome: 'closed' };
@@ -2677,6 +2691,7 @@ export class CodexWire {
     if (this.closed) return { outcome: 'closed' };
     this.remoteObserver = observer;
     this.remoteRequested = true;
+    this.remoteErrored = false;
     this.remoteEnvironment = null;
     this.remoteConnection++;
     this.remoteReporting = true;
@@ -2702,7 +2717,13 @@ export class CodexWire {
       if (this.closed) return { outcome: 'closed' };
       this.setRemoteState(disabled === 'off' ? 'off' : 'uncertain');
       return disabled === 'off'
-        ? { outcome: 'refused', reason: '', late: false, cause: 'deadline' }
+        ? {
+            outcome: 'refused',
+            reason: '',
+            late: false,
+            cause: 'deadline',
+            ...(this.remoteErrored ? { errored: true as const } : {}),
+          }
         : { outcome: 'uncertain' };
     }
     const pairing = await this.remotePairing();
@@ -2825,6 +2846,7 @@ export class CodexWire {
     }
     this.remoteEnvironment = str(params.environmentId) ?? this.remoteEnvironment;
     if (this.remoteState === 'connecting') {
+      if (status === 'errored') this.remoteErrored = true;
       if (status !== 'connected') return;
       this.setRemoteState('connected');
       this.remoteConnected?.('connected');
@@ -3746,6 +3768,11 @@ const CODEX_COMPACTION_CANCEL_FLOOR = parseVersion('0.166.0')!;
 // The first Codex version whose Remote Control requests Arc sends. An older server can ignore `ephemeral` and save the
 // setting.
 const CODEX_REMOTE_CONTROL_FLOOR = parseVersion('0.179.0')!;
+
+// Whether the Codex server with this user agent honors `ephemeral` in Remote Control requests.
+export function codexRemoteControlQualified(userAgent: unknown): boolean {
+  return codexDefaultsQualified(str(userAgent), [], CODEX_REMOTE_CONTROL_FLOOR);
+}
 
 // Codex versions at or above the floor whose replies misdescribe the applied defaults.
 // `last` is the last refused version. A range without `last` refuses every later release,

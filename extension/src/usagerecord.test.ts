@@ -956,13 +956,20 @@ test('terminal extension shutdown closes recorder admission before draining work
   const panelClosed = new Promise<void>((resolve) => {
     closePanel = resolve;
   });
+  let returnService!: () => void;
+  const serviceReturned = new Promise<void>((resolve) => {
+    returnService = resolve;
+  });
   const exports: { deactivate?: () => Promise<void> } = {};
   const module = { exports };
   vm.runInNewContext(shutdown, {
     module,
     exports,
     windowChannel: { dispose: () => Promise.resolve() },
-    closeAgentChildren: () => calls.push('agents'),
+    closeAgentChildren: () => {
+      calls.push('agents');
+      return serviceReturned;
+    },
     stopSharedUsage: undefined,
     panelProvider: {
       closed: () => {
@@ -1003,6 +1010,9 @@ test('terminal extension shutdown closes recorder admission before draining work
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settled, false, 'the shutdown ended before the panel closed');
   closePanel();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'the shutdown ended before the Codex background service was given back');
+  returnService();
   await result;
 });
 

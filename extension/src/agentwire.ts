@@ -284,16 +284,32 @@ export type FirstTurn = 'pending' | 'had' | 'unknown';
 // Remote Control off, `off` found it connected or uncertain, and `changing` found another toggle of the same child.
 export type RemoteControlAim = 'start' | 'on' | 'off' | 'changing';
 
+// Where a new Codex connection came from: another session of this window, or the background service of the terminal.
+export type RemoteControlOrigin = { session: string | null } | 'terminal';
+
 // The settled result of one Remote Control toggle. `url` is null when Claude reported success without a session link,
-// and always for Codex. Only Codex results hold `pairing`, `reconnecting`, and `cause`.
+// and always for Codex. Only Codex results hold `pairing`, `reconnecting`, `movedFrom`, `cause`, `errored` and `turning`.
 export type RemoteControlResult =
-  | { outcome: 'connected'; url: string | null; late: boolean; pairing?: RemoteControlPairing; reconnecting?: true }
+  | {
+      outcome: 'connected';
+      url: string | null;
+      late: boolean;
+      pairing?: RemoteControlPairing;
+      reconnecting?: true;
+      movedFrom?: RemoteControlOrigin;
+    }
   | { outcome: 'disconnected'; late: boolean }
   | { outcome: 'ended'; reason: string }
-  | { outcome: 'refused'; reason: string; late: boolean; cause?: 'deadline' | 'version' | 'signIn' }
-  // Another Codex child of this window has the connection. `session` is that child's session.
-  | { outcome: 'held'; session: string | null }
-  | { outcome: 'busy'; state: RemoteControlState }
+  // `errored` is set when Codex reported an error before the deadline. It gives no reason.
+  | {
+      outcome: 'refused';
+      reason: string;
+      late: boolean;
+      cause?: 'deadline' | 'version' | 'signIn';
+      errored?: true;
+    }
+  // `turning` is the direction of a Codex change that runs or waits its turn. Without it, `state` tells what is true.
+  | { outcome: 'busy'; state: RemoteControlState; turning?: 'on' | 'off' }
   | { outcome: 'unsupported'; available: boolean | null }
   | { outcome: 'policy' }
   | { outcome: 'uncertain' }

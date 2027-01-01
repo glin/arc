@@ -6432,7 +6432,7 @@ function withoutLinkSyntax(text: string): string {
 // carries the URL. Any other link stays plain text. Arc opens nothing by itself and leaves the
 // clipboard unchanged. VS Code notifications draw only `[text](target)` links and honor no escape
 // character, so a rejected value has its square brackets percent-encoded and can form no link.
-// `holder` names the session that has the Codex connection when `result` is `held`.
+// `holder` names the session that a Codex connection moved from.
 export function remoteControlNotice(
   result: RemoteControlOutcome,
   agent: string = 'claude',
@@ -6470,7 +6470,7 @@ export function remoteControlNotice(
         text:
           result.state === 'uncertain'
             ? `Arc: Claude has not answered the last Remote Control request. Arc reports the result if Claude answers. ${reload}`
-            : 'Arc: Claude Remote Control is still changing for this session. Wait for its result.',
+            : changing(result.state === 'disconnecting' ? 'off' : 'on'),
       };
     case 'uncertain':
       return {
@@ -6492,12 +6492,11 @@ export function remoteControlNotice(
       };
     case 'arguments':
       return { level: 'warning', text: 'Arc: send /remote-control or /rc by itself, with nothing after it.' };
-    // No Claude toggle gives `held` or `noPrompt`.
+    // No Claude toggle gives `noPrompt`.
     // Lint reports a new outcome that no `case` names. `default` takes a value from another process or from saved
     // state that the type does not name.
     case 'stopped':
     case 'closed':
-    case 'held':
     case 'noPrompt':
     default:
       return {
@@ -6510,6 +6509,11 @@ export function remoteControlNotice(
   }
 }
 
+// The notification for a `/rc` during another Remote Control change of the same session.
+function changing(turning: 'on' | 'off'): string {
+  return turning === 'on' ? 'Arc: Still connecting.' : 'Arc: Still turning off.';
+}
+
 // Codex gives no session link. A pairing code appears here and nowhere else.
 function codexRemoteControlNotice(
   result: RemoteControlOutcome,
@@ -6518,42 +6522,42 @@ function codexRemoteControlNotice(
   const warning = (text: string) => ({ level: 'warning' as const, text: `Arc: ${text}` });
   switch (result.outcome) {
     case 'connected': {
-      const on = 'Arc: Codex Remote Control is on for this session.';
-      const again = 'Run /remote-control again to turn it off.';
-      const pairing = result.pairing;
-      if (pairing?.kind === 'code') {
-        const time = new Date(pairing.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        return {
-          level: 'info',
-          text: `${on} No phone is paired. Enter the code ${pairing.code} in the ChatGPT app before ${time}. ${again}`,
-        };
+      const info = (text: string) => ({ level: 'info' as const, text: `Arc: ${text}` });
+      if (result.pairing?.kind === 'code') {
+        const { code, expiresAt } = result.pairing;
+        const time = new Date(expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return info(`To pair your phone, enter ${code} in the ChatGPT app by ${time}.`);
       }
-      const paired = `${on} Open it in the ChatGPT app. ${again}`;
-      return {
-        level: 'info',
-        text: pairing?.kind === 'paired' ? paired : `${paired} Arc could not check whether a phone is paired.`,
-      };
+      if (typeof result.movedFrom === 'object')
+        return info(`Remote Control moved here from ${withoutLinkSyntax(holder)}.`);
+      const where = result.movedFrom ? 'moved here from the Codex terminal' : 'is on';
+      return info(`Remote Control ${where}. Open this session in the ChatGPT app.`);
     }
     case 'disconnected':
-      return { level: 'info', text: 'Arc: Codex Remote Control is off for this session.' };
+      return { level: 'info', text: 'Arc: Remote Control is off.' };
     case 'ended':
       return warning('Codex Remote Control ended for this session.');
     case 'refused':
       if (result.cause === 'deadline')
         return warning(
-          'Codex did not connect within 20 seconds. Remote Control in a terminal, the ChatGPT desktop app or another Arc window can hold the connection. Turn it off there and run /rc again.',
+          result.errored
+            ? "Couldn't connect. Remote Control may be on in another app, such as the ChatGPT desktop app or another Arc window. Turn it off there, then try again."
+            : "Couldn't connect to Remote Control. Try again.",
         );
       if (result.cause === 'version') return warning('Remote Control needs Codex 0.179.0 or later.');
       if (result.cause === 'signIn') return warning('Remote Control needs Codex to be signed in with ChatGPT.');
       return warning(`Codex did not change Remote Control: ${result.reason}`);
-    case 'held':
-      return warning(`Codex Remote Control is on for ${withoutLinkSyntax(holder)}. Turn it off there first.`);
-    case 'busy':
-      return warning('Codex Remote Control is still changing for this session. Wait for its result.');
-    case 'uncertain':
-      return warning(
-        "Codex did not answer the Remote Control request. Run /rc again to turn it off. To end the connection for certain, run Developer: Reload Window, which stops this window's Codex processes.",
+    case 'busy': {
+      const { state, turning } = result;
+      if (turning) return { level: 'warning', text: changing(turning) };
+      // The other change has ended, so the notification tells its outcome.
+      if (state === 'connected') return codexRemoteControlNotice({ outcome: 'connected', url: null, late: false });
+      return codexRemoteControlNotice(
+        state === 'off' ? { outcome: 'disconnected', late: false } : { outcome: 'uncertain' },
       );
+    }
+    case 'uncertain':
+      return warning("Codex isn't responding. Reload the window to turn off Remote Control.");
     case 'noPrompt':
       return warning('send a first prompt, then run /rc.');
     case 'policy':
@@ -6612,7 +6616,6 @@ export function remoteControlReply(
       };
     case 'arguments':
     case 'closed':
-    case 'held':
     case 'noPrompt':
     case 'policy':
     case 'refused':

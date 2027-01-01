@@ -21747,7 +21747,7 @@ test('the Codex auth watcher starts one idle child for held usage and preserves 
       starts.push(release);
       child.stdin = {
         write(line) {
-          const request = JSON.parse(line);
+          const request = JSON.parse(String(line));
           if (request.id === undefined) return true;
           const reply = (value: object) =>
             output.emit('data', JSON.stringify({ id: request.id, result: value }) + '\n');
@@ -41538,7 +41538,7 @@ function linkedAgentHost(
     'const hostedLink = hostedPanelLink(panel);',
     'const publishHostedSessions = () => hostedLink.publish(host);',
     'onBusyStop: hostedLink.onBusyStop,',
-    'closeAgentChildren = () => host.dispose();',
+    'closeAgentChildren = () => {\n    host.dispose();\n    return host.closeCodexService();\n  };',
   ])
     assert.ok(extensionSource.includes(connection), `the extension does not connect ${connection}`);
   const children: StopChild[] = [];
@@ -57759,7 +57759,7 @@ test('a new Codex session refuses Remote Control until its first prompt and keep
   assert.deepEqual([toggled, delivered, provider.queues.connected], [['connected', 'connected'], [], []]);
 });
 
-test('a Codex refusal names the holding session as the session list does, and its name draws no link', () => {
+test('a moved Codex connection names its previous session as the session list does, and the name draws no link', () => {
   const shown: string[] = [];
   const listedSessionLabel = compiledProviderMethod('function (session)', 'private listedSessionLabel(');
   const rowForSession = compiledProviderMethod('function (session)', 'private rowForSession(', {
@@ -57772,7 +57772,7 @@ test('a Codex refusal names the holding session as the session list does, and it
     'private showRemoteControlNotice(',
     {
       remoteControlNotice,
-      vscode: { window: { showWarningMessage: (text: string) => shown.push(text) } },
+      vscode: { window: { showInformationMessage: (text: string) => shown.push(text) } },
     },
   );
   const provider = {
@@ -57785,11 +57785,11 @@ test('a Codex refusal names the holding session as the session list does, and it
     headingTitle: (session: string) => sessionLabelOf(null, session).label,
   };
   for (const session of ['listed', 'cleared', '0123456789'])
-    showNotice.call(provider, { outcome: 'held', session }, 'codex');
+    showNotice.call(provider, { outcome: 'connected', url: null, late: false, movedFrom: { session } }, 'codex');
   assert.deepEqual(
     shown,
     ['%5BOpen%5D(command:x)', 'New Codex session', 'Session 01234567'].map(
-      (name) => `Arc: Codex Remote Control is on for ${name}. Turn it off there first.`,
+      (name) => `Arc: Remote Control moved here from ${name}.`,
     ),
   );
 });
