@@ -1,7 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { AgentPrompt, PromptAsset } from './agentwire';
+import { PromptAsset } from './agentwire';
 
 import {
   MAX_CLAUDE_PDF_TOTAL_BYTES,
@@ -408,13 +408,4 @@ export async function deleteStagedPromptAssets(root: string, assets: readonly St
       });
     }),
   );
-}
-
-export function agentPrompt(text: string, assets: readonly PromptAsset[] = []): AgentPrompt {
-  return { text, assets: [...assets] };
-}
-
-export function promptDisplayText(prompt: AgentPrompt): string {
-  const text = prompt.text.trim();
-  return text || `Attached: ${prompt.assets.map((asset) => asset.name).join(', ')}`;
 }

@@ -1447,10 +1447,6 @@ export class ClaudeWire {
     await this.request({ subtype: 'mcp_reconnect', serverName });
   }
 
-  pendingAsk(id: string): Ask | null {
-    return this.asks.get(id) ?? null;
-  }
-
   pendingAsks(): Ask[] {
     return [...this.asks.values()];
   }

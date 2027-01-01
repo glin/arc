@@ -35,8 +35,6 @@ import {
   newBySession,
   newCounts,
   newestTurnStarts,
-  glanceBudget,
-  GLANCE_BUDGET_BYTES,
   listingSignature,
   spendSourceSignature,
   refreshWanted,
@@ -59,7 +57,6 @@ import {
 import type { TurnStatus, NewCount } from './turnview.ts';
 import { RAIL_FOLDS } from './view/rail.ts';
 import { COMMENT_WIDTH_EM, COMMENT_WIDTH_MIN_EM } from './view/comment-size.ts';
-import { projectSpendSourceOfferDue } from './projectspend.ts';
 import { NOW, comment, entry, turn } from './turnfixtures.ts';
 import {
   BACKGROUND_COMMAND_CAP_MS,
@@ -409,7 +406,7 @@ test('the rail sends every row, including zero or one live session, with archive
     one.map((r) => r.archived),
     [false, false, true],
   );
-  // The selected session still moves to Archived. hideSessions separately retains its turns.
+  // The selected session still moves to Archived. The session keeps its turns in the timeline.
 
   const shown = railSessions(three, none, noTurns, new Map(), new Set(['b']), 'b', new Set(), new Map(), {}, {});
   assert.deepEqual(
@@ -1418,56 +1415,6 @@ test('a glanced-at session can be marked read, and the rail says so on its card'
   }
 });
 
-// glanceBudget schedules bounded metadata reads in incoming catalog order.
-
-test('a refresh glances at what it has budget for, newest first, and stops', () => {
-  const mb = 1024 * 1024;
-  const files = (sizes: number[]) => sizes.map((size, i) => ({ size, id: 's' + i }));
-
-  // Spend the budget in the supplied newest-first order.
-
-  const taken = glanceBudget(files([mb, mb, mb, mb]), mb, 2 * mb);
-  assert.deepEqual(
-    taken.map((f) => f.id),
-    ['s0', 's1'],
-  );
-
-  // Schedule each read at the smaller of file size and initial window size.
-
-  assert.deepEqual(
-    glanceBudget(files([mb / 4, mb / 4, mb / 4, mb / 4]), mb, mb).map((f) => f.id),
-    ['s0', 's1', 's2', 's3'],
-  );
-
-  // A file larger than the window has the window's initial scheduled cost.
-  assert.deepEqual(
-    glanceBudget(files([100 * mb, mb]), mb, 2 * mb).map((f) => f.id),
-    ['s0', 's1'],
-  );
-
-  // The budget limits admission after the first candidate.
-  for (const [budget, want] of [
-    [0, 1],
-    [mb, 1],
-    [3 * mb, 3],
-    [99 * mb, 4],
-  ] as const) {
-    const got = glanceBudget(files([mb, mb, mb, mb]), mb, budget);
-    assert.equal(got.length, want, 'a budget of ' + budget + ' bytes glanced at ' + got.length + ' windows');
-    const spent = got.reduce((a, f) => a + Math.min(f.size, mb), 0);
-    assert.ok(spent <= Math.max(budget, mb), 'the pass spent ' + spent + ' bytes against a budget of ' + budget);
-  }
-
-  // Always admit the first candidate even when its initial window exceeds the budget.
-
-  assert.equal(glanceBudget(files([mb]), mb, 1).length, 1);
-  assert.deepEqual(glanceBudget([], mb, 99 * mb), []);
-
-  // The default metadata-start budget is 8 MiB.
-
-  assert.equal(GLANCE_BUDGET_BYTES, 8 * 1024 * 1024);
-});
-
 // Changes to the metadata-start count require rendering even when transcript signatures remain unchanged.
 
 test('a refresh goes on while a glance is still reaching new sessions', () => {
@@ -2066,7 +2013,7 @@ test('the refresh signature carries external facts that can move while a parent 
   );
 });
 
-test('a click a second offers Project cost sources once, not thirty times', () => {
+test('selecting a session does not move the Project cost source signature', () => {
   // Compare listing and spend-source signatures while only the selected session changes.
 
   const facts = (showing: string) => ({
@@ -2078,14 +2025,12 @@ test('a click a second offers Project cost sources once, not thirty times', () =
   });
   let lastListing = listingSignature(facts('a'));
   let lastSources = spendSourceSignature(facts('a'));
-  let lastOfferAt = 0;
   let listingMoves = 0;
-  let offers = 0;
+  let sourceMoves = 0;
 
   // Thirty selections change no files, children, or names.
 
   for (let second = 1; second <= 30; second += 1) {
-    const now = second * 1000;
     const next = facts(`session-${second}`);
     const listing = listingSignature(next);
     if (listing !== lastListing) {
@@ -2093,19 +2038,17 @@ test('a click a second offers Project cost sources once, not thirty times', () =
     }
     lastListing = listing;
     const sources = spendSourceSignature(next);
-    const sourcesMoved = sources !== lastSources;
-    lastSources = sources;
-    if (projectSpendSourceOfferDue(sourcesMoved, now, lastOfferAt)) {
-      lastOfferAt = now;
-      offers += 1;
+    if (sources !== lastSources) {
+      sourceMoves += 1;
     }
+    lastSources = sources;
   }
 
   assert.equal(listingMoves, 30, 'the panel stopped repainting when the reader selects a different session');
-  assert.equal(offers, 1, 'selecting a session still offers every Project cost source, which stats the ledger');
+  assert.equal(sourceMoves, 0, 'selecting a session moves the Project cost source signature');
 });
 
-test('a transcript that grows still offers Project cost sources', () => {
+test('a transcript that grows still moves the Project cost source signature', () => {
   // Transcript growth must change the spend-source signature.
 
   const facts = (size: number, mtimeMs: number, children: string) => ({
@@ -2116,20 +2059,16 @@ test('a transcript that grows still offers Project cost sources', () => {
     sessionParents: '',
   });
   let lastSources = spendSourceSignature(facts(10, 1, 'child:10:1'));
-  let lastOfferAt = 0;
-  let offers = 0;
+  let sourceMoves = 0;
 
   for (let second = 1; second <= 5; second += 1) {
-    const now = second * 1000;
     const sources = spendSourceSignature(facts(10 + second, second, 'child:10:1'));
-    const sourcesMoved = sources !== lastSources;
-    lastSources = sources;
-    if (projectSpendSourceOfferDue(sourcesMoved, now, lastOfferAt)) {
-      lastOfferAt = now;
-      offers += 1;
+    if (sources !== lastSources) {
+      sourceMoves += 1;
     }
+    lastSources = sources;
   }
-  assert.equal(offers, 5, 'an appended transcript is no longer offered to the spend index');
+  assert.equal(sourceMoves, 5, 'an appended transcript does not move the spend source signature');
 
   // New child transcripts change the spend-source signature independently of parent revisions.
 

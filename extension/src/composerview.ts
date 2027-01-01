@@ -2371,17 +2371,6 @@ export function sessionAdoptions(
   return adoptions;
 }
 
-export function sessionAdoptionFor(
-  aliases: Map<string, SessionAlias>,
-  durable: string | null,
-  now: number = Date.now(),
-): { provisional: string; durable: string } | null {
-  if (!durable) {
-    return null;
-  }
-  return sessionAdoptions(aliases, now).find((adoption) => adoption.durable === durable) ?? null;
-}
-
 // Move a provisional draft's state to its actual session id. Reject an actual id that already holds local state.
 export function adoptSessionIdentity(
   state: SessionIdentityState,
@@ -2904,25 +2893,7 @@ function nextTurnFigure(prospective: ProspectiveNextTurn | null, labels?: ModelL
   };
 }
 
-// Select the estimate face from the supplied cache boundary and clock. After compaction, select the cold face when available. `webview/composer-presentation.ts` also evaluates this state in the browser.
-export function nextTurnStateAt(figure: ComposerNextTurn | null, now: number): NextTurnState {
-  if (!figure) {
-    return 'range';
-  }
-  if (figure.afterCompaction && figure.cold) {
-    return 'cold';
-  }
-  if (figure.coldAt === null || !figure.warm || !figure.cold) {
-    return 'cold';
-  }
-  return now < figure.coldAt ? 'warm' : 'cold';
-}
-
-function contextFigure(
-  context: { used: number; max: number } | null,
-  agent: string,
-  _name: string,
-): ComposerContext | null {
+function contextFigure(context: { used: number; max: number } | null, agent: string): ComposerContext | null {
   if (!context) {
     return null;
   }
@@ -3224,13 +3195,7 @@ function speedMenu(state: ComposerState): Menu {
 }
 
 // Build permission choices from the supplied agent and stored value for either a draft or a live session.
-function askModeMenu(
-  agent: string,
-  value: string | undefined,
-  session: string,
-  _effective?: CodexEffectiveMode | null,
-  _useEffective = false,
-): Menu {
+function askModeMenu(agent: string, value: string | undefined, session: string): Menu {
   const chosen = (value ? askModes(agent).find((mode) => mode.value === value) : undefined) ?? agentDefaultMode(agent);
   return {
     control: 'askmode',
@@ -3368,7 +3333,7 @@ export function pickMenu(control: string, state: ComposerState | null): Menu | n
     return speedMenu(state);
   }
   if (control === 'askmode') {
-    return askModeMenu(state.agent, state.askMode, state.sessionId, state.effectiveMode, true);
+    return askModeMenu(state.agent, state.askMode, state.sessionId);
   }
   // Return the shared server menu for this session. With no reported servers, it holds only the empty note.
   if (control === 'mcp') {
@@ -4061,9 +4026,9 @@ export function attachmentRefusal(code: string, name: string = '', size: number 
   return `${name || 'The file'} could not be read.`;
 }
 
-export function attachmentFailureNotice(error: unknown, name: string = ''): string {
+export function attachmentFailureNotice(error: unknown): string {
   const busy = attachmentRefusal('busy');
-  return error instanceof Error && error.message === busy ? busy : attachmentRefusal('read', name);
+  return error instanceof Error && error.message === busy ? busy : attachmentRefusal('read');
 }
 
 // Text labels for waiting-card actions.
@@ -4264,12 +4229,6 @@ export function queueAfter(
   ownership?: { agent: string; owner: string },
 ): QueuedSubmission[] {
   return queueSubmissionAfter(queued, id, text, [], [], at, heldForClear, ownership);
-}
-
-// Find a queued prompt by its stable submission id. Return null when that entry no longer exists.
-export function queuedText(queued: readonly QueuedSubmission[], id: string): string | null {
-  const found = queued.find((entry) => entry.id === id);
-  return found === undefined ? null : found.text;
 }
 
 export function queuedSubmission(queued: readonly QueuedSubmission[], id: string): QueuedSubmission | null {
@@ -5490,7 +5449,7 @@ export function composerView(
     context: state.profile
       ? null
       : (() => {
-          const figure = contextFigure(state.context, state.agent, name);
+          const figure = contextFigure(state.context, state.agent);
           if (!figure) return null;
           return {
             ...figure,

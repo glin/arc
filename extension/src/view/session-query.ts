@@ -4,12 +4,9 @@ import {
   ACTIVE_PREFIX,
   activeWindowValue,
   FIND_PREFIX,
-  IS_PREFIX,
-  IS_VALUES,
   LABEL_PREFIX,
   parseSessionQuery,
   queryTokens,
-  sessionQueryError,
   resolveSessionQuery,
   type SessionQueryContext,
   quoteQueryValue,
@@ -29,10 +26,6 @@ export interface LabelSuggestionCount {
 
 export const COST_UNKNOWN = 'was not understood. Use cost:>5.43 or cost:<5.43.';
 export const CACHE_EXPIRY_UNKNOWN = 'was not understood. Use cache-expiry:>0 or cache-expiry:<3.';
-// Build invalid-status guidance from IS_VALUES, the same list used by query completion.
-export const IS_UNKNOWN = `was not understood. Use ${IS_VALUES.map((status) => `${IS_PREFIX}:${status}`)
-  .slice(0, -1)
-  .join(', ')} or ${IS_PREFIX}:${IS_VALUES[IS_VALUES.length - 1]}.`;
 
 export function costNote(query: string): string | null {
   const invalid = parseSessionQuery(query).terms.find((term) => term.field === 'cost' && !term.comparison);
@@ -60,13 +53,6 @@ export function activeNote(query: string): string | null {
 
 export function sessionIdentityNote(query: string, context?: SessionQueryContext): string | null {
   return resolveSessionQuery(query, context).notes.join(' ') || null;
-}
-
-export function isNote(query: string): string | null {
-  const invalid = sessionQueryError(query);
-  if (invalid) return invalid;
-  const unknown = parseSessionQuery(query).unknownIs;
-  return unknown.length ? `${unknown[0]} ${IS_UNKNOWN}` : null;
 }
 
 // Build one label query term for session list suggestions and session heading labels.

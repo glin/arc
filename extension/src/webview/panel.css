@@ -873,11 +873,6 @@ button.railtermmore:hover {
   font-size: var(--t-body);
   color: var(--idle);
 }
-/* The way into a search for a reader who has not met the word that starts one. Drawn as a
-   result row, because that is what pressing it produces. */
-.searchoffer .resultname {
-  color: var(--vscode-textLink-foreground);
-}
 .result {
   display: block;
   width: 100%;
@@ -3137,11 +3132,6 @@ button.railtermremove:hover {
 .corigin {
   align-self: flex-start;
   margin: 0 0 5px;
-}
-.costline {
-  color: var(--idle);
-  font-size: 0.92em;
-  padding: 2px 4px;
 }
 /* The end of the list, outside every group, so folding a session away cannot take it too.
    It reads as one more line of the list rather than as an action on any card, so it takes
@@ -6166,20 +6156,6 @@ button.sbread:hover {
   font: inherit;
   font-size: var(--t-body);
 }
-.launchselect {
-  width: 100%;
-  min-width: 0;
-  padding: 4px 6px;
-  font: inherit;
-  font-size: var(--t-body);
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--edge));
-}
-.launchselect:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: 1px;
-}
 .launchactions {
   display: flex;
   justify-content: flex-end;
@@ -6948,18 +6924,6 @@ body {
    whole of it. */
 .railviewedge {
   box-shadow: inset 2px 0 0 var(--vscode-focusBorder);
-}
-/* A shut bucket, hidden by the panel rather than by the browser's own default for the
-   attribute, so a stylesheet loaded on its own still folds. One selector per bucket, which
-   is what lets a test hold the list against the fold table. */
-.railpinnedwrap[hidden],
-.railtodaywrap[hidden],
-.railyesterdaywrap[hidden],
-.railweekwrap[hidden],
-.railolderwrap[hidden],
-.railagentwrap[hidden],
-.railarchivedwrap[hidden] {
-  display: none;
 }
 /* One session row: the card, and over its top right corner the archive and pin
    controls. The controls are siblings of the card, because a button inside a button is

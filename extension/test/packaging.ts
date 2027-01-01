@@ -53,7 +53,6 @@ function overlayStaticSources(source: string): void {
     'view/static-shell.ts',
     'view/static-page.ts',
     'view/static-themes.ts',
-    'view/export-facts.ts',
     'domain/places.ts',
     'domain/export-limits.ts',
   ]) {

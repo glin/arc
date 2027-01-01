@@ -3380,10 +3380,6 @@ export function parseRecord(line: string): Entry | null {
   return { kind, wrapper, at: stamp(o.timestamp), payload };
 }
 
-export function reduceCodexUsageLine(state: CodexUsageReducerState, line: string): UsageEvent | null {
-  return reduceCodexUsageLineEvents(state, line)[0] ?? null;
-}
-
 export function reduceCodexUsageLineEvents(state: CodexUsageReducerState, line: string): readonly UsageEvent[] {
   // Rollouts are mostly prompts, replies, and tool output. Only these record kinds move
   // request identity or usage, so reject every other line before JSON.parse sees it.
@@ -6299,35 +6295,6 @@ function compatibleDispatchSpend(
     key.split(':').slice(0, 2).join(':') === held.key.split(':').slice(0, 2).join(':') &&
     BigInt(key.split(':')[2] ?? 0) > BigInt(held.key.split(':')[2] ?? 0);
   return held.key === key || (!!band && grew && held.band === band && !held.value.finished);
-}
-
-export function readCodexDispatchedSpend(
-  files: readonly string[],
-  children: readonly CodexSubagentFile[] = [],
-  now = Date.now(),
-  dependencies?: (files: string[]) => void,
-  load?: (file: string) => CodexOwnSpend,
-): AgentSpend {
-  const loadOwn = (file: string) => {
-    if (load) return load(file);
-    const key = dispatchSpendKey(file);
-    let held = codexDispatchOwnSpends.get(file);
-    const band = openSpendBand(spendFileVersion(file), now);
-    if (!held || (held.key !== key && !(band && held.band === band && !held.value.finished))) {
-      held = { key, ...(band ? { band } : {}), value: readCodexOwnSpend(file) };
-      retainCodexDispatchSpend(file, held);
-    }
-    return held.value;
-  };
-  const scan = codexDispatchedSpendScan(files[0], codexSpendIndex(children));
-  const visitedFiles: string[] = [];
-  let next = scan.next();
-  while (!next.done) {
-    visitedFiles.push(next.value);
-    next = scan.next(loadOwn(next.value));
-  }
-  dependencies?.(visitedFiles);
-  return next.value;
 }
 
 function* codexDispatchedSpendScan(

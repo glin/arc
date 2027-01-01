@@ -9,7 +9,6 @@ import {
 import { test } from 'vitest';
 import assert from 'node:assert';
 import {
-  canStartSearch,
   isSearch,
   IS_VALUES,
   matchSessions,
@@ -21,7 +20,6 @@ import {
   queryTokens,
   quoteQueryValue,
   replaceToken,
-  withWhere,
 } from './session-query.ts';
 
 const sessions = [
@@ -345,12 +343,8 @@ test('quoted query values and caret replacements round trip', () => {
   });
 });
 
-test('content-search eligibility and scope tokens use the parsed grammar', () => {
-  assert.equal(canStartSearch('timeline'), true);
-  assert.equal(canStartSearch('title:timeline'), false);
-  assert.equal(canStartSearch('find: timeline'), false);
+test('content-search and scope tokens use the parsed grammar', () => {
   assert.equal(isSearch('find: timeline'), true);
-  assert.equal(withWhere('find: root in:prompt', 'summary'), 'find: root in:summary');
   assert.equal(parseSessionQuery('find: root in:response').where, 'summary');
   assert.deepEqual(parseSessionQuery('find: root in:sideways').unknownWhere, ['sideways']);
 });

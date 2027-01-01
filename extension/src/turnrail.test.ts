@@ -23,7 +23,6 @@ import {
   sessionParentOf,
   groupBySession,
   hasUnsentPrompt,
-  hideSessions,
   liveBackgroundCommands,
   liveOpenChildCounts,
   outcomeWithWiderChildren,
@@ -43,7 +42,6 @@ import {
   syntheticDraftRows,
   unsentBySession,
   unsentInputName,
-  withPinned,
 } from './turnrail.ts';
 import { agentRunIn } from './transcript.ts';
 import type { ClosedChild, SessionStatFacts, TurnOutcome } from './transcript.ts';
@@ -201,50 +199,6 @@ test('unsent input is filed by session and worded for the rail', () => {
     railCardName(byId.get('c')!),
     'Session c, pinned, Claude, failed, unsent prompt and 1 unsent comment, 3 hours ago',
   );
-});
-
-test('the parse cut stretches to hold every pinned session', () => {
-  const s = (sessionId: string) => ({ sessionId });
-  const all = [s('a'), s('b'), s('c'), s('d')];
-  // The limit retains the two newest sessions. Pins add excluded visible sessions once each.
-  assert.deepEqual(
-    withPinned(all.slice(0, 2), all, new Set(['a', 'd'])).map((x) => x.sessionId),
-    ['a', 'b', 'd'],
-  );
-  // No pins leaves the cut exactly as it was.
-  assert.deepEqual(
-    withPinned(all.slice(0, 2), all, new Set()).map((x) => x.sessionId),
-    ['a', 'b'],
-  );
-  // Pins outside the visible pool add nothing.
-
-  assert.deepEqual(
-    withPinned(all.slice(0, 1), all.slice(0, 1), new Set(['zzz'])).map((x) => x.sessionId),
-    ['a'],
-  );
-});
-
-test('hiding a session takes it off the list, and pinning it brings it back', () => {
-  const sessions = [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }];
-  assert.deepEqual(hideSessions(sessions, new Set()), sessions);
-  assert.deepEqual(hideSessions(sessions, new Set(['b'])), [{ sessionId: 'a' }, { sessionId: 'c' }]);
-  assert.deepEqual(hideSessions(sessions, new Set(['a', 'b', 'c'])), []);
-  // The picker's pinned session remains available when hidden.
-
-  assert.deepEqual(hideSessions(sessions, new Set(['b']), 'b'), sessions);
-  assert.deepEqual(hideSessions(sessions, new Set(['a', 'b']), 'b'), [{ sessionId: 'b' }, { sessionId: 'c' }]);
-  // An id nobody has is not an error, since the set outlives the sessions in it.
-  assert.deepEqual(hideSessions(sessions, new Set(['gone'])), sessions);
-});
-
-test('hiding runs before the list is cut, so a hidden session gives up its slot', () => {
-  // Hide sessions before applying the parse limit so hidden sessions consume no slots.
-
-  const sessions = [{ sessionId: 'old' }, { sessionId: 'older' }, { sessionId: 'live' }];
-  const MAX = 2;
-  assert.deepEqual(hideSessions(sessions, new Set(['old', 'older'])).slice(0, MAX), [{ sessionId: 'live' }]);
-  // Applying the limit first leaves no visible session in this fixture.
-  assert.deepEqual(hideSessions(sessions.slice(0, MAX), new Set(['old', 'older'])), []);
 });
 
 test('a session heading says how many turns it holds', () => {

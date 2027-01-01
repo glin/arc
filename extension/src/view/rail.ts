@@ -231,17 +231,6 @@ export function railCardActive(card: RailActiveCard, now: number, window: Active
   return activeWindowHolds(window, { at: card.at, clock: now }, railCacheState(card.cache ?? null, now) !== null);
 }
 
-// The parts of a card the Active lens reads beyond recency: the reader's own filing.
-export interface RailLensCard extends RailActiveCard {
-  archived?: boolean;
-  runByAgent?: boolean | null;
-}
-
-// The Active lens excludes archived sessions and agent runs, matching its -is:archived and -is:agentrun terms.
-export function railLensHolds(card: RailLensCard, now: number, window: ActiveWindow = ACTIVE_HOUR): boolean {
-  return !card.archived && card.runByAgent !== null && !card.runByAgent && railCardActive(card, now, window);
-}
-
 // The parts of a rail card whose wording moves with the clock alone.
 export interface RailTickCard {
   at: number;

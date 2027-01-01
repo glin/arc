@@ -17,15 +17,6 @@ export function panelValues(): Record<string, string> {
   };
 }
 
-// List token names in first-occurrence order without duplicates.
-export function panelTokens(text: string): string[] {
-  const found = new Set<string>();
-  for (const match of text.matchAll(TOKEN)) {
-    found.add(match[1]);
-  }
-  return [...found];
-}
-
 // Replace each token with its named value.
 // Throw for missing values during panel assembly, before unresolved tokens reach the browser.
 export function fillPanelText(text: string, values: Readonly<Record<string, string>>): string {

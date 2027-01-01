@@ -2177,7 +2177,6 @@ import { sessionLabelOf } from './sessionnames';
 import {
   discoveryParentsOf,
   guardedSourceRevision,
-  RecordedReplies,
   sessionCatalogMembership,
   sessionDiscoveryMembership,
   sessionSourceKey,
@@ -2691,12 +2690,7 @@ import {
 } from './agenthost';
 import { StoppedTurnStore } from './stoppedturns';
 import { unavailableDefaults } from './view/model-picks';
-import {
-  WorkspaceCachePartition,
-  normalizedWorkspaceIdentity,
-  reclaimFolderlessCaches,
-  FOLDERLESS_OWNER_FILE,
-} from './store.ts';
+import { WorkspaceCachePartition, normalizedWorkspaceIdentity, FOLDERLESS_OWNER_FILE } from './store.ts';
 import {
   coversBox,
   createRetainedFocus,
@@ -4146,14 +4140,12 @@ import {
 import { isSearch, searchScope, searchScopeName, searchTurns } from './turnsearch.ts';
 import { LABEL_NAME_LIMIT, labelTypedNotes } from './domain/labels.ts';
 import {
-  canStartSearch,
   matchSessions,
   panelAgentRun,
   parseSessionQuery,
   queryToken,
   resolveSessionQuery,
   sameSessionQueryContext,
-  withWhere,
   type SessionQueryContext,
 } from './domain/session-query.ts';
 import { labelSuggestions } from './view/session-query.ts';
@@ -4237,7 +4229,7 @@ import {
   type AgentCard,
 } from './turncard.ts';
 import { withRecoveredCommits, withoutRejectedCommits } from './childartifacts.ts';
-import { sameCommitSha, listSessionFiles, readTurns } from './transcript.ts';
+import { sameCommitSha, enumerateSessionFiles, readTurns } from './transcript.ts';
 import {
   busyInSession,
   promptWasStopped,
@@ -4251,7 +4243,6 @@ import { compaction, livePress, powershellDispatchExecution, subagentCommitTurn,
 import { ClaudeWire, ControlRefused } from './claudewire.ts';
 import {
   CompactHost,
-  CompactRequests,
   currentTokenChild,
   promptAsReader,
   readerCarry,
@@ -8991,7 +8982,7 @@ test.each(
       const stats = new CodexStatCache(undefined, () => start + 24 * 60 * 60_000);
       const listed = () =>
         agent === 'claude'
-          ? listSessionFiles(directory)[0]
+          ? enumerateSessionFiles(directory).sessions[0]
           : codexSessionFiles(
               directory,
               [directory],
@@ -9628,7 +9619,7 @@ test('the activation heap in the startup block is the reading of the activation 
   }
 });
 
-test('folderless ownership survives tab closure, pending checkpoint, reclamation and reopening', async () => {
+test('folderless ownership survives tab closure, pending checkpoint and reopening', async () => {
   const listener = vi
     .spyOn(PanelProvider.prototype as unknown as { wireEditorListeners(): void }, 'wireEditorListeners')
     .mockImplementation(() => {});
@@ -9681,11 +9672,6 @@ test('folderless ownership survives tab closure, pending checkpoint, reclamation
     provider.checkpointDerivedCache();
     assert.ok(provider.derivedCacheCheckpointTick);
     close();
-    await reclaimFolderlessCaches(cache, {
-      platform: 'linux',
-      signal: new AbortController().signal,
-      inspect: async () => 'live',
-    });
     assert.equal(fs.readFileSync(path.join(partition.root, FOLDERLESS_OWNER_FILE), 'utf8'), generation);
     assert.equal(fs.existsSync(path.join(partition.root, 'released.json')), false);
     const closeAgain = attach();
@@ -9750,7 +9736,6 @@ test('terminal folderless shutdown closes admission before flushing pending writ
     assert.equal(fs.readFileSync(file, 'utf8'), before);
     assert.equal(provider.projectSpendSaveScheduler.pending, false);
     assert.equal(provider.derivedCacheCheckpointTick, null);
-    await reclaimFolderlessCaches(cache, { platform: 'linux', signal: new AbortController().signal });
     assert.ok(fs.existsSync(partition.root));
   } finally {
     owner.dispose();
@@ -11597,7 +11582,7 @@ test('rail and launcher controls use the panel body typography', () => {
     /font: inherit; font-size: var\(--t-body\);.*letter-spacing: normal; text-transform: none;/,
     'launcher headings no longer use the panel body typography with ordinary casing and spacing',
   );
-  for (const selector of ['launchrow', 'launchfieldname', 'launchselect']) {
+  for (const selector of ['launchrow', 'launchfieldname']) {
     assert.match(
       styleRule(`.${selector}`),
       /font: inherit; font-size: var\(--t-body\);/,
@@ -16801,7 +16786,7 @@ test('polling discovers a completed transcript turn without a snapshot trigger',
     settleCompressedSpend: () => false,
     refreshFrom(reason: string) {
       assert.equal(reason, 'poll:noListing');
-      for (const session of listSessionFiles(dir)) {
+      for (const session of enumerateSessionFiles(dir).sessions) {
         seen.push(...readTurns(session.file, session.sessionId).map((turn) => turn.prompt));
       }
     },
@@ -23132,9 +23117,6 @@ test('the panel imports the shared session query rules', () => {
     labelSuggestions([{ name: 'release 0.4', count: 1, countName: 'carried by one session' }], 're')[0].token,
     'label:"release 0.4"',
   );
-  assert.equal(canStartSearch('title:foo'), false);
-  assert.equal(canStartSearch('foo'), true);
-  assert.equal(withWhere('find: root', 'prompt'), 'find: root in:prompt');
 });
 test('the panel keeps no copy of asQuote, because nothing in it quotes a selection', () => {
   // panel.ts contains no local asQuote implementation.
@@ -24307,12 +24289,9 @@ test('a child refreshes its cost while a running child is scanned again at most 
   );
 });
 
-test('the advanced rail search keeps the plain-query rule without drawing the old offer', () => {
+test('the advanced rail search asks in the find form without drawing the old offer', () => {
   sourceDoesNotMatch(panelSource, /searchOffer\(/, 'the removed session filter still draws its search offer');
   sourceDoesNotMatch(panelSource, /function canOfferSearch\(/, 'the panel keeps a second search eligibility rule');
-  assert.equal(canStartSearch('find: root'), false);
-  assert.equal(canStartSearch('title:foo'), false);
-  assert.equal(canStartSearch('foo'), true);
   sourceMatch(
     searchSource,
     /ask\(`\$\{FIND_PREFIX\}: \$\{text\}`\);/,
@@ -25796,9 +25775,6 @@ test('a delayed panel save keeps the durable selected session after adoption', a
     railSeedOwedFor: -1,
     selectionGeneration: 0,
     railSeedSkipped: false,
-    readPrint() {
-      return 'unchanged';
-    },
     panelSession(session: string) {
       return session === 'provisional' ? 'durable' : session;
     },
@@ -25847,7 +25823,7 @@ test('complete renders publish every pending session adoption before composer st
   );
   sourceDoesNotMatch(
     payload,
-    /sessionAdoptionFor|sessionAdoptions[^;]*this\.showing/,
+    /sessionAdoptions[^;]*this\.showing/,
     'the complete render still limits adoption mappings to the selected session',
   );
 
@@ -26108,9 +26084,6 @@ test('a delayed browser save preserves durable provider memberships', async () =
     pinnedTop: new Set(['durable']),
     sessionAliases: new Map(),
     memento: { update: () => Promise.resolve() },
-    readPrint() {
-      return '';
-    },
     postRail() {
       /* read state does not move in this test */
     },
@@ -26161,9 +26134,6 @@ test('a browser save on a saved filter keeps its selection and lens words throug
     pinnedTop: new Set<string>(),
     sessionAliases: new Map(),
     memento: { update: () => Promise.resolve() },
-    readPrint() {
-      return '';
-    },
     postRail() {
       /* read state does not move in this test */
     },
@@ -28402,15 +28372,13 @@ test('an accepted Codex compaction removes the price until a later request suppl
 });
 
 test('which half a search reads is still a rule, with no control left over it', () => {
-  // withWhere writes the search scope into the query's in: token.
   assert.equal(
     script.indexOf('function addWhereControl('),
     -1,
     'a control over which half a search reads is drawn again, off a query nothing can set',
   );
   sourceDoesNotMatch(script, /ACTIONS\.searchWhere\b/, 'the panel names a control that is not drawn');
-  sourceDoesNotMatch(script, /function withWhere\(query, where\)/, 'the panel keeps a second query writer');
-  assert.equal(parseSessionQuery(withWhere('find: root', 'summary')).where, 'summary');
+  assert.equal(parseSessionQuery('find: root in:summary').where, 'summary');
 });
 
 test('archive and pin are drawn over the row, on the ground the row is wearing', () => {
@@ -28855,8 +28823,8 @@ test('a rail card wears the status that needs attention', () => {
   const displayed = memberFrom(panelHostSource, panelHostSource.indexOf('private lifetimeDisplayFiles('));
   sourceMatch(
     displayed,
-    /sessionLifetimeDisplayFiles\(\s*this\.projectSpendBusy\(\)/,
-    'the held lifetime figures ignore whether a pass is walking, so a walking pass serves the wrong files',
+    /sessionLifetimeDisplayFiles\(\s*this\.projectSpendFiles,\s*this\.projectSpendVisibleFiles\)/,
+    'the held lifetime figures no longer fall back to the last complete record of a file',
   );
   assert.equal(
     (lifetimeBody.match(/sessionSpendPartsBySession\(/g) ?? []).length,
@@ -32810,7 +32778,7 @@ test('pasted and dropped files use the staged byte bridge without changing text 
     /session: actual, pending: true, token[\s\S]*session: provisional, pending: false, token/,
     'adoption clears the provisional count before the actual session holds it',
   );
-  const closeAt = panelHostSource.indexOf('private closeStagingOperation(token: string, owner: PanelHost | null)');
+  const closeAt = panelHostSource.indexOf('private closeStagingOperation(token: string, owner: PanelHost)');
   const closeBody = memberFrom(panelHostSource, closeAt);
   sourceMatch(
     closeBody,
@@ -36863,214 +36831,6 @@ test('pending response ownership rejects foreign events and clears failed, expir
   }
 });
 
-// A turn Claude started by itself has no response card. Its final response counts once the
-// session's transcript records the same assistant message, read without the panel showing it.
-function recordedReplyFixture(prefix: string) {
-  const sessionId = 'woken';
-  const file = path.join(tempDir(prefix), `${sessionId}.jsonl`);
-  fs.writeFileSync(file, '');
-  let second = 0;
-  const at = () => new Date(Date.UTC(2026, 0, 4, 0, 0, second++)).toISOString();
-  const record = (prompt: string, id: string, text: string) =>
-    fs.appendFileSync(
-      file,
-      [
-        { type: 'user', timestamp: at(), message: { role: 'user', content: prompt } },
-        {
-          type: 'assistant',
-          timestamp: at(),
-          message: {
-            role: 'assistant',
-            id,
-            model: 'claude-opus-5',
-            stop_reason: 'end_turn',
-            content: [{ type: 'text', text }],
-            usage: { input_tokens: 10, output_tokens: 20 },
-          },
-        },
-      ]
-        .map((line) => JSON.stringify(line))
-        .join('\n') + '\n',
-    );
-  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
-    disposed: false,
-    showing: 'other',
-    hostSessions: new Map(),
-    newestBySession: new Map(),
-    catalog: { folders: '', sessions: [{ agent: 'claude', sessionId, file }] },
-    recordedReplies: new RecordedReplies(),
-  });
-  const saves: string[] = [];
-  const note = (sourceId: string, text: string, wanted = () => true) =>
-    provider.noteRecordedReply(sessionId, sourceId, text, () => saves.push(sourceId), wanted);
-  return { provider, record, note, saves };
-}
-
-test('recorded reply polling reaches a waiting session beyond the per-pass budget and stops after settlement', async () => {
-  vi.useFakeTimers();
-  const { provider, record } = recordedReplyFixture('recorded-reply-rotation-');
-  let active = true;
-  let saved = false;
-  try {
-    for (let index = 0; index < 32; index++)
-      provider.recordedReplies.note(`other-${index}`, {
-        sourceId: 'unrecorded',
-        text: 'Waiting.',
-        wanted: () => active,
-        saved: () => {},
-      });
-    provider.recordedReplies.note('woken', {
-      sourceId: 'rotated-final',
-      text: 'Saved.',
-      wanted: () => !saved,
-      saved: () => {
-        saved = true;
-      },
-    });
-    record('Finish.', 'rotated-final', 'Saved.');
-    provider.settleRecordedReplies();
-    assert.equal(saved, false, 'the first pass keeps its bounded session budget');
-    await vi.advanceTimersToNextTimerAsync();
-    assert.equal(saved, true, 'the next pass reaches the retained session');
-    active = false;
-    await vi.advanceTimersToNextTimerAsync();
-    assert.equal(provider.recordedReplyRetry, null);
-  } finally {
-    provider.disposed = true;
-    if (provider.recordedReplyRetry) clearTimeout(provider.recordedReplyRetry);
-    vi.useRealTimers();
-  }
-});
-
-test('a recorded reply of a session no panel shows settles through its own transcript read', () => {
-  const { provider, record, note, saves } = recordedReplyFixture('recorded-reply-unshown-');
-  note('msg-woken', 'The tests pass.');
-  assert.deepEqual(saves, [], 'the transcript does not hold the response yet');
-  record('task finished', 'msg-woken', 'The tests pass.');
-  provider.settleRecordedReplies();
-  assert.deepEqual(saves, ['msg-woken']);
-  provider.settleRecordedReplies();
-  assert.deepEqual(saves, ['msg-woken'], 'a settled response is not saved twice');
-});
-
-// Catches a hidden panel never settling a response that the transcript records after the turn ended.
-test('a recorded reply settles without panel polling when the transcript records it after the turn end', () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    const { provider, record, note, saves } = recordedReplyFixture('recorded-reply-late-');
-    // Every panel is hidden, so polling has stopped.
-    provider.watching = false;
-    note('msg-late', 'The build passed.');
-    // The turn end settles before the transcript holds the response.
-    provider.settleRecordedReplies();
-    assert.deepEqual(saves, []);
-    record('task finished', 'msg-late', 'The build passed.');
-    vi.runOnlyPendingTimers();
-    assert.deepEqual(saves, ['msg-late']);
-    assert.equal(vi.getTimerCount(), 0, 'nothing waits, so the reads stop');
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-// Response reads continue for active requests and stop after lifecycle invalidation.
-test('recorded reply reads survive long waits and stop when their request is invalidated', () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-  try {
-    const window = 'b'.repeat(24);
-    const requests = new CompactRequests(window, () => Date.now());
-    const binding = {
-      activation: window,
-      provider: 'claude' as const,
-      sessionId: 'woken',
-      childGeneration: 1,
-      turn: '1',
-      submissionId: '9',
-      readerRevision: 1,
-    };
-    const payload = {
-      requestId: window + ':aaaaaaaa-1111-2222-3333-444444444444',
-      window,
-      self: true as const,
-      afterTurn: true as const,
-    };
-    requests.observe(binding, {
-      provider: 'claude',
-      sessionId: 'woken',
-      turnId: 'root',
-      generation: 1,
-      evidence: {},
-      kind: 'toolStart',
-      toolId: 'call',
-      command: `arc compact request --self --after-turn --request-id ${payload.requestId} --window ${window} --json`,
-      initiating: true,
-    });
-    assert.equal(requests.admit(payload, () => true).state, 'queued');
-    const { provider, note, saves } = recordedReplyFixture('recorded-reply-deadline-');
-    // Every panel is hidden, so polling has stopped.
-    provider.watching = false;
-    note('msg-unrecorded', 'The build passed.', () => requests.status(payload.requestId)?.state === 'queued');
-    provider.settleRecordedReplies();
-    vi.runOnlyPendingTimers();
-    assert.equal(vi.getTimerCount(), 1, 'the request still waits, so the reads continue');
-    vi.setSystemTime(Date.now() + 91 * 60_000);
-    vi.runOnlyPendingTimers();
-    assert.equal(vi.getTimerCount(), 1, 'active requests retain response reads beyond admission age');
-    requests.invalidate(() => true, 'The child ended.');
-    vi.runOnlyPendingTimers();
-    assert.equal(vi.getTimerCount(), 0, 'invalidated requests stop their response reads');
-    assert.deepEqual(saves, []);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test('a recorded reply matches its own assistant message, not an earlier turn with the same text', () => {
-  const { provider, record, note, saves } = recordedReplyFixture('recorded-reply-identical-');
-  record('first notice', 'msg-first', 'noted');
-  note('msg-second', 'noted');
-  provider.settleRecordedReplies();
-  assert.deepEqual(saves, [], 'the earlier turn answered with the same text');
-  record('second notice', 'msg-second', 'noted');
-  provider.settleRecordedReplies();
-  assert.deepEqual(saves, ['msg-second']);
-});
-
-test('a recorded reply settles beyond four newer turns and the bounded transcript tail', () => {
-  const { provider, record, note, saves } = recordedReplyFixture('recorded-reply-newer-');
-  note('msg-earlier', 'Done with the build.');
-  record('build notice', 'msg-earlier', 'Done with the build.');
-  const file = provider.catalog.sessions[0].file;
-  fs.appendFileSync(file, (JSON.stringify({ type: 'unrelated', text: 'x'.repeat(4096) }) + '\n').repeat(270));
-  for (let index = 0; index < 5; index++) record('review notice', `msg-later-${index}`, 'The review is clean.');
-  for (let pass = 0; pass < 12 && !saves.length; pass++) provider.settleRecordedReplies();
-  assert.deepEqual(saves, ['msg-earlier']);
-});
-
-test('a recorded reply with empty text or no assistant message id never waits', () => {
-  const { provider, record, note, saves } = recordedReplyFixture('recorded-reply-empty-');
-  record('notice', 'msg-blank', 'Recorded text.');
-  note('msg-blank', '   ');
-  note('', 'Recorded text.');
-  provider.settleRecordedReplies();
-  assert.deepEqual(saves, []);
-  assert.deepEqual(provider.recordedReplies.sessions(), []);
-});
-
-test('a recorded reply is dropped once its request no longer waits', () => {
-  const { provider, record, note, saves } = recordedReplyFixture('recorded-reply-unwanted-');
-  let waits = true;
-  note('msg-expired', 'Finished.', () => waits);
-  note('msg-refused', 'Finished.', () => false);
-  assert.deepEqual(provider.recordedReplies.sessions(), ['woken']);
-  waits = false;
-  record('notice', 'msg-expired', 'Finished.');
-  record('notice', 'msg-refused', 'Finished.');
-  provider.settleRecordedReplies();
-  assert.deepEqual(saves, []);
-  assert.deepEqual(provider.recordedReplies.sessions(), []);
-});
-
 test('zero-turn local answers retire their unfinished prompt beside retained responses', () => {
   const retained = { ...livePress(), completed: true, outcome: 'ok' as const, ran: true, started: false, turnId: 1 };
   const local = { ...livePress(), at: retained.at + 1, ran: true, started: false, turnId: 2 };
@@ -40361,10 +40121,10 @@ function namedSessionProvider(
     cwd: 'C:\\ws',
     // Preserve the catalog's file identity with each reported revision.
     dev: overrides.file
-      ? listSessionFiles(path.dirname(overrides.file)).find((row) => row.file === overrides.file)?.dev
+      ? enumerateSessionFiles(path.dirname(overrides.file)).sessions.find((row) => row.file === overrides.file)?.dev
       : undefined,
     ino: overrides.file
-      ? listSessionFiles(path.dirname(overrides.file)).find((row) => row.file === overrides.file)?.ino
+      ? enumerateSessionFiles(path.dirname(overrides.file)).sessions.find((row) => row.file === overrides.file)?.ino
       : undefined,
   };
   // Supply Codex parsed-turn names for heading projection.
@@ -40424,7 +40184,9 @@ function namedSessionProvider(
     },
     // Update catalog identity and size before reading transcript metadata.
     readMetadata() {
-      const listed = listSessionFiles(path.dirname(session.file)).find((row) => row.file === session.file)!;
+      const listed = enumerateSessionFiles(path.dirname(session.file)).sessions.find(
+        (row) => row.file === session.file,
+      )!;
       session.ino = listed.ino;
       session.size = listed.size;
       const meta = readSessionMeta(session.file);
@@ -40436,7 +40198,7 @@ function namedSessionProvider(
         nameAt: meta.titleAt,
       });
     },
-    refresh(parsed: ReturnType<typeof turn>, catalog?: ReturnType<typeof listSessionFiles>[number]) {
+    refresh(parsed: ReturnType<typeof turn>, catalog?: ReturnType<typeof enumerateSessionFiles>['sessions'][number]) {
       if (catalog) Object.assign(session, catalog);
       call('observeParsedNames', [parsed], byId);
       return {
@@ -41093,7 +40855,7 @@ test('a parsed replacement with an earlier custom title takes its own name witho
   const original = revisionOf(fs.statSync(replaced.file, { bigint: true }));
   fs.renameSync(replaced.file, replaced.file + '.retained');
   replaced.replace();
-  const listed = listSessionFiles(path.dirname(replaced.file)).find((row) => row.file === replaced.file)!;
+  const listed = enumerateSessionFiles(path.dirname(replaced.file)).sessions.find((row) => row.file === replaced.file)!;
   assert.notEqual(listed.ino, original.ino);
   assert.ok(listed.size > original.size);
   const next = readSession(replaced.file, 'named-session').turns.find((entry) => entry.sessionTitle === 'Second name')!;
@@ -44199,7 +43961,6 @@ test('provider reload sweeps provisional reader parents independently of labels 
     first = new PanelProvider('', {} as vscode.Uri, memento);
     const provider = first as unknown as Record<string, any>;
     assert.deepEqual(provider.saved.readerParents, { durableChild: 'undiscovered' });
-    provider.readPrint = () => '';
     await provider.saveState({ collapsed: ['another-panel'], readerParents: { forged: 'parent' } });
     second = new PanelProvider('', {} as vscode.Uri, memento);
     const reloaded = second as unknown as Record<string, any>;
@@ -54067,7 +53828,6 @@ function externalFilterFixture() {
     showing: 'selected',
     hidden: new Set(),
     pinnedTop: new Set(),
-    readPrint: () => '',
     openInEditor() {},
     sendToHost: async (_host: unknown, message: unknown) => {
       if ((message as any).type === 'applySessionFilter') messages.push(message);

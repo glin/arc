@@ -338,11 +338,6 @@ export interface SessionStatChip extends StatChip {
   partial?: boolean;
 }
 
-// Expanded and folded cards display the same ordered figures.
-export function foldedChips(chips: StatChip[]): StatChip[] {
-  return chips;
-}
-
 // What a file row draws, in the body and in the Files chip popover alike.
 //
 // `path` is the path row actions use. Captured rows carry a project-relative path.
@@ -2262,13 +2257,6 @@ export function tokenLines(turn: Turn): string[] {
   return flatDetailList(tokenDetailList(turn));
 }
 
-export function agentTokensOf(turn: Turn): number {
-  return turn.agents.reduce(
-    (total, agent) => total + (agent.spend.length ? spendTokens(agent.spend) : (agent.tokens ?? 0)),
-    0,
-  );
-}
-
 export interface SessionCostTotal {
   dollars: number | null;
   partial: boolean;
@@ -3191,17 +3179,12 @@ function recordedCostNote(basis: string | undefined): string | null {
     : `Total recorded by Claude CLI at list price, times ${multiplier} for Amazon Bedrock`;
 }
 
-function exactCostEntry(
-  name: string,
-  parts: readonly SessionCostUsage[],
-  finished = true,
-  labels?: ModelLabels,
-): StatDetailEntry {
+function exactCostEntry(name: string, parts: readonly SessionCostUsage[], labels?: ModelLabels): StatDetailEntry {
   const costs = parts.map(priceSessionCost);
   return {
     label: costLabelWithModels(name, parts, labels),
     value: sessionCostValue(costs),
-    lines: usageCategoryLines(costs, finished, false, labels),
+    lines: usageCategoryLines(costs, false, labels),
   };
 }
 
@@ -3209,7 +3192,6 @@ function exactCostEntry(
 function autoReviewCostEntry(
   provider: string | null | undefined,
   costs: readonly PricedSessionCost[],
-  finished = true,
   name?: string,
   incomplete = false,
 ): StatDetailEntry {
@@ -3221,7 +3203,7 @@ function autoReviewCostEntry(
       }
     }
   }
-  const lines = pricedUsageCategoryLines(costs, finished, incomplete);
+  const lines = pricedUsageCategoryLines(costs, incomplete);
   const recorded = costs.flatMap(({ part }) =>
     part.recordedCost === undefined ? [] : (recordedListMultiplier(part.costBasis) ?? []),
   );
@@ -3300,7 +3282,7 @@ function childCostEntries(
           role: 'delegated',
           ...usagePart,
         }));
-        const entry = exactCostEntry(name, parts, finished, labels);
+        const entry = exactCostEntry(name, parts, labels);
         // Each model's block names the compactions that model ran, in the session total's words.
         const compactionNote = compactionEstimateNote(parts.map(priceSessionCost));
         if (compactionNote && notes) {
@@ -3353,7 +3335,7 @@ function childCostEntries(
         }),
       ];
     });
-    return [autoReviewCostEntry(review.provider, costs, finished, describedByReview ? undefined : name)];
+    return [autoReviewCostEntry(review.provider, costs, describedByReview ? undefined : name)];
   });
   const last = entries.at(-1);
   if (last) {
@@ -3450,7 +3432,7 @@ function costDetailList(
   // Build the main-agent entry only when its cost block or warning label needs it.
   const mainEntry = (): StatDetailEntry =>
     mainParts.length
-      ? exactCostEntry('Main agent', mainParts, finished, labels)
+      ? exactCostEntry('Main agent', mainParts, labels)
       : costEntry(
           'Main agent',
           turn.model,
@@ -3501,7 +3483,7 @@ function costDetailList(
           })),
         ]
       : mainParts.length
-        ? [exactCostEntry('Cost by usage', mainParts, finished, labels)]
+        ? [exactCostEntry('Cost by usage', mainParts, labels)]
         : [
             {
               label: costLabelWithModels('Cost by usage', [turn.model], labels),
@@ -6925,11 +6907,7 @@ function pricedInputCost(costs: readonly PricedSessionCost[]): number | null {
   return costs.reduce((sum, cost) => sum + inputCategoryCost(cost.categories), 0);
 }
 
-function pricedUsageCategoryLines(
-  costs: readonly PricedSessionCost[],
-  _finished = true,
-  incomplete = false,
-): StatDetailLine[] {
+function pricedUsageCategoryLines(costs: readonly PricedSessionCost[], incomplete = false): StatDetailLine[] {
   const categoryDollars = new Map<PricedUsageKey, number>();
   for (const cost of costs) {
     for (const category of cost.categories) {
@@ -6970,11 +6948,10 @@ function pricedUsageCategoryLines(
 
 function usageCategoryLines(
   costs: readonly PricedSessionCost[],
-  finished = true,
   incomplete = false,
   labels?: ModelLabels,
 ): StatDetailLine[] {
-  const lines = pricedUsageCategoryLines(costs, finished, incomplete);
+  const lines = pricedUsageCategoryLines(costs, incomplete);
   const unavailable = unavailableUsage(costs, labels);
   if (unavailable.size > 0) {
     lines.push(...unavailableUsageLines(unavailable));
@@ -7044,12 +7021,11 @@ function sessionCostIdentityEntries(
         return autoReviewCostEntry(
           identity.costs[0].part.provider,
           identity.costs,
-          true,
           undefined,
           incomplete(identity.costs),
         );
       }
-      const lines = pricedUsageCategoryLines(identity.costs, true, incomplete(identity.costs));
+      const lines = pricedUsageCategoryLines(identity.costs, incomplete(identity.costs));
       lines.push(...[...reasons].sort().map(sentenceCaseReason));
       return {
         label: identity.label,
@@ -7942,7 +7918,7 @@ export function sessionCostProjection(
                     overheads.labels,
                   ),
                   value: sessionCostValue(captured ? [captured.main] : main, captured ? false : mainShort),
-                  lines: usageCategoryLines(main, true, mainShort, overheads.labels),
+                  lines: usageCategoryLines(main, mainShort, overheads.labels),
                 },
                 warnings.filter((warning) => warning.scope === 'main'),
               ),
@@ -7955,7 +7931,7 @@ export function sessionCostProjection(
             {
               label: `Subagent ${index + 1} · ${identities.join(', ')}`,
               value: sessionCostValue(scopeCosts, scopeShort(id)),
-              lines: usageCategoryLines(scopeCosts, true, scopeShort(id), overheads.labels),
+              lines: usageCategoryLines(scopeCosts, scopeShort(id), overheads.labels),
             },
             warnings.filter((warning) => warning.scope === 'delegated' && warning.id === id),
           );
@@ -7988,7 +7964,7 @@ export function sessionCostProjection(
                       overheads.labels,
                     ),
                     value: sessionCostValue(captured ? [captured.main] : main, captured ? false : mainShort),
-                    lines: usageCategoryLines(main, true, mainShort, overheads.labels),
+                    lines: usageCategoryLines(main, mainShort, overheads.labels),
                   },
                 ]
               : []),
@@ -8009,7 +7985,7 @@ export function sessionCostProjection(
               main.map((cost) => cost.part),
               overheads.labels,
             ),
-            lines: usageCategoryLines(main, true, false, overheads.labels),
+            lines: usageCategoryLines(main, false, overheads.labels),
           },
         ];
   const compactionCount = overheads.compactionCount ?? 0;

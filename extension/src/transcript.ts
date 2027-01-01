@@ -1074,12 +1074,6 @@ export interface ClaudeDispatchSessionReference {
 
 export type ClaudeChildSessionReference = ClaudeSubagentSessionReference | ClaudeDispatchSessionReference;
 
-export function isClaudeSubagentReference(
-  reference: ClaudeChildSessionReference,
-): reference is ClaudeSubagentSessionReference {
-  return reference.kind !== 'dispatch';
-}
-
 // True when two links agree on every field.
 export function sameClaudeChildReference(
   left: ClaudeChildSessionReference,
@@ -4282,37 +4276,6 @@ export function isInside(target: string, folders: string[]): boolean {
   });
 }
 
-// Project transcript directories whose sampled working directory belongs to an open folder.
-// Slug matches admit a sample read but cannot establish membership because punctuation and prefixes collide.
-export function transcriptDirsFor(root: string, folders: string[]): string[] {
-  if (folders.length === 0) {
-    return [];
-  }
-  let dirs: string[] = [];
-  try {
-    dirs = fs.readdirSync(root);
-  } catch {
-    return [];
-  }
-  const slugs = folders.map((f) => projectSlug(f).toLowerCase());
-  const out: string[] = [];
-  for (const d of dirs) {
-    const name = d.toLowerCase();
-    const exact = slugs.includes(name);
-    if (!slugs.some((slug) => projectDirectoryMatches(name, slug))) {
-      continue;
-    }
-    const full = path.join(root, d);
-    const sample = listSessionFiles(full)[0];
-    const cwd = sample ? readSessionCwd(sample.file) : null;
-    // A missing sampled cwd permits only an exact slug match.
-    if (cwd ? isInside(cwd, folders) : exact) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
 // Workspace-relative display path, preserving case and using forward slashes inside an open folder.
 // Multiple open folders add the owning folder name. The nearest enclosing folder wins.
 // A path outside every open folder is returned unchanged.
@@ -4632,10 +4595,6 @@ export function* enumerateSessionFilesForSteps(
 }
 
 // Session transcripts in a project directory, newest first.
-export function listSessionFiles(dir: string): SessionFile[] {
-  return enumerateSessionFiles(dir).sessions;
-}
-
 export function enumerateSessionFiles(
   dir: string,
   time: ListingTimer = untimed,
@@ -6144,32 +6103,6 @@ export function resolveClaudeDispatchReferences(
     resolved.push({ ...reference, sessionId: match.sessionId, file: match.file });
   }
   return resolved;
-}
-
-export function claudeChildSessionFiles(
-  references: readonly ClaudeChildSessionReference[],
-  repositoryRoots: readonly string[],
-  cache: ClaudeChildSessionResolver = new ClaudeChildSessionCache(),
-): ClaudeChildSessionFile[] {
-  const byId = new Map<string, ClaudeChildSessionFile | null>();
-  for (const reference of references) {
-    if (reference.kind === 'dispatch') {
-      continue;
-    }
-    const candidate = cache.read(reference, repositoryRoots);
-    if (!candidate) {
-      continue;
-    }
-    const previous = byId.get(reference.sessionId);
-    if (previous === undefined) {
-      byId.set(reference.sessionId, candidate);
-    } else if (previous === null || normalizeFsPath(previous.file) !== normalizeFsPath(candidate.file)) {
-      byId.set(reference.sessionId, null);
-    } else {
-      previous.toolUseIds = [...new Set([...previous.toolUseIds, ...candidate.toolUseIds])];
-    }
-  }
-  return [...byId.values()].filter((child): child is ClaudeChildSessionFile => child !== null);
 }
 
 // The working directory a child transcript's head named at one file revision.

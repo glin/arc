@@ -275,9 +275,7 @@ import {
   derivedTitleCacheCurrent,
   derivedTitleCacheRevision,
   derivedTitleCacheStats,
-  derivedTitleNeedsRailFacts,
   derivedTitleStats,
-  enrichDerivedTitleEntry,
   loadDerivedCache,
   limitCodexDispatchCursors,
   needsAgentRunScan,
@@ -813,32 +811,11 @@ test('partial empty and positive metadata remains eligible and exhaustion surviv
     const loaded = loadClaudeCache(file).titles.get('session.jsonl')!;
     assert.deepEqual(loaded.sourceIdentity, entry.sourceIdentity, 'cache reload lost exact filesystem identity');
     assert.equal(railEnrichmentNeeds(loaded, loaded), null);
-    assert.equal(derivedTitleNeedsRailFacts(loaded), false);
     const reopened = loadClaudeCache(file).titles.get('earlier.jsonl')!;
     assert.equal(
       railEnrichmentNeeds(reopened, reopened)?.recovery,
       true,
       'an entry exhausted under the earlier rule stayed closed',
-    );
-    assert.equal(derivedTitleNeedsRailFacts(reopened), true);
-    assert.equal(loaded.expandedStatsRead, undefined);
-    assert.equal(
-      railEnrichmentNeeds(
-        enrichDerivedTitleEntry(loaded, {
-          turns: [],
-          compactions: [],
-          readBytes: 1,
-          turnLimitReached: false,
-        }),
-        loaded,
-      )?.recovery,
-      true,
-    );
-    const read = { turns: [], compactions: [], readBytes: 1, turnLimitReached: false };
-    assert.deepEqual(
-      enrichDerivedTitleEntry(loaded, read).metadataWindow,
-      { whole: false, windowBytes: 16 * 1024 * 1024, exhausted: false },
-      'an accepted read cleared the exhaustion and kept its rule',
     );
   }
 });
@@ -951,7 +928,7 @@ import {
   takeCodexOpeningsLock,
 } from './codexopenings.ts';
 import { spawn } from 'node:child_process';
-import type { AgentRunScan, SessionRead, SessionStatFacts, TurnOutcome } from './transcript.ts';
+import type { AgentRunScan, SessionStatFacts, TurnOutcome } from './transcript.ts';
 import { readSessionMeta, scanForAgentRun, readSession, sessionStatFactsOf } from './transcript.ts';
 import {
   bedrockAstraRecords,
@@ -1191,48 +1168,6 @@ test('a turn of Haiku 5.5 and Sonnet requests survives a save and reload of the 
   const entry: DerivedTitleEntry = { ...title, stats };
   saveClaudeCache(cache, [[source, entry]]);
   assert.deepEqual(loadClaudeCache(cache).titles.get(source), entry, 'the saved mixed-model turn was rejected');
-});
-
-test('a full parse fills missing derived facts without replacing facts already cached', () => {
-  const read = {
-    turns: [
-      {
-        startedAt: 10,
-        endedAt: 20,
-        model: 'claude-opus-5',
-        provider: null,
-        usage: stats.turns[0].usage,
-        contextTokens: 120,
-        contextWindow: 1_000_000,
-        contextRequest: stats.turns[0].contextRequest,
-        agents: [],
-        finished: true,
-        error: null,
-        interrupted: false,
-      },
-    ],
-    compactions: [],
-    readBytes: 1,
-    turnLimitReached: false,
-  } as unknown as SessionRead;
-  const missing = { ...title, stats: null, outcome: null };
-  const enriched = enrichDerivedTitleEntry(missing, read);
-  assert.deepEqual(enriched.stats, stats);
-  assert.deepEqual(enriched.outcome, { ...outcome, startedAt: 10, endedAt: 20 });
-  assert.equal(enrichDerivedTitleEntry(title, read), title);
-});
-
-test('complete persisted rail facts suppress another discovery pass', () => {
-  assert.equal(derivedTitleNeedsRailFacts(title), false);
-  assert.equal(derivedTitleNeedsRailFacts({ ...title, stats: null }), true);
-  assert.equal(derivedTitleNeedsRailFacts({ ...title, outcome: null }), true);
-  assert.equal(derivedTitleNeedsRailFacts({ ...title, starts: undefined }), true);
-  assert.equal(derivedTitleNeedsRailFacts({ ...title, foldedLabel: undefined }), true);
-  assert.equal(
-    derivedTitleNeedsRailFacts({ ...title, stats: null, expandedStatsRead: true }),
-    false,
-    'a completed expanded read with no parsed turn remained eligible for every refresh',
-  );
 });
 
 test('a later cache entry checkpoints even when the first render changed nothing', () => {

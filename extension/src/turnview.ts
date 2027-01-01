@@ -870,33 +870,6 @@ export function refreshWanted(now: {
   return now.glancedNow !== now.glancedBefore;
 }
 
-// Initial transcript-read byte budget across metadata candidates in one refresh.
-// Later refreshes continue filling session list metadata.
-export const GLANCE_BUDGET_BYTES = 8 * 1024 * 1024;
-
-// Takes candidates in caller order until their initial read costs reach the budget.
-// Each cost is the lesser of file size and initial window size.
-// Recovery reads beyond that initial window are not charged here.
-export function glanceBudget<T extends { size: number }>(
-  candidates: readonly T[],
-  windowBytes: number,
-  budget: number = GLANCE_BUDGET_BYTES,
-): T[] {
-  const out: T[] = [];
-  let spent = 0;
-  for (const c of candidates) {
-    const cost = Math.min(c.size, windowBytes);
-    // The first candidate is always taken, however large. A budget smaller than one window
-    // would otherwise glance at nothing for ever, and the rail would never fill at all.
-    if (out.length && spent + cost > budget) {
-      break;
-    }
-    out.push(c);
-    spent += cost;
-  }
-  return out;
-}
-
 // Explanation for an empty selected timeline.
 // Messages require workspace-folder, selection, draft, and loading facts.
 // Missing source-root and read-failure metadata cannot support more specific claims.

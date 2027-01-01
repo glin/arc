@@ -227,14 +227,6 @@ export function commitSubagentContext(state: SubagentContextState, before?: numb
   }
 }
 
-// Gives a subagent line its name once the record names the subagent.
-export function nameSubagentResult(state: SubagentContextState, key: string, name: string): void {
-  const entry = state.agents.find(([id]) => id === key)?.[1];
-  if (entry && name) {
-    entry.name = name;
-  }
-}
-
 // A compaction that summarizes earlier messages removes every result before it. Its request
 // read the pending results, so they were in context until it. The read reaches everything after
 // it, so an unread head no longer makes the figure partial.

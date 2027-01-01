@@ -167,7 +167,6 @@ import {
   abandonSessionDraft,
   rememberSessionAlias,
   resolveSessionAlias,
-  sessionAdoptionFor,
   sessionAdoptions,
   SESSION_ALIAS_LIFETIME_MS,
   SESSION_ALIAS_LIMIT,
@@ -187,7 +186,6 @@ import {
   handoffDraftText,
   responseLinkDraftText,
   NextTurnLine,
-  nextTurnStateAt,
   prospectiveNextTurn,
   selectedTier,
 } from './composerview.ts';
@@ -3149,10 +3147,10 @@ test('unsupported attachment refusal explains Claude support', () => {
 test('read attachment refusal names the unreadable file', () => {
   assert.equal(attachmentRefusal('read', 'report.zip'), 'report.zip could not be read.');
   assert.equal(
-    attachmentFailureNotice(new Error(attachmentRefusal('busy')), 'report.zip'),
+    attachmentFailureNotice(new Error(attachmentRefusal('busy'))),
     'Wait for the current attachments to finish.',
   );
-  assert.equal(attachmentFailureNotice(new Error('disk failure'), 'report.zip'), 'report.zip could not be read.');
+  assert.equal(attachmentFailureNotice(new Error('disk failure')), 'The file could not be read.');
 });
 
 test('a prompt typed while a turn runs goes to whichever queue will actually hold it', () => {
@@ -6419,11 +6417,17 @@ test('session aliases expire and retain only the newest provisional identities',
   assert.equal(aliases.has('draft-0'), false);
   assert.equal(aliases.has('draft-1'), false);
   assert.equal(resolveSessionAlias(aliases, 'draft-2', 3000), 'actual-2');
-  assert.deepEqual(sessionAdoptionFor(aliases, 'actual-2', 3000), {
-    provisional: 'draft-2',
-    durable: 'actual-2',
-  });
-  assert.equal(sessionAdoptionFor(aliases, 'missing', 3000), null);
+  assert.deepEqual(
+    sessionAdoptions(aliases, 3000).find((adoption) => adoption.durable === 'actual-2'),
+    {
+      provisional: 'draft-2',
+      durable: 'actual-2',
+    },
+  );
+  assert.equal(
+    sessionAdoptions(aliases, 3000).some((adoption) => adoption.durable === 'missing'),
+    false,
+  );
   assert.deepEqual(sessionAdoptions(aliases, 3000).at(-1), {
     provisional: `draft-${SESSION_ALIAS_LIMIT + 1}`,
     durable: `actual-${SESSION_ALIAS_LIMIT + 1}`,
@@ -7929,9 +7933,8 @@ test('a default pick that resolves to the model the last request ran reads the w
     '$0.31',
     'default resolves to the model already running, so the warm cache still prices',
   );
-  assert.equal(
-    nextTurnStateAt(figure, AT + 2 * 60_000),
-    'warm',
+  assert.ok(
+    figure?.cold && figure.coldAt !== null && figure.coldAt > AT + 2 * 60_000,
     'two minutes into a 1-hour cache reads warm, not the cold price the bug drew',
   );
 });
@@ -7948,12 +7951,9 @@ test('a default pick keeps a 5-minute cache warm and lets it expire on schedule'
     nextTurn: { ...FLOOR_BASIS, tier: '5m' },
   });
   const figure = composerView(state)?.nextTurn ?? null;
-  assert.equal(nextTurnStateAt(figure, AT + 60_000), 'warm', 'one minute into a 5-minute cache still reads warm');
-  assert.equal(
-    nextTurnStateAt(figure, AT + 6 * 60_000),
-    'cold',
-    'six minutes past a 5-minute cache reads cold on its own schedule',
-  );
+  assert.ok(figure?.warm && figure.cold && figure.coldAt !== null);
+  assert.ok(figure.coldAt > AT + 60_000, 'one minute into a 5-minute cache still reads warm');
+  assert.ok(figure.coldAt <= AT + 6 * 60_000, 'six minutes past a 5-minute cache reads cold on its own schedule');
 });
 
 test('a default pick that resolves to a different model than the last request ran still reads cold', () => {
@@ -8066,9 +8066,8 @@ test('an alias pick with more than one substring match in the recorded id still 
     '$0.13',
     'opus resolves to the model that just ran, so the warm one-hour cache still prices',
   );
-  assert.equal(
-    nextTurnStateAt(figure, AT + 2 * 60_000),
-    'warm',
+  assert.ok(
+    figure?.cold && figure.coldAt !== null && figure.coldAt > AT + 2 * 60_000,
     'two minutes into a 1-hour cache reads warm, not the cold price the ambiguous alias match drew',
   );
 });
@@ -8100,9 +8099,8 @@ test('a [1m] pick in an ambiguous list still reads the warm cache of the model i
     '$0.13',
     'opus[1m] resolves to the model that just ran, so the warm one-hour cache still prices',
   );
-  assert.equal(
-    nextTurnStateAt(figure, AT + 2 * 60_000),
-    'warm',
+  assert.ok(
+    figure?.cold && figure.coldAt !== null && figure.coldAt > AT + 2 * 60_000,
     'two minutes into a 1-hour cache reads warm, not the cold price the ambiguous alias match drew',
   );
 });
@@ -8137,9 +8135,8 @@ test('a dated snapshot pick reads warm when its resolved id carries a different 
     nextTurn: { ...FLOOR_BASIS, model: 'claude-haiku-4-5-20251001' },
   });
   const figure = composerView(state)?.nextTurn ?? null;
-  assert.equal(
-    nextTurnStateAt(figure, AT + 2 * 60_000),
-    'warm',
+  assert.ok(
+    figure?.cold && figure.coldAt !== null && figure.coldAt > AT + 2 * 60_000,
     'the same snapshot spelled in a different letter case is still the model that just ran',
   );
 });
@@ -8213,9 +8210,7 @@ test('the line calls a cold cache uncached', () => {
   assert.equal(figure.cold.statusTitle, 'Opus 5 cache lifetime: 1 hour');
 });
 
-test('the uncertain boundary and missing lifetime quote the conservative price', () => {
-  const figure = nextTurnOf();
-  assert.equal(nextTurnStateAt(figure, figure!.coldAt!), 'cold');
+test('a missing lifetime quotes the conservative price', () => {
   const bare = nextTurnOf({ tier: null });
   assert.equal(bare?.warm, null);
   assert.equal(bare?.cold?.price, '$6.20');
@@ -8235,20 +8230,13 @@ test('ordinary cache ages use the shared formatter away from the boundary', () =
 test('a compacted session is cold rather than a range', () => {
   const figure = nextTurnOf({ tier: null, readBack: false, afterCompaction: true });
   assert.ok(figure?.cold, 'a compacted session must carry a cold face');
+  assert.equal(figure.afterCompaction, true);
   assert.equal(figure.warm, null, 'nothing has cached the replacement, so no warm face is offered');
   assert.equal(figure.coldAt, null, 'a lifetime was invented for a session that bought none');
   assert.equal(figure.cold.price, '$6.20');
   // A cold compaction face has no elapsed cache-lifetime figure.
 
   assert.equal(figure.cold.trail, ', uncached');
-});
-
-test('the clock cannot move a compacted session off the cold face', () => {
-  const figure = nextTurnOf({ tier: null, afterCompaction: true });
-  for (const now of [0, AT, AT + 10 * 3_600_000]) {
-    assert.equal(nextTurnStateAt(figure, now), 'cold', 'the compacted face moved with the clock');
-  }
-  assert.equal(nextTurnStateAt(nextTurnOf({ tier: null }), AT), 'cold');
 });
 
 test('the next-turn popover keeps the current status and alternate cache estimate', () => {
@@ -8327,9 +8315,8 @@ test('the working never says floor to the reader', () => {
 
 test('a cache that has only been written says so, so the first turn does not read as wrong', () => {
   const figure = nextTurnOf({ readBack: false });
-  assert.equal(
-    nextTurnStateAt(figure, AT),
-    'warm',
+  assert.ok(
+    figure && figure.coldAt !== null && figure.coldAt > AT,
     'a cache written by the first request is not treated as cold because no request read it back',
   );
   assert.ok(figure?.warm && typeof figure.warm.trail !== 'string');
@@ -8355,20 +8342,17 @@ test('no line at all where the panel cannot work the starting price out', () => 
   assert.equal(draft?.nextTurn, null, 'a draft has re-presented nothing and still shows a price');
 });
 
-test('the clock alone decides which face is on the line', () => {
+test('a one-hour cache turns cold an hour after the request, less the tolerance', () => {
   const figure = nextTurnOf();
   const hour = figure!.coldAt!;
   assert.equal(hour, AT + 3_600_000 - figure!.tolerance);
-  assert.equal(nextTurnStateAt(figure, hour - 1), 'warm');
-  assert.equal(nextTurnStateAt(figure, hour), 'cold');
+  assert.ok(figure?.warm && figure.cold);
 });
 
 test('a figure with no recorded lifetime stays conservative', () => {
   const figure = nextTurnOf({ tier: null });
-  for (const now of [0, AT, AT + 10 * 3_600_000]) {
-    assert.equal(nextTurnStateAt(figure, now), 'cold');
-  }
-  assert.equal(nextTurnStateAt(null, AT), 'range', 'no figure at all is read as a state');
+  assert.equal(figure?.warm, null);
+  assert.equal(figure?.coldAt, null);
 });
 
 test('the starting price is quoted at the rate the session actually ran at', () => {
@@ -8400,8 +8384,7 @@ test('GPT-5.5 starting prices use the typical thirty-minute retention estimate',
   for (const model of ['gpt-5.5', 'gpt-5.5-2026-04-23']) {
     const figure = nextTurnOf({ model, provider: 'openai', tier: null });
     assert.equal(figure?.coldAt, AT + 30 * 60_000 - 90_000, model);
-    assert.equal(nextTurnStateAt(figure, AT + 4 * 60_000), 'warm', model);
-    assert.equal(nextTurnStateAt(figure, AT + 29 * 60_000), 'cold', model);
+    assert.ok(figure?.warm && figure.cold, model);
     assert.equal(figure?.cold?.price, '$6.20', 'estimated retention adds no cache-write charge');
   }
 });
@@ -9574,9 +9557,8 @@ test('the Prompt box remains warm four minutes after a supported Bedrock request
   ]) {
     const figure = nextTurnOf({ model, provider: 'amazon-bedrock', tokens: 100_000, window: 1_000_000, tier: null });
     assert.ok(figure?.warm, model);
-    assert.equal(nextTurnStateAt(figure, AT + 4 * 60_000), 'warm', model);
+    assert.ok(figure.cold, model);
     assert.equal(figure.coldAt, AT + 28.5 * 60_000);
-    assert.equal(nextTurnStateAt(figure, AT + 28.5 * 60_000), 'cold', model);
   }
 });
 

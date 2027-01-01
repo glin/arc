@@ -105,7 +105,6 @@ test('rail prerequisite rules have one browser-safe owner', () => {
     'railTimeSlot',
     'replaceToken',
     'sessionCount',
-    'withWhere',
   ]) {
     for (const source of [panel, rail]) {
       assert.doesNotMatch(
@@ -127,7 +126,7 @@ test('rail prerequisite rules have one browser-safe owner', () => {
   assert.match(turnsearch, /from ['"]\.\/view\/session-query\.ts['"]/);
   assert.doesNotMatch(
     turnsearch,
-    /export function (labelSuggestions|matchSessions|parseSessionQuery|queryToken|quoteQueryValue|replaceToken|withWhere)\s*\(/,
+    /export function (labelSuggestions|matchSessions|parseSessionQuery|queryToken|quoteQueryValue|replaceToken)\s*\(/,
   );
   assert.match(turnformat, /from ['"]\.\/view\/time\.ts['"]/);
   assert.doesNotMatch(turnformat, /export function (formatCompactRelative|formatRelative)\s*\(/);

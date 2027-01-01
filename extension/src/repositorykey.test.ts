@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import { test } from 'vitest';
 import { tempDir } from './temproot';
 import {
-  canonicalFolderKey,
   folderKeys,
   GIT_METADATA_BYTES,
   relatesToScope,
@@ -65,6 +64,9 @@ function layout(platform: Platform) {
 const expected = (platform: Platform, relative: string) =>
   platform === 'win32' ? `c:/work/${relative.toLowerCase()}` : `/Work/${relative}`;
 
+// The working folder of a launch in key form, or null when it does not resolve.
+const launchFolderKey = (...args: Parameters<typeof folderKeys>) => folderKeys(...args)?.folder ?? null;
+
 test.each(['win32', 'darwin', 'linux'] as const)('repository keys on %s follow the nearest repository', (platform) => {
   const { root, at, files } = layout(platform);
   const key = (...parts: string[]) => repositoryKeyRoot(at(...parts), platform, files);
@@ -93,11 +95,11 @@ test.each(['win32', 'darwin', 'linux'] as const)('repository keys on %s follow t
     'a path in other letter case',
   );
   assert.equal(
-    canonicalFolderKey(at('alias', 'SRC'), platform, files),
+    launchFolderKey(at('alias', 'SRC'), platform, files),
     platform === 'win32' ? 'c:/work/main/src' : '/Work/alias/SRC',
   );
   // A removed folder takes the real path of the nearest folder above it that resolves.
-  assert.equal(canonicalFolderKey(at('Alias', 'Gone', 'Deep'), platform, files), expected(platform, 'Main/Gone/Deep'));
+  assert.equal(launchFolderKey(at('Alias', 'Gone', 'Deep'), platform, files), expected(platform, 'Main/Gone/Deep'));
   // Only a regular file is read.
   const folded = (file: string) => (platform === 'win32' ? file.toLowerCase() : file);
   for (const file of [at('Fifo', '.git'), at('Main', '.git', 'worktrees', 'Dc', 'commondir')])
@@ -140,14 +142,14 @@ test.each(['win32', 'darwin', 'linux'] as const)(
     for (const file of [paths.join(real, 'Notes.txt', 'Job'), paths.join(fileLink, 'Job')]) {
       assert.equal(folderKeys(file, platform, files), null, file);
       assert.equal(repositoryKeyRoot(file, platform, files), null, file);
-      assert.equal(canonicalFolderKey(file, platform, files), null, file);
+      assert.equal(launchFolderKey(file, platform, files), null, file);
     }
     assertOwnedReads(platform, files, [link, real]);
     for (const file of [offline, '\\\\Offline\\Share\\Job'].slice(0, platform === 'win32' ? 2 : 1)) {
       const before = files.reached.length;
       assert.equal(folderKeys(file, platform, files), null, file);
       assert.equal(repositoryKeyRoot(file, platform, files), null, file);
-      assert.equal(canonicalFolderKey(file, platform, files), null, file);
+      assert.equal(launchFolderKey(file, platform, files), null, file);
       // The resolution reaches only the folder and the folders above it.
       for (const reached of files.reached.slice(before))
         assert.ok(
@@ -181,7 +183,7 @@ test.each(['win32', 'darwin', 'linux'] as const)(
     const { root, at, files } = layout(platform);
     const launch = (...parts: string[]) => [
       repositoryKeyRoot(at(...parts), platform, files)!,
-      canonicalFolderKey(at(...parts), platform, files)!,
+      launchFolderKey(at(...parts), platform, files)!,
     ];
     // A window that opened only a linked worktree reaches the main checkout and a sibling worktree.
     const worktree = repositoryScopeKeys([at('Side')], platform, files);
@@ -233,14 +235,14 @@ test('repository keys read the real filesystem of the host', () => {
   const form = (file: string) =>
     process.platform === 'win32' ? file.replaceAll('\\', '/').toLowerCase() : path.resolve(file);
   assert.equal(repositoryKeyRoot(path.join(linked, 'src'), process.platform), form(main));
-  assert.equal(canonicalFolderKey(path.join(linked, 'src'), process.platform), form(path.join(linked, 'src')));
+  assert.equal(launchFolderKey(path.join(linked, 'src'), process.platform), form(path.join(linked, 'src')));
   assert.equal(repositoryKeyRoot(path.join(main, 'gone'), process.platform), form(main));
-  assert.equal(canonicalFolderKey(path.join(main, 'gone'), process.platform), form(path.join(main, 'gone')));
+  assert.equal(launchFolderKey(path.join(main, 'gone'), process.platform), form(path.join(main, 'gone')));
   // A removed folder below a link to the main checkout resolves through the real path of the link.
   const alias = path.join(root, 'alias');
   fs.symlinkSync(main, alias, process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(repositoryKeyRoot(path.join(alias, 'gone'), process.platform), form(main));
-  assert.equal(canonicalFolderKey(path.join(alias, 'gone'), process.platform), form(path.join(main, 'gone')));
+  assert.equal(launchFolderKey(path.join(alias, 'gone'), process.platform), form(path.join(main, 'gone')));
   // A `.git` file larger than the read limit is malformed, also when its first bytes end in a gitdir line that names a
   // linked worktree.
   const padded = path.join(root, 'padded');

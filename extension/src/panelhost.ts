@@ -129,7 +129,6 @@ import {
   type SessionRunWitness,
   SESSION_PAGE_ERRORS,
   SESSION_PAGE_LIMITS,
-  RecordedReplies,
   type SessionCursorBody,
   type SessionListingRow,
   type SessionPageSource,
@@ -713,7 +712,6 @@ import {
   type ProjectSpendView,
   compressedSpendDisplayFiles,
   completeProjectSpendDisplayFiles,
-  projectSpendDisplayFiles,
   truncateProjectSpendView,
   pruneSpendFilesWithResult,
   projectSpendHistoryCutoff,
@@ -1067,8 +1065,6 @@ const TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024;
 const COMPRESSED_RETRY_MS = [10_000, 60_000, 600_000];
 const SEARCH_TAIL_BYTES = 16 * 1024 * 1024;
 const POLL_INTERVAL_MILLISECONDS = 5 * 1000;
-// A hidden panel does not poll, so a final response the transcript records late gets its own reads.
-const RECORDED_REPLY_RETRY_MS = 1_000;
 
 // Each source adapter owns the cursor for its next older page. The provider passes
 // it back to that adapter and drops it when the source revision changes.
@@ -5146,11 +5142,9 @@ export class PanelProvider implements vscode.Disposable {
       this.performanceOutput = performanceOutput ?? null;
       this.codeHighlighting = startCodeHighlighting();
       this.repositoryScope = this.createRepositoryScope(this.scopeGitRunner());
-      // A transcript append can record a final response that a turn Claude started by itself waits for.
-      this.watchScheduler = new BoundedTrailingScheduler(TRANSCRIPT_WAKE_MS, TRANSCRIPT_WAKE_MAX_MS, (event) => {
-        this.runPendingWatch(event);
-        this.settleRecordedReplies();
-      });
+      this.watchScheduler = new BoundedTrailingScheduler(TRANSCRIPT_WAKE_MS, TRANSCRIPT_WAKE_MAX_MS, (event) =>
+        this.runPendingWatch(event),
+      );
       this.projectSpendSaveScheduler = this.newProjectSpendSaveScheduler();
       this.compressedLoadPending = !!this.derivedCacheFile;
       // Each store read of the constructor adds the size of its file to `storeReadBytes:<store>`.
@@ -5311,7 +5305,6 @@ export class PanelProvider implements vscode.Disposable {
     if (this.discoveryRunTimer !== undefined) this.endDiscoveryRun('abort');
     this.fileAction?.abort();
     this.owedWalk = null;
-    this.recordedReplies?.clear();
     this.heldRailPayloads?.clear();
     this.heldSessionRows?.clear();
     this.heldHostRows = undefined;
@@ -5592,10 +5585,6 @@ export class PanelProvider implements vscode.Disposable {
     if (this.derivedCacheCheckpointTick) {
       clearTimeout(this.derivedCacheCheckpointTick);
       this.derivedCacheCheckpointTick = null;
-    }
-    if (this.recordedReplyRetry) {
-      clearTimeout(this.recordedReplyRetry);
-      this.recordedReplyRetry = null;
     }
     this.commitRepositories.dispose();
     if (this.derivedCacheCheckpointState.dirty && this.writeDerivedCache()) {
@@ -10358,9 +10347,6 @@ export class PanelProvider implements vscode.Disposable {
   >();
   private pendingResponsePosts = new Map<number, Array<() => void>>();
   private reconciledResponseOwners = new Map<number, string>();
-  // Final responses of turns Claude started by itself, waiting for a recorded turn to hold them.
-  private recordedReplies = new RecordedReplies();
-  private recordedReplyRetry: ReturnType<typeof setTimeout> | null = null;
   private pendingResponseOwners = new Map<
     number,
     { session: string; source: string; at: number; timer: ReturnType<typeof setTimeout> }
@@ -10435,37 +10421,6 @@ export class PanelProvider implements vscode.Disposable {
     this.postReply();
     if (this.showing === session || [...this.hostSessions.values()].includes(session))
       void this.completeSelectedWindow(session, this.selectionGeneration);
-  }
-
-  // A provider-originated turn has no response card. Its final response is held for reader
-  // review once a recorded turn of the session carries the same assistant message.
-  public noteRecordedReply(
-    session: string,
-    sourceId: string,
-    text: string,
-    saved: () => void,
-    wanted: () => boolean,
-    identity?: { provider: 'claude' | 'codex'; nativeTurnId?: string; ownerTurnId?: number },
-  ): void {
-    if (this.disposed) return;
-    if (this.recordedReplies.note(session, { sourceId, text, saved, wanted, ...identity }))
-      this.settleRecordedReplies();
-  }
-
-  // The panel's own reads omit final responses. Recovery shares one bounded source job
-  // across waiting sessions, whether or not a panel shows them.
-  public settleRecordedReplies(): void {
-    if (this.disposed) return;
-    const sessions = this.catalog?.sessions ?? this.authoritativeCatalog ?? [];
-    this.recordedReplies.poll(sessions);
-    // Repeat bounded reads while a live request still waits for its recorded response.
-    if (this.recordedReplyRetry) clearTimeout(this.recordedReplyRetry);
-    this.recordedReplyRetry = this.recordedReplies.sessions().length
-      ? setTimeout(() => {
-          this.recordedReplyRetry = null;
-          this.settleRecordedReplies();
-        }, RECORDED_REPLY_RETRY_MS)
-      : null;
   }
 
   public noteResponseEnded(session: string, outcome: import('./agentwire').TurnOutcome, turnId?: number): void {
@@ -12094,7 +12049,7 @@ export class PanelProvider implements vscode.Disposable {
   private openStagingOperation(
     browserSession: string,
     token: string,
-    owner: PanelHost | null,
+    owner: PanelHost,
     count?: number,
   ): PromptAssetStagingOperation {
     if (!token) {
@@ -12105,7 +12060,7 @@ export class PanelProvider implements vscode.Disposable {
       if (existing.browserSession !== browserSession) {
         throw new Error('The attachment operation does not match this session.');
       }
-      if (owner ? this.browserStagingOwners.get(token) !== owner : this.browserStagingOwners.has(token)) {
+      if (this.browserStagingOwners.get(token) !== owner) {
         throw new Error('The attachment operation belongs to another panel.');
       }
       return existing;
@@ -12119,9 +12074,7 @@ export class PanelProvider implements vscode.Disposable {
     }
     const operation = { browserSession, target };
     this.stagingOperations.set(token, operation);
-    if (owner) {
-      this.browserStagingOwners.set(token, owner);
-    }
+    this.browserStagingOwners.set(token, owner);
     void this.post({ type: 'fileStaging', session: browserSession, pending: true, token, count });
     if (target !== browserSession) {
       void this.post({ type: 'fileStaging', session: target, pending: true, token, count });
@@ -12129,12 +12082,12 @@ export class PanelProvider implements vscode.Disposable {
     return operation;
   }
 
-  private closeStagingOperation(token: string, owner: PanelHost | null): boolean {
+  private closeStagingOperation(token: string, owner: PanelHost): boolean {
     const operation = this.stagingOperations.get(token);
     if (!operation) {
       return false;
     }
-    if (owner ? this.browserStagingOwners.get(token) !== owner : this.browserStagingOwners.has(token)) {
+    if (this.browserStagingOwners.get(token) !== owner) {
       return false;
     }
     this.stagingOperations.delete(token);
@@ -13387,16 +13340,6 @@ export class PanelProvider implements vscode.Disposable {
       ...(this.deferredAssetDeletes[deliverySession] ?? []),
       { turnId: turnId ?? null, assets: [...carried] },
     ];
-  }
-
-  public recordDeliveredPromptTurn(session: string, turnId: number): void {
-    if (!this.attachmentStorageDir) {
-      return;
-    }
-    if (this.completedAssetTurns.delete(turnId)) {
-      return;
-    }
-    this.deferredAssetDeletes[session] = [...(this.deferredAssetDeletes[session] ?? []), { turnId, assets: [] }];
   }
 
   // `ended` names one turn a result closed, or every turn that an idle report settled or a Stop ended. `all` ends every
@@ -18165,12 +18108,6 @@ export class PanelProvider implements vscode.Disposable {
     return ordered;
   }
 
-  // Compare both explicit read markers and session watermarks.
-  // oxlint-disable-next-line eslint/no-unused-private-class-members -- Nothing reads this member. A source text test names it.
-  private readPrint(): string {
-    return JSON.stringify([this.saved.read, this.saved.readTo]);
-  }
-
   // Retain the last complete lifetime figures until a replacement read completes.
   private lifetimeDisplayFiles(now = Date.now()): readonly SpendRecordView[] {
     const held = this.lifetimeDisplayPick;
@@ -18186,10 +18123,7 @@ export class PanelProvider implements vscode.Disposable {
     )
       return held.picked;
     const picked = this.hostStep('lifetimeDisplayPick', () =>
-      this.compressedSpendPick(
-        sessionLifetimeDisplayFiles(this.projectSpendBusy(), this.projectSpendFiles, this.projectSpendVisibleFiles),
-        now,
-      ),
+      this.compressedSpendPick(sessionLifetimeDisplayFiles(this.projectSpendFiles, this.projectSpendVisibleFiles), now),
     );
     this.lifetimeDisplayPick = {
       files: this.projectSpendFiles,
@@ -19236,13 +19170,6 @@ export class PanelProvider implements vscode.Disposable {
       this.postDispatchedCostsIfMoved('hydrate');
       this.performanceCounters?.costLoadTurnEnded?.();
     });
-  }
-
-  // oxlint-disable-next-line eslint/no-unused-private-class-members -- Tests read this member.
-  private displayedProjectSpendFiles(): readonly SpendRecordView[] {
-    return this.compressedSpendPick(
-      projectSpendDisplayFiles(this.projectSpendBusy(), this.projectSpendFiles, this.projectSpendVisibleFiles),
-    );
   }
 
   private unknownProjectSpendSnapshot(): ProjectSpendView {

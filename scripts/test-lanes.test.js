@@ -7,6 +7,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { testFiles, classification, caseBudget, hasTag, hasSubprocessTag } = require('./test-classification.js');
 const { runChecks } = require('./typecheck-parallel.js');
+const { runLanes } = require('./test-lanes.mjs');
 const ts = require('../extension/test/source-parser.mjs');
 
 const repositoryRoot = path.join(__dirname, '..');
@@ -650,7 +651,7 @@ test('stages run sequentially and retain failures around a passing stage', async
   const first = new Promise((resolve) => {
     finish = resolve;
   });
-  const pending = defaults.runLanes([{ label: 'first' }, { label: 'second' }, { label: 'third' }], async ([entry]) => {
+  const pending = runLanes([{ label: 'first' }, { label: 'second' }, { label: 'third' }], async ([entry]) => {
     started.push(entry.label);
     if (entry.label === 'first') await first;
     return entry.label === 'second' ? [] : [entry.label];
@@ -688,7 +689,7 @@ test.each(['default', 'unit', 'integration'])('%s lanes publish child output bef
       log: () => {},
       logError: () => {},
     });
-  const pending = defaults.runLanes(selected, (entries, options) =>
+  const pending = runLanes(selected, (entries, options) =>
     run(
       entries,
       options,
@@ -2430,7 +2431,7 @@ test('lanes run at most four Vitest workers whatever the caller asks', async () 
   vi.stubEnv('VITEST_MAX_WORKERS', '8');
   const seen = [];
   try {
-    await defaults.runLanes(
+    await runLanes(
       [
         { label: 'wide', args: ['vitest.mjs', 'run', '--maxWorkers=8'] },
         { label: 'narrow', args: ['vitest.mjs', 'run', '--maxWorkers', '2'], env: { VITEST_MAX_WORKERS: '3' } },

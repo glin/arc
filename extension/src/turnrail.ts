@@ -190,29 +190,6 @@ export function groupBySession<T extends { sessionId: string }>(cards: T[]): T[]
   return order.flatMap((id) => cards.filter((c) => c.sessionId === id));
 }
 
-// Adds visible pinned sessions absent from the recent parse cut.
-// Pins extend the parse budget instead of evicting recent sessions.
-// The caller must exclude hidden sessions from the visible pool.
-export function withPinned<T extends { sessionId: string }>(
-  cut: T[],
-  visible: T[],
-  pinnedTop: ReadonlySet<string>,
-): T[] {
-  const have = new Set(cut.map((s) => s.sessionId));
-  return [...cut, ...visible.filter((s) => pinnedTop.has(s.sessionId) && !have.has(s.sessionId))];
-}
-
-// Excludes hidden sessions before choosing the parse cut, except the selected session.
-// Archiving the selected session therefore retains its timeline.
-// `railSessions` separately places its card in the archived group.
-export function hideSessions<T extends { sessionId: string }>(
-  sessions: T[],
-  hidden: ReadonlySet<string>,
-  pinned: string | null = null,
-): T[] {
-  return sessions.filter((s) => !hidden.has(s.sessionId) || s.sessionId === pinned);
-}
-
 // A session figure's warnings in the cost popover's order: wait, cache expiry, then cache writes.
 function sessionWarningWords(warnings: SessionStatChip['warnings']): string {
   const words = (warnings ?? []).flatMap((warning) =>

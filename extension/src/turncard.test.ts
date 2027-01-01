@@ -1,5 +1,6 @@
 // Turn-card tests keep local builders here. Shared builders live in turnfixtures.ts, and cross-module tests live in turnview.test.ts.
 
+import { spendTokens } from './agentspend.ts';
 import type { ClaudeStepRun } from './claudedenials';
 import { contextReadingHead } from './view/stat-detail';
 import { test, vi } from 'vitest';
@@ -37,6 +38,14 @@ function drawnTimeline(turns: readonly Turn[], compactions: readonly Compaction[
       preparesTurnId: value.preparesTurnId,
     })),
   ];
+}
+
+// Billed subagent tokens, or the result count of a subagent without billed usage.
+function agentTokensOf(turn: Turn): number {
+  return turn.agents.reduce(
+    (total, agent) => total + (agent.spend.length ? spendTokens(agent.spend) : (agent.tokens ?? 0)),
+    0,
+  );
 }
 
 test('a compaction that finished inside a turn is placed below that turn', () => {
@@ -256,7 +265,6 @@ import {
   logOf,
   withBlockedCalls,
   blockedWorkersOf,
-  agentTokensOf,
   askLine,
   averageContextPerRequest,
   canMarkRead,
@@ -277,7 +285,6 @@ import {
   durationWord,
   enumeratedCount,
   fileRowNames,
-  foldedChips,
   headlineFor,
   landingCard,
   leadingSymbol,
@@ -334,7 +341,6 @@ import type {
   TurnCard,
 } from './turncard.ts';
 import type { TurnStep } from './transcript.ts';
-import { answerPart, commentAnchorText } from './turncomments.ts';
 import { formatTokens, formatWhen, friendlyModel, modelLabels } from './turnformat.ts';
 import {
   COMPACTION_SAMPLES,
@@ -4303,10 +4309,6 @@ test('a card carries the figures the panel shows, and omits the ones with nothin
     card.chips.map((c) => c.label),
     ['$7.05+', '16% of 1M ctx (160k)', '2 files', '1 commit', '1 subagent'],
   );
-  assert.deepEqual(
-    foldedChips(card.chips).map((c) => c.label),
-    ['$7.05+', '16% of 1M ctx (160k)', '2 files', '1 commit', '1 subagent'],
-  );
   // The files figure tooltip includes file and line totals.
 
   assert.deepEqual(card.chips[2].detail.split('\n'), [
@@ -4338,10 +4340,6 @@ test('a card carries the figures the panel shows, and omits the ones with nothin
   );
   assert.deepEqual(
     empty.chips.map((c) => c.label),
-    ['<$0.01', 'no file changes'],
-  );
-  assert.deepEqual(
-    foldedChips(empty.chips).map((c) => c.label),
     ['<$0.01', 'no file changes'],
   );
 });
@@ -4508,7 +4506,7 @@ test('the files figure names the replaceAll, notebook and zero causes in their o
   ]);
 });
 
-test('the card draws one ordered row in both its open and folded states', () => {
+test('the card draws one ordered row of chips', () => {
   // Open and folded cards preserve figure order. Closing action and question rows add no figures.
 
   const loaded = toCard(
@@ -4557,10 +4555,6 @@ test('the card draws one ordered row in both its open and folded states', () => 
     loaded.chips.map((c) => c.label),
     ['$7.05+', '16% of 1M ctx (160k)', '1 file', '1 commit', '1 subagent'],
   );
-  assert.deepEqual(
-    foldedChips(loaded.chips).map((c) => c.label),
-    ['$7.05+', '16% of 1M ctx (160k)', '1 file', '1 commit', '1 subagent'],
-  );
   // The files figure carries both added and removed line counts.
 
   assert.deepEqual([loaded.chips[2].kind, loaded.chips[2].added, loaded.chips[2].removed], ['diff', 80, 12]);
@@ -4583,10 +4577,6 @@ test('the card draws one ordered row in both its open and folded states', () => 
   );
   assert.deepEqual(
     cheap.chips.map((c) => c.label),
-    ['1 file'],
-  );
-  assert.deepEqual(
-    foldedChips(cheap.chips).map((c) => c.label),
     ['1 file'],
   );
 });
@@ -10268,11 +10258,6 @@ test('a compaction says why it ran, what it cost and how long it took', () => {
   assert.equal(card.chips[0].detail.split('\n')[1], '  631k of context sent · 14k summary written');
   assert.match(card.chips[0].detail, /Claude Code records no usage for a compaction, so this cost is an estimate\./);
   assert.match(card.chips[0].detail, /Estimated from API list prices\. Your actual charge can differ/);
-  // A compaction draws the same row whether it is open or shut.
-  assert.deepEqual(
-    foldedChips(card.chips).map((c) => c.label),
-    ['$0.68'],
-  );
 });
 
 test('a compaction card names a refusal trigger and any other recorded trigger', () => {
@@ -10620,7 +10605,7 @@ test('every message the agent sent while the turn ran reaches the card, oldest f
   );
   for (const answer of answers) {
     assert.equal(
-      commentAnchorText(card, answerPart(answer.answerIndex!)),
+      card.earlierAnswers[answer.answerIndex!].summary,
       answer.text,
       'a note written before this section existed now resolves to a different answer',
     );
@@ -10699,7 +10684,7 @@ test('sorting the section renumbers nothing, and leaves the record it was built 
 
   for (const said of backwards.saidMessages) {
     assert.equal(
-      commentAnchorText(backwards, answerPart(said.answerIndex!)),
+      backwards.earlierAnswers[said.answerIndex!].summary,
       said.text,
       'the sort renumbered the answers, so every note left on one now names another',
     );

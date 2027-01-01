@@ -29,8 +29,6 @@ import {
   isInside,
   projectsRoot,
   validRelationshipEvidence,
-  sessionOutcomeOf,
-  sessionStatFactsOf,
   type AgentKind,
   type RelationshipRejection,
   type SavedClaudeOpening,
@@ -40,7 +38,6 @@ import {
   type FileRevision,
   type HumanPromptScan,
   type SessionFile,
-  type SessionRead,
   type SessionStatFacts,
   type BackgroundCommand,
   type TurnOutcome,
@@ -1239,35 +1236,11 @@ export class DerivedCacheCheckpointState {
   }
 }
 
-export function enrichDerivedTitleEntry(entry: DerivedTitleEntry, read: SessionRead): DerivedTitleEntry {
-  if (entry.metadataWindow?.exhausted) {
-    const { exhaustedRule: _rule, ...window } = entry.metadataWindow;
-    entry = { ...entry, metadataWindow: { ...window, exhausted: false } };
-  }
-  if (entry.stats !== null && entry.outcome !== null) {
-    return entry;
-  }
-  const stats = entry.stats ?? sessionStatFactsOf(read);
-  const outcome = entry.outcome ?? sessionOutcomeOf(read);
-  if (stats === entry.stats && outcome === entry.outcome) {
-    return entry;
-  }
-  return { ...entry, stats, outcome };
-}
-
 // The metadata recovery rule an exhausted entry was read under. An entry exhausted under an earlier rule is read again.
 export const METADATA_EXHAUSTED_RULE = 2;
 
 export function metadataRecoveryExhausted(entry: DerivedTitleEntry): boolean {
   return entry.metadataWindow?.exhausted === true && entry.metadataWindow.exhaustedRule === METADATA_EXHAUSTED_RULE;
-}
-
-export function derivedTitleNeedsRailFacts(entry: DerivedTitleEntry): boolean {
-  return (
-    (unresolvedMetadata(entry) && entry.expandedStatsRead !== true && !metadataRecoveryExhausted(entry)) ||
-    entry.starts === undefined ||
-    entry.foldedLabel === undefined
-  );
 }
 
 export function railEnrichmentNeeds(
@@ -2038,22 +2011,6 @@ function claudeRelationshipCursor(value: unknown, sessionId: string): boolean {
         Array.isArray(references) && references.every((reference) => childReference(reference, sessionId)),
     )
   );
-}
-
-export function sameClaudeChildReferenceCaches(
-  left: ReadonlyMap<string, ClaudeChildReferenceCacheEntry>,
-  right: ReadonlyMap<string, ClaudeChildReferenceCacheEntry>,
-): boolean {
-  if (left.size !== right.size) {
-    return false;
-  }
-  for (const [file, entry] of left) {
-    const peer = right.get(file);
-    if (!peer || JSON.stringify(entry) !== JSON.stringify(peer)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export interface DerivedCacheSources {

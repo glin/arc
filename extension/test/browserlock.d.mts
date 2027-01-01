@@ -15,19 +15,6 @@ export interface BrowserLockWait {
   waitedMs: number;
 }
 
-// The rejection when the wait reaches its deadline.
-export interface BrowserLockTimeout extends Error {
-  code: 'ARC_LOCK_TIMEOUT';
-  owner: BrowserLockOwner | null;
-  held: boolean;
-  ahead: number;
-}
-
-// The rejection when the signal aborts the wait.
-export interface BrowserLockCancelled extends Error {
-  code: 'ARC_LOCK_CANCELLED';
-}
-
 interface BrowserLockOptions {
   deadlineMs?: number;
   label?: string;

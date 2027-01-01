@@ -4852,6 +4852,12 @@ test('next-turn cost chip opens cold detail after a closed cache crosses its bou
     const detail = (await page.locator('#chippop').textContent()) || '';
     assert.match(detail, /uncached/, `the closed cost chip retained warm detail: ${detail}`);
     assert.match(detail, /With a warm cache/, `the cold cost chip kept the warm comparison: ${detail}`);
+    // The request is recent enough to keep the line warm, so only the compaction can turn it cold.
+    const recent = coldAt - 10 * 60_000;
+    await post(page, nextTurnPayload('warm', recent));
+    await page.waitForFunction(() => document.querySelector('.cnextturn')?.getAttribute('data-state') === 'warm');
+    await post(page, nextTurnPayload('compacted', recent));
+    await page.waitForFunction(() => document.querySelector('.cnextturn')?.getAttribute('data-state') === 'cold');
   } finally {
     await browser.close();
   }

@@ -298,7 +298,6 @@ import {
   aggregateUsageEvents,
   type UsageEvent,
   completeProjectSpendDisplayFiles,
-  projectSpendDisplayFiles,
   prepareProjectSpendViewSteps,
   prepareProjectSpendView,
   truncateProjectSpendView,
@@ -310,7 +309,6 @@ import {
   publicProjectSpendPrice,
   projectSpendHistoryCutoff,
   projectSpendOfferDecision,
-  projectSpendSourceOfferDue,
   PROJECT_SPEND_PARSER_GENERATIONS,
   PROJECT_SPEND_SAVE_MAX_MS,
   PROJECT_SPEND_SAVE_MS,
@@ -8109,7 +8107,7 @@ function completeDiscoveryHarness(
     const watchDirs = ${scope.productionWatchDirs ? 'productionWatchDirs' : '() => []'}; const readThreadNames = (_path, names) => names;
     const codexSessionIndexPath = () => 'index'; let spendFileVersion = () => 'unchanged';
     let spendSourceSignature = () => ''; let listingSignature = () => 'catalog';
-    let projectSpendSourceOfferDue = () => false; const normalizeFsPath = ${scope.productionNormalizeFsPath ? 'productionNormalizeFsPath' : '(value) => value'};
+    const normalizeFsPath = ${scope.productionNormalizeFsPath ? 'productionNormalizeFsPath' : '(value) => value'};
     const trustedListedRevisions = () => new Map(); const sessionStatusOf = () => new Map();
     let refreshWanted = () => true; let statusMoved = () => false; let openChildrenKey = () => ''; const openChildCounts = () => new Map();
     const agentsWithNewTurns = (seen) => ({ seen, agents: [] }); const drawnSessionCards = (cards) => cards;
@@ -8246,7 +8244,6 @@ function completeDiscoveryHarness(
       useSessionStats(build) { sessionStatsFromFacts = build; }
       useListingSignature(sign) { listingSignature = sign; }
       useSpendSignature(sign) { spendSourceSignature = sign; }
-      useSpendOfferGate(gate) { projectSpendSourceOfferDue = gate; }
       useSnapshotPrice(price) { publicProjectSpendPrice = price; }
       ${body}
     }`,
@@ -16063,7 +16060,6 @@ function titlePublicationHarness(
   provider.useRefreshGate(refreshWanted);
   provider.useListingSignature(listingSignature);
   provider.useSpendSignature(spendSourceSignature);
-  provider.useSpendOfferGate(projectSpendSourceOfferDue);
   provider.useRailPayload(railPayload);
   provider.sendToHost = (_host: unknown, message: any) => {
     provider.messages.push(
@@ -18163,7 +18159,6 @@ function bumpedCatalogHarness(
       readRolloutStat: () => null,
       staleMetas: () => [],
       discoverClaudeSessionSpendSources: () => [],
-      sameClaudeChildReferenceCaches: () => true,
       sameSessionRevision,
       codexTitleFor,
       ...scope,
@@ -31319,7 +31314,6 @@ test.each(['claude', 'codex'] as const)(
         codexWalk.push({ ...other, agent });
       }
       provider.showing = other.sessionId;
-      provider.useSpendOfferGate(() => true);
       provider.useSpendSignature(() => 'new session');
       vi.setSystemTime(now);
       await provider.refresh(true);
@@ -36173,7 +36167,7 @@ function readCounts(provider: any): void {
 }
 
 test('opening a session leaves the rail to the render that selection asked for', async () => {
-  const owed = railPostHarness(['show', 'saveState', 'readPrint', 'settleRailSeed']);
+  const owed = railPostHarness(['show', 'saveState', 'settleRailSeed']);
   readCounts(owed);
   let finishOwed!: () => void;
   owed.refresh = () =>
@@ -36193,7 +36187,7 @@ test('opening a session leaves the rail to the render that selection asked for',
   await vi.waitFor(() => assert.equal(owed.rails().length, 1));
   assert.equal(owed.railSeedSkipped, false);
 
-  const provider = railPostHarness(['show', 'saveState', 'readPrint', 'settleRailSeed']);
+  const provider = railPostHarness(['show', 'saveState', 'settleRailSeed']);
   readCounts(provider);
   let finishSelection!: () => void;
   provider.refresh = () =>
@@ -38440,7 +38434,6 @@ function recordPosts(provider: any, order: string[]): void {
 test('a refresh posts the render the panel paints from before it offers a spend source', async () => {
   const provider = paintHarness(['scheduleProjectSpendIndex']);
   const order: string[] = [];
-  provider.useSpendOfferGate(() => true);
   provider.useSpendSignature(() => 'changed source');
   provider.queueProjectSpendIndex = () => {
     order.push('spend sources offered');
@@ -39401,7 +39394,6 @@ function spendOfferHarness(scope: Record<string, unknown> = {}, methods: string[
       'cancelProjectSpendOffers',
       'projectSpendBusy',
       'projectSpendSources',
-      'displayedProjectSpendFiles',
       'ensureProjectSpendWorkspace',
       'dispose',
       'disposeOwned',
@@ -39413,7 +39405,6 @@ function spendOfferHarness(scope: Record<string, unknown> = {}, methods: string[
       saveSpendLedger: () => {},
       discoverCodexSpendSources: () => [],
       completeProjectSpendDisplayFiles,
-      projectSpendDisplayFiles,
       projectSpendWorkspace: (folders: string[]) => folders[0] ?? null,
       MULTI_ROOT_SPEND_WORKSPACE_PREFIX: 'multi:',
       loadSpendLedger: () => ({ files: [], completeFiles: [] }),
@@ -41681,12 +41672,8 @@ test('a ledger save whose timer fired before hydration runs after a hydration th
   }
 });
 
-test('a restart with an unfinished ledger keeps its settled figures until the offer has run', async () => {
+test('a restart keeps Project cost busy until the queued offer runs', async () => {
   const provider = spendOfferHarness();
-  const resumable = [{ file: 'one.jsonl' }, { file: 'half-read.jsonl' }];
-  const complete = [{ file: 'one.jsonl' }];
-  provider.projectSpendFiles = resumable;
-  provider.projectSpendVisibleFiles = complete;
   let queued = false;
   provider.queueProjectSpendIndex = () => {
     queued = true;
@@ -41694,20 +41681,10 @@ test('a restart with an unfinished ledger keeps its settled figures until the of
 
   // A restored tab reads busy state before the scheduled offer runs.
   markedOffer(provider, 'restart');
-  assert.equal(
-    provider.projectSpendBusy(),
-    true,
-    'a waiting offer reports a settled ledger, so Project cost draws partial totals it then takes back',
-  );
-  assert.deepEqual(
-    provider.displayedProjectSpendFiles(),
-    complete,
-    'Project cost drew the half-read totals a restart resumed from, with no word that it is working',
-  );
+  assert.equal(provider.projectSpendBusy(), true, 'Project cost should stay busy while the offer waits');
 
   await vi.waitFor(() => assert.equal(queued, true));
   assert.equal(provider.projectSpendBusy(), false, 'the offer never let go of the ledger');
-  assert.deepEqual(provider.displayedProjectSpendFiles(), resumable);
 });
 
 test('a cold start completes its session render before it restores Project cost', async () => {
@@ -48008,7 +47985,7 @@ test('the lifetime figures a pass built from settled files do not outlive the pa
 });
 
 test('read saves and unchanged rail posts skip payload builds', async () => {
-  const provider = railPostHarness(['saveState', 'readPrint']);
+  const provider = railPostHarness(['saveState']);
   let wordings = 0;
   provider.useRailPayload(() => ({ rail: [`wording ${wordings++}`] }));
   const rows = [
@@ -50787,7 +50764,6 @@ const PROJECT_SPEND_SNAPSHOT_METHODS = [
   'invalidateProjectSpendSnapshot',
   'scheduleProjectSpendBuild',
   'cancelProjectSpendRebuild',
-  'displayedProjectSpendFiles',
 ];
 
 function snapshotSpendFile(dollars: number, date = '2026-10-21', requests = 1): SpendFileIndex {
@@ -50848,7 +50824,6 @@ function projectSpendSnapshotHarness(scope: Record<string, unknown> = {}, extraM
       prepareProjectSpendViewSteps,
       projectSpendWindows,
       completeProjectSpendDisplayFiles,
-      projectSpendDisplayFiles,
       truncateProjectSpendView,
       projectSpendHistoryCutoff,
       publicProjectSpendPrice,

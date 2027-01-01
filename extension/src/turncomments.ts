@@ -12,7 +12,6 @@ export {
   commentsFor,
   commentsOn,
   firstCellOf,
-  laterPromptPart,
   markName,
   noteName,
   NOTE_NAME_LIMIT,
@@ -150,48 +149,6 @@ export function applyComment(held: readonly TurnComment[], op: unknown): TurnCom
     next[index] = comment;
   }
   return normalizeComments(next);
-}
-
-export type QuoteStanding = 'standing' | 'moved' | 'unknown';
-const flattened = (text: string): string => text.replace(/\s+/g, ' ').trim();
-
-export function commentAnchorText(
-  card: {
-    prompt: string;
-    delegation?: string;
-    summary: string;
-    earlierAnswers: { summary: string }[];
-    laterPrompts: { text: string }[];
-    saidMessages?: { id: string; text: string }[];
-  },
-  part: CommentPart,
-): string | null {
-  if (part === 'prompt') {
-    return card.prompt || card.delegation || null;
-  }
-  if (part === 'summary') {
-    return card.summary || null;
-  }
-  if (part.startsWith('prompt:')) {
-    return card.laterPrompts[Number(part.slice('prompt:'.length))]?.text || null;
-  }
-  if (part.startsWith('said:')) {
-    const id = part.slice('said:'.length);
-    return (card.saidMessages || []).find((message) => message.id === id)?.text || null;
-  }
-  return card.earlierAnswers[Number(part.slice('answer:'.length))]?.summary || null;
-}
-
-export function quoteStanding(quote: string, text: string | null): QuoteStanding {
-  if (text === null) {
-    return 'unknown';
-  }
-  const uncut = quote.endsWith(COMMENT_CUT) ? quote.slice(0, -COMMENT_CUT.length) : quote;
-  const wanted = flattened(uncut);
-  if (!wanted) {
-    return 'unknown';
-  }
-  return flattened(text).includes(wanted) ? 'standing' : 'moved';
 }
 
 export function emitComments(comments: readonly TurnComment[], sessionId: string, now: number = Date.now()): string {

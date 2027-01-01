@@ -91,7 +91,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `uris.ts` | Read-only URI schemes used by diff editors | yes |
 | `externalopen.ts` | Binary-document eligibility for external opening, executable and text exclusions, and bounded regular-file sampling | no |
 | `config.ts` | Reads and writes extension settings through `vscode` | yes |
-| `store.ts` | Snapshot manifests, path matching, current-file comparison, expiry, lazy cache partition ownership, and conservative folderless retention | no |
+| `store.ts` | Snapshot manifests, current-file comparison, expiry, lazy cache partition ownership, and conservative folderless retention | no |
 | `agentpaths.ts` | Resolves the Claude Code and Codex homes from their process environment and home-directory fallbacks | no |
 | `claudeskillpath.ts` | Finds a Claude skill's `SKILL.md` in the session's project skills folder, then the reader's Claude skills folder | no |
 | `transcript.ts` | Shared transcript byte windows, Claude records, consumed-prefix evidence and read accounting, resumable parent-owned relationship reduction, subagent sidecar parsing by file stamp, shell receipt validation, local link candidates for opening and copying paths, the tool-result kinds each Claude request read, the heredoc and here-string regions of a command, and local video classification | no |
@@ -125,12 +125,12 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `codexrejection.ts` | Reads the commands that Codex rejected before they ran from the output of the script that asked for them | no |
 | `codexhistory.ts` | Codex semantic-page, target-turn and forward-checkpoint adapter, the search for the service tier before a window or page, bounded display-model recovery, and bounded raw parent/child commit ownership coverage | no |
 | `historypages.ts` | Per-session older-history pages, finished turns and compactions displaced from an accepted window of a session that a panel shows, the retention budget, the far page of a bookmark jump, its gap and the pages before it, and the older-turns controls | no |
-| `turnview.ts` | Saved panel state, parse budgets, list selection, empty states, and re-exports | no |
+| `turnview.ts` | Saved panel state, the turn budget across parsed sessions, list selection, empty states, and re-exports | no |
 | `turncard.ts` | Reduces a turn to the card the panel draws, places each compaction below the turn that holds or follows from it, merges each child's recorded files and commits into the card's own rows with the child's session, names each commit's repository and branch, and re-exports shared card-menu projections, turn status rules, and delegated prompt text | no |
 | `turncomments.ts` | Normalizes, stores, and emits comments, then re-exports shared comment rules | no |
 | `turnbookmarks.ts` | Normalizes the saved bookmarks and applies one change | no |
 | `bookmarkreadahead.ts` | The pointed row of a bookmark list, the read of its turn before the press, and the page that a jump takes from it | no |
-| `turnread.ts` | Owns unread counts, completed identity mapping admission, retained-tail decisions, and current records for each session, then re-exports shared read rules | no |
+| `turnread.ts` | Owns unread counts, completed identity mapping admission, the fingerprint of a retained byte range, and current records for each session, then re-exports shared read rules | no |
 | `turnrail.ts` | Host session rows and ordering, the session that started each dispatched or subagent row, and re-exports of shared session list projections | no |
 | `turnsearch.ts` | Host turn-content search and snippets using full scoped catalog identity resolution and re-exports shared session-query rules and projections | no |
 | `turnformat.ts` | Formats host-only time, duration, size, tokens, and model names, with display names from the CLIs' model lists first, and re-exports shared relative-time rules | no |
@@ -237,7 +237,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/resume.ts` | Browser-safe terminal resume command for each supported agent, and the session identities that may not become one | no |
 | `domain/identity.ts` | Browser-safe product, extension, storage, package, and scheme identifiers, re-exported by `identity.ts` | no |
 | `domain/session-link.ts` | Browser-safe response session link parsing and formatting, native context masks, exact target resolution, and pending target admission | no |
-| `domain/session-query.ts` | Compares query contexts and decides what each context post carries. Owns browser-safe session-query grammar, quoting, caret tokens, native session identity alternatives, catalog-backed prefix resolution, and capability requirements. Owns metadata-only listing predicates and terms for cost, cache expiry, status, and caller-answered cache. Defines the panel agent-run fact for pinned and labelled sessions, matching, and content-search eligibility. | no |
+| `domain/session-query.ts` | Compares query contexts and decides what each context post carries. Owns browser-safe session-query grammar, quoting, caret tokens, native session identity alternatives, catalog-backed prefix resolution, and capability requirements. Owns metadata-only listing predicates and terms for cost, cache expiry, status, and caller-answered cache. Defines the panel agent-run fact for pinned and labelled sessions, and matching. | no |
 | `domain/session-setups.ts` | Browser-safe pinned setup records, value checks, and recent setup limits | no |
 | `domain/export-model.ts` | Browser-safe captured session contracts | no |
 | `domain/export-limits.ts` | Capture and static viewer admission limits | no |
@@ -263,7 +263,6 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `view/rail.ts` | Browser-safe session list preferred width, effective viewport bounds, keyboard resize decisions, group-list identities, bucket, section, grouping, sort, density, time-slot, count, label-chip count, cache-mark, figure, hover-box, drawn-row, row-id, and clock-tick projections, and the pin and archive glyphs the session list card and the session heading share, with the pencil glyph beside them | no |
 | `view/session-query.ts` | Browser-safe label suggestions, unknown search-area wording, identity resolution notes, and the cost and cache-expiry invalid-value notes | no |
 | `view/stat-detail.ts` | Browser-safe cost-line suffix shared by host and panel renderers, including cached-input share and request scale. Selects which line-count figures appear. Defines the subagent-row figures sent over the wire | no |
-| `view/export-facts.ts` | Browser-safe readable labels and exact captured values with shared figure formatting | no |
 | `view/idle-compaction.ts` | Browser-safe idle compaction setting values, defaults, sizes, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |
 | `view/response-texts.ts` | Browser-safe choice of the texts that a card's response draws, and the Markdown that Copy Response copies from them | no |
 | `view/timeline-layout.ts` | Browser-safe Timeline layout values, defaults, dialog wording, normalization of hand-typed settings, and save-refusal messages | no |

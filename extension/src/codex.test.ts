@@ -1,3 +1,4 @@
+import { turnKey } from './turnread.ts';
 import { estimateCost } from './pricing';
 import { selectedWindowContainsRecordedTurn } from './composerview.ts';
 import { sessionCostProjection, sessionCostUsageOf, stepCode, stepLine } from './turncard';
@@ -238,7 +239,6 @@ import {
   codexAgentSpendReader,
   codexAgentSpendVersion,
   codexSpendIndex,
-  readCodexDispatchedSpend,
   readCodexDispatchedSpendQuantum,
   retainCodexDispatchSpendRoots,
   scanForCodexPerson,
@@ -312,7 +312,6 @@ import {
   candidateGitRunner,
   turn as fixtureTurn,
 } from './turnfixtures.ts';
-import { retainedTurnLimit, turnKey } from './turnread.ts';
 import {
   currentContextOf,
   composerRuntimeBySession,
@@ -2418,6 +2417,25 @@ const claudePrintResult = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+// Drives the dispatched spend read to completion, as the worker does across its slices.
+function dispatchedSpend(
+  files: readonly string[],
+  children: Parameters<typeof readCodexDispatchedSpendQuantum>[1],
+  now: number,
+) {
+  for (;;) {
+    const read = readCodexDispatchedSpendQuantum(
+      files[0],
+      children,
+      now,
+      { bytes: Infinity, ms: Infinity },
+      () => {},
+      () => {},
+    );
+    if (!read.pending) return read.spend;
+  }
+}
+
 function claudeCommandCompleted(
   second: number,
   id = `exec-claude-${second}`,
@@ -3413,7 +3431,7 @@ test('the incremental reducer replaces a persisted incomplete result with comple
 test('a Codex child spend read includes Claude work it launched through the shell', () => {
   const file = writeRollout(turnWithClaudeCommands(claudeCommandCompleted(4)));
   const spend = readCodexAgentSpend(file);
-  const dispatched = readCodexDispatchedSpend([file], [], Date.now() + 6000);
+  const dispatched = dispatchedSpend([file], [], Date.now() + 6000);
   assert.equal(dispatched.partial, false);
   assert.deepEqual(dispatched.models, spend.models);
   assert.equal(spend.found, true);
@@ -3434,7 +3452,7 @@ test('a Codex child spend marks a pending linked Claude result as nested partial
   assert.equal(incomplete.found, true);
   assert.equal(incomplete.partial, true);
   assert.equal(
-    readCodexDispatchedSpend(
+    dispatchedSpend(
       [writeRollout(turnWithClaudeCommands(claudeCommandCompleted(4, 'missing-result', '{"type":"result"')))],
       [],
       Date.now() + 6000,
@@ -6270,7 +6288,7 @@ test('a new Codex message does not shrink away turns already read from the selec
   );
 });
 
-test('a new Codex turn at the turn limit keeps every turn already shown', () => {
+test('a new Codex turn past the turn limit drops the oldest turn', () => {
   const turn = (n: number) => [
     event('task_started', n * 3 + 1, { turn_id: `turn-${n}` }),
     event('user_message', n * 3 + 2, { message: `message ${n}` }),
@@ -6279,14 +6297,6 @@ test('a new Codex turn at the turn limit keeps every turn already shown', () => 
   const file = writeRollout([meta(), ...turn(1), ...turn(2), ...turn(3)]);
   const first = readCodexSession(file, 'sess', { maxTurns: 3 });
   assert.equal(first.turnLimitReached, false);
-  const retained = {
-    identity: 'sess',
-    size: fs.statSync(file).size,
-    bytes: first.readBytes,
-    maxTurns: 3,
-    turnKeys: first.turns.map(turnKey),
-    fingerprint: 'fixture',
-  };
 
   fs.appendFileSync(
     file,
@@ -6299,16 +6309,8 @@ test('a new Codex turn at the turn limit keeps every turn already shown', () => 
   assert.deepEqual(
     capped.turns.map((item) => item.prompt),
     ['message 2', 'message 3', 'message 4'],
-    'the fixture no longer reaches the parser limit and displaces the oldest shown turn',
+    'the parser limit did not displace the oldest turn',
   );
-  const expanded = readCodexSession(file, 'sess', {
-    maxTurns: retainedTurnLimit(3, capped.turns.map(turnKey), retained),
-  });
-  assert.deepEqual(
-    expanded.turns.map((item) => item.prompt),
-    ['message 1', 'message 2', 'message 3', 'message 4'],
-  );
-  assert.equal(expanded.turnLimitReached, false);
 });
 
 test('newest-turn discovery continues across every chunk needed for its boundary', async () => {
@@ -12646,10 +12648,10 @@ test.each([false, true])(
     );
     scan = scanForCodexPerson(file, fs.statSync(file).size, scan);
     assert.equal(scan.person, false);
-    assert.equal(readCodexDispatchedSpend([file], [], Date.now() + 6000).person, false);
+    assert.equal(dispatchedSpend([file], [], Date.now() + 6000).person, false);
     fs.appendFileSync(file, JSON.stringify(event('user_message', 8, { message: 'please continue' })) + '\n');
     assert.equal(scanForCodexPerson(file, fs.statSync(file).size, scan).person, true);
-    assert.equal(readCodexDispatchedSpend([file], [], Date.now() + 6000).person, true);
+    assert.equal(dispatchedSpend([file], [], Date.now() + 6000).person, true);
   },
 );
 
@@ -12720,7 +12722,7 @@ test.each(['event', 'response'])(
       scan = scanForCodexPerson(session.file, fs.statSync(session.file).size, scan, id);
       if (index < 2) continue;
       for (const now of [Date.now(), Date.now() + 6000]) {
-        const spend = readCodexDispatchedSpend([session.file], [], now);
+        const spend = dispatchedSpend([session.file], [], now);
         assert.equal(
           agentRunAnswer(session.agentRun === true, id, new Set(), false, true, edge.owned || spend.person),
           true,
@@ -12827,7 +12829,7 @@ test.each(['cli', 'vscode'])(
     scan = scanForCodexPerson(file, fs.statSync(file).size, scan);
     assert.equal(scan.person, true);
     assert.equal(scanForCodexPerson(file, fs.statSync(file).size, scan).person, true);
-    assert.equal(readCodexDispatchedSpend([file], [], Date.now() + 6000).person, true);
+    assert.equal(dispatchedSpend([file], [], Date.now() + 6000).person, true);
     assert.equal(agentRunAnswer(true, UUID_A, new Set(), false, true, scan.person), false);
   },
 );
@@ -12868,7 +12870,7 @@ test.each([
   const file = writeRollout(records);
   const scan = scanForCodexPerson(file, fs.statSync(file).size);
   assert.equal(scan.person, false);
-  assert.equal(readCodexDispatchedSpend([file], [], Date.now() + 6000).person, false);
+  assert.equal(dispatchedSpend([file], [], Date.now() + 6000).person, false);
   assert.equal(agentRunAnswer(true, UUID_A, new Set(), false, true, scan.person), true);
 });
 
@@ -12914,7 +12916,7 @@ test.each(
       }
     }
     assert.equal(agentRunAnswer(true, UUID_A, new Set(), false, true, scan.person), true);
-    const spend = readCodexDispatchedSpend([file], [], Date.now() + 6000);
+    const spend = dispatchedSpend([file], [], Date.now() + 6000);
     assert.equal(agentRunAnswer(true, UUID_A, new Set(), false, true, spend.person), true);
     assert.equal(scan.person, spend.person);
     assert.equal(
@@ -12952,14 +12954,7 @@ test.each(['outside turn', 'genuine turn'])(
     scan = scanForCodexPerson(file, fs.statSync(file).size, scan);
     assert.equal(agentRunAnswer(true, UUID_A, new Set(), false, true, scan.person), false);
     assert.equal(
-      agentRunAnswer(
-        true,
-        UUID_A,
-        new Set(),
-        false,
-        true,
-        readCodexDispatchedSpend([file], [], Date.now() + 6000).person,
-      ),
+      agentRunAnswer(true, UUID_A, new Set(), false, true, dispatchedSpend([file], [], Date.now() + 6000).person),
       false,
     );
   },
@@ -13000,14 +12995,7 @@ test('delayed copied Codex resume retracts metadata-only turns beyond the usage 
   scan = scanForCodexPerson(file, fs.statSync(file).size, scan);
   assert.equal(agentRunAnswer(true, UUID_A, new Set(), false, true, scan.person), true);
   assert.equal(
-    agentRunAnswer(
-      true,
-      UUID_A,
-      new Set(),
-      false,
-      true,
-      readCodexDispatchedSpend([file], [], Date.now() + 6000).person,
-    ),
+    agentRunAnswer(true, UUID_A, new Set(), false, true, dispatchedSpend([file], [], Date.now() + 6000).person),
     true,
   );
   assert.equal(scan.prompts.length, 2, 'copied metadata-only evidence is removed');
@@ -13023,7 +13011,7 @@ test.each(['cli', 'vscode', undefined])(
       event('user_message', 2, { message: 'second' }),
     ]);
     assert.equal(scanForCodexPerson(file, fs.statSync(file).size).person, true);
-    assert.equal(readCodexDispatchedSpend([file], [], Date.now() + 6000).person, true);
+    assert.equal(dispatchedSpend([file], [], Date.now() + 6000).person, true);
   },
 );
 
@@ -13047,7 +13035,7 @@ test('bounded person reads retain a context line larger than the opening window 
   assert.equal(next.person, false);
   assert.equal(next.fragment.length, 0);
   assert.equal(next.prompts.length, 1);
-  assert.equal(readCodexDispatchedSpend([file], [], Date.now() + 6000).person, false);
+  assert.equal(dispatchedSpend([file], [], Date.now() + 6000).person, false);
 });
 
 test('dispatch completion requires an owned final terminal across bounded slices', () => {
@@ -14112,8 +14100,8 @@ test(
       600_000,
     );
     addFacts();
-    const own = readCodexDispatchedSpend([child], [catalog[0], catalog[1]], Date.now() + 6000);
-    const dispatched = readCodexDispatchedSpend([root], catalog, Date.now() + 6000);
+    const own = dispatchedSpend([child], [catalog[0], catalog[1]], Date.now() + 6000);
+    const dispatched = dispatchedSpend([root], catalog, Date.now() + 6000);
     assert.equal(dispatched.usageIncomplete, true);
     assert.equal(dispatched.partial, true);
     assert.equal(dispatched.artifacts?.complete, false);
@@ -14132,7 +14120,7 @@ test(
   { tags: ['subprocess'] },
   () => {
     const { root, child, grandchild, children } = nestedCodexCostFixture();
-    const rootOwn = readCodexDispatchedSpend([root], [], Date.now() + 6000);
+    const rootOwn = dispatchedSpend([root], [], Date.now() + 6000);
     const records = fs
       .readFileSync(child, 'utf8')
       .trimEnd()
@@ -14152,7 +14140,7 @@ test(
         .map((record) => JSON.stringify(record))
         .join('\n') + '\n',
     );
-    const spend = readCodexDispatchedSpend([root, child, grandchild], children, Date.now() + 6000);
+    const spend = dispatchedSpend([root, child, grandchild], children, Date.now() + 6000);
     assert.equal(spend.partial, true);
     assert.equal(spend.artifacts?.complete, false);
     assert.deepEqual(spend.artifacts?.tools, rootOwn.artifacts?.tools);
@@ -19545,7 +19533,7 @@ test('a dispatched Codex row retains failed tools from its native descendants', 
     return writeRollout(records);
   };
   const files = [failedTurn('exec'), failedTurn('apply_patch')];
-  const spend = readCodexDispatchedSpend(
+  const spend = dispatchedSpend(
     files,
     [
       {

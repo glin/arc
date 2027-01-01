@@ -36,7 +36,6 @@ import * as ts from '../test/source-parser.mjs';
 import { revisionOf as fileRevisionOf } from './transcript';
 import { isCompressedRollout } from './compressedrollouts';
 import {
-  PROJECT_SPEND_INTEGRITY_MILLISECONDS,
   PROJECT_SPEND_SAVE_MAX_MS,
   PROJECT_SPEND_SAVE_MS,
   PROJECT_SPEND_HELD_LINE_BYTES,
@@ -69,10 +68,8 @@ import {
   normalizeWorkspace,
   prepareProjectSpendView,
   completeProjectSpendDisplayFiles,
-  projectSpendDisplayFiles,
   projectSpendHistoryCutoff,
   projectSpendOfferDecision,
-  projectSpendSourceOfferDue,
   projectSpendWindows,
   truncateProjectSpendView,
   pruneSpendFiles,
@@ -1091,12 +1088,6 @@ test('lifetime figures follow an alias that resolves to another record after its
   assert.notDeepEqual(expected, before, 'the alias names the same record after its path was invalidated');
   assert.deepEqual(read(files, sources), expected, 'the figures kept the record the alias named before');
   assert.deepEqual(calculated, ['a']);
-});
-
-test('spend source integrity checks leave quiet polls alone', () => {
-  assert.equal(projectSpendSourceOfferDue(true, 1, 1), true);
-  assert.equal(projectSpendSourceOfferDue(false, PROJECT_SPEND_INTEGRITY_MILLISECONDS - 1, 0), false);
-  assert.equal(projectSpendSourceOfferDue(false, PROJECT_SPEND_INTEGRITY_MILLISECONDS, 0), true);
 });
 
 test('the ledger saves five minutes after the first unsaved change', () => {
@@ -6111,18 +6102,10 @@ test('a forced render during indexing keeps the last complete session total', ()
   const visible = { ...record('source'), complete: true };
   const resumable = { ...visible, indexedAt: 2, complete: false };
   const sources = [{ sessionId: 'session', file: 'source' }];
-  assert.deepEqual(
-    sessionSpendBySession(projectSpendDisplayFiles(true, [resumable], [visible]), sources).session,
-    buckets,
-  );
-  const held = sessionLifetimeDisplayFiles(true, [resumable], [visible]);
+  const held = sessionLifetimeDisplayFiles([resumable], [visible]);
   assert.deepEqual(sessionSpendBySession(held, sources).session, buckets);
   assert.equal(held[0].indexedAt, 1, 'the partial replacement hid the last complete session facts');
-  assert.equal(sessionLifetimeDisplayFiles(true, [{ ...resumable, complete: true }], [visible])[0].indexedAt, 2);
-  assert.deepEqual(
-    sessionSpendBySession(projectSpendDisplayFiles(false, [resumable], [visible]), sources).session,
-    buckets,
-  );
+  assert.equal(sessionLifetimeDisplayFiles([{ ...resumable, complete: true }], [visible])[0].indexedAt, 2);
 
   const currentB = record('b');
   const priorB = { ...currentB, complete: true };
@@ -6134,7 +6117,7 @@ test('a forced render during indexing keeps the last complete session total', ()
   assert.equal(display.length, 2);
   assert.equal(display[0], currentB);
   assert.equal(display[1], visible);
-  assert.equal(sessionLifetimeDisplayFiles(true, current, previous)[2], newC);
+  assert.equal(sessionLifetimeDisplayFiles(current, previous)[2], newC);
 
   const completeA = { ...resumable, complete: true };
   const completeC = { ...newC, complete: true };
@@ -8619,7 +8602,7 @@ describe('Claude background cost accounting', () => {
     session: tokens(
       (
         sessionSpendPartsBySession(
-          sessionLifetimeDisplayFiles(false, files, visible),
+          sessionLifetimeDisplayFiles(files, visible),
           sources.filter((source) => fs.existsSync(source.file)),
         ).s ?? []
       ).map((part) => part.bucket),

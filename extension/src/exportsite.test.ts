@@ -20,7 +20,6 @@ import { tempDir } from './temproot';
 import type { CardView } from './webview/payload-contracts';
 import type { ExportBlock } from './exportdata';
 import { exportBrowserAssets } from './panelbundle';
-import { exportFactValue } from './view/export-facts';
 import { demoPayload, demoSessionCostParts, DEMO_COMPACTIONS } from '../scripts/readme-fixture';
 import { sessionCostProjection } from './turncard';
 import { estimateCost, formatCost } from './pricing';
@@ -2337,19 +2336,6 @@ for (const { name, agent, records, replies, messages = [] } of [
     );
   });
 }
-
-test('readable exported facts preserve literal source values that match classification names', () => {
-  for (const key of ['title', 'model', 'subject', 'description', 'scope', 'path', 'sha256', 'error']) {
-    for (const value of ['main', 'partial', 'recorded', 'missing', 'reader-started'])
-      assert.equal(exportFactValue(key, value), value);
-  }
-  assert.equal(exportFactValue('role', 'main'), 'Main agent');
-  assert.equal(exportFactValue('ownership', 'navigation'), 'Navigation only, no delegated cost');
-  assert.equal(exportFactValue('origin', 'claude-advisor'), 'claude-advisor');
-  for (const inferenceClass of ['bedrock-regional', 'bedrock-govcloud'])
-    assert.equal(exportFactValue('inferenceClass', inferenceClass), 'Amazon Bedrock regional');
-  assert.match(exportFactValue('dollars', 1.23456789), /1\.23456789 USD/);
-});
 
 test('one admitted large card keeps its full text on a separate decoded page', async () => {
   const writer = await ExportTransaction.create(tempDir('arc-site-large-'));

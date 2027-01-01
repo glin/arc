@@ -106,14 +106,6 @@ Retained and delivered reader sends hold compaction. Unknown membership releases
 
 Continuation waits for positive idle evidence and no unresolved native compaction on the retained child. Hold its activity lease, save preparation and possible input, and recheck authority synchronously beside writing. Deliver only the saved agent-authored text through ordinary submission bookkeeping. Never enqueue it as `QueuedSubmission`. Exit or replacement makes submitted unresolved work uncertain, releases active capacity, and rejects late old-child evidence. Never retry possible input automatically. Accepted continuation confirms exact prompt acknowledgment, without establishing task completion.
 
-### Recorded response recovery
-
-Provider-originated turns have no reader card. `RecordedReplies` in [`sessionreads.ts`](../extension/src/sessionreads.ts) waits for their responses to appear in recorded turns. It matches exact native turn and assistant source ID independently of callback lifetime.
-
-Freeze each source extent. Forward reads, anchors, and Claude duplicate lookup share one read allowance. Duplicate lookup trades repeated prefix reads for bounded storage. `RECORDED_REPLY_LIMITS` and `RecordedReplies.read` own read quanta and parser limits.
-
-Recovery uses provider answer reducers, including their Claude handback and repeated-notice rules. Codex explicit reads retain final text and assistant IDs. Only current wanted-generation and catalog-revision jobs establish complete coverage. Payload-limit failures leave callbacks pending for that revision. Self-compaction reads no recovered response. Its delivery does not wait for a recorded response.
-
 ## Continuation storage
 
 Version-1 receipts use opaque `assignmentId` values for child generation and native turn, without reader permission meaning. A receipt for a session whose row the catalog has not published records no authority and no source identity, so no other window reads its saved text. The exact tool start of a token-authenticated request can fill missing authority and source identity after publication. Hold the activation lease while saving receipts and settling receipts from ended owners. On Windows, Arc retries atomic renames that return EPERM, EACCES, or EBUSY. Settlement and the requested save share one two-second retry window. Before each retry, Arc checks the current lease, its successor and release paths, the target, and the fsynced staging file. A saved request waits for its admission save before starting compaction. Pressure evicts eligible terminal receipts from current or conclusively ended owners. Protect active receipts, possible writes, unfamiliar files, and live foreign owners. Terminal retention starts at settlement and sets a maximum lifetime. Restart settlement has a bounded allowance for outcome text beyond the admission size limit.

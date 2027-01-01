@@ -1063,9 +1063,7 @@ import {
   tidyPrompt,
   launchPromptMatches,
   projectSlug,
-  transcriptDirsFor,
   sessionFilesFor,
-  listSessionFiles,
   normalizeFsPath,
   relativePath,
   nativePath,
@@ -1135,14 +1133,14 @@ import {
   readClaudeChildSessionReferences,
   claudeLaunchKind,
   MAX_CLAUDE_DISPATCH_RECEIPTS_PER_RESULT,
-  claudeChildSessionFiles,
   discoverClaudeChildSessionFiles,
   discoverClaudeChildSessions,
   resolveClaudeDispatchReferences,
   ClaudeChildSessionCache,
-  isClaudeSubagentReference,
   readCustomTitleSidecar,
   CUSTOM_TITLE_SIDECAR_BYTES,
+  type ClaudeSubagentSessionReference,
+  type SessionFile,
 } from './transcript.ts';
 import { RETAINED_REQUESTS } from './parserstate.ts';
 import { closeReadWindow, openReadWindow } from './readmeter.ts';
@@ -6475,8 +6473,8 @@ test('verified Claude children survive old parent history and accept a registere
     JSON.stringify({ ...userPrompt('child prompt', 3), isSidechain: true, cwd: 'd:/trees/topic' }) + '\n',
   );
 
-  const references = readClaudeChildSessionReferences({ file: parent, sessionId: parentId });
-  const sessions = claudeChildSessionFiles(references, ['c:/repo/main', 'd:/trees/topic']);
+  const parents: SessionFile[] = [{ agent: 'claude', file: parent, sessionId: parentId, mtimeMs: 1, size: 1 }];
+  const sessions = discoverClaudeChildSessions(parents, ['c:/repo/main', 'd:/trees/topic']).children;
   assert.deepEqual(
     sessions.map((session) => ({
       id: session.sessionId,
@@ -6498,7 +6496,7 @@ test('verified Claude children survive old parent history and accept a registere
     ],
   );
   assert.deepEqual(
-    claudeChildSessionFiles(references, ['c:/repo/main']),
+    discoverClaudeChildSessions(parents, ['c:/repo/main']).children,
     [],
     'an existing child outside the registered repository scope remains unavailable',
   );
@@ -8472,7 +8470,7 @@ test('openingLines takes the list a summary opens with, and stops before the one
   assert.deepEqual(openingLines('```markdown\n- One thing.\n- And another.\n```'), ['One thing.', 'And another.']);
 });
 
-test('projectSlug and transcriptDirsFor match a workspace folder whatever the drive case', () => {
+test('projectSlug and the session listing match a workspace folder whatever the drive case', () => {
   assert.equal(projectSlug('c:\\Users\\dev\\Projects\\work\\arc'), 'c--Users-dev-Projects-work-arc');
   assert.equal(
     projectSlug('C:\\Users\\dev\\Documents\\game-projects\\Lens_Custom'),
@@ -8482,13 +8480,14 @@ test('projectSlug and transcriptDirsFor match a workspace folder whatever the dr
   const root = tempDir('proj-');
   fs.mkdirSync(path.join(root, 'C--Users-dev-Documents-game-projects-Lens-Custom'));
   fs.mkdirSync(path.join(root, 'c--Users-dev-Projects-elsewhere'));
-  const found = transcriptDirsFor(root, ['c:\\Users\\dev\\Documents\\game-projects\\Lens_Custom']);
+  const found =
+    enumerateSessionFilesFor(root, ['c:\\Users\\dev\\Documents\\game-projects\\Lens_Custom']).directories ?? [];
   assert.deepEqual(
     found.map((d) => path.basename(d)),
     ['C--Users-dev-Documents-game-projects-Lens-Custom'],
     'an empty directory is kept on an exact name match, so the panel can say it was empty',
   );
-  assert.deepEqual(transcriptDirsFor(root, []), []);
+  assert.deepEqual(enumerateSessionFilesFor(root, []).directories, []);
 });
 
 test('a directory whose name matches but whose sessions ran elsewhere is not read', () => {
@@ -8502,17 +8501,19 @@ test('a directory whose name matches but whose sessions ran elsewhere is not rea
     JSON.stringify({ type: 'user', cwd: 'c:\\work\\a_b', message: { role: 'user', content: 'hi' } }) + '\n',
   );
   assert.deepEqual(
-    transcriptDirsFor(root, ['c:\\work\\a-b']),
+    enumerateSessionFilesFor(root, ['c:\\work\\a-b']).sessions,
     [],
     'the name collides but the recorded cwd is a different folder',
   );
   assert.deepEqual(
-    transcriptDirsFor(root, ['c:\\work\\a_b']).map((d) => path.basename(d)),
+    enumerateSessionFilesFor(root, ['c:\\work\\a_b']).sessions.map((session) =>
+      path.basename(path.dirname(session.file)),
+    ),
     [dir],
   );
 });
 
-test('listSessionFiles returns non-empty jsonl transcripts, newest first', () => {
+test('enumerateSessionFiles returns non-empty jsonl transcripts, newest first', () => {
   const dir = tempDir('sess-');
   fs.writeFileSync(path.join(dir, 'old.jsonl'), '{}\n');
   fs.writeFileSync(path.join(dir, 'new.jsonl'), '{}\n');
@@ -8521,16 +8522,16 @@ test('listSessionFiles returns non-empty jsonl transcripts, newest first', () =>
   const past = new Date(Date.now() - 60000);
   fs.utimesSync(path.join(dir, 'old.jsonl'), past, past);
   assert.deepEqual(
-    listSessionFiles(dir).map((s) => s.sessionId),
+    enumerateSessionFiles(dir).sessions.map((s) => s.sessionId),
     ['new', 'old'],
   );
   // Session files identify their source agent for parser selection.
 
   assert.deepEqual(
-    listSessionFiles(dir).map((s) => s.agent),
+    enumerateSessionFiles(dir).sessions.map((s) => s.agent),
     ['claude', 'claude'],
   );
-  for (const session of listSessionFiles(dir)) {
+  for (const session of enumerateSessionFiles(dir).sessions) {
     const stat = fs.statSync(session.file, { bigint: true });
     assert.deepEqual([session.dev, session.ino], [stat.dev.toString(), stat.ino.toString()]);
   }
@@ -10577,14 +10578,14 @@ test('a session run in a subfolder of an open folder belongs to that window', ()
   mk(projectSlug(decoy), decoy);
 
   // opening the parent brings in the sessions run beneath it
-  const fromParent = transcriptDirsFor(root, [home])
-    .map((d) => path.basename(d))
+  const fromParent = enumerateSessionFilesFor(root, [home])
+    .sessions.map((session) => path.basename(path.dirname(session.file)))
     .sort();
   assert.deepEqual(fromParent, [projectSlug(decoy), projectSlug(home), projectSlug(notes)].sort());
 
   // opening the subfolder brings in only its own, not the sibling that shares its prefix
   assert.deepEqual(
-    transcriptDirsFor(root, [notes]).map((d) => path.basename(d)),
+    enumerateSessionFilesFor(root, [notes]).sessions.map((session) => path.basename(path.dirname(session.file))),
     [projectSlug(notes)],
   );
 });
@@ -15513,7 +15514,9 @@ test('a child discovery reference joins the open child its launch names', () => 
   assert.deepEqual(references.map((reference) => reference.sessionId).sort(), ['x1', 'x2']);
   const now = ms(20);
   const version = `2048:${now - 60_000}`;
-  const subagentReferences = references.filter(isClaudeSubagentReference);
+  const subagentReferences = references.filter(
+    (reference): reference is ClaudeSubagentSessionReference => reference.kind !== 'dispatch',
+  );
   const writes = new Map(
     subagentReferences.map((reference) => [reference.file, writeTimeOfVersion(version) as number]),
   );

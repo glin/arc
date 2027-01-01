@@ -209,7 +209,7 @@ test('recordBaseline does not confuse a reused process id with a live request', 
   assert.equal(fs.existsSync(request), false);
 });
 
-test('recordBaseline recovers a new-file fact published with an interrupted baseline', () => {
+test('publishManifest recovers a new-file fact with an interrupted baseline', () => {
   const root = tmpRoot();
   delete require.cache[require.resolve('./lib.js')];
   const lib = require('./lib.js');
@@ -222,7 +222,8 @@ test('recordBaseline recovers a new-file fact published with an interrupted base
   fs.writeFileSync(path.join(pending, 'entry.json'), JSON.stringify({ path: file, isNew: true, cwd: work }));
   fs.writeFileSync(file, 'CREATED AFTER THE INTERRUPTED HOOK');
 
-  const entries = lib.computeManifest('interrupted', work);
+  lib.publishManifest('interrupted', work);
+  const entries = JSON.parse(fs.readFileSync(path.join(root, 'interrupted', 'manifest.json'), 'utf8')).files;
   assert.deepEqual(entries, [
     {
       path: file,
@@ -237,7 +238,8 @@ test('recordBaseline recovers a new-file fact published with an interrupted base
   assert.equal(fs.existsSync(pending), false);
 });
 
-test('computeManifest lists only files differing from baseline', () => {
+test('publishManifest lists only files differing from baseline', () => {
+  tmpRoot();
   delete require.cache[require.resolve('./lib.js')];
   const lib = require('./lib.js');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'wk-'));
@@ -250,7 +252,8 @@ test('computeManifest lists only files differing from baseline', () => {
   lib.recordBaseline('s', same, work);
   fs.writeFileSync(changed, 'v2'); // now differs from baseline
 
-  const entries = lib.computeManifest('s');
+  lib.publishManifest('s', work);
+  const entries = JSON.parse(fs.readFileSync(path.join(lib.sessionDir('s'), 'manifest.json'), 'utf8')).files;
   assert.equal(entries.length, 1);
   assert.equal(entries[0].path, changed);
   assert.equal(entries[0].isNew, false);
@@ -798,7 +801,7 @@ test('a wall-clock jump does not evict the writer inside the index lock', SUBPRO
   assert.deepEqual(new Set(Object.keys(idx.files)), new Set(['first', 'second']));
 });
 
-test('writeManifest writes manifest.json (with title) and bumps trigger', () => {
+test('publishManifest writes manifest.json (with title) and bumps trigger', () => {
   const root = tmpRoot();
   delete require.cache[require.resolve('./lib.js')];
   const lib = require('./lib.js');
@@ -807,7 +810,7 @@ test('writeManifest writes manifest.json (with title) and bumps trigger', () => 
   fs.writeFileSync(f, 'x');
   lib.recordBaseline('s', f, work);
   fs.writeFileSync(f, 'y');
-  lib.writeManifest('s', lib.computeManifest('s'), 'My Session Title');
+  lib.publishManifest('s', work, 'My Session Title');
 
   const m = JSON.parse(fs.readFileSync(path.join(root, 's', 'manifest.json'), 'utf8'));
   assert.equal(m.sessionId, 's');

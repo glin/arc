@@ -715,22 +715,6 @@ export function replaceToken(
   return { query: query.slice(0, from) + text + query.slice(to), caret: from + text.length };
 }
 
-export function canStartSearch(query: string): boolean {
-  const parsed = parseSessionQuery(query);
-  return parsed.find.length === 0 && parsed.terms.some((term) => term.plain === true);
-}
-
-export function withWhere(query: string, where: SearchWhere): string {
-  const kept = query
-    .trim()
-    .split(/\s+/)
-    .filter((word) => word && word.toLowerCase().indexOf(WHERE_PREFIX + ':') !== 0);
-  if (where !== 'both') {
-    kept.push(WHERE_PREFIX + ':' + where);
-  }
-  return kept.join(' ');
-}
-
 export function isSearch(query: string): boolean {
   return parseSessionQuery(query).find.length > 0;
 }

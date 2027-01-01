@@ -9,19 +9,11 @@ import * as fs from 'node:fs';
 import { tempDir } from './temproot.ts';
 import * as path from 'node:path';
 import {
-  NewestTurnRecovery,
-  cachedReadCanServeDiscovery,
   isTurnRead,
-  matchingRetainedTail,
   newBySession,
   newCounts,
   newestPerSession,
-  newestTurnDiscoveryOrder,
   retainedRangeFingerprint,
-  retainedTailBytes,
-  retainedTailHasNewTurn,
-  retainedTurnLimit,
-  retainsNewestTurnTail,
   transcriptReadCacheKey,
   turnKey,
 } from './turnread.ts';
@@ -35,22 +27,6 @@ test('selection reuses an equivalent parsed transcript window', () => {
   assert.notEqual(transcriptReadCacheKey(revision, 80, 4 * MB, ['c:/repo']), ordinary);
   assert.notEqual(transcriptReadCacheKey(revision, 40, 8 * MB, ['c:/repo']), ordinary);
   assert.notEqual(transcriptReadCacheKey(revision, 40, 4 * MB, ['c:/other']), ordinary);
-
-  assert.equal(
-    cachedReadCanServeDiscovery(false, 1),
-    true,
-    'a complete turn makes the ordinary read equivalent to a selected read',
-  );
-  assert.equal(
-    cachedReadCanServeDiscovery(false, 0),
-    false,
-    'an empty ordinary read must be repeated to prepare backward discovery',
-  );
-  assert.equal(
-    cachedReadCanServeDiscovery(true, 0),
-    true,
-    'an empty read already prepared for discovery has settled that work',
-  );
 });
 test("newestPerSession keeps each session's own latest turn", () => {
   const t = (sessionId: string, startedAt: number) => ({ sessionId, startedAt });
@@ -60,44 +36,6 @@ test("newestPerSession keeps each session's own latest turn", () => {
   assert.equal(newest.get('a'), 300);
   assert.equal(newest.get('b'), 200, 'the older session still reports its own newest turn');
   assert.equal(newestPerSession([]).size, 0);
-});
-
-test('newest-turn discovery serves selected, pinned, then active sessions', () => {
-  const sessions = ['recent', 'active-a', 'pinned-a', 'selected', 'pinned-b', 'active-b'].map((sessionId) => ({
-    sessionId,
-  }));
-  assert.deepEqual(
-    newestTurnDiscoveryOrder(
-      sessions,
-      'selected',
-      new Set(['pinned-a', 'selected', 'pinned-b', 'active-b']),
-      new Set(['active-a', 'active-b']),
-    ).map((session) => session.sessionId),
-    ['selected', 'pinned-a', 'pinned-b', 'active-b', 'active-a'],
-  );
-});
-
-test('a newest-turn tail is retained while selected, active, unread, or newly recovered', () => {
-  assert.equal(retainsNewestTurnTail('selected', 'selected', false), true);
-  assert.equal(retainsNewestTurnTail('running', 'other', true), true);
-  assert.equal(retainsNewestTurnTail('unread', 'other', false, true), true);
-  assert.equal(retainsNewestTurnTail('recovered', 'other', false, false, true), true);
-  assert.equal(retainsNewestTurnTail('quiet', 'other', false), false);
-});
-
-test('a retained tail stays until its newest turn is read', () => {
-  const retained = {
-    identity: 'sess',
-    size: 100,
-    bytes: 100,
-    maxTurns: 40,
-    turnKeys: ['sess:100', 'sess:200'],
-    fingerprint: 'same',
-  };
-  assert.equal(retainedTailHasNewTurn(retained, 'sess', [], new Map()), true);
-  assert.equal(retainedTailHasNewTurn(retained, 'sess', ['sess:200'], new Map()), false);
-  assert.equal(retainedTailHasNewTurn(retained, 'sess', [], new Map([['sess', 200]])), false);
-  assert.equal(retainedTailHasNewTurn({ ...retained, turnKeys: ['wrong'] }, 'sess', [], new Map()), true);
 });
 
 test('a turn is read by its own key or by how far its session is marked', () => {
@@ -245,65 +183,7 @@ test('a turn is new when it is unread and newer than the newest read turn of its
   assert.equal(newBySession(cards, [], none).has('missing'), false);
 });
 
-test('a retained tail keeps its beginning fixed while the selected transcript grows', () => {
-  const retained = {
-    identity: 'one',
-    size: 100 * MB,
-    bytes: 32 * MB,
-    maxTurns: 40,
-    turnKeys: ['old'],
-    fingerprint: 'same',
-  };
-  assert.equal(retainedTailBytes(4 * MB, 100 * MB), 4 * MB);
-  assert.equal(retainedTailBytes(4 * MB, 101 * MB, retained), 33 * MB);
-  assert.equal(
-    retainedTailBytes(40 * MB, 101 * MB, retained),
-    40 * MB,
-    'an explicit deeper read was discarded in favour of the smaller retained window',
-  );
-  assert.equal(
-    retainedTailBytes(4 * MB, 90 * MB, retained),
-    4 * MB,
-    'a truncated transcript kept byte positions from the old file',
-  );
-  assert.equal(
-    matchingRetainedTail('two', 101 * MB, 'same', retained),
-    undefined,
-    'a replacement session kept state from the old file',
-  );
-});
-
-test('running-turn recovery survives completion until the current revision is retained', () => {
-  const recovery = new NewestTurnRecovery();
-  const running = { file: 'rollout.jsonl', sessionId: 'codex' };
-  recovery.remember(running);
-
-  // Completion changes the file revision and removes running status. Neither a cancelled read
-  // of the old revision nor a stale result releases this identity, so the quiet session remains
-  // in the discovery order for a read of the current revision.
-  const completed = { ...running, size: 101, mtimeMs: 2 };
-  assert.deepEqual(newestTurnDiscoveryOrder([completed], null, new Set(), recovery.sessionIds([completed])), [
-    completed,
-  ]);
-  assert.equal(recovery.has(completed), true);
-
-  recovery.release(completed);
-  assert.deepEqual(
-    recovery.sessionIds([completed]),
-    new Set(),
-    'a current retained range did not return the quiet session to the bounded tail',
-  );
-
-  recovery.remember(running);
-  recovery.retainOnly([{ file: running.file, sessionId: 'replacement' }]);
-  assert.equal(
-    recovery.has(running),
-    false,
-    'a replacement transcript inherited recovery state from the previous session',
-  );
-});
-
-test('a same-session file replacement resets retained state while an append keeps it', () => {
+test('a retained range fingerprint survives an append and changes with replaced bytes', () => {
   const dir = tempDir('retained-tail-');
   const file = path.join(dir, 'rollout.jsonl');
   const original = Buffer.alloc(128 * 1024, 'a');
@@ -311,43 +191,16 @@ test('a same-session file replacement resets retained state while an append keep
   const size = fs.statSync(file).size;
   const fingerprint = retainedRangeFingerprint(file, 0, size);
   assert.ok(fingerprint);
-  const retained = { identity: 'same-session', size, bytes: size, maxTurns: 3, turnKeys: ['old'], fingerprint };
 
   fs.appendFileSync(file, 'appended turn\n');
-  assert.equal(
-    matchingRetainedTail('same-session', fs.statSync(file).size, retainedRangeFingerprint(file, 0, size), retained),
-    retained,
-  );
+  assert.equal(retainedRangeFingerprint(file, 0, size), fingerprint);
 
   const replacement = Buffer.alloc(size + 32, 'a');
   replacement.fill('b', 16 * 1024, 20 * 1024);
   fs.writeFileSync(file, replacement);
   const replacedSize = fs.statSync(file).size;
   assert.ok(replacedSize >= size, 'the fixture no longer covers an equal-or-larger replacement');
-  assert.equal(
-    matchingRetainedTail('same-session', replacedSize, retainedRangeFingerprint(file, 0, size), retained),
-    undefined,
-  );
-});
-
-test('a retained turn limit makes room for new turns without dropping ones already shown', () => {
-  const retained = {
-    identity: 'one',
-    size: 100,
-    bytes: 32,
-    maxTurns: 3,
-    turnKeys: ['a', 'b', 'c'],
-    fingerprint: 'same',
-  };
-  assert.equal(retainedTurnLimit(3, ['new', 'a', 'b'], retained), 4);
-  assert.equal(
-    retainedTurnLimit(3, ['newer', 'new', 'a', 'b'], retained),
-    4,
-    'a repeated parse grew once for the same missing retained turn',
-  );
-  assert.equal(retainedTurnLimit(6, ['new', 'a', 'b'], retained), 7, 'a deeper setting was not kept as the floor');
-  assert.equal(retainedTurnLimit(3, ['a', 'b', 'c'], retained), 3);
-  assert.equal(retainedTurnLimit(3, ['a', 'b'], undefined), 3);
+  assert.notEqual(retainedRangeFingerprint(file, 0, size), fingerprint);
 });
 
 test('a session nobody parsed still says how much is new in it', () => {

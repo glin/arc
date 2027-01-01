@@ -754,7 +754,6 @@ function sameSessionSources(held: readonly SessionSpendSource[], next: readonly 
   );
 }
 
-export const PROJECT_SPEND_INTEGRITY_MILLISECONDS = 30_000;
 // The ledger save waits for this much quiet after a change, and never longer than the maximum
 // after the first unsaved change. The quiet wait equals the maximum, so an ordinary save comes
 // `PROJECT_SPEND_SAVE_MAX_MS` after the first unsaved change and at most one save starts in that time.
@@ -820,10 +819,6 @@ const PROJECT_SPEND_LEDGER_GENERATION = Math.max(
   PROJECT_SPEND_PARSER_GENERATIONS.claude,
   PROJECT_SPEND_PARSER_GENERATIONS.codex,
 );
-
-export function projectSpendSourceOfferDue(listingMoved: boolean, now: number, lastOfferAt: number): boolean {
-  return listingMoved || now - lastOfferAt >= PROJECT_SPEND_INTEGRITY_MILLISECONDS;
-}
 
 export const SPEND_HOUR_MS = 3_600_000;
 const DAY_MILLISECONDS = 24 * SPEND_HOUR_MS;
@@ -5508,14 +5503,6 @@ export function compressedSpendDisplayFiles(
   return out;
 }
 
-export function projectSpendDisplayFiles(
-  indexing: boolean,
-  resumable: readonly SpendFileIndex[],
-  complete: readonly SpendFileIndex[],
-): readonly SpendFileIndex[] {
-  return indexing ? complete : resumable;
-}
-
 export function completeProjectSpendDisplayFiles(
   current: readonly SpendFileIndex[],
   previous: readonly SpendFileIndex[],
@@ -5533,7 +5520,6 @@ export function completeProjectSpendDisplayFiles(
 }
 
 export function sessionLifetimeDisplayFiles(
-  _indexing: boolean,
   resumable: readonly SpendFileIndex[],
   complete: readonly SpendFileIndex[],
 ): readonly SpendFileIndex[] {

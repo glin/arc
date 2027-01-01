@@ -1325,12 +1325,7 @@ export class CompactHost<C extends CompactChild> {
   }
 
   // Retains the session identity of an Arc submission without requiring one for native turns.
-  submitted(
-    child: C,
-    turnId: number,
-    origin: 'reader' | 'followup' | 'continuation' = 'reader',
-    _operationId?: string,
-  ): void {
+  submitted(child: C, turnId: number, origin: 'reader' | 'followup' | 'continuation' = 'reader'): void {
     if (this.disposed) return;
     const book = this.submissions.get(child) ?? new Map<number, Submission>();
     this.submissions.set(child, book);
@@ -1554,12 +1549,7 @@ export class CompactHost<C extends CompactChild> {
             this.port.continuationWork?.(sessionId) !== 'pending' &&
             (writing || live.guardedIdle?.() === null),
           submit: (text, beforeWrite) =>
-            live.guardedPrompt!(
-              text,
-              randomUUID(),
-              (turn) => this.submitted(live, turn, 'continuation', binding.assignmentId),
-              beforeWrite,
-            ),
+            live.guardedPrompt!(text, randomUUID(), (turn) => this.submitted(live, turn, 'continuation'), beforeWrite),
         });
       });
     }

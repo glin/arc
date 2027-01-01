@@ -4,7 +4,6 @@ import {
   activeNote,
   cacheExpiryNote,
   costNote,
-  isNote,
   labelFilterToken,
   labelSuggestions,
   RAIL_MENU_LABEL_FOLD,
@@ -89,23 +88,6 @@ test('one label becomes one query term, quoted where the grammar needs it', () =
   assert.equal(labelFilterToken('perf'), 'label:perf');
   assert.equal(labelFilterToken('release 0.4'), 'label:"release 0.4"');
   assert.equal(labelFilterToken('say "yes"'), 'label:"say ""yes"""');
-});
-
-test('an unknown is value is corrected with every value the grammar takes', () => {
-  assert.equal(
-    isNote('is:sideways'),
-    'is:sideways was not understood. ' +
-      'Use is:input, is:unread, is:read, is:running, is:warm, is:active, is:needsyou, is:archived or is:agentrun.',
-  );
-  // The note quotes the word the reader wrote, mark and all, so it never answers about a
-  // query they did not type.
-  assert.equal(
-    isNote('-is:sideways'),
-    '-is:sideways was not understood. ' +
-      'Use is:input, is:unread, is:read, is:running, is:warm, is:active, is:needsyou, is:archived or is:agentrun.',
-  );
-  assert.equal(isNote('is:archived'), null);
-  assert.equal(isNote('is:agentrun'), null);
 });
 
 test('an active: value that names no window receives a correction in the spelling the reader typed', () => {

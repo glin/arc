@@ -45,8 +45,6 @@ export interface ForwardParserCheckpoint<State> {
 }
 
 export interface ForwardSessionReducer<State> {
-  // A suspended classification must finish before this record advances the parser.
-  acceptsLine?(line: ParserLine): Generator<void, boolean>;
   retainedBytes?(): number;
   retainedPayloadScan?(): Generator<void, number>;
   pushLine(line: string | ParserLine): void;
@@ -95,7 +93,6 @@ export interface ForwardReadOptions {
 }
 
 export interface ForwardRecoveryControl {
-  actualReadBytes?: number;
   // Finish this finite extent before considering later appends.
   targetRevision?: FileRevision;
   through: number;
@@ -117,7 +114,7 @@ export interface ForwardRecoveryControl {
 export class ForwardRecoveryLimit extends Error {}
 
 export function* frameRecovery<State>(
-  reducer: Pick<ForwardSessionReducer<State>, 'pushLine' | 'acceptsLine' | 'retainedBytes' | 'retainedPayloadScan'>,
+  reducer: Pick<ForwardSessionReducer<State>, 'pushLine' | 'retainedBytes' | 'retainedPayloadScan'>,
   body: Buffer,
   baseOffset: number,
   control: ForwardRecoveryControl,
@@ -180,7 +177,7 @@ export function* frameRecovery<State>(
         end: baseOffset + end,
         ...(reduced ? { reduced: true } : {}),
       };
-      if (!reducer.acceptsLine || (yield* reducer.acceptsLine(line))) reducer.pushLine(line);
+      reducer.pushLine(line);
     }
     control.fragments = [];
     control.fragmentBytes = 0;
@@ -511,14 +508,6 @@ function* scanForwardSession<State>(
   maxReadBytes = DEFAULT_FORWARD_BYTES,
   work: ForwardReadOptions = {},
 ): Generator<void, IncrementalSessionResult<State>> {
-  if (work.recovery) {
-    const originalRead = readRange;
-    readRange = (...args) => {
-      const bytes = originalRead(...args);
-      work.recovery!.actualReadBytes = (work.recovery!.actualReadBytes ?? 0) + (bytes?.length ?? 0);
-      return bytes;
-    };
-  }
   const sourceRevision = work.revision ?? revisionFor;
   let revision = sourceRevision(file);
   if (!revision) {

@@ -141,7 +141,7 @@ export function createWorkspaceCacheRoot(cacheDirectory: string, identity: Works
 }
 
 export const FOLDERLESS_OWNER_FILE = 'owner.json';
-export const FOLDERLESS_CLEANUP_LIMITS = { operations: 0, ownerBytes: 4096 } as const;
+export const FOLDERLESS_CLEANUP_LIMITS = { ownerBytes: 4096 } as const;
 const FOLDERLESS_NAME = /^folderless-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 export interface CacheOwner {
@@ -186,22 +186,10 @@ function cacheOwner(generation: string): CacheOwner {
           start: stat.start,
         };
     } catch {
-      /* An unavailable lifetime keeps the partition uncertain. */
+      /* The owner records no lifetime. */
     }
   }
   return { version: 1, generation, pid: process.pid, platform: process.platform, lifetime };
-}
-
-export function linuxCacheOwnerStatus(
-  owner: CacheOwner,
-  observed: { boot: string; namespace: string; stat: string },
-): 'live' | 'abandoned' | 'uncertain' {
-  if (owner.platform !== 'linux' || !owner.lifetime || observed.namespace !== owner.lifetime.namespace)
-    return 'uncertain';
-  if (observed.boot !== owner.lifetime.boot) return 'uncertain';
-  const stat = linuxProcessStart(observed.stat);
-  if (!stat) return 'uncertain';
-  return stat.start !== owner.lifetime.start || stat.state === 'Z' || stat.state === 'X' ? 'abandoned' : 'live';
 }
 
 // Released generations keep their own paths. Resumed writes allocate a fresh path.
@@ -298,20 +286,6 @@ export class WorkspaceCachePartition {
   }
 }
 
-export interface FolderlessCleanupOptions {
-  signal: AbortSignal;
-  platform?: NodeJS.Platform;
-  inspect?: (owner: CacheOwner) => Promise<'live' | 'abandoned' | 'uncertain'>;
-  onBatch?: (operations: number) => void;
-}
-
-// Node's pathname deletion cannot bind removal to every validated directory identity.
-// Retain written partitions on every platform until that boundary can be established.
-export function reclaimFolderlessCaches(_cacheDirectory: string, options: FolderlessCleanupOptions): Promise<void> {
-  options.onBatch?.(0);
-  return Promise.resolve();
-}
-
 export function readManifest(file: string): Manifest | null {
   try {
     const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -319,29 +293,6 @@ export function readManifest(file: string): Manifest | null {
   } catch {
     return null;
   }
-}
-
-// Whether a multi-diff editor's tab label belongs to the given title. VS Code appends a
-// dynamic " (N file[s])" count to the title set via `vscode.changes`, so match on the title
-// prefix rather than equality. The trailing " (" guard prevents matching a different session
-// whose label merely starts with this one (e.g. "repo" vs "repo-2").
-export function tabLabelMatchesTitle(tabLabel: string, title: string): boolean {
-  return tabLabel === title || tabLabel.startsWith(`${title} (`);
-}
-
-// Tests whether a path equals or is nested under an open workspace folder.
-// The comparison uses the current platform's path separator.
-export function isPathWithin(target: string, folders: string[]): boolean {
-  if (!target) {
-    return false;
-  }
-  return folders.some((f) => {
-    if (!f) {
-      return false;
-    }
-    const base = f.endsWith(path.sep) ? f.slice(0, -1) : f;
-    return target === base || target.startsWith(base + path.sep);
-  });
 }
 
 // Compares files in bounded chunks, stopping at the first difference.
@@ -420,33 +371,6 @@ export function fileDiffersOnDisk(entry: ManifestEntry): boolean {
     return false;
   }
   return !filesEqual(entry.path, entry.snapshot, liveSize);
-}
-
-// Returns sessions in the workspace whose files still differ from snapshots.
-// Each manifest contains only the differing files.
-export function pendingSessions(
-  root: string,
-  workspaceFolders: string[],
-): { manifestFile: string; manifest: Manifest }[] {
-  const out: { manifestFile: string; manifest: Manifest }[] = [];
-  let dirs: string[] = [];
-  try {
-    dirs = fs.readdirSync(root);
-  } catch {
-    return out;
-  }
-  for (const d of dirs) {
-    const manifestFile = path.join(root, d, 'manifest.json');
-    const manifest = readManifest(manifestFile);
-    if (!manifest || !manifest.cwd || !isPathWithin(manifest.cwd, workspaceFolders)) {
-      continue;
-    }
-    const pending = manifest.files.filter(fileDiffersOnDisk);
-    if (pending.length > 0) {
-      out.push({ manifestFile, manifest: { ...manifest, files: pending } });
-    }
-  }
-  return out;
 }
 
 // Snapshot retention in days. Age determines cleanup because files have no resolved marker.

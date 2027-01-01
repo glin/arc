@@ -1,4 +1,4 @@
-// Tracks read state, unread counts, and retained transcript tails.
+// Tracks read state and unread counts, and fingerprints retained transcript ranges.
 // `turnview.ts` re-exports these helpers for existing callers.
 
 import * as fs from 'node:fs';
@@ -19,12 +19,6 @@ export function transcriptReadCacheKey(
   folders: readonly string[],
 ): string {
   return `${revision.size}:${revision.mtimeMs}:${maxTurns}:${tailBytes}:${folders.join('\n')}`;
-}
-
-// Unselected reads skip backward-discovery cursor lookup. A complete turn remains reusable after selection because adapters create cursors only for windows without turn boundaries.
-// Selected reads remain reusable whether or not discovery found a cursor.
-export function cachedReadCanServeDiscovery(preparedForDiscovery: boolean, turnCount: number): boolean {
-  return preparedForDiscovery || turnCount > 0;
 }
 
 // Finds the latest turn start per session.
@@ -182,111 +176,10 @@ export function newestTurnStarts(
   return out;
 }
 
-// `historypages.ts` reads disjoint older pages through a per-session cursor.
-// This module retains the ordinary parse window and keeps displayed turns inside it as the transcript grows.
-
-export interface RetainedTail {
-  identity: string;
-  size: number;
-  bytes: number;
-  maxTurns: number;
-  turnKeys: string[];
-  fingerprint: string;
-}
-
-export interface NewestTurnRecoverySession {
-  file: string;
-  sessionId: string;
-}
-
-// A backward read that began while a turn was running must survive the append that finishes
-// the turn. The file revision changes at that point, so this identity is kept separately from
-// both the in-flight read and its revision-bound result. It is released only after the current
-// file has produced a retained turn range.
-export class NewestTurnRecovery {
-  private readonly sessions = new Map<string, string>();
-
-  remember(session: NewestTurnRecoverySession): void {
-    this.sessions.set(session.file, session.sessionId);
-  }
-
-  has(session: NewestTurnRecoverySession): boolean {
-    return this.sessions.get(session.file) === session.sessionId;
-  }
-
-  sessionIds(sessions: readonly NewestTurnRecoverySession[]): Set<string> {
-    return new Set(sessions.filter((session) => this.has(session)).map((session) => session.sessionId));
-  }
-
-  release(session: NewestTurnRecoverySession): void {
-    if (this.has(session)) {
-      this.sessions.delete(session.file);
-    }
-  }
-
-  retainOnly(sessions: readonly NewestTurnRecoverySession[]): void {
-    const present = new Map(sessions.map((session) => [session.file, session.sessionId]));
-    for (const [file, sessionId] of this.sessions) {
-      if (present.get(file) !== sessionId) {
-        this.sessions.delete(file);
-      }
-    }
-  }
-}
-
-// Whether a retained range still carries a new turn. The keys use `turnKey`'s stable spelling,
-// so they can be compared with the read set and watermarks without parsing the transcript again.
-// An invalid key keeps the range: discarding the only known boundary would hide the turn.
-export function retainedTailHasNewTurn(
-  previous: RetainedTail,
-  sessionId: string,
-  read: Iterable<string>,
-  readTo: ReadonlyMap<string, number>,
-  since = 0,
-): boolean {
-  const prefix = `${sessionId}:`;
-  const refs: { key: string; sessionId: string; startedAt: number; kind: string }[] = [];
-  for (const key of previous.turnKeys) {
-    const startedAt = key.startsWith(prefix) ? Number(key.slice(prefix.length)) : NaN;
-    if (!Number.isFinite(startedAt)) {
-      return true;
-    }
-    refs.push({ key, sessionId, startedAt, kind: 'turn' });
-  }
-  return (newBySession(refs, read, readTo, since).get(sessionId) ?? 0) > 0;
-}
-
-export function newestTurnDiscoveryOrder<T extends { sessionId: string }>(
-  sessions: readonly T[],
-  showing: string | null,
-  pinned: ReadonlySet<string>,
-  active: ReadonlySet<string> = new Set(),
-): T[] {
-  return [
-    ...sessions.filter((session) => session.sessionId === showing),
-    ...sessions.filter((session) => session.sessionId !== showing && pinned.has(session.sessionId)),
-    ...sessions.filter(
-      (session) => session.sessionId !== showing && !pinned.has(session.sessionId) && active.has(session.sessionId),
-    ),
-  ];
-}
-
-// Retains a recovered tail for the shown session, active work, unread turns, or continuing recovery.
-export function retainsNewestTurnTail(
-  sessionId: string,
-  showing: string | null,
-  active: boolean,
-  unread = false,
-  recovered = false,
-): boolean {
-  return sessionId === showing || active || unread || recovered;
-}
-
 const RETAINED_FINGERPRINT_CHUNK_BYTES = 64 * 1024;
 
 // Hashes the complete retained byte range in bounded chunks.
 // Changed bytes alter the digest even when path, session id, and size stay unchanged.
-// The selected session alone requires this validation read.
 export function retainedRangeFingerprint(file: string, start: number, end: number): string | null {
   if (start < 0 || end < start) {
     return null;
@@ -317,39 +210,4 @@ export function retainedRangeFingerprint(file: string, start: number, end: numbe
       }
     }
   }
-}
-
-// Retained positions and turn keys belong to one file generation.
-// Compare session identity, the complete retained-range fingerprint, and nondecreasing size.
-export function matchingRetainedTail(
-  identity: string,
-  size: number,
-  fingerprint: string | null,
-  previous?: RetainedTail,
-): RetainedTail | undefined {
-  return previous && previous.identity === identity && size >= previous.size && fingerprint === previous.fingerprint
-    ? previous
-    : undefined;
-}
-
-// Keeps the tail start fixed as an append-only transcript grows.
-// Returning to the base tail can remove displayed turns.
-// A missing prior range or truncation returns the base tail size.
-export function retainedTailBytes(base: number, size: number, previous?: RetainedTail): number {
-  if (!previous || size < previous.size) {
-    return base;
-  }
-  return Math.max(base, previous.bytes + size - previous.size);
-}
-
-// Increase the parser limit for retained turn keys absent from the current parse.
-// The caller reparses until every retained key is present.
-// The previous limit and current setting remain the minimum.
-export function retainedTurnLimit(base: number, currentKeys: readonly string[], previous?: RetainedTail): number {
-  if (!previous) {
-    return base;
-  }
-  const current = new Set(currentKeys);
-  const missing = previous.turnKeys.filter((key) => !current.has(key)).length;
-  return Math.max(base, previous.maxTurns) + missing;
 }

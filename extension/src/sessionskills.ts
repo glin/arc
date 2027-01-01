@@ -181,15 +181,6 @@ const redirectedEnvironment = new Set([
   'CLAUDE_CODE_PARENT_MANAGED_SETTINGS',
 ]);
 
-// Native effective settings supply precedence. Raw personal tiers retain explicit refusals.
-export function claudeSkillSettings(
-  value: unknown,
-  component: 'skill' | 'hooks' = 'skill',
-  platform = process.platform,
-): boolean {
-  return claudeSkillSettingsRefusal(value, component, platform) === undefined;
-}
-
 // Names the first settings check that refuses the component, or returns nothing when every check admits it.
 export function claudeSkillSettingsRefusal(
   value: unknown,

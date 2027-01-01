@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fillPanelText, panelTokens } from './paneltext.ts';
+import { fillPanelText } from './paneltext.ts';
 import { CARD_ACTIONS } from './view/card-words.ts';
 
 test('the commit link has an accessible name in the shared word table', () => {
@@ -57,21 +57,13 @@ test('only the full marker is a token, so ordinary words in the page are left al
   // Ordinary identifiers and class names do not match the complete token marker.
 
   const text = '__ARC__ _ARC_X_ __arc_x__ ARC_X __ARC_X_ RAIL_WIDTH_MIN el__mod';
-  assert.deepEqual(panelTokens(text), []);
   assert.equal(fillPanelText(text, { X: 'no' }), text);
-});
-
-test('the tokens a file asks for are listed once each, however often they appear', () => {
-  const text = '__ARC_ONE__ __ARC_TWO__ __ARC_ONE__';
-  assert.deepEqual(panelTokens(text), ['ONE', 'TWO']);
 });
 
 test('the token pattern is reusable, so a second call sees what the first one saw', () => {
   // Repeated calls must return the same result despite the global regex state.
 
   const text = 'a __ARC_ONE__ b';
-  assert.deepEqual(panelTokens(text), ['ONE']);
-  assert.deepEqual(panelTokens(text), ['ONE']);
   assert.equal(fillPanelText(text, { ONE: '1' }), 'a 1 b');
   assert.equal(fillPanelText(text, { ONE: '1' }), 'a 1 b');
 });

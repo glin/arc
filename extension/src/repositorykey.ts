@@ -161,16 +161,6 @@ export function folderKeys(
     written: writtenKeyPath(folder, platform),
   };
 }
-// The working folder of a launch in key form, or null when it does not resolve.
-export function canonicalFolderKey(
-  folder: string,
-  platform: NodeJS.Platform,
-  files: RepositoryKeyFs = nodeRepositoryKeyFs,
-): string | null {
-  const canonical = canonicalOf(folder, platform, files);
-  return canonical === null ? null : comparableKeyPath(canonical, platform);
-}
-
 // The repository that a folder belongs to, in key form, or null when the folder does not resolve. The walk starts at the
 // folder itself, or at the nearest directory above it that resolves with the rest of the path appended. The nearest folder
 // that holds `.git`, or that is a bare repository, decides it. A linked worktree gives its main checkout, and a bare

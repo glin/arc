@@ -5,7 +5,6 @@ import assert from 'node:assert';
 import {
   SESSION_AXES,
   WHERE_SYNONYMS,
-  canStartSearch,
   isSearch,
   labelSuggestions,
   matchSessions,
@@ -19,7 +18,6 @@ import {
   searchableSummary,
   snippetAround,
   snippetRanges,
-  withWhere,
 } from './turnsearch.ts';
 import { labelCounts } from './turnlabels.ts';
 import { entry, turn } from './turnfixtures.ts';
@@ -171,41 +169,10 @@ test('match positions merge where they touch, and vanish where nothing matched',
   assert.deepEqual(snippetRanges('abc', ['']), []);
 });
 
-test('a bare word can start a search, and an axis term cannot', () => {
-  // Only plain words can start content search. Explicit title terms retain their axis even though they use the title field.
-
-  assert.equal(canStartSearch('foo'), true);
-  assert.equal(canStartSearch('agent:codex foo'), true);
-  assert.equal(canStartSearch('title:foo'), false);
-  assert.equal(canStartSearch('agent:codex'), false);
-  assert.equal(canStartSearch('find: foo'), false);
-  assert.equal(canStartSearch('find: title:foo'), false);
-  assert.equal(canStartSearch(''), false);
-  assert.equal(canStartSearch('in:prompt'), false);
+test('a bare word is a plain term, and an axis term is not', () => {
   // Check the plain flag separately from its title field.
   assert.equal(parseSessionQuery('foo').terms[0].plain, true);
   assert.equal(parseSessionQuery('title:foo').terms[0].plain, undefined);
-});
-
-test('a control can set which half is searched without the reader typing the grammar', () => {
-  assert.equal(withWhere('find: root', 'prompt'), 'find: root in:prompt');
-  assert.equal(withWhere('find: root', 'summary'), 'find: root in:summary');
-  // Both is the default, so selecting it removes the in: token.
-
-  assert.equal(withWhere('find: root in:prompt', 'both'), 'find: root');
-  // Replace existing in: tokens rather than appending another value.
-
-  assert.equal(withWhere('find: root in:prompt', 'summary'), 'find: root in:summary');
-  assert.equal(withWhere('in:prompt find: root in:summary', 'prompt'), 'find: root in:prompt');
-  // The terms beside it are left exactly where they were.
-  assert.equal(withWhere('agent:codex find: a b', 'summary'), 'agent:codex find: a b in:summary');
-  assert.equal(withWhere('', 'both'), '');
-  // A synonym token is an in: token, so the control replaces it rather than stacking one.
-  assert.equal(withWhere('find: x in:response', 'prompt'), 'find: x in:prompt');
-  // And whatever it writes, the grammar reads it back as the same thing.
-  for (const where of ['both', 'prompt', 'summary'] as const) {
-    assert.equal(parseSessionQuery(withWhere('find: x', where)).where, where);
-  }
 });
 
 test('a search reads everything the reader typed, not only the prompt that opened the turn', () => {

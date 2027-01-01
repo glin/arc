@@ -50,7 +50,6 @@ import {
   railCounts,
   railHeadCounts,
   railCountsMoved,
-  railLensHolds,
   railSections,
   railKeptAfter,
   railShownCards,
@@ -336,7 +335,7 @@ test('the lens figure equals what its press draws, with and without a query', ()
       }
     }
   }
-  assert.equal(railLensHolds({ at: recent, runByAgent: null }, now), false);
+  assert.equal(railCounts([testCard('unproven', { at: recent, runByAgent: null })], RAIL_SHOWN_BUCKETS, now).active, 0);
   // The rail holds exactly what both keep.
   assert.deepEqual(drawnUnderLens(cards, 'label:ui', 'active', RAIL_SHOWN_BUCKETS, now), [
     'pinned-ui-unread',
@@ -876,56 +875,7 @@ test('railQueryReadsCache answers true for both clock terms and false otherwise'
   assert.equal(railQueryReadsCache(''), false);
 });
 
-// `railLensHolds` has to answer the way the query grammar does, because the count sums it and
-// the box can type the same words. Every card here is read both ways and the two must agree.
-test('railLensHolds answers the way is:active -is:archived -is:agentrun does', () => {
-  const now = 10_000_000;
-  const cards: RailSectionCard[] = [
-    testCard('waiting', { status: 'waiting', at: now - 5 * 60_000 }),
-    testCard('unread', { status: 'done', unread: true, at: now - 5 * 60_000 }),
-    testCard('read', { status: 'done', unread: false, at: now - 5 * 60_000 }),
-    testCard('stale-waiting', { status: 'waiting', at: now - 2 * ACTIVE_WINDOW_MS }),
-    testCard('archived-waiting', { status: 'waiting', archived: true, at: now - 5 * 60_000 }),
-    testCard('agent-waiting', { status: 'waiting', agentRun: true, runByAgent: true, at: now - 5 * 60_000 }),
-  ];
-  for (const card of cards) {
-    const activeMatch = matchSessions(
-      railClockCards([card], now),
-      'is:active -is:archived -is:agentrun',
-      undefined,
-      now,
-    );
-    assert.equal(railLensHolds(card, now), activeMatch.length > 0, `Active disagrees for ${card.id}`);
-  }
-  // An archived session or agent run never matches Active, regardless of recent activity.
-  assert.equal(
-    railLensHolds(
-      cards.find((c) => c.id === 'agent-waiting')!,
-      now,
-    ),
-    false,
-  );
-  // Repeat the comparison with the shared workspace fixture. Keep n3 and r2 outside the recency window.
-  const workCards: RailSectionCard[] = workspace().map((card) => ({
-    ...card,
-    at: card.id === 'n3' || card.id === 'r2' ? now - 2 * ACTIVE_WINDOW_MS : now - 5 * 60_000,
-  }));
-  for (const card of workCards) {
-    const activeMatch = matchSessions(
-      railClockCards([card], now),
-      'is:active -is:archived -is:agentrun',
-      undefined,
-      now,
-    );
-    assert.equal(railLensHolds(card, now), activeMatch.length > 0, `Active disagrees for ${card.id}`);
-  }
-  assert.equal(
-    railCounts(workCards, RAIL_SHOWN_BUCKETS, now).active,
-    workCards.filter((card) => railLensHolds(card, now)).length,
-  );
-});
-
-// The Active count equals the sessions matched by the complete typed lens query.
+// The Active count equals the sessions matched by the complete typed lens query, which the box can type.
 test('railCounts.active equals the typed lens query', () => {
   const now = 10_000_000;
   const cards: RailSectionCard[] = [
@@ -940,17 +890,25 @@ test('railCounts.active equals the typed lens query', () => {
     }),
     testCard('archived-waiting', { status: 'waiting', archived: true, at: now - 5 * 60_000 }),
     testCard('agent-waiting', { status: 'waiting', agentRun: true, runByAgent: true, at: now - 5 * 60_000 }),
+    // The shared workspace fixture, with n3 and r2 outside the recency window.
+    ...workspace().map((card) => ({
+      ...card,
+      at: card.id === 'n3' || card.id === 'r2' ? now - 2 * ACTIVE_WINDOW_MS : now - 5 * 60_000,
+    })),
   ];
+  assert.equal(new Set(cards.map((card) => card.id)).size, cards.length);
   const activeCards = matchSessions(railClockCards(cards, now), 'is:active -is:archived -is:agentrun', undefined, now);
   const counts = railCounts(cards, RAIL_SHOWN_BUCKETS, now);
   assert.equal(counts.active, activeCards.length);
   assert.deepEqual(
     activeCards.map((card) => card.id).sort(),
     cards
-      .filter((card) => railLensHolds(card, now))
+      .filter((card) => railCounts([card], RAIL_SHOWN_BUCKETS, now).active === 1)
       .map((card) => card.id)
       .sort(),
   );
+  // An archived session or agent run never matches Active, regardless of recent activity.
+  assert.equal(railCounts([cards.find((c) => c.id === 'agent-waiting')!], RAIL_SHOWN_BUCKETS, now).active, 0);
 });
 
 // A toggle takes a whole bucket out of the rail, which is not the same as narrowing by a

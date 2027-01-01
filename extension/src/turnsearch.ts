@@ -11,7 +11,6 @@ import {
   type SessionQueryContext,
 } from './domain/session-query.ts';
 export {
-  canStartSearch,
   FIND_PREFIX,
   IS_PREFIX,
   IS_SYNONYMS,
@@ -27,7 +26,6 @@ export {
   WHERE_PREFIX,
   WHERE_SYNONYMS,
   WHERE_VALUES,
-  withWhere,
 } from './domain/session-query.ts';
 export type {
   FilterTerm,
@@ -37,7 +35,7 @@ export type {
   SessionField,
   SessionQuery as Query,
 } from './domain/session-query.ts';
-export { isNote, labelSuggestions } from './view/session-query.ts';
+export { labelSuggestions } from './view/session-query.ts';
 
 // Joins completed answers in source order, followed by an unclosed summary when present.
 // Search includes earlier answers and keeps snippets spanning answers in reading order.

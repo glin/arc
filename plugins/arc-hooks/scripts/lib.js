@@ -183,12 +183,6 @@ function recordBaseline(sessionId, absPath, cwd) {
   return result;
 }
 
-function computeManifest(sessionId, cwd) {
-  const dir = sessionDir(sessionId);
-  if (!hasSnapshotHistory(dir)) return [];
-  return withIndexLock(dir, () => manifestEntries(dir, recoverBaselineTransactions(dir, cwd)));
-}
-
 function manifestEntries(dir, idx) {
   const entries = [];
   for (const [key, info] of Object.entries(idx.files || {})) {
@@ -281,8 +275,6 @@ module.exports = {
   readIndex,
   writeIndex,
   recordBaseline,
-  computeManifest,
-  writeManifest,
   publishManifest,
   readSessionTitle,
   isEphemeral,

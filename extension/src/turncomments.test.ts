@@ -11,51 +11,16 @@ import {
   answerPart,
   asQuote,
   blockOfQuote,
-  commentAnchorText,
   commentsFor,
   commentsOn,
   emitComments,
   emitTurnComments,
-  laterPromptPart,
   normalizeComments,
-  quoteStanding,
   looksLikeComments,
 } from './turncomments.ts';
 import { TURN_AT, comment } from './turnfixtures.ts';
 import { markHeading, markName, quotesPromptHeading, quoteSpan } from './view/comments.ts';
 import { COMMENT_WIDTH_EM, COMMENT_WIDTH_MIN_EM, commentSide, drawnCommentWidth } from './view/comment-size.ts';
-
-test('the text a note is anchored to is found by its part, or not claimed at all', () => {
-  const card = {
-    prompt: 'address the review findings',
-    summary: 'the tokenizer now walks a table',
-    earlierAnswers: [{ summary: 'first pass, still switching' }, { summary: 'second pass' }],
-    laterPrompts: [{ text: 'also check the lexer' }, { text: 'leave the tests alone' }],
-    saidMessages: [{ id: 'commentary:1757000000000:0', text: 'reading the two wire files first' }],
-  };
-  assert.equal(commentAnchorText(card, 'prompt'), 'address the review findings');
-  assert.equal(commentAnchorText(card, 'summary'), 'the tokenizer now walks a table');
-  assert.equal(commentAnchorText(card, 'answer:0'), 'first pass, still switching');
-  assert.equal(commentAnchorText(card, 'answer:1'), 'second pass');
-  // A smaller tail window can omit an early answer. Missing parts supply no anchor text.
-
-  assert.equal(commentAnchorText(card, 'answer:2'), null);
-  // What the reader sent while the turn was running, each its own part. The prompt that
-  // opened the turn keeps the bare name, so every comment already saved still finds its text.
-  assert.equal(commentAnchorText(card, 'prompt:0'), 'also check the lexer');
-  assert.equal(commentAnchorText(card, 'prompt:1'), 'leave the tests alone');
-  // A missing later prompt supplies no anchor text.
-  assert.equal(commentAnchorText(card, 'prompt:2'), null);
-  assert.equal(commentAnchorText({ ...card, summary: '' }, 'summary'), null);
-  assert.equal(commentAnchorText({ ...card, prompt: '' }, 'prompt'), null);
-  // The opening prompt and the first later one are different parts, not the same one twice.
-  assert.notEqual(commentAnchorText(card, 'prompt'), commentAnchorText(card, 'prompt:0'));
-  // A message the agent wrote while the turn ran is named by the message's own id, so an
-  // Activity filter that removes rows cannot move it onto another part of the card.
-  assert.equal(commentAnchorText(card, 'said:commentary:1757000000000:0'), 'reading the two wire files first');
-  // A missing activity message supplies no anchor text.
-  assert.equal(commentAnchorText(card, 'said:commentary:1757000000001:0'), null);
-});
 
 test('a stored offset chooses the repeated line where the comment began', () => {
   const lines = ['repeat these words', 'middle', 'repeat these words'];
@@ -214,14 +179,7 @@ test('a note is dropped when it is not a note, and patched when it is only incom
   assert.equal(answerPart(-1), 'answer:0');
   assert.equal(answerPart(2.7), 'answer:2');
   // Later prompts use indexed part names. The opening prompt retains the bare prompt name.
-
-  assert.equal(laterPromptPart(0), 'prompt:0');
-  assert.equal(laterPromptPart(3), 'prompt:3');
-  assert.equal(laterPromptPart(-1), 'prompt:0');
-  assert.equal(laterPromptPart(2.7), 'prompt:2');
-  // The bare prompt part remains the opening prompt's stored anchor.
-
-  assert.notEqual(laterPromptPart(0), 'prompt');
+  assert.equal(normalizeComments([comment({ part: 'prompt:3' })])[0].part, 'prompt:3');
 });
 
 test('a stored note is cut to its ceiling, and the cut says so', () => {
@@ -335,28 +293,6 @@ test('the copy takes one turn, and never the session around it', () => {
   // A turn nobody wrote on copies nothing, rather than a heading with no comments under it.
   assert.equal(emitTurnComments(notes, 'sess:3', 'sess'), '');
   assert.equal(emitTurnComments([], 'sess:1', 'sess'), '');
-});
-
-test('a quote is only said to stand where it really does', () => {
-  const summary = 'The parser now walks a table\ninstead of the switch it had.';
-  // Normalize whitespace when comparing a quote from rendered markdown with its source.
-
-  assert.equal(quoteStanding('walks a table instead of the switch', summary), 'standing');
-  assert.equal(quoteStanding('walks   a\n\n table', summary), 'standing');
-  // A quote absent from the current summary has moved.
-  assert.equal(quoteStanding('walks a tree instead of the switch', summary), 'moved');
-  assert.equal(quoteStanding('the switch it kept', summary), 'moved');
-  // Nothing to look in, and nothing to look for. Both say nothing rather than guess, and
-  // the note is drawn and copied the same either way.
-  assert.equal(quoteStanding('walks a table', null), 'unknown');
-  assert.equal(quoteStanding('', summary), 'unknown');
-  assert.equal(quoteStanding('   \n ', summary), 'unknown');
-  assert.equal(quoteStanding('', null), 'unknown');
-  // Remove the truncation marker before comparing a bounded quote with its source text.
-
-  const long = normalizeComments([comment({ quote: summary + 'z'.repeat(COMMENT_TEXT_LIMIT) })])[0].quote;
-  assert.ok(long.endsWith(COMMENT_CUT));
-  assert.equal(quoteStanding(long, summary + 'z'.repeat(COMMENT_TEXT_LIMIT)), 'standing');
 });
 
 test("a session's notes copy as something a person could have written", () => {

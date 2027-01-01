@@ -59,10 +59,6 @@ export function saidPart(id: string): CommentPart {
   return `said:${id}`;
 }
 
-export function laterPromptPart(index: number): CommentPart {
-  return `prompt:${Math.max(0, Math.trunc(index))}`;
-}
-
 export function commentsOn(comments: readonly TurnComment[], turnKey: string, sessionId: string): TurnComment[] {
   return comments.filter((comment) => comment.turnKey === turnKey && comment.sessionId === sessionId);
 }
