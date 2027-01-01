@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { tempDir } from './temproot.ts';
 import * as path from 'node:path';
 import type { Page } from 'playwright-core';
-import { firstProjectPayload, shoot, writeLosslessWebp, runPanelShots, panelShotDestination, loadBoundedPanelCapture } from '../scripts/panel-shots.ts';
+import { firstProjectPayload, shoot, writeLosslessWebp, runPanelShots, panelShotDestination } from '../scripts/panel-shots.ts';
 import { RAIL_STATS, renderPayload, costOverheadsPayload } from './panelfixture.ts';
 import { missingUsageLimits, publish } from '../scripts/readme-shots.ts';
 import { DEMO_LABELS, DEMO_SESSION_IDS, README_SCENES, demoPayload, readmePayload } from '../scripts/readme-fixture.ts';
@@ -40,44 +40,17 @@ test('cost overheads fixture reaches independent main and child expiry warnings'
   assert.equal(payload.stats.s1.find((chip) => chip.metric === 'cache-expiry')?.label, '6 cache expiries');
 });
 
-test('ordinary shots command awaits the bounded owner capture and preserves its failure', async () => {
-  const argv = ['--owner', '2026-10-07-example', '--run', 'one', '--reservation', '1000000', '--shots', 'wide'];
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => { release = resolve; });
-  const capture = vi.fn<(argv: string[]) => Promise<void>>(async () => { await pending; });
-  const legacy = vi.fn<(directory: string) => Promise<void>>(async () => {});
-  let finished = false;
-  const running = runPanelShots(argv, async () => capture, legacy).then(() => { finished = true; });
-  try {
-    await vi.waitFor(() => assert.deepEqual(capture.mock.calls, [[argv]]));
-    assert.equal(finished, false);
-    assert.equal(legacy.mock.calls.length, 0);
-  } finally {
-    release();
-    await running;
+test('ordinary shots command rejects options and extra arguments and preserves safe destinations', async () => {
+  const capture = vi.fn<(directory: string) => Promise<void>>(async () => {});
+  for (const argv of [['--unknown', 'value'], ['--unknown'], ['safe', 'extra']]) {
+    await assert.rejects(runPanelShots(argv, capture), /Use one screenshot directory/);
   }
-  const failure = new Error('bounded finish failed');
-  await assert.rejects(runPanelShots(argv, async () => async () => { throw failure; }, legacy), (error) => error === failure);
-  assert.equal(legacy.mock.calls.length, 0);
-});
-
-test('ordinary shots command rejects incomplete options and preserves safe legacy destinations', async () => {
-  const load = vi.fn<() => Promise<(argv: string[]) => Promise<void>>>(async () => async () => {});
-  const legacy = vi.fn<(directory: string) => Promise<void>>(async () => {});
-  for (const argv of [
-    ['--owner', 'example'], ['--owner', '--run', 'one', '--reservation', '1000000'],
-    ['--owner', 'example', '--run', 'one', '--reservation'],
-    ['--owner', 'example', '--run', 'one', '--reservation', '1000000', '--owner', 'other'],
-    ['--unknown', 'value'], ['safe', 'extra'], ['--shots', 'wide'],
-  ]) await assert.rejects(runPanelShots(argv, load, legacy));
-  assert.equal(load.mock.calls.length, 0);
-  assert.equal(legacy.mock.calls.length, 0);
+  assert.equal(capture.mock.calls.length, 0);
   const safe = path.join(tempDir('shots-command-'), 'safe');
-  await runPanelShots([safe], load, legacy);
-  await runPanelShots([], load, legacy);
-  assert.deepEqual(legacy.mock.calls, [[safe], [path.resolve(__dirname, '../shots')]]);
+  await runPanelShots([safe], capture);
+  await runPanelShots([], capture);
+  assert.deepEqual(capture.mock.calls, [[safe], [path.resolve(__dirname, '../shots')]]);
   assert.equal(fs.existsSync(safe), false);
-  assert.equal(load.mock.calls.length, 0);
 });
 
 test('ordinary shots command refuses direct plans before capture on every platform', async () => {
@@ -87,7 +60,7 @@ test('ordinary shots command refuses direct plans before capture on every platfo
     const paths = platform === 'win32' ? path.win32 : path.posix;
     const inspect = vi.fn<(file: string) => ReturnType<typeof directory>>(directory);
     for (const destination of ['.claude/plans', '.CLAUDE/PlAnS/owner/run']) {
-      assert.throws(() => panelShotDestination(destination, cwd, platform, inspect), /Plan screenshots require/);
+      assert.throws(() => panelShotDestination(destination, cwd, platform, inspect), /cannot be written inside/);
     }
     assert.equal(inspect.mock.calls.length, 0);
     assert.equal(panelShotDestination('safe/shots', cwd, platform, inspect), paths.resolve(cwd, 'safe/shots'));
@@ -95,12 +68,10 @@ test('ordinary shots command refuses direct plans before capture on every platfo
       assert.equal(panelShotDestination('.claude\\plans', cwd, platform, inspect), '/arc/.claude\\plans');
     }
   }
-  const legacy = vi.fn<(directory: string) => Promise<void>>(async () => {});
-  const load = vi.fn<() => Promise<(argv: string[]) => Promise<void>>>(async () => async () => {});
+  const capture = vi.fn<(directory: string) => Promise<void>>(async () => {});
   const destination = path.join(tempDir('shots-plan-'), '.claude', 'plans', 'owner', 'run');
-  await assert.rejects(runPanelShots([destination], load, legacy), /Plan screenshots require/);
-  assert.equal(legacy.mock.calls.length, 0);
-  assert.equal(load.mock.calls.length, 0);
+  await assert.rejects(runPanelShots([destination], capture), /cannot be written inside/);
+  assert.equal(capture.mock.calls.length, 0);
   assert.equal(fs.existsSync(destination), false);
 });
 
@@ -115,14 +86,6 @@ test('ordinary shots command stops ancestor inspection at a redirect or unreadab
     assert.ok(inspect.mock.calls.every(([file]) => !file.includes('unopened')));
     assert.throws(() => panelShotDestination('safe', cwd, platform, () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }), /denied/);
   }
-});
-
-test('ordinary shots command fails closed without its adapter', async () => {
-  const argv = ['--owner', '2026-10-07-example', '--run', 'one', '--reservation', '1000000'];
-  const legacy = vi.fn<(directory: string) => Promise<void>>(async () => {});
-  const missing = path.join(tempDir('shots-adapter-'), 'missing.mjs');
-  await assert.rejects(runPanelShots(argv, () => loadBoundedPanelCapture(missing), legacy), /adapter is unavailable/);
-  assert.equal(legacy.mock.calls.length, 0);
 });
 
 test('README capture keeps the previous complete image set when a scene is missing', () => {
@@ -386,14 +349,6 @@ test('demo catalogs, permissions, groups and running children match production i
   assert.equal(comment.comments[0].turnKey, comment.cards[0].key);
   assert.ok(comment.usage.composer.annotations);
   assert.ok(comment.usage.composer.draft);
-  const review = readmePayload('review') as { cards: TurnCard[]; rail: RailCard[]; stats: Record<string, SessionStatChip[]> };
-  const reviewRunningChild = review.cards[0].agents.find((row) => row.sessionId === 'arc-sol-read-state')!;
-  assert.equal(reviewRunningChild.state, 'running');
-  assert.notEqual(reviewRunningChild.since, null);
-  assert.equal(reviewRunningChild.since, child.cards[0].startedAt);
-  assert.equal(review.rail.find((row) => row.id === '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91')!.subagents, 1);
-  assert.equal(review.stats['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91'].find((chip) => chip.metric === 'cost')!.label, review.cards[0].chips.find((chip) => chip.metric === 'cost')!.label);
-  assert.equal(review.rail.find((row) => row.id === 'arc-sol-read-state')!.runningSince, child.cards[0].startedAt);
   const waiting = main.rail.filter((row) => row.status === 'waiting');
   assert.deepEqual(waiting.map((row) => row.id), []);
   for (const row of main.rail) {
@@ -489,7 +444,7 @@ test('default shoot preserves plan evidence before any page work, including esca
   const page = { evaluate } as unknown as Page;
   for (const [outDir, name] of [[directory, 'protected'], [root, '.ClAuDe/PlAnS/owner/protected'], [path.join(root, 'safe'), '../.ClAuDe/PlAnS/owner/protected']]) {
     fs.writeFileSync(file, 'existing evidence');
-    await assert.rejects(shoot(page, { name }, outDir), /Plan screenshots require/);
+    await assert.rejects(shoot(page, { name }, outDir), /cannot be written inside/);
     assert.equal(fs.readFileSync(file, 'utf8'), 'existing evidence');
     assert.equal(evaluate.mock.calls.length, 0);
   }
@@ -504,7 +459,7 @@ test('the direct lossless writer preserves plan evidence without creating a temp
     fs.writeFileSync(options.path!, 'temporary PNG');
     throw new Error('screenshot work started');
   });
-  await assert.rejects(writeLosslessWebp({ screenshot }, file), /Plan screenshots require/);
+  await assert.rejects(writeLosslessWebp({ screenshot }, file), /cannot be written inside/);
   assert.equal(fs.readFileSync(file, 'utf8'), 'existing evidence');
   assert.equal(screenshot.mock.calls.length, 0);
   assert.deepEqual(fs.readdirSync(directory), ['protected.webp']);
@@ -659,7 +614,7 @@ test('README menu reads every manifest when clause and refuses one it cannot rea
 
 
 test('demo context replies cover both providers and preserve request identities and totals', () => {
-  for (const scene of ['cost', 'cache-expiry', 'comment', 'comment-editor'] as const) {
+  for (const scene of ['cost', 'cache-expiry', 'comment-editor'] as const) {
     const payload = readmePayload(scene) as { usage: { composer: ComposerView } };
     assert.equal(payload.usage.composer.context!.capacity, 1_000_000);
   }

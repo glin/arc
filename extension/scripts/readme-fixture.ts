@@ -564,12 +564,8 @@ const cacheTurn: Turn = turn({
 
 export const README_SCENES = [
   'main',
-  'review',
   'files',
-  'comment',
   'comment-editor',
-  'session-menu',
-  'response-menu',
   'cost',
   'next-turn',
   'cache-expiry',
@@ -2057,7 +2053,10 @@ export function demoPayload(sessionId: string): Record<string, unknown> {
     }
   }
   const item = DEMO_TURNS[selected][0];
-  const commentScene = readmePayload('comment') as { comments: TurnComment[]; usage: { composer: { draft: string } } };
+  const commentScene = readmePayload('comment-editor') as {
+    comments: TurnComment[];
+    usage: { composer: { draft: string } };
+  };
   const commentCard = toCard(item, true, CAPTURE_TIME, [], null, false, new Set(), [], null, DEMO_MODEL_LABELS);
   const comments =
     selected === '9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12'
@@ -2253,15 +2252,13 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
       ? nextTurn
       : scene === 'cache-expiry' || scene === 'cost'
         ? expiryHistory[0]
-        : scene === 'comment' || scene === 'comment-editor'
+        : scene === 'comment-editor'
           ? commentTurn
           : scene === 'cache'
             ? cacheTurn
-            : scene === 'review'
-              ? { ...readStateTurn, agents: readStateAgents }
-              : scene === 'files'
-                ? readmeFilesTurn
-                : readStateTurn;
+            : scene === 'files'
+              ? readmeFilesTurn
+              : readStateTurn;
   const rows = [
     ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'Keep unread results visible', 'Codex', CAPTURE_TIME - 8 * 60_000],
     ['session-search', 'Search across sessions', 'Codex', CAPTURE_TIME - 2 * 60_000],
@@ -2274,9 +2271,6 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
       scene === 'cache' && row[0] === 'session-search'
         ? ['arc-cache-run', 'Inspect low cache reuse', 'Codex', CAPTURE_TIME - 60 * 60_000]
         : row,
-    )
-    .map((row) =>
-      scene === 'review' && row[0] === 'arc-sol-read-state' ? [row[0], row[1], row[2], CAPTURE_TIME] : row,
     )
     .map(([id, label, agent, at]) => ({
       id: String(id),
@@ -2302,10 +2296,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     'arc-cache-run': ['cost'],
   };
   const stats = {
-    '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': sessionStats(
-      scene === 'review' || scene === 'files' ? [selected] : [readStateTurn],
-      [],
-    ),
+    '7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91': sessionStats(scene === 'files' ? [selected] : [readStateTurn], []),
     'arc-open-changes': [
       ...sessionStats(
         scene === 'cache-expiry' ? expiryHistory : scene === 'next-turn' ? [nextTurn] : [changesTurn],
@@ -2318,12 +2309,6 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
   const statuses = new Map<string, RailStatus>([
     ['session-search', 'running'],
     ['9a5e2c78-1d03-4bf6-9e4a-7c8b0f3d6a12', 'waiting'],
-    ...(scene === 'review'
-      ? ([
-          ['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 'subagents'],
-          ['arc-sol-read-state', 'running'],
-        ] as [string, RailStatus][])
-      : []),
   ]);
   const unread = new Map([['archive', { count: 1, atLeast: false }]]);
   const rail = railSessions(
@@ -2339,12 +2324,9 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     labels,
     {},
     {},
-    new Map<string, number>([
-      ['session-search', CAPTURE_TIME - 7 * 60_000],
-      ...(scene === 'review' ? [['arc-sol-read-state', DEMO_TURNS['arc-sol-read-state'][0].startedAt] as const] : []),
-    ]),
+    new Map<string, number>([['session-search', CAPTURE_TIME - 7 * 60_000]]),
     CAPTURE_TIME,
-    scene === 'review' ? new Map([['7f3a1c52-9d4e-4b8a-a1f6-2c5e8b0d4a91', 1]]) : new Map(),
+    new Map(),
   );
   const catalogModel = (agent: 'claude' | 'codex', value: string) => {
     // The catalog lists a current Claude model under its short name and an older one under its full ID.
@@ -2375,13 +2357,13 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     [],
     null,
     false,
-    scene === 'review' ? new Set(['sol-implementation']) : new Set(),
+    new Set(),
     [],
     turnCacheExpiryWarning(selected, scene === 'cache-expiry' || scene === 'cost' ? expiryFacts : null),
     DEMO_MODEL_LABELS,
   );
   const comments: TurnComment[] =
-    scene === 'comment' || scene === 'comment-editor'
+    scene === 'comment-editor'
       ? [
           {
             id: 'comment-open-changes',
@@ -2400,10 +2382,8 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
   const composer = {
     agent: selected.agent,
     session: selected.sessionTitle ?? '',
-    draft:
-      scene === 'comment' || scene === 'comment-editor' ? 'Please check the restored-tab case before merging.' : '',
-    onScreen:
-      scene === 'comment' || scene === 'comment-editor' ? 'Please check the restored-tab case before merging.' : '',
+    draft: scene === 'comment-editor' ? 'Please check the restored-tab case before merging.' : '',
+    onScreen: scene === 'comment-editor' ? 'Please check the restored-tab case before merging.' : '',
     queued: [],
     history: [],
     running: false,
@@ -2462,7 +2442,7 @@ export function readmePayload(scene: (typeof README_SCENES)[number] = 'main'): R
     sessionAdoptions: [],
     maxSessions: 10,
     timelineLayout: {
-      cardLayout: scene === 'review' || scene === 'files' ? 'one-column' : 'two-columns',
+      cardLayout: scene === 'files' ? 'one-column' : 'two-columns',
       promptPosition: 'above',
     },
     olderHistory: null,

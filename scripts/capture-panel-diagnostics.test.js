@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -140,6 +141,19 @@ test('Windows uses the existing PowerShell collector with argument boundaries in
   );
   assert.equal(fs.existsSync(f.output), false);
 });
+
+test(
+  'the PowerShell collector passes its own checks',
+  { skip: process.platform !== 'win32', tags: ['subprocess', 'platform'] },
+  () => {
+    const script = path.join(__dirname, 'capture-panel-diagnostics.test.ps1');
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, `${result.error ?? ''}${result.stdout}${result.stderr}`);
+  },
+);
 
 test('failed Unix process collection stays unavailable and records the failure', async () => {
   const f = fixture('linux');

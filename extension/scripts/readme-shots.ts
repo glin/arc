@@ -1,4 +1,3 @@
-import * as esbuild from 'esbuild';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -8,8 +7,6 @@ import { startCodeHighlighting } from '../src/codehighlight.ts';
 import { pageHtml, themed } from '../src/panelfixture.ts';
 import { CAPTURE_RAIL_WIDTH, CAPTURE_TIME, CAPTURE_ZONE, README_SCENES, readmePayload } from './readme-fixture.ts';
 import { writeLosslessWebp } from './panel-shots.ts';
-import { BROWSER_BUILD } from '../src/panelbundle.ts';
-import { manifestMenu } from './web-demo-menu.ts';
 
 const ROOT = path.resolve(__dirname, '../..');
 const DESTINATION = process.argv[2] ? path.resolve(process.argv[2]) : path.join(ROOT, 'docs/images');
@@ -122,29 +119,6 @@ for (const payload of Object.values(window.__ARC_DEMO_SAMPLES__.payloads)) {
   await page.evaluate(SETTLED);
 }
 
-// The editor's native menu sits outside the webview. Captures use the web demo stand-in with every manifest entry.
-async function installMenu(page: Page): Promise<void> {
-  const script = esbuild.buildSync({
-    stdin: {
-      contents: `import { installMenu } from './scripts/web-demo-menu.ts';
-window.__arcInstallMenu = installMenu;`,
-      resolveDir: path.join(ROOT, 'extension'),
-      loader: 'ts',
-    },
-    ...BROWSER_BUILD,
-  }).outputFiles[0].text;
-  await page.addStyleTag({ content: fs.readFileSync(path.join(__dirname, '../src/webview/static-menu.css'), 'utf8') });
-  await page.addScriptTag({ content: script });
-  const entries = manifestMenu(JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/package.json'), 'utf8')));
-  await page.evaluate((list) => {
-    (window as unknown as { __arcInstallMenu(d: Document, e: unknown, c: () => void): void }).__arcInstallMenu(
-      document,
-      list,
-      () => {},
-    );
-  }, entries);
-}
-
 // Round the dialog clip to whole pixels to exclude surrounding panel pixels from a fractional element box.
 async function dialogCrop(page: Page, selector: string, file: string): Promise<void> {
   const box = await page.locator(selector).boundingBox();
@@ -189,49 +163,10 @@ async function usageCrop(page: Page, file: string): Promise<void> {
   });
 }
 
-// Include the response column's right edge so the crop preserves complete wrapped lines.
-async function menuCrop(page: Page, file: string): Promise<void> {
-  const row = await page.locator('#list .sessionrow').first().boundingBox();
-  const menu = await page.locator('.demo-menu').boundingBox();
-  const column = await page.locator('#list .turn .summary').first().boundingBox();
-  if (!row || !menu || !column) throw new Error('The context menu is not visible.');
-  const top = Math.floor(row.y);
-  await writeLosslessWebp(page, file, {
-    clip: {
-      x: Math.floor(row.x),
-      y: top,
-      width: Math.ceil(Math.max(menu.x + menu.width, column.x + column.width) + 18 - row.x),
-      height: Math.ceil(menu.y + menu.height + 18 - top),
-    },
-  });
-}
-
-async function menuHolds(page: Page, titles: string[]): Promise<void> {
-  const shown = await page.locator('.demo-menu [role="menuitem"]').allTextContents();
-  const missing = titles.filter((title) => !shown.includes(title));
-  if (missing.length) throw new Error(`The context menu lacks ${missing.join(', ')}: ${shown.join(', ')}`);
-}
-
 async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: string): Promise<void> {
-  if (
-    scene === 'review' ||
-    scene === 'files' ||
-    scene === 'comment' ||
-    scene === 'comment-editor' ||
-    scene.endsWith('menu') ||
-    scene === 'cost' ||
-    scene === 'next-turn'
-  ) {
+  if (scene === 'files' || scene === 'comment-editor' || scene === 'cost' || scene === 'next-turn') {
     await page.locator('#list .turn h3.cardheading button.head').first().click();
     await page.locator('#list .turn .recordfiles').first().waitFor();
-  }
-  if (scene === 'review') {
-    await page.locator('#list .turn .recordagents').first().waitFor();
-    await page.locator('#list .turn .recordcommits').first().waitFor();
-  }
-  if (scene === 'comment') {
-    await page.locator('#list .turn .summary .linemark').first().click();
-    await page.locator('.markfloat').waitFor({ state: 'visible' });
   }
   if (scene === 'comment-editor') {
     await page
@@ -313,36 +248,9 @@ async function capture(page: Page, scene: (typeof README_SCENES)[number], dir: s
       throw new Error(`The usage bar lacks ${missing.join(', ')}: ${JSON.stringify(groups)}`);
     }
   }
-  if (scene === 'session-menu') {
-    await installMenu(page);
-    const labels = await page.locator('#list .sessionrow .sessionlabelact').first().boundingBox();
-    const title = await page.locator('#list .sessionrow .session').first().boundingBox();
-    if (!labels || !title) throw new Error('The session heading has no Labels control.');
-    await page.mouse.click(labels.x + labels.width + 120, title.y + title.height / 2, { button: 'right' });
-    await page.locator('.demo-menu').waitFor();
-    await menuHolds(page, ['Edit Labels...', 'New Session with the Same Labels', 'Copy Resume Command']);
-  }
-  if (scene === 'response-menu') {
-    await installMenu(page);
-    const response = page.locator('#list .turn .summary p').first();
-    await response.evaluate((node) => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      window.getSelection()!.removeAllRanges();
-      window.getSelection()!.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-    });
-    const box = await response.boundingBox();
-    if (!box) throw new Error('The response is not visible.');
-    await page.mouse.click(box.x + 160, box.y + box.height / 2, { button: 'right' });
-    await page.locator('.demo-menu').waitFor();
-    await menuHolds(page, ['Send to a New Session with the Same Labels', 'Send to a New Session', 'Copy Response']);
-    await page.locator('.demo-menu [role="menuitem"]', { hasText: 'with the Same Labels' }).hover();
-  }
   await page.evaluate(SETTLED);
   const file = path.join(dir, `readme-${scene}.webp`);
-  if (scene === 'session-menu' || scene === 'response-menu') await menuCrop(page, file);
-  else if (scene === 'files') {
+  if (scene === 'files') {
     const commits = page.locator('#list .turn .recordcommits').first();
     const files = page.locator('#list .turn .recordfiles').first();
     await commits.waitFor();
@@ -367,18 +275,7 @@ img { display: block; width: ${clip.width}px; height: ${clip.height}px; }
 </style><figure><img src="data:image/png;base64,${crop.toString('base64')}"></figure>`);
     await page.locator('img').evaluate((image: HTMLImageElement) => image.decode());
     await writeLosslessWebp(page.locator('figure'), file);
-  } else if (scene === 'review') {
-    const box = await page.locator('#list .turn').first().boundingBox();
-    if (!box) throw new Error('Review turn is not visible.');
-    await writeLosslessWebp(page, file, {
-      clip: {
-        x: Math.round(box.x),
-        y: Math.round(box.y),
-        width: Math.round(box.width) - 2,
-        height: Math.round(box.height),
-      },
-    });
-  } else if (scene === 'comment' || scene === 'comment-editor') {
+  } else if (scene === 'comment-editor') {
     const rail = await page.locator('#rail').boundingBox();
     if (!rail) throw new Error('Session list is not visible.');
     await writeLosslessWebp(page, file, {
@@ -430,9 +327,6 @@ img { display: block; width: ${clip.width}px; height: ${clip.height}px; }
   }
 }
 
-// Give timeline crops 80 extra viewport pixels so the wide session list leaves room for timeline figures.
-const TIMELINE_CROPS = new Set<string>(['session-menu', 'response-menu', 'cache-expiry']);
-
 async function main(): Promise<void> {
   await startCodeHighlighting();
   buildPanel();
@@ -448,19 +342,13 @@ async function main(): Promise<void> {
           width:
             scene === 'main'
               ? 1186
-              : scene === 'review' || scene === 'files'
+              : scene === 'files'
                 ? 1100
-                : TIMELINE_CROPS.has(scene)
+                : // The wide session list leaves room for timeline figures.
+                  scene === 'cache-expiry'
                   ? 1430
                   : 1350,
-          height:
-            scene === 'main'
-              ? 990
-              : scene === 'review' || scene === 'files'
-                ? 1000
-                : scene === 'comment' || scene === 'comment-editor'
-                  ? COMMENT_HEIGHT
-                  : 700,
+          height: scene === 'main' ? 990 : scene === 'files' ? 1000 : scene === 'comment-editor' ? COMMENT_HEIGHT : 700,
         },
         deviceScaleFactor: 2,
         locale: 'en-US',

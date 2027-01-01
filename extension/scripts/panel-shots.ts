@@ -9,7 +9,6 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { estimateCodexContext } from '../src/codexcontext.ts';
 import { normalizeContext, unavailableContext, type ContextIdentity } from '../src/domain/context-detail.ts';
 import { codexContextRecords } from '../src/turnfixtures.ts';
@@ -1985,7 +1984,7 @@ export function panelShotDestination(
       (segment, index) => segment.toLowerCase() === '.claude' && segments[index + 1]?.toLowerCase() === 'plans',
     )
   ) {
-    throw new Error('Plan screenshots require --owner PLAN --run RUN --reservation BYTES [--shots NAMES]');
+    throw new Error('Screenshots cannot be written inside .claude/plans');
   }
   let ancestor = root;
   for (const segment of ['', ...segments]) {
@@ -2013,48 +2012,12 @@ function admitPanelShotFile(file: string): void {
   }
 }
 
-type BoundedCapture = (argv: string[]) => Promise<void>;
-
-export async function loadBoundedPanelCapture(
-  file = path.join(__dirname, '../../.claude/plans/2026-10-07-plan-artifact-prevention/panel_capture.mjs'),
-): Promise<BoundedCapture> {
-  if (!fs.existsSync(file)) throw new Error(`Bounded panel capture adapter is unavailable: ${file}`);
-  const adapter = await import(pathToFileURL(file).href);
-  if (typeof adapter.capturePanel !== 'function')
-    throw new Error(`Bounded panel capture entry point is unavailable: ${file}`);
-  return adapter.capturePanel;
-}
-
 export async function runPanelShots(
   argv: string[],
-  loadCapture: () => Promise<BoundedCapture> = loadBoundedPanelCapture,
-  captureLegacy: (outDir: string) => Promise<void> = capturePanelMatrix,
+  capture: (outDir: string) => Promise<void> = capturePanelMatrix,
 ): Promise<void> {
-  if (argv.some((value) => value.startsWith('-'))) {
-    const flags = new Set<string>();
-    for (let index = 0; index < argv.length; index += 2) {
-      const flag = argv[index];
-      const value = argv[index + 1];
-      if (
-        !['--owner', '--run', '--reservation', '--shots'].includes(flag) ||
-        flags.has(flag) ||
-        !value ||
-        value.startsWith('--')
-      ) {
-        throw new Error('Use --owner PLAN --run RUN --reservation BYTES [--shots NAMES]');
-      }
-      flags.add(flag);
-    }
-    if (!['--owner', '--run', '--reservation'].every((flag) => flags.has(flag))) {
-      throw new Error('Owner, run and byte reservation are required');
-    }
-    const capture = await loadCapture();
-    await capture(argv);
-    return;
-  }
-  if (argv.length > 1) throw new Error('Use one screenshot directory or complete plan capture options');
-  const outDir = panelShotDestination(argv[0] ?? path.join(__dirname, '..', 'shots'));
-  await captureLegacy(outDir);
+  if (argv.length > 1 || argv[0]?.startsWith('-')) throw new Error('Use one screenshot directory');
+  await capture(panelShotDestination(argv[0] ?? path.join(__dirname, '..', 'shots')));
 }
 
 async function capturePanelMatrix(outDir: string): Promise<void> {

@@ -91,8 +91,8 @@
   },
   "extension/src/panel-shots.test.ts": {
     "reason": "Screenshot output must pass through the actual image encoder and lossless comparison while preserving its crop.",
-    "cases": 32,
-    "matricesSha256": "752a0a7eff991072bebe94f40afef5d99cc5f9c85e7ae998728455f2b625174e"
+    "cases": 30,
+    "matricesSha256": "65f2811acc8df1cefa568ffab0db1c92ba65b3233aa68c940682ab137233b458"
   },
   "extension/src/panel.layout.cards.test.ts": {
     "reason": "Turn-card browser interactions must preserve disclosure, keyboard, selection, and scrolling behavior. A reply that arrives above the reader must leave the text in view, also the text of an opened command, in place through a card update and a full draw, which needs real layout.",
@@ -298,6 +298,11 @@
     "reason": "Review commands must validate real repositories, exports, sandbox receipts, and executable status boundaries.",
     "cases": 77,
     "matricesSha256": "b1146a6fabee5a719f1c69ef7b42ac8672983ba665e6104496bdf5fd20948dbb"
+  },
+  "scripts/capture-panel-diagnostics.test.js": {
+    "reason": "The Windows diagnostics collector must pass its own checks in Windows PowerShell, which the injected process reads cannot reach.",
+    "cases": 7,
+    "matricesSha256": "d2e5b7a4a747e84f9e46d3adc109bb9665da8be99de07c0c024f920d4b2983af"
   },
   "scripts/check-web-demo-site.test.js": {
     "reason": "The site checker executable must reject invalid generated demo output.",

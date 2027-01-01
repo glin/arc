@@ -16,14 +16,6 @@ npm --prefix extension run shots -- /path/to/shots
 
 The command rejects adjacent `.claude/plans` path components, ignoring case on Windows, macOS, and Linux. If any ancestor redirects the path or cannot be read, the command stops before it launches a browser or writes. The default `shoot` and `writeLosslessWebp` writers also check the target's parent and reject links at existing file paths. The command rejects shot names that reach plan directories before replacing a file or setting up the page. These checks cannot prevent another process from replacing a path concurrently.
 
-Explicit owner options select bounded capture through the checkout-local adapter:
-
-```bash
-npm --prefix extension run shots -- --owner PLAN --run RUN --reservation BYTES --shots wide,narrow
-```
-
-Owner, run, and reservation options are required together. Omit `--shots` for `wide,narrow`. `runPanelShots` in `extension/scripts/panel-shots.ts` owns argument validation. The adapter requires an existing In progress owner and a fresh run identifier. Select at most eight unique names from the existing shot list. Each selected state produces dark and light images. The byte reservation must exceed 8192 and stay within 10000000, including terminal receipt headroom. Whole-owner budgets and metadata reservations also apply. The command awaits terminal completion and preserves partial images on failure or cancellation. A checkout without the private adapter refuses owner captures without starting the legacy matrix. Default and safe positional captures need no private adapter.
-
 For EPERM in a synced screenshot folder, repeat the capture outside the worktree.
 
 A supplied screenshot writer receives the target unchanged and controls file admission and replacement. Default-writer checks do not apply to it.
@@ -39,8 +31,6 @@ npx tsx scripts/readme-shots.ts
 The command builds the panel and writes `docs/images/`. Pass an output directory for external comparisons. Install bundled Chromium, Edge, or Chrome and ImageMagick 7. Captures fix the clock, `en-US` locale, `America/Chicago` timezone, and two device pixels per CSS pixel. GPU rasterization is off. `extension/scripts/readme-shots.ts` owns scene dimensions and crops. Browser version, operating system, and fonts still affect rendering.
 
 `prepare` in `extension/scripts/readme-shots.ts` owns scene-specific presentation.
-
-Menus use `extension/scripts/web-demo-menu.ts`, the extension manifest, and panel context.
 
 ## Static web demo
 
