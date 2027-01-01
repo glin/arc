@@ -1,4 +1,5 @@
 import { wholePercent } from './view/tokens.ts';
+import { SESSION_LINK_NAME } from './domain/session-link';
 import { claudeDenialLines, type ClaudeRecordedDenials } from './claudedenials';
 import { normalizeModelIdentity, WINDOW_SUFFIX } from './domain/model-identity';
 import { statusOf, TURN_QUIET_MS, turnDelegationText, type TurnStatus } from './domain/turn-status';
@@ -5131,9 +5132,9 @@ function headlineHtmlFor(
       html = html.replace(/<(strong|em|del|code)><\/\1>/g, '');
       // Match the session accessible name produced by richtext.ts after removing the mark.
       html = html.replace(
-        /<a([^>]* aria-label="Open session: [^"]*")>([\s\S]*?)<\/a>/g,
+        /<a([^>]* aria-label="(?:Open session|Go to turn): [^"]*")>([\s\S]*?)<\/a>/g,
         (_match, attributes: string, label: string) =>
-          `<a${attributes.replace(/aria-label="Open session: [^"]*"/, () => `aria-label="Open session: ${label.replace(/<[^>]*>/g, '').replace(/"/g, '&quot;')}"`)}>${label}</a>`,
+          `<a${attributes.replace(SESSION_LINK_NAME, (_name, start: string) => `aria-label="${start}: ${label.replace(/<[^>]*>/g, '').replace(/"/g, '&quot;')}"`)}>${label}</a>`,
       );
     }
   } else {

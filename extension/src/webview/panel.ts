@@ -28,6 +28,7 @@ import { createSearchRenderer } from './search.ts';
 import { createPanelSessionState } from './session-state.ts';
 import { createHistoryOwner } from './history-control.ts';
 import { createBookmarks } from './bookmarks.ts';
+import { createTurnJumps } from './turnjump.ts';
 import { createPageStyleOwner } from './page-style.ts';
 import { mountRetainedVisibility } from './retained-visibility.ts';
 import { createSessionLabelIndex } from '../view/rail.ts';
@@ -134,6 +135,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     sendToHost(message) {
       if (message.type === 'showSession') {
         commentsRenderer?.keepEditorForNavigation(message.session);
+        if (message.turn) jumps.follow(message);
       } else if (message.type === 'newSession' || message.type === 'showReaderParent') {
         commentsRenderer?.keepEditorForNavigation();
       }
@@ -644,12 +646,21 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
   });
 
-  const bookmarks = createBookmarks({
+  const jumps = createTurnJumps({
     sendToHost: kernel.sendToHost,
-    list: statDetails,
-    cards: () => latest?.cards ?? [],
     goTo: (key) => timelineRenderer.goTo(key),
     drawnCard: (key) => timelineRenderer.drawn(key),
+    showing: () => latest?.showing,
+  });
+  onDocument('pointerdown', () => jumps.acted(), { capture: true });
+  onDocument('keydown', (event) => jumps.typed((event as KeyboardEvent).key), { capture: true });
+  onDocument('wheel', (event) => jumps.wheeled(event.timeStamp), { capture: true, passive: true });
+  onWindow('blur', () => jumps.acted());
+  const bookmarks = createBookmarks({
+    sendToHost: kernel.sendToHost,
+    jumps,
+    list: statDetails,
+    cards: () => latest?.cards ?? [],
     waiting: () => timelineRenderer.waiting(),
     redrawFigure: () => timelineRenderer.refreshHeadings(),
     focusHeading(sessionId) {
@@ -1094,6 +1105,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     },
     footersDrawn(nodes) {
       history.drawn(nodes);
+      // A landing moves the page before the host hears the headlines.
+      jumps.drawn();
       bookmarks.drawn();
     },
     bookmarks: (session) => bookmarks.figure(session),
@@ -1620,7 +1633,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         bookmarks.adopt(msg.bookmarks);
       },
       turnReveal: function (msg) {
-        bookmarks.answered(msg);
+        jumps.answered(msg);
       },
       // Opens a comment editor only for the turn this panel armed from the native menu.
       openComment: function (msg) {

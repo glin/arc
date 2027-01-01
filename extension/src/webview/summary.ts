@@ -1,6 +1,7 @@
 import { summaryMark } from './icons.ts';
 import { opensBeside } from '../domain/keys.ts';
 import type { PanelToHost } from './protocol.ts';
+import { jumpRequest } from './turnjump.ts';
 import {
   isLocalLinkPath,
   webLinkUrl,
@@ -10,7 +11,7 @@ import {
   webAddressParts,
   type LinkDestination,
 } from '../domain/link-path.ts';
-import { parseSessionLink, sessionLinkContext } from '../domain/session-link.ts';
+import { parseSessionLink, sessionLinkContext, sessionLinkName } from '../domain/session-link.ts';
 
 export interface SummaryWords {
   codeCopy: string;
@@ -148,9 +149,10 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
   }
   for (const link of Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-link]'))) {
     const href = link.dataset.link || '';
-    if (parseSessionLink(href).kind !== 'other') {
+    const sessionLink = parseSessionLink(href);
+    if (sessionLink.kind !== 'other') {
       link.dataset.vscodeContext = JSON.stringify(sessionLinkContext(href));
-      link.setAttribute('aria-label', `Open session: ${link.textContent || ''}`);
+      link.setAttribute('aria-label', sessionLinkName(sessionLink, link.textContent || ''));
       continue;
     }
     const inTable = !!link.closest('table');
@@ -244,7 +246,12 @@ export function enhanceSummary(root: HTMLElement, options: SummaryOptions): () =
     event.stopPropagation();
     const target = parseSessionLink(link.dataset.link || '');
     if (target.kind === 'session') {
-      options.post({ type: 'showSession', session: target.session, responseLink: true });
+      options.post({
+        type: 'showSession',
+        session: target.session,
+        responseLink: true,
+        ...(target.turn ? { turn: { ...target.turn, request: jumpRequest() } } : {}),
+      });
     } else if (target.kind === 'other') {
       if (link.dataset.linkKind === 'file-citation') {
         options.post({

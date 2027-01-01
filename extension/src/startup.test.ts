@@ -56,6 +56,7 @@ import { sessionStatsFromFacts } from './turncard';
 import { LIVE_PRESS_LIMIT_MS, runningKey, sessionRunning, type LivePress } from './composerview';
 import { BookmarkReadAhead } from './bookmarkreadahead';
 import { applyBookmark } from './turnbookmarks';
+import { BOOKMARK_WORDS } from './view/bookmarks';
 import { compatibleDiscovery, discoveryCompatibility } from './progressiveworker';
 import { claudeDispatchTranscript } from './turnfixtures';
 import { forgetClaudeRepeatedMaps } from './clauderepeated';
@@ -8691,6 +8692,14 @@ function metadataHarness(
   return guardedHarness(new module.exports.Harness(run, sessionNames, derivedCacheFile));
 }
 
+// The editor of `selectedWindowHarness`. A test spies on its messages.
+const harnessEditor = {
+  window: {
+    setStatusBarMessage: (_text: string) => ({ dispose() {} }),
+    showInformationMessage: (_text: string) => Promise.resolve(undefined),
+  },
+};
+
 function selectedWindowHarness(
   run: (request: ProgressiveRequest, generation: number, signal: AbortSignal) => Promise<ProgressiveResult | null>,
   extra: string[] = [],
@@ -8857,6 +8866,8 @@ function selectedWindowHarness(
     'dispatchPanelToHost',
     'applyBookmark',
     'loadedTurn',
+    'vscode',
+    'BOOKMARK_WORDS',
     'dispatchedRowReferences',
     'startSessionHistory',
     'historyOfOtherPath',
@@ -8939,6 +8950,8 @@ function selectedWindowHarness(
     dispatchPanelToHost,
     applyBookmark,
     loadedTurn,
+    harnessEditor,
+    BOOKMARK_WORDS,
     dispatchedRowReferences,
     startSessionHistory,
     historyOfOtherPath,
@@ -14292,6 +14305,7 @@ function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
 function bookmarkJumpFixture(methods: string[] = []) {
   const fixture = olderFooterFixture(false, [
     'loadBookmarkedTurn',
+    'endTurnLink',
     'readHistoryTarget',
     'countHistoryAttempt',
     'requestOlderHistory',
@@ -14376,6 +14390,244 @@ test('a jump to a far turn loads its page alone, and a second jump takes its pla
   assert.equal(provider.historyRequest, null);
   assert.equal(await jump(4), 'loaded');
   assert.deepEqual(requests, [20, 5], 'a loaded turn was read again');
+});
+
+// Two panels on the session of `bookmarkJumpFixture`, and a second session without a window. The test answers each
+// window read, and the worker answers each target read with a page of the turn at 5.
+function turnLinkFixture() {
+  const fixture = bookmarkJumpFixture(['openTurnLink', 'show']);
+  const { provider, session, at, target } = fixture;
+  // The method of the class starts the window reads, in place of the one that the fixture turns off.
+  delete provider.completeSelectedWindow;
+  const other = { ...session, sessionId: 'other', file: 'other.jsonl', ino: 99 };
+  const sources = [session, other];
+  const [first, second] = (provider.hosts = [{ visible: () => true }, { visible: () => true }]);
+  provider.hostSessions = new Map([
+    [first, session.sessionId],
+    [second, session.sessionId],
+  ]);
+  provider.showing = session.sessionId;
+  provider.selectionWorks = new Map();
+  provider.catalog = { sessions: sources };
+  provider.allSessions = () => sources;
+  const windows: { file: string; answer: (value?: object) => void }[] = [];
+  const answerPage = provider.progressiveWorker.run;
+  provider.progressiveWorker.run = (request: ProgressiveRequest, generation: number, signal: AbortSignal) => {
+    if (request.kind === 'retained') return Promise.resolve(null);
+    return request.kind !== 'window'
+      ? answerPage(request, generation).then(
+          (result: ProgressiveResult | null) =>
+            result && { ...result, revision: provider.revisionOf((request as { input: any }).input.session) },
+        )
+      : new Promise((resolve) => {
+          const source = request.input.session;
+          const revision = provider.revisionOf(source);
+          const answer = (value?: object) =>
+            resolve(value ? { generation, revision, value } : windowResult(generation, revision));
+          signal.addEventListener('abort', () => answer({ kind: 'failed' }));
+          windows.push({ file: source.file, answer });
+        });
+  };
+  const found = (sessionId: string, promptId = 'p') => ({ ...at(5, promptId), sessionId });
+  target(orderedPage([found('other')], 0, 90, null));
+  const messages: string[] = [];
+  const status = new Set<object>();
+  vi.spyOn(harnessEditor.window, 'setStatusBarMessage').mockImplementation((text) => {
+    const shown = { dispose: () => void status.delete(shown) };
+    status.add(shown);
+    messages.push(text);
+    return shown;
+  });
+  vi.spyOn(harnessEditor.window, 'showInformationMessage').mockImplementation(async (text) => {
+    messages.push(text);
+    return undefined;
+  });
+  const answers: string[] = [];
+  provider.sendToHost = (host: object, message: any) => {
+    if (message.type === 'turnReveal')
+      answers.push(`${host === first ? 'first' : 'second'} ${message.request} ${message.outcome}`);
+    return Promise.resolve(true);
+  };
+  const press = (request: string, host: object = first, sessionId = 'other', promptId = 'p'): Promise<void> =>
+    provider.openTurnLink({ session: sessionId, startedAt: 5, promptId, request }, host);
+  return { ...fixture, other, first, second, windows, messages, status, answers, found, press };
+}
+
+const FINDING = `Arc: ${BOOKMARK_WORDS.finding}`;
+
+test('a press on a turn link opens the session, waits for its window, then reads the turn', async () => {
+  const { provider, first, windows, messages, status, answers, requests, press, other } = turnLinkFixture();
+  const link = press('a');
+  assert.equal(provider.hostSessions.get(first), 'other');
+  assert.deepEqual([windows.length, requests, messages], [1, [], []], 'the turn was read before its window');
+  // The file grew during the read, so the window is read again and the wait goes on.
+  windows[0].answer({ kind: 'stale' });
+  other.size += 10;
+  await vi.waitFor(() => assert.equal(windows.length, 2));
+  assert.deepEqual(answers, []);
+  // A refresh in a later selection generation replaces the running read, and the wait goes on with the new one.
+  void provider.completeSelectedWindow('other', ++provider.selectionGeneration);
+  await vi.waitFor(() => assert.equal(windows.length, 3));
+  windows[2].answer();
+  await link;
+  assert.deepEqual([requests, answers, messages], [[5], ['first a loaded'], [FINDING]]);
+  assert.equal(status.size, 0, 'the status bar kept the message');
+  // The turn is loaded and the session is shown, so the second press reads nothing.
+  await press('b');
+  assert.deepEqual([requests, answers[1], messages.length, provider.turnLink], [[5], 'first b loaded', 1, null]);
+});
+
+test('a turn link stops waiting at the window, not at the search for commits after it', async () => {
+  const { provider, windows, answers, press } = turnLinkFixture();
+  let searched = () => {};
+  provider.commitRepositoryContexts = () => [{ child: { file: 'child.jsonl' }, key: 'key' }];
+  provider.applyCommitRepositoryEvidence = () => {};
+  provider.hydrateCommitRepositories = () => new Promise((resolve) => (searched = () => resolve(false)));
+  const link = press('a');
+  windows[0].answer();
+  await link;
+  await press('b');
+  assert.deepEqual(answers, ['first a loaded', 'first b loaded']);
+  searched();
+});
+
+test('a turn link into a session that cannot be read ends without a message, also with an older window', async () => {
+  for (const kept of [false, true]) {
+    const { provider, other, drawn, windows, messages, answers, requests, found, press } = turnLinkFixture();
+    other.file = 'other.jsonl.zst';
+    if (kept) {
+      const revision = provider.revisionOf(other);
+      provider.cache.set(other.file, { ...drawn, revision, read: { turns: [found('other')], compactions: [] } });
+    }
+    const link = press('a');
+    await vi.waitFor(() => assert.equal(windows.length, 1));
+    assert.deepEqual(answers, [], 'the older window answered before the file was checked');
+    windows[0].answer({ kind: 'failed' });
+    await link;
+    assert.deepEqual([answers, messages, requests], [['first a failed'], [], []]);
+    // The next press reads the session again.
+    const again = press('b');
+    await vi.waitFor(() => assert.equal(windows.length, 2));
+    windows[1].answer();
+    await again;
+    assert.equal(answers[1], 'first b loaded');
+  }
+});
+
+test('a stop, another session and a later jump of another panel end a turn link without a message', async () => {
+  const ends: [string, (fixture: ReturnType<typeof turnLinkFixture>) => unknown][] = [
+    ['stop', ({ provider }) => provider.endTurnLink()],
+    ['leave', ({ provider, first, session }) => provider.show(session.sessionId, first)],
+    // The panel moves to the session after `/clear` without a selection, and a refresh then drops the read.
+    [
+      'clear',
+      ({ provider, first, session }) => {
+        provider.hostSessions.set(first, session.sessionId);
+        provider.trimOlderHistory([session]);
+      },
+    ],
+    ['later jump', ({ press, second, session }) => press('later', second, session.sessionId)],
+  ];
+  for (const [name, end] of ends) {
+    for (const during of ['window', 'read']) {
+      const fixture = turnLinkFixture();
+      const { provider, windows, messages, status, answers, press } = fixture;
+      let release = () => {};
+      const read = provider.readHistoryTarget.bind(provider);
+      provider.readHistoryTarget = async (...args: unknown[]) => {
+        await new Promise<void>((resolve) => (release = resolve));
+        return read(...args);
+      };
+      const link = press('a');
+      if (during === 'read') {
+        windows[0].answer();
+        await vi.waitFor(() => assert.equal(status.size, 1));
+      }
+      const before = messages.length;
+      const late = release;
+      const ended = end(fixture);
+      if (name !== 'later jump') assert.equal(status.size, 0, `${name}, ${during}: the message stayed`);
+      if (during === 'window') windows[0].answer();
+      late();
+      await link;
+      assert.ok(answers.includes('first a failed'), `${name}, ${during}`);
+      if (name === 'later jump') {
+        await vi.waitFor(() => assert.equal(status.size, 1));
+        release();
+        await ended;
+      } else assert.equal(provider.historyRequest, null);
+      assert.deepEqual(
+        [messages.slice(before).filter((text) => text !== FINDING), provider.turnLink],
+        [name === 'later jump' ? [BOOKMARK_WORDS.failed] : [], null],
+      );
+    }
+  }
+});
+
+test('a turn link says when its turn is not in the session, and when another turn has its start time', async () => {
+  const { provider, session, overlap, tail, found, target, miss, messages, answers, press } = turnLinkFixture();
+  const turnAt = (promptId: string) => press(promptId, undefined, session.sessionId, promptId);
+  miss('absent');
+  await turnAt('gone');
+  // The page keeps the first of two turns with one start, which is the other turn of the second link.
+  target(orderedPage([found(session.sessionId, 'one'), found(session.sessionId, 'two')], 0, 90, null));
+  await turnAt('two');
+  await turnAt('one');
+  // One loaded turn has the start time, and nothing shows a second one.
+  await turnAt('wrong');
+  tail.turns.splice(0, 1, overlap, found(session.sessionId, 'one'), found(session.sessionId, 'two'));
+  await turnAt('two');
+  // A session that just started is not listed, and holds no recorded turn.
+  provider.catalog = { sessions: [session] };
+  await press('new');
+  const notified = messages.filter((text) => text !== FINDING);
+  assert.deepEqual(notified, [
+    BOOKMARK_WORDS.absent,
+    BOOKMARK_WORDS.ambiguous,
+    BOOKMARK_WORDS.absent,
+    BOOKMARK_WORDS.ambiguous,
+    BOOKMARK_WORDS.absent,
+  ]);
+  assert.deepEqual(answers, [
+    'first gone absent',
+    'first two ambiguous',
+    'first one loaded',
+    'first wrong absent',
+    'first two ambiguous',
+    'first new absent',
+  ]);
+  // The pages in order keep the first of the two turns as well.
+  const near = turnLinkFixture();
+  near.miss('near');
+  near.walk(orderedPage([near.found(near.session.sessionId, 'one'), near.found(near.session.sessionId, 'two')], 0, 90));
+  await near.press('two', undefined, near.session.sessionId, 'two');
+  assert.deepEqual(near.answers, ['first two ambiguous']);
+});
+
+test('a turn link says that its turn did not load when the window read ends without a window or a failure', async () => {
+  const ends: [string, (fixture: ReturnType<typeof turnLinkFixture>) => void][] = [
+    [
+      'scope',
+      ({ provider }) => {
+        // A change of the repository scope drops every window read.
+        for (const work of provider.selectionWorks.values()) work.controller.abort();
+        provider.selectionWorks.clear();
+      },
+    ],
+    ['owner', ({ provider, first, session }) => provider.show(session.sessionId, first)],
+  ];
+  for (const [name, end] of ends) {
+    const fixture = turnLinkFixture();
+    const { provider, first, second, windows, messages, answers, requests, press } = fixture;
+    provider.show('other', first);
+    assert.equal(windows.length, 1);
+    provider.hostSessions.set(second, 'other');
+    const link = press('a', second);
+    end(fixture);
+    windows[0].answer();
+    await link;
+    assert.deepEqual([messages, answers, requests], [[BOOKMARK_WORDS.failed], ['second a failed'], []], name);
+  }
 });
 
 // A session with a far page of the turns 20 and 21 whose cursor starts at byte 200. A held read answers when the test
@@ -14758,6 +15010,17 @@ function readAheadFixture(t: { onTestFinished(run: () => void): void }) {
     interrupt,
   };
 }
+
+test('a closed panel ends its press on a turn link, and another panel leaves it', (t) => {
+  const { provider, panel, show, session } = readAheadFixture(t);
+  const ends: boolean[] = [];
+  const windowRead = (ready: boolean) => ends.push(ready);
+  provider.turnLink = { host: panel, sessionId: session.sessionId, request: 'a', windowRead };
+  show().dispose();
+  assert.deepEqual(ends, []);
+  panel.dispose();
+  assert.deepEqual([ends, provider.turnLink], [[false], null]);
+});
 
 test('a jump to a turn that was read ahead asks the worker for nothing and shows what an ordinary jump shows', async (t) => {
   const plain = readAheadFixture(t);

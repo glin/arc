@@ -4102,6 +4102,10 @@ test('collapsed formatted leading marks retain meaningful link labels', () => {
       '[✅](arc-session:01a137a5-3d93-71d0-9492-965abeb0fa32) Done',
       '<a href="#" data-link="arc-session:01a137a5-3d93-71d0-9492-965abeb0fa32" aria-label="Open session: Done">Done</a>',
     ],
+    [
+      '[✅ Done](arc-session:s1#5.p)',
+      '<a href="#" data-link="arc-session:s1#5.p" aria-label="Go to turn: Done">Done</a>',
+    ],
     ['[✅](https://a.example)[✅](https://b.example) Done', '<a href="#" data-link="https://b.example">Done</a>'],
     [
       '[✅ Done](arc-session:01a137a5-3d93-71d0-9492-965abeb0fa32)',

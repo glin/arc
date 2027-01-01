@@ -545,6 +545,12 @@ test('named session links decode once, reject malformed destinations, and keep e
   const text = '[**Cache & controls**](arc-session:saved-id)';
   const html = renderRichMarkdown(text);
   assert.match(html, /aria-label="Open session: Cache &amp; controls"/);
+  const turnLink = renderRichMarkdown(text.replace('saved-id', 'saved-id#5.p'));
+  assert.match(turnLink, /data-link="arc-session:saved-id#5\.p" aria-label="Go to turn: Cache &amp; controls"/);
+  assert.match(
+    renderInlineMarkdown('[One](arc-session:a#5.p)', undefined, { sessionLinks: true }),
+    /aria-label="Go to turn: One"/,
+  );
   assert.match(html, /<strong>Cache &amp; controls<\/strong>/);
   assert.doesNotMatch(renderRichMarkdown(text, undefined, true), /<a|arc-session:|data-link/);
   assert.match(renderRichMarkdown('`arc-session:saved-id`'), /<code>arc-session:saved-id<\/code>/);

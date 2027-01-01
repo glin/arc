@@ -7,7 +7,7 @@ import * as path from 'path';
 import { marked } from 'marked';
 import { isLocalLinkPath } from './domain/link-path';
 import { maskedCitationSource, nativeCitationPath } from './domain/file-citation';
-import { parseSessionLink } from './domain/session-link';
+import { parseSessionLink, sessionLinkName, type SessionLink } from './domain/session-link';
 import { ARC_IDENTITY } from './identity';
 
 export const VISUALIZATION_SCHEME = ARC_IDENTITY.visualizationScheme;
@@ -612,6 +612,10 @@ function insideLink(body: string): string {
   return body.replace(DRAWN_PICTURE, '$1').replace(DRAWN_REMOTE_PICTURE, '$1');
 }
 
+// The accessible name of a session link around drawn HTML, as an attribute value.
+const linkName = (link: SessionLink, label: string): string =>
+  sessionLinkName(link, label.replace(/<[^>]*>/g, '').replace(/"/g, '&quot;'));
+
 // The image resource URI for one webview and the file path its open action uses.
 // Resource URIs belong to their creating webview, so each host resolves its own images.
 export interface ResolvedImage {
@@ -783,7 +787,7 @@ export function renderRichMarkdown(
       if (sessionLink.kind === 'invalid') return insideLink(body);
       if (sessionLink.kind === 'session') {
         const label = insideLink(body);
-        return `<a href="#" data-link="${escapeHtml(href)}" aria-label="Open session: ${label.replace(/<[^>]*>/g, '').replace(/"/g, '&quot;')}">${label}</a>`;
+        return `<a href="#" data-link="${escapeHtml(href)}" aria-label="${linkName(sessionLink, label)}">${label}</a>`;
       }
       const visualization = visualizationPath(href || '');
       if (visualization) {
@@ -892,8 +896,9 @@ export function renderInlineMarkdown(
       if (inline.externalLinks && /^https?:\/\//i.test(href || '')) {
         return `<a href="#" data-link="${escapeHtml(href || '')}">${label}</a>`;
       }
-      if (!inline.sessionLinks || parseSessionLink(href || '').kind !== 'session') return body;
-      return `<a href="#" data-link="${escapeHtml(href || '')}" aria-label="Open session: ${label.replace(/<[^>]*>/g, '').replace(/"/g, '&quot;')}">${label}</a>`;
+      const sessionLink = parseSessionLink(href || '');
+      if (!inline.sessionLinks || sessionLink.kind !== 'session') return body;
+      return `<a href="#" data-link="${escapeHtml(href || '')}" aria-label="${linkName(sessionLink, label)}">${label}</a>`;
     };
     renderer.image = (href: string | null, _title: string | null, alt: string) => {
       const written = (alt || '').replace(/\s+/g, ' ').trim();

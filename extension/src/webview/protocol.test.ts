@@ -755,6 +755,20 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
   { raw: { type: 'armComposer' }, parsed: { type: 'armComposer' } },
   { raw: { type: 'showReaderParent', session: 's1' }, parsed: { type: 'showReaderParent', session: 's1' } },
   { raw: { type: 'showSession', session: 's1' }, parsed: { type: 'showSession', session: 's1' } },
+  {
+    raw: {
+      type: 'showSession',
+      session: 's1',
+      responseLink: true,
+      turn: { startedAt: 5, promptId: 'p1', request: 'r1' },
+    },
+    parsed: {
+      type: 'showSession',
+      session: 's1',
+      responseLink: true,
+      turn: { startedAt: 5, promptId: 'p1', request: 'r1' },
+    },
+  },
   { raw: { type: 'labelEditor', session: 's1' }, parsed: { type: 'labelEditor', session: 's1' } },
   {
     raw: { type: 'setLabels', session: 's1', names: ['perf', 'ui'] },
@@ -1468,6 +1482,8 @@ test('a malformed message from the panel is refused', () => {
     { type: 'copy' },
     { type: 'copy', text: 7 },
     { type: 'showSession', session: null },
+    { type: 'showSession', session: 's1', responseLink: true, turn: { startedAt: 5, request: 'r1' } },
+    { type: 'showSession', session: 's1', turn: { startedAt: 5, promptId: 'p1', request: 'r1' } },
     { type: 'sessionMembership' },
     { type: 'sessionMembership', action: 'archive' },
     { type: 'sessionMembership', action: 'archive', session: 7 },

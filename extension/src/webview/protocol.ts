@@ -1,4 +1,5 @@
 import { parseLinkDestination, type LinkDestination } from '../domain/link-path';
+import type { LinkedTurn } from '../domain/session-link.ts';
 import { RAIL_FILTER_QUERY_LIMIT } from '../domain/rail-filters.ts';
 import { sessionQueryError, type PostedQueryContext } from '../domain/session-query.ts';
 import type { FileCitationDestination } from '../domain/file-citation.ts';
@@ -397,7 +398,7 @@ export type HostToPanel =
   | { type: 'restoreDraft'; session: string; text: string; revision: number; notice?: string }
   | { type: 'notes'; comments: TurnComment[] }
   | { type: 'bookmarks'; bookmarks: TurnBookmark[] }
-  // The answer to one `revealTurn`.
+  // The answer to one `revealTurn`, or to one `showSession` with a turn.
   | { type: 'turnReveal'; session: string; request: string; outcome: TurnRevealOutcome }
   | { type: 'openComment'; key: string }
   | { type: 'sendSelectedText'; key: string; copyLabels: boolean }
@@ -553,7 +554,14 @@ export type PanelToHost =
   | { type: 'armSessionMenu'; session: string }
   | { type: 'armComposer' }
   | { type: 'showReaderParent'; session: string }
-  | { type: 'showSession'; session: string; parent?: true; responseLink?: true }
+  // `turn` is the turn that a link names. The host answers it with one `turnReveal`, and `stopReveal` ends it.
+  | {
+      type: 'showSession';
+      session: string;
+      parent?: true;
+      responseLink?: true;
+      turn?: LinkedTurn & { request: string };
+    }
   // `refresh` marks a post that follows a host change to the labels, not a reader opening the editor.
   | { type: 'labelEditor'; session: string; refresh?: true }
   | { type: 'setLabels'; session: string; names: string[] }
@@ -1601,15 +1609,24 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       return { type: 'armComposer' };
     case 'showReaderParent':
       return isString(m.session) && m.session.length > 0 ? { type: 'showReaderParent', session: m.session } : null;
-    case 'showSession':
-      return isString(m.session) && (m.responseLink === undefined || m.responseLink === true)
+    case 'showSession': {
+      const turn = m.turn && typeof m.turn === 'object' ? (m.turn as Record<string, unknown>) : null;
+      const linked =
+        turn && Number.isFinite(turn.startedAt) && isString(turn.promptId) && isString(turn.request)
+          ? { startedAt: turn.startedAt as number, promptId: turn.promptId, request: turn.request }
+          : null;
+      return isString(m.session) &&
+        (m.responseLink === undefined || m.responseLink === true) &&
+        (m.turn === undefined || (linked && m.responseLink === true))
         ? {
             type: 'showSession',
             session: m.session,
             ...(m.parent === true ? { parent: true as const } : {}),
             ...(m.responseLink === true ? { responseLink: true as const } : {}),
+            ...(linked ? { turn: linked } : {}),
           }
         : null;
+    }
     case 'labelEditor':
       return isString(m.session)
         ? { type: 'labelEditor', session: m.session, ...(m.refresh === true ? { refresh: true } : {}) }

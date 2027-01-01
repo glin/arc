@@ -16,7 +16,7 @@ For session links you build from other sources, backslash-escape every ASCII pun
 
 ## Link one turn
 
-Copy the turn's `link` from `arc session SESSION_ID --json`, `arc session --unread --json`, or `arc session --at TIME --json` into the reply as it is. Never build or edit a turn link. When `link` is `null`, give the session name and the turn's start time as plain text.
+Copy the turn's `link` from `arc session SESSION_ID --json`, `arc session --unread --json`, or `arc session --at TIME --json` into the reply as it is. A press on it opens the session and goes to the turn. Never build or edit a turn link. When `link` is `null`, give the session name and the turn's start time as plain text.
 
 To find a turn from its words:
 

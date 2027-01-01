@@ -662,7 +662,7 @@ import {
   type ReaderReadEvent,
 } from './domain/read.ts';
 import type { HistoryTarget } from './history';
-import type { TurnRevealOutcome } from './view/bookmarks';
+import { BOOKMARK_WORDS, type TurnRevealOutcome } from './view/bookmarks';
 import { applyBookmark } from './turnbookmarks';
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
 import { keepaliveFactsOf, type KeepaliveFactsResult } from './keepalive';
@@ -1890,6 +1890,8 @@ interface SelectionWork {
   controller: AbortController;
   host?: PanelHost;
   scope?: string;
+  // The window passed its checks or entered the cache. The work can still search for commits after that.
+  ready?: boolean;
 }
 
 // Rail statuses that report work still running in a session, including background children and commands.
@@ -2547,7 +2549,7 @@ export class PanelProvider implements vscode.Disposable {
   private retainedHistoryFailures?: Map<string, { key: string; revision: FileRevision }>;
   // The one page read allowed to be in flight, and the generation that discards a result
   // whose session, transcript or provider moved while it ran.
-  // `reveal` names the bookmark jump that the request serves. `far` names the far page whose older turns the request
+  // `reveal` names the jump to a turn that the request serves. `far` names the far page whose older turns the request
   // loads, and its absence means the turns in order. `next` is a press on the other part of the session that waits.
   private historyRequest: {
     sessionId: string;
@@ -2558,6 +2560,14 @@ export class PanelProvider implements vscode.Disposable {
     next?: { far?: number };
   } | null = null;
   private historyGeneration = 0;
+  // The last press on a link to a turn, until its answer. A later jump of any panel ends it. `windowRead` takes the end
+  // of the wait for the window of the session, and only its first call counts.
+  private turnLink: {
+    host: PanelHost;
+    sessionId: string;
+    request: string;
+    windowRead(ready: boolean): void;
+  } | null = null;
   // The turn of the bookmark row that a reader points at, read before the press.
   private readonly bookmarkReads = this.createBookmarkReads();
   // The navigation trail shared by this provider's hosts. A window reload starts a new trail.
@@ -5532,6 +5542,7 @@ export class PanelProvider implements vscode.Disposable {
     this.stopPolling();
     this.repositoryScope.dispose();
     // Abort the page read before its result updates a disposed provider.
+    if (this.turnLink) this.endTurnLink();
     this.historyRequest?.controller.abort();
     this.historyRequest = null;
     this.bookmarkReads?.drop();
@@ -7052,6 +7063,7 @@ export class PanelProvider implements vscode.Disposable {
         this.rowSenders?.get(host)?.reset('unready');
         this.rowSenders?.delete(host);
         this.hosts = this.hosts.filter((open) => open !== host);
+        if (this.turnLink?.host === host) this.endTurnLink();
         this.bookmarkReads?.check();
         if (!this.hosts.length) {
           this.heldRailPayloads?.clear();
@@ -14963,6 +14975,8 @@ export class PanelProvider implements vscode.Disposable {
     }
     this.previousSelection = previousSelection;
     this.showing = session;
+    const link = this.turnLink;
+    if (link && (this.hostSessions.get(link.host) ?? session) !== link.sessionId) this.endTurnLink();
     if (session) this.spendIntegrity?.promote(this.spendFilesBySession?.get(session) ?? []);
     const selectedAgent = session
       ? (this.newDrafts?.[session]?.profile.agent ??
@@ -24240,6 +24254,14 @@ export class PanelProvider implements vscode.Disposable {
     };
     this.selectionWork = work;
     this.selectionWorks?.set(sessionId, work);
+    const windowRead = (ready: boolean) => {
+      if (ready) work.ready = true;
+      if (this.turnLink?.sessionId === sessionId) this.turnLink.windowRead(ready);
+    };
+    // Work that replaced this one, or the retry, ends the wait in its place.
+    const windowMissed = () => {
+      if (!this.selectionWorks?.has(sessionId)) windowRead(false);
+    };
     let retryLatestRevision = false;
     // Track work that can change the drawn window, so an unchanged cached result does not trigger another render.
     let roundTrip = false;
@@ -24362,6 +24384,7 @@ export class PanelProvider implements vscode.Disposable {
       }
       const beforeHydration = this.cache.get(session.file);
       if (beforeHydration && this.progressiveCurrent(session)) {
+        if (!(isCompressedRollout(session.file) && this.compressedCheck === generation)) windowRead(true);
         // Commit rows read only complete replies, so a pending reply that keeps its status and key changes nothing drawn.
         const contexts = this.commitRepositoryContexts(session, beforeHydration.read.turns);
         const stored = contexts.map((context) => this.commitRepositoryReplies.get(context.child.file));
@@ -24498,6 +24521,7 @@ export class PanelProvider implements vscode.Disposable {
         bytes: result.value.retainedBytes,
         checkpointBytes: result.value.checkpointBytes,
       });
+      windowRead(true);
       this.noteChangedSession(current.file);
       // Another panel's failure stays drawn when this panel's window arrives.
       if (this.selectionFailureOf(current)) this.selectionFailures.delete(current.file);
@@ -24567,9 +24591,9 @@ export class PanelProvider implements vscode.Disposable {
             this.anyVisible()
           ) {
             void this.completeSelectedWindow(sessionId, generation);
-          }
+          } else windowMissed();
         });
-      }
+      } else windowMissed();
     }
   }
 
@@ -24964,22 +24988,38 @@ export class PanelProvider implements vscode.Disposable {
     return kept;
   }
 
-  // Load the turn that a bookmark names, in place of a running request for older turns. A far turn loads alone with its
+  // Load the turn that a bookmark or a link names, in place of a running request for older turns. A far turn loads alone with its
   // page. A near turn, and a turn that later records can still change, load through the pages in order. The answer says
-  // whether the turn is loaded now. No answer drops a loaded page.
-  private async loadBookmarkedTurn(target: {
-    session: string;
-    startedAt: number;
-    promptId?: string;
-    request: string;
-  }): Promise<TurnRevealOutcome> {
+  // whether the turn is loaded now. No answer drops a loaded page. For a link, only a turn with the prompt ID of the link
+  // counts, and the status bar names the read.
+  private async loadBookmarkedTurn(
+    target: {
+      session: string;
+      startedAt: number;
+      promptId?: string;
+      request: string;
+    },
+    link = false,
+  ): Promise<TurnRevealOutcome> {
     const sessionId = target.session;
-    const wanted = { key: turnKey({ sessionId, startedAt: target.startedAt }), promptId: target.promptId };
+    const wanted = {
+      key: turnKey({ sessionId, startedAt: target.startedAt }),
+      promptId: target.promptId,
+      exact: link,
+    };
     const foundIn = (source: SessionFile, history = this.history.get(sessionId)) =>
       loadedTurn(
         [...(this.cache.get(source.file)?.read.turns ?? []), ...(history?.pages ?? []).flatMap((page) => page.turns)],
         wanted,
       );
+    // Of two turns with one start time the loaded turns keep one. When a link names the other one and the page that was
+    // just read held it, both turns exist.
+    const afterPage = (answer: ReturnType<typeof loadedTurn>, read: readonly Turn[]) =>
+      link &&
+      answer === 'absent' &&
+      read.some((turn) => turnKey(turn) === wanted.key && turn.promptId === wanted.promptId)
+        ? 'ambiguous'
+        : answer;
     const ended = this.historyRequest;
     if (ended) {
       // A jump to a loaded turn leaves the running read alone.
@@ -25003,6 +25043,7 @@ export class PanelProvider implements vscode.Disposable {
       next: ended?.sessionId === sessionId ? ended.next : undefined,
     };
     this.historyRequest = own;
+    let finding: vscode.Disposable | undefined;
     try {
       let session = this.allSessions(true).find((candidate) => candidate.sessionId === sessionId);
       if (!session || this.codexPriming) {
@@ -25032,6 +25073,11 @@ export class PanelProvider implements vscode.Disposable {
       const already = found();
       if (already) return already;
       if (held().atBeginning) return 'absent';
+      if (link) {
+        finding = vscode.window.setStatusBarMessage(`Arc: ${BOOKMARK_WORDS.finding}`);
+        // A stopped read can answer late, and its message leaves at the stop.
+        controller.signal.addEventListener('abort', () => finding?.dispose());
+      }
       this.refreshFrom('history', true, true, null, true, true);
       const read = () =>
         this.readHistoryTarget(
@@ -25055,7 +25101,7 @@ export class PanelProvider implements vscode.Disposable {
         if (!current || !drawn) return 'failed';
         // Of two turns with one start time the page keeps one, which can be the other turn.
         const jumped = admitFarPage(current, answer.page, drawn.read, generation, Date.now());
-        const outcome = foundIn(source, jumped) ?? 'failed';
+        const outcome = afterPage(foundIn(source, jumped), answer.page.turns) ?? 'failed';
         if (outcome === 'loaded') this.keepHistory(source, jumped, drawn, true);
         return outcome;
       }
@@ -25092,7 +25138,7 @@ export class PanelProvider implements vscode.Disposable {
           drawn,
           true,
         );
-        const reached = found();
+        const reached = afterPage(found(), outcome.turns);
         if (reached) return reached;
         if (kept.atBeginning || passed) return 'absent';
         passed = outcome.turns.some((turn) => turn.startedAt < target.startedAt);
@@ -25102,6 +25148,7 @@ export class PanelProvider implements vscode.Disposable {
     } catch {
       return 'failed';
     } finally {
+      finding?.dispose();
       if (this.historyRequest === own) {
         this.historyRequest = null;
         if (own.next) void this.loadOlderHistory(sessionId, own.next.far);
@@ -25109,6 +25156,50 @@ export class PanelProvider implements vscode.Disposable {
         this.refreshFrom('history', true, true, null, true, true);
       }
     }
+  }
+
+  // Open the session of a link to a turn and load the turn. The read waits for the window of the session, because a page
+  // of older turns joins that window. The page hears one answer for each press. A notification says why the turn did not
+  // come, unless something later ended the press, the panel shows another session, or the panel draws the read failure of
+  // the session.
+  private async openTurnLink(
+    target: { session: string; startedAt: number; promptId: string; request: string },
+    host: PanelHost,
+    arrivedAt?: number,
+  ): Promise<void> {
+    const { session: sessionId, request } = target;
+    this.endTurnLink();
+    let windowRead = (_ready: boolean) => {};
+    const window = new Promise<boolean>((resolve) => (windowRead = resolve));
+    const own = { host, sessionId, request, windowRead };
+    this.turnLink = own;
+    const source = this.authoritativeCatalog?.find((candidate) => candidate.sessionId === sessionId);
+    const work = this.selectionWorks.get(sessionId);
+    const reading = !!work && !work.controller.signal.aborted;
+    const held = !!source && this.cache.has(source.file) && !this.selectionFailureOf(source);
+    const shown = () => (this.hostSessions.get(host) ?? this.showing) === sessionId;
+    if (!shown() || (source && !reading && !held)) this.show(sessionId, host, arrivedAt);
+    else if (reading ? work.ready : held) windowRead(true);
+    let outcome: TurnRevealOutcome | null = null;
+    // A session that is not listed yet has no recorded turn.
+    if (!source) outcome = 'absent';
+    else if (!(await window)) outcome = this.drawnSelectionFailure(source) ? null : 'failed';
+    else if (this.turnLink === own) outcome = await this.loadBookmarkedTurn(target, true);
+    if (this.turnLink === own) {
+      this.turnLink = null;
+      if (outcome && outcome !== 'loaded' && shown())
+        void vscode.window.showInformationMessage(BOOKMARK_WORDS[outcome]);
+    } else outcome = null;
+    void this.sendToHost(host, { type: 'turnReveal', session: sessionId, request, outcome: outcome ?? 'failed' });
+  }
+
+  // End the running press on a link to a turn, with its wait and its read.
+  private endTurnLink(): void {
+    const link = this.turnLink;
+    if (!link) return;
+    this.turnLink = null;
+    link.windowRead(false);
+    this.stopBookmarkJump(link.request);
   }
 
   // End the bookmark jump of a request. A press that waited for it runs now.
@@ -26639,6 +26730,8 @@ export class PanelProvider implements vscode.Disposable {
         readerRead: (msg) => this.readerRead({ ...msg.operation, namespace: 'browser' }, host),
         ready: () => {
           this.performanceCounters?.abandonSelection?.(host, 'document-replaced');
+          // A loaded page has no jump.
+          if (this.turnLink?.host === host) this.endTurnLink();
           // The list of a loaded page is closed.
           this.bookmarkReads?.point(host, null);
           // A loaded page holds no session rows and no query context.
@@ -27038,12 +27131,23 @@ export class PanelProvider implements vscode.Disposable {
                     ? 'This session link matches more than one session.'
                     : 'This session link is unavailable in this project.';
               void vscode.window.setStatusBarMessage(`Arc: ${status}`, 1500);
+              if (msg.turn) {
+                this.endTurnLink();
+                const { request } = msg.turn;
+                void this.sendToHost(host, { type: 'turnReveal', session: msg.session, request, outcome: 'failed' });
+              }
               return;
             }
             const route = this.clearRoutes?.get(msg.session);
             if (route) {
               route.hosts.delete(host);
               if (!route.hosts.size) this.clearRoutes.delete(msg.session);
+            }
+            if (msg.turn) {
+              // The selection of a shown session can stay as it is, and then no draw ends this action.
+              if ((this.hostSessions.get(host) ?? this.showing) === msg.session) outcome = 'returned';
+              void this.openTurnLink({ session: msg.session, ...msg.turn }, host, selectionArrivedAt);
+              return;
             }
           }
           this.show(msg.session || null, host, selectionArrivedAt);
@@ -27149,11 +27253,15 @@ export class PanelProvider implements vscode.Disposable {
           void this.requestOlderHistory(msg);
         },
         revealTurn: async (msg) => {
+          this.endTurnLink();
           const showing = this.hostSessions.get(host) ?? this.showing;
           const outcome = msg.session === showing ? await this.loadBookmarkedTurn(msg) : 'failed';
           void this.sendToHost(host, { type: 'turnReveal', session: msg.session, request: msg.request, outcome });
         },
-        stopReveal: (msg) => this.stopBookmarkJump(msg.request),
+        stopReveal: (msg) => {
+          if (this.turnLink?.request === msg.request) this.endTurnLink();
+          else this.stopBookmarkJump(msg.request);
+        },
         pointBookmark: (msg) => this.bookmarkReads.point(host, msg.turn),
         // Apply one bookmark change to the saved list and send the whole list to every panel.
         bookmark: (msg) => {

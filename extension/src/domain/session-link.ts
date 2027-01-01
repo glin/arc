@@ -83,6 +83,13 @@ export function formatNamedTurnLink(name: string, session: string, turn: LinkedT
     : `[${label}](${target}#${turn.startedAt}.${promptId})`;
 }
 
+// The accessible name of a link that `parseSessionLink` accepts, or of one that it refuses. `label` is plain text.
+export const sessionLinkName = (link: SessionLink, label: string): string =>
+  `${link.kind === 'session' && link.turn ? 'Go to turn' : 'Open session'}: ${label}`;
+
+// The accessible name with either start, as an attribute of a drawn link.
+export const SESSION_LINK_NAME = /aria-label="(Open session|Go to turn): [^"]*"/;
+
 export function sessionLinkContext(link: string) {
   return {
     webviewSection: 'arcTableLink',

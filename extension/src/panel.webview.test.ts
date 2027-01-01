@@ -2171,6 +2171,64 @@ test('response session navigation releases only its invoking clear route and ret
     Object.assign(vscode.window, { setStatusBarMessage: original });
   }
 });
+
+test('a press on a turn link hears one answer, and a stop, a bookmark jump or a loaded page ends its wait', async () => {
+  const page = { webview: {} };
+  const answers: string[] = [];
+  const notices: string[] = [];
+  const source = { sessionId: 'source', agent: 'claude', cwd: 'project', file: 'source.jsonl' };
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    healthPanel: () => ({ id: 1 }),
+    hosts: [page],
+    readyHosts: new Set([page]),
+    repositoryScope: { snapshot: () => ({ ready: true, roots: ['project'] }) },
+    folders: () => ['project'],
+    authoritativeCatalogScope: JSON.stringify(['project']),
+    authoritativeCatalog: [source],
+    awaitingSessionRecords: {},
+    sessionAliases: new Map(),
+    hostSessions: new Map([[page, 'source']]),
+    cache: new Map(),
+    historyRequest: null,
+    // The read of the session runs until the test ends.
+    selectionWorks: new Map([['source', { controller: new AbortController() }]]),
+    browserReady() {},
+    loadBookmarkedTurn: async () => 'absent',
+    sendToHost: async (_host: unknown, message: any) => answers.push(`${message.request} ${message.outcome}`),
+  });
+  const original = { ...vscode.window };
+  Object.assign(vscode.window, {
+    setStatusBarMessage: (message: string) => notices.push(message),
+    showInformationMessage: async (message: string) => notices.push(message),
+  });
+  const press = (request: string, session = 'source') =>
+    provider.onMessage(
+      { type: 'showSession', session, responseLink: true, turn: { startedAt: 5, promptId: 'p', request } },
+      page,
+    );
+  try {
+    await press('unknown', 'missing');
+    assert.deepEqual([answers, notices.length], [['unknown failed'], 1]);
+    const ends = [
+      { type: 'stopReveal', request: 'waits' },
+      { type: 'revealTurn', session: 'source', startedAt: 6, request: 'row' },
+      { type: 'ready' },
+    ];
+    for (const end of ends) {
+      answers.length = 0;
+      await press('waits');
+      assert.equal(answers.length, 0);
+      await provider.onMessage({ type: 'stopReveal', request: 'earlier' }, page);
+      assert.deepEqual(answers, [], 'the stop of an earlier press ended this one');
+      await provider.onMessage(end, page);
+      await vi.waitFor(() => assert.ok(answers.includes('waits failed'), end.type));
+      assert.equal(provider.turnLink, null);
+    }
+    assert.equal(notices.length, 1, 'an ended press showed a message');
+  } finally {
+    Object.assign(vscode.window, original);
+  }
+});
 import type { Compaction, Turn, TurnOutcome } from './transcript';
 import { outcomeWithWiderChildren } from './turnrail';
 import { sessionLabelOf } from './sessionnames';

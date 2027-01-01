@@ -4,17 +4,10 @@
 import { turnKey } from '../domain/read.ts';
 import { BOOKMARK_WORDS, bookmarkCount, type TurnBookmark } from '../view/bookmarks.ts';
 import { formatClock, formatDay, formatWhen } from '../view/time.ts';
-import type { PanelCard } from './protocol.ts';
+import type { PanelCard, PanelToHost } from './protocol.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
 import type { SessionStat } from './timeline-renderer.ts';
-import {
-  createTurnJumps,
-  samePrompt,
-  type JumpEnd,
-  type TurnJump,
-  type TurnJumpOptions,
-  type TurnJumps,
-} from './turnjump.ts';
+import { samePrompt, type JumpEnd, type TurnJump, type TurnJumps } from './turnjump.ts';
 
 type TurnCard = Pick<PanelCard, 'key' | 'sessionId' | 'startedAt' | 'promptId' | 'headline' | 'prompt'>;
 
@@ -24,14 +17,16 @@ export interface CardBookmarks {
   subscribe(changed: () => void): () => void;
 }
 
-export interface Bookmarks extends CardBookmarks, Pick<TurnJumps, 'answered'> {
+export interface Bookmarks extends CardBookmarks {
   adopt(held: readonly TurnBookmark[]): void;
   figure(sessionId: string): SessionStat | null;
   // The timeline drew its cards.
   drawn(): void;
 }
 
-interface BookmarkOptions extends TurnJumpOptions {
+interface BookmarkOptions {
+  sendToHost(message: PanelToHost): void;
+  jumps: Pick<TurnJumps, 'start'>;
   // The popover that shows the list. A jump stops when it closes.
   list: Pick<StatDetailRenderer, 'element' | 'dismiss'>;
   cards(): readonly PanelCard[];
@@ -65,7 +60,6 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
   const names = (bookmark: TurnBookmark | undefined, card: Pick<TurnCard, 'promptId'>): bookmark is TurnBookmark =>
     !!bookmark && samePrompt(bookmark, card);
   const listeners = new Set<() => void>();
-  const jumps = createTurnJumps(options);
   // The running jump that a row started.
   let jump: TurnJump | null = null;
   // Runs from the answer of the host to the draw that brings the card.
@@ -160,7 +154,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
   const press = (key: string) => {
     const bookmark = byTurn.get(key);
     if (!bookmark || jump) return;
-    jump = jumps.start(bookmark, { loaded: awaitDraw, ended });
+    jump = options.jumps.start(bookmark, { loaded: awaitDraw, ended });
     if (!jump) return;
     failure = null;
     redraw();
@@ -249,8 +243,6 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       };
     },
     drawn() {
-      jumps.drawn();
-      // A landing moves the page before the host hears the headlines.
       queueMicrotask(() => {
         for (const card of options.cards()) {
           const saved = byTurn.get(card.key);
@@ -273,6 +265,5 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
         }
       });
     },
-    answered: jumps.answered,
   };
 }

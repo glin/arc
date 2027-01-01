@@ -8349,6 +8349,89 @@ test('a press bookmarks a card without opening it, and the figure lists the turn
   }
 });
 
+test('a press on a turn link of another session goes to the card, and a key before the draw keeps the page', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewportSize({ width: 900, height: 400 });
+    const { far } = bookmarkedPayload();
+    const from = { ...far, bookmarks: [], olderHistory: null } as Payload;
+    const cards = [1, 2, 60].map((hours, index) =>
+      toCard(
+        turn({
+          sessionId: 's2',
+          startedAt: NOW - hours * 3_600_000,
+          endedAt: NOW - hours * 3_600_000 + 60_000,
+          promptId: `p${index}`,
+          summary: `Reply ${index}`,
+          finished: true,
+        }),
+        false,
+        NOW,
+      ),
+    ) as unknown as Payload['cards'];
+    for (const card of cards) Object.assign(card, { summaryHtml: '<p>A long reply.</p>'.repeat(80) });
+    const target = cards[2]!;
+    const href = `arc-session:s2#${target.startedAt}.p2`;
+    from.cards[0] = { ...from.cards[0], summaryHtml: renderRichMarkdown(`[That turn](${href})`) } as never;
+    await openBookmarkPage(page, from);
+    await page.locator(`article[data-key="${from.cards[0].key}"] .head`).click();
+    const link = page.getByRole('link', { name: 'Go to turn: That turn', exact: true });
+    const press = async () => {
+      await page.evaluate('window.__posted.length = 0');
+      await link.focus();
+      await page.keyboard.press('Enter');
+      const [message] = await sentOf(page, 'showSession');
+      const { request, ...named } = message.turn;
+      assert.deepEqual(
+        { ...message, turn: named },
+        {
+          type: 'showSession',
+          session: 's2',
+          responseLink: true,
+          turn: { startedAt: target.startedAt, promptId: 'p2' },
+        },
+      );
+      return request as string;
+    };
+    const answer = (request: string) =>
+      page.evaluate((message) => window.postMessage(message, '*'), {
+        type: 'turnReveal',
+        session: 's2',
+        request,
+        outcome: 'loaded',
+      });
+    const to = { ...from, showing: 's2', cards, rail: from.rail } as Payload;
+    const head = page.locator(`article[data-key="${target.key}"] .head`);
+    const stopped = await press();
+    await page.keyboard.press('Shift');
+    assert.deepEqual(await sentOf(page, 'stopReveal'), [], 'a modifier key alone ended the jump');
+    await page.keyboard.press('F2');
+    assert.deepEqual(await sentOf(page, 'stopReveal'), [{ type: 'stopReveal', request: stopped }]);
+    await answer(stopped);
+    await post(page, to);
+    await page.evaluate(SETTLED);
+    assert.equal(await head.getAttribute('aria-expanded'), 'false', 'a stopped jump opened the card');
+    await post(page, from);
+    await answer(await press());
+    await post(page, to);
+    await page.waitForFunction((key) => document.activeElement?.closest('article')?.dataset.key === key, target.key);
+    await page.evaluate(SETTLED);
+    assert.equal(await head.getAttribute('aria-expanded'), 'true');
+    const placed = await head.evaluate((node) => {
+      const { top } = node.getBoundingClientRect();
+      return top >= 0 && top < window.innerHeight && node.ownerDocument.scrollingElement!.scrollHeight > 800;
+    });
+    assert.equal(placed, true, 'the draw of the session moved the page away from the card');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a jump to a far turn waits in its row, then draws the gap and moves to the card', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {

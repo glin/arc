@@ -735,11 +735,15 @@ export function historyGap(pages: readonly HistoryPage[], drawn: readonly string
 // Whether the loaded turns hold the turn that a bookmark names. Another prompt at the same start is another turn.
 export function loadedTurn(
   turns: readonly Turn[],
-  target: { key: string; promptId?: string },
+  target: { key: string; promptId?: string; exact?: boolean },
 ): 'loaded' | 'ambiguous' | 'absent' | null {
   const same = turns.filter((turn) => turnKey(turn) === target.key);
   if (!same.length) return null;
   const other = (turn: Turn) => target.promptId && turn.promptId && turn.promptId !== target.promptId;
+  if (target.exact) {
+    if (same.every((turn) => turn.promptId === target.promptId)) return 'loaded';
+    return same.length > 1 && same.some(other) ? 'ambiguous' : 'absent';
+  }
   if (!same.every(other)) return 'loaded';
   return same.length === 1 ? 'absent' : 'ambiguous';
 }

@@ -113,7 +113,7 @@ JSON supplies `sessionId` and `turn`. The turn has the fields of an unread turn 
 
 ### Turn links
 
-A turn link is a Markdown link with the destination `arc-session:<id>#<startedAt>.<promptId>`. `startedAt` is the start of the turn in epoch milliseconds. Both IDs are percent-encoded. A malformed part after `#` makes the whole link invalid, and the panel shows its label as plain text. A press opens the session.
+A turn link is a Markdown link with the destination `arc-session:<id>#<startedAt>.<promptId>`. `startedAt` is the start of the turn in epoch milliseconds. Both IDs are percent-encoded. A malformed part after `#` makes the whole link invalid, and the panel shows its label as plain text. A press [goes to the turn](panel-navigation.md#named-session-links).
 
 The label is the first line of the response as plain text, or else the first line of the prompt, or else `Turn`. A line of more than 80 characters is cut at the last space that leaves at most 80, or between characters when it has no space there.
 
