@@ -142,4 +142,4 @@ Attended Codex uses interactive arguments and inherited terminal I/O. On Windows
 
 Claude background launch refuses untrusted working folders, including new folders within trusted ones. Codex exec refuses untrusted folders outside Git. Publish recognized refusal as failed only with nonzero exit, no signal, blank stdout, and complete reads of both logs. Growth during reading makes a log incomplete. Resume retains recognized refusals without rereading logs, and preserves saved provider messages when logs become unreadable. Other endings without acknowledgment or native turn keep their outcome and add the first stderr line to the reason.
 
-Standalone callbacks require proven daemon parent authority and remain unavailable. Use `cli/test/run.test.ts` and `dispatchreceipts.test.ts` for identity, replacement, observation, and capture checks.
+Use `cli/test/run.test.ts` and `dispatchreceipts.test.ts` for identity, replacement, observation, and capture checks.

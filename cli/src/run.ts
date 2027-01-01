@@ -96,7 +96,6 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     '--report-file',
     '--output',
     '--log',
-    '--notify-thread',
     '--cache-lifetime',
     '--service-tier',
     '--instructions',
@@ -157,10 +156,6 @@ export function parseRun(args: string[], env = process.env, platform = process.p
     if (problem) throw new Error(problem);
   }
   const completion = values.get('--completion') ?? 'manual';
-  if (completion === 'callback' || values.has('--notify-thread'))
-    throw new Error(
-      'Standalone callback requires a proven original Codex parent on a supported daemon. That route is unavailable. Choose manual or wait.',
-    );
   if (!['manual', 'wait'].includes(completion)) throw new Error('Choose --completion manual or wait.');
   if (flags.has('--attach') && completion === 'wait')
     throw new Error('--completion wait is unsupported with --attach. Watch the opened terminal.');

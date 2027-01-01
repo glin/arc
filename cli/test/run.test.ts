@@ -4165,8 +4165,7 @@ test('standalone cache lifetime sets 5m or 1h for any Claude ownership and refus
 test('unsupported completion, widened policy, worktree flags and malformed UTF-8 refuse admission', () => {
   const { args, prompt } = fixture();
   for (const tail of [
-    ['--completion', 'callback'],
-    ['--notify-thread', session],
+    ['--completion', 'later'],
     ['--worktree'],
     ['--read-only', '--permissions', 'danger-full-access'],
     ['--agent-run', '--agent-run=false'],

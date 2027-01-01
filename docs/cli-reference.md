@@ -447,7 +447,7 @@ Model quantities reconcile with source billing before rounding. Full costs requi
 
 `--by-tool` splits each parent request's price evenly across the tool results it reads. A Claude request reads the results recorded before it. A Codex request reads the outputs recorded before its billing record, which is the first `token_usage_record` after each output. A Codex rollout without billing records reports every request as `no tool result`. Codex `wait_agent`, `wait`, and `write_stdin` calls form the `wait` kind.
 
-Each `byTool.rows[]` row names a kind and lists its `tools[]`. A tool is the tool name, or the tool and its program for a shell command, such as `Bash git` or `exec_command rg`. Tool shares sum to their kind's share of the same total. Text output indents each tool under its kind. A request counts once for every kind and every tool it touches, so row request counts can exceed the parent total. Top-level `byTool` uses the main parent window. `--by-tool-kind` is an alias of `--by-tool`.
+Each `byTool.rows[]` row names a kind and lists its `tools[]`. A tool is the tool name, or the tool and its program for a shell command, such as `Bash git` or `exec_command rg`. Tool shares sum to their kind's share of the same total. Text output indents each tool under its kind. A request counts once for every kind and every tool it touches, so row request counts can exceed the parent total. Top-level `byTool` uses the main parent window.
 
 `--until-text REGEX` requires `--by-tool`. Its separate `untilText.byTool` excludes the first matching parent request and later requests within the main window. Without a match, it includes every parent request there. `untilText.matched` records whether a match exists. Other summaries stay unchanged.
 

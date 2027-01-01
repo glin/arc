@@ -153,8 +153,7 @@ export async function runCost(args: string[], signal?: AbortSignal): Promise<str
       sourceOnly = true;
       continue;
     }
-    // `--by-tool-kind` is the former name of `--by-tool`.
-    if (arg === '--by-tool' || arg === '--by-tool-kind') {
+    if (arg === '--by-tool') {
       byTool = true;
       continue;
     }

@@ -116,7 +116,7 @@ export async function runDispatch(action: string, args: string[]): Promise<strin
       reason:
         launch.transport === 'hosted'
           ? 'Hosted recovery observes retained delivery without sending input. This launch has no callback delivery.'
-          : 'This standalone launch selected no callback delivery. Read its saved report or resume observation with dispatch monitor.',
+          : 'This standalone launch has no callback delivery. Read its saved report or resume observation with dispatch monitor.',
     };
   } else if (['result', 'status', 'refresh'].includes(action)) {
     try {

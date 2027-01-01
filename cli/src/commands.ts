@@ -291,7 +291,6 @@ const definitions: readonly Command[] = [
       refusals: [
         'Missing explicit settings, worktree flags, invalid prompts, and unavailable launch directories refuse before spawning.',
         '--cache-lifetime refuses other values and Codex launches.',
-        'Callback delivery requires proven original parent authority on a supported daemon and is unavailable. Manual and waited completion remain available.',
       ],
       example:
         'arc run codex --cwd . --model gpt-6.1-sol --effort high --read-only --prompt-file review.md --completion wait --json',

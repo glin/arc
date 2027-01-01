@@ -2138,7 +2138,7 @@ test('window-agent uses structured launch identity before metadata and quoted te
   }
 });
 
-test('tool report groups tools under their kind and the former flag name gives the same report', async () => {
+test('tool report groups tools under their kind', async () => {
   const { root, file } = fixture();
   try {
     const usage = (output: number) => ({
@@ -2198,9 +2198,6 @@ test('tool report groups tools under their kind and the former flag name gives t
     }
     assert.deepEqual(report.byTool.rows.find((row: { kind: string }) => row.kind === 'no tool result').tools, []);
     assert.equal(report.byTool.rows.find((row: { kind: string }) => row.kind === 'git').tools[0].tool, 'Bash git');
-    const { buildCommit: _build, ...current } = report;
-    const { buildCommit: _formerBuild, ...former } = JSON.parse(await runCost([file, '--by-tool-kind']));
-    assert.deepEqual(former, current);
     const table = (await costOutput([file, '--by-tool'])).split('\n');
     const start = table.indexOf('By tool') + 1;
     const rows = table.slice(
