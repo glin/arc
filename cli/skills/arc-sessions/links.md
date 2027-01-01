@@ -12,6 +12,19 @@ For lookup reports, use `arc sessions --window WINDOW_ID --json` rows with exact
 
 For an accepted start with a `sessionId`, copy the string in the result's `link` into the reply. Arc builds it from the requested name and the returned ID. A `null` `link` means Arc cannot vouch for a link with that name and destination. Report the requested name, if any, and the `sessionId` as plain text. If naming failed, identify the name as requested and report the error. Do not claim that Arc saved it.
 
-For links you build from other sources, backslash-escape every ASCII punctuation character in the label to preserve the displayed name. The name `Plan **[draft](notes)**` becomes the label `Plan \*\*\[draft\]\(notes\)\*\*`. Percent-encode the raw ID once using UTF-8. Encode every character outside ASCII letters, digits, hyphen, underscore, period, and tilde. One decode must restore the exact returned ID without normalization. The raw ID `literal%2f` becomes `arc-session:literal%252f`. Keep parser-rejected IDs as plain text, including empty IDs and IDs containing whitespace, control characters, `/`, `\`, `?`, or `#`.
+For session links you build from other sources, backslash-escape every ASCII punctuation character in the label to preserve the displayed name. The name `Plan **[draft](notes)**` becomes the label `Plan \*\*\[draft\]\(notes\)\*\*`. Percent-encode the raw ID once using UTF-8. Encode every character outside ASCII letters, digits, hyphen, underscore, period, and tilde. One decode must restore the exact returned ID without normalization. The raw ID `literal%2f` becomes `arc-session:literal%252f`. Keep parser-rejected IDs as plain text, including empty IDs and IDs containing whitespace, control characters, `/`, `\`, `?`, or `#`.
+
+## Link one turn
+
+Copy the turn's `link` from `arc session SESSION_ID --json`, `arc session --unread --json`, or `arc session --at TIME --json` into the reply as it is. Never build or edit a turn link. When `link` is `null`, give the session name and the turn's start time as plain text.
+
+To find a turn from its words:
+
+1. List the sessions in the `ARC_WINDOW` window. Search the files that their rows name in `path` for a few distinctive words. The files are JSON Lines, so quotes and line breaks are escaped. A Codex file that ends in `.zst` is compressed, so search its decoded text, for example from `zstd -dc`. In your own session, skip the turn that asks the question.
+2. Take `timestamp` from the record that matched. For a Claude record of type `attachment`, take `attachment.timestamp` first, then `timestamp`. Skip a record with no time.
+3. Run `arc session SESSION_ID --at TIMESTAMP --json`. It needs an agent running in Arc. If `turn` is `null`, try the next match, and report `reason` when none is left.
+4. Check from `prompt` and the matching record that the turn fits what the reader described before you copy `link`. If it does not fit, try the next match. The output leaves out text between steps, commands, and tool output, so missing words do not rule out the turn.
+
+## Where links open
 
 These links require Arc's response-link support and open only inside its live extension panel. CLI JSON versions do not establish that support. Exported responses display only the label, without session navigation. Response links complement the existing Dispatched link. Preserve its `ARC_DISPATCH_SESSION` receipt, attribution, and delegated cost accounting.

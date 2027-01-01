@@ -485,25 +485,31 @@ const definitions: readonly Command[] = [
     section: 'Reading',
     route: 'sessions',
     help: {
-      summary: 'Read recent turns or unread responses without marking them read.',
+      summary: 'Read recent turns, unread responses, or the turn at a time without marking them read.',
       synopsis:
-        'arc session ID [--turns 1-20] [--window ID] [--json]\narc session [ID] --unread [--window ID] [--json]',
+        'arc session ID [--turns 1-20] [--window ID] [--json]\narc session [ID] --unread [--window ID] [--json]\narc session [ID] --at TIME [--window ID] [--json]',
       flags: [
         ['--turns 1-20', 'Read this many newest turns. Default: 5.'],
         ['--unread', 'Read all unread responses from a session in Arc. Omit ID for the current session.'],
+        [
+          '--at TIME',
+          'Read the one turn that holds this time. TIME is epoch milliseconds or an ISO time with an offset or Z. Omit ID for the current session.',
+        ],
         windowFlag,
         readJsonFlag,
       ],
       output: [
-        'Text shows delivered prompts, responses, and current questions. JSON includes question IDs, text, options, and availability.',
+        'Text shows delivered prompts and responses. Without --unread or --at, text also shows current questions, and JSON includes question IDs, text, options, and availability.',
         'An eligible owning requester receives observation for send. Eligible current replies include readObservation for delivered completed turns. Stale reads return no turns.',
         'Unread output starts with turn and response counts and lists turns from oldest to newest.',
+        'In JSON, each turn has link, a finished Markdown link to the turn, or null. Copy it as it is.',
+        '--at returns turn. When no turn holds the time, turn is null and reason says why.',
       ],
       refusals: [
         'A named session must have a unique ID in the window scope. File paths do not select a source.',
-        'For --unread, omit --window or use the value of ARC_WINDOW.',
-        '--unread requires an agent running in Arc.',
-        'Use --unread without --turns.',
+        'For --unread and --at, omit --window or use the value of ARC_WINDOW.',
+        '--unread and --at require an agent running in Arc.',
+        'Use only one of --turns, --unread, and --at.',
         windowRefusal,
       ],
       example: 'arc session SESSION_ID --turns 5 --window WINDOW_ID --json',

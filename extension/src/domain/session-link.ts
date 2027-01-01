@@ -1,36 +1,64 @@
 import { ARC_IDENTITY } from './identity';
 import { DRAFT_SESSION_PREFIX } from './labels';
 
-export type SessionLink = { kind: 'other' } | { kind: 'invalid' } | { kind: 'session'; session: string };
+// One turn of a session. Two turns of a session can share a start time, and the prompt ID tells them apart.
+export interface LinkedTurn {
+  startedAt: number;
+  promptId: string;
+}
+
+export type SessionLink =
+  | { kind: 'other' }
+  | { kind: 'invalid' }
+  | { kind: 'session'; session: string; turn?: LinkedTurn };
 
 function validTarget(session: string): boolean {
   return session.length > 0 && !/[\s\u0000-\u001f\u007f-\u009f\\/?#]/u.test(session);
 }
 
+// Arc records a missing start time as zero, so zero names no turn.
+const validStart = (startedAt: number) => Number.isSafeInteger(startedAt) && startedAt > 0;
+
+// Reads `<startedAt>.<promptId>`, the part of a link after `#`. Throws on a malformed percent escape.
+function parseLinkedTurn(written: string): LinkedTurn | null {
+  const match = /^([1-9][0-9]*)\.([^#]+)$/.exec(written);
+  if (!match) return null;
+  const startedAt = Number(match[1]);
+  const promptId = decodeURIComponent(match[2]);
+  return validStart(startedAt) && validTarget(promptId) ? { startedAt, promptId } : null;
+}
+
+// Reads a link to a session, which can also name one of its turns after `#`.
 export function parseSessionLink(href: string): SessionLink {
   const written = href.trimStart();
   const scheme = ARC_IDENTITY.sessionScheme;
   if (written.slice(0, scheme.length).toLowerCase() !== scheme) return { kind: 'other' };
   try {
-    const session = decodeURIComponent(written.slice(scheme.length));
-    return validTarget(session) ? { kind: 'session', session } : { kind: 'invalid' };
+    const target = written.slice(scheme.length);
+    const mark = target.indexOf('#');
+    const session = decodeURIComponent(mark < 0 ? target : target.slice(0, mark));
+    if (!validTarget(session)) return { kind: 'invalid' };
+    if (mark < 0) return { kind: 'session', session };
+    const turn = parseLinkedTurn(target.slice(mark + 1));
+    return turn ? { kind: 'session', session, turn } : { kind: 'invalid' };
   } catch {
     return { kind: 'invalid' };
   }
 }
 
 // Percent-encodes every character outside ASCII letters, digits, hyphen, underscore, period, and tilde.
-export function formatSessionLink(session: string): string | null {
-  if (!validTarget(session)) return null;
+function encodeTarget(id: string): string | null {
+  if (!validTarget(id)) return null;
   try {
-    const encoded = encodeURIComponent(session).replace(
-      /[!'()*]/g,
-      (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase(),
-    );
-    return ARC_IDENTITY.sessionScheme + encoded;
+    return encodeURIComponent(id).replace(/[!'()*]/g, (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase());
   } catch {
     return null;
   }
+}
+
+export function formatSessionLink(session: string): string | null {
+  const encoded = encodeTarget(session);
+  return encoded === null ? null : ARC_IDENTITY.sessionScheme + encoded;
 }
 
 // Backslash-escapes every ASCII punctuation character so the label displays the name as written.
@@ -44,6 +72,15 @@ export function formatNamedSessionLink(name: string, session: string): string | 
   const label = formatSessionLabel(name);
   const target = formatSessionLink(session);
   return label === null || target === null ? null : `[${label}](${target})`;
+}
+
+export function formatNamedTurnLink(name: string, session: string, turn: LinkedTurn): string | null {
+  const label = formatSessionLabel(name);
+  const target = formatSessionLink(session);
+  const promptId = encodeTarget(turn.promptId);
+  return label === null || target === null || promptId === null || !validStart(turn.startedAt)
+    ? null
+    : `[${label}](${target}#${turn.startedAt}.${promptId})`;
 }
 
 export function sessionLinkContext(link: string) {

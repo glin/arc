@@ -1001,7 +1001,27 @@ test('human session reads preserve delivered text, identity, and uncertainty wit
     ])
       assert.ok(detail.includes(value), value);
     assert.ok(!detail.includes('SECRET_'));
-    assert.deepEqual(JSON.parse((await call('session', true)).stdout), reply);
+    const sent = reply as { turns: object[] };
+    const linked = async (link: string | null) =>
+      assert.deepEqual(JSON.parse((await call('session', true)).stdout), {
+        ...sent,
+        turns: sent.turns.map((turn) => ({ ...turn, link })),
+      });
+    // A turn without a recorded start has no link.
+    await linked(null);
+    Object.assign(sent.turns[0], { startedAt: 7 });
+    await linked('[回答](arc-session:complete-session-id#7.turn-1)');
+    Object.assign(sent.turns[0], { promptId: null });
+    await linked(null);
+    Object.assign(sent.turns[0], { promptId: 'turn-1' });
+    // The selected window is not the one that holds the calling session.
+    vi.stubEnv('ARC_WINDOW', 'f'.repeat(24));
+    const other = await runSessions('session', ['complete-session-id', '--window', channel.hostId, '--json']);
+    assert.equal(JSON.parse(other).turns[0].link, null);
+    vi.stubEnv('ARC_WINDOW', undefined);
+    const outside = await runSessions('session', ['complete-session-id', '--window', channel.hostId, '--json']);
+    assert.equal(JSON.parse(outside).turns[0].link, null);
+    vi.stubEnv('ARC_WINDOW', channel.hostId);
     for (const state of ['stale', 'unparsed']) {
       reply = collectTurns('complete-session-id', { state });
       assert.match((await call('session')).stdout, new RegExp(`History is ${state}`));

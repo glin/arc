@@ -8,7 +8,9 @@ import {
   type SessionUnreadSnapshot,
 } from '../../extension/src/sessionrequests.ts';
 import type { SessionPage, SessionTurn } from '../../extension/src/sessionreads.ts';
-import { readUnread } from './unread.ts';
+import { windowTime } from '../../extension/src/sessioncost.ts';
+import { selectsInvokingWindow, turnLink } from './links.ts';
+import { readTurnAt, readUnread } from './unread.ts';
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -238,12 +240,52 @@ function renderUnread(reply: Awaited<ReturnType<typeof readUnread>>): string {
   return lines.join('\n');
 }
 
+function renderTurnAt(reply: Awaited<ReturnType<typeof readTurnAt>>): string {
+  const { turn } = reply;
+  const lines = [`Session ${metadata(reply.sessionId)}`];
+  if (!turn) return [...lines, `No turn. ${reply.reason}`].join('\n');
+  lines.push(
+    `Turn ${metadata(turn.promptId ?? '(ID unavailable)')} (${turn.status})`,
+    `Started: ${new Date(turn.startedAt).toISOString()}`,
+    `Link: ${turn.link ?? '(unavailable)'}`,
+    '',
+    'Prompt',
+    turn.prompt,
+  );
+  for (const [index, prompt] of turn.laterPrompts.entries()) lines.push('', `Later prompt ${index + 1}`, prompt);
+  for (const [index, response] of turn.responses.entries()) lines.push('', `Response ${index + 1}`, response);
+  return lines.join('\n');
+}
+
+// Adds `link` to each turn of a window's reply. A turn without the fields of a link stays as the window sent it.
+function withTurnLinks(reply: unknown, window: string | undefined): unknown {
+  if (!object(reply) || typeof reply.id !== 'string' || !Array.isArray(reply.turns)) return reply;
+  const { id } = reply;
+  const linked = selectsInvokingWindow(window);
+  return {
+    ...reply,
+    turns: reply.turns.map((turn: unknown) => {
+      if (
+        !object(turn) ||
+        typeof turn.startedAt !== 'number' ||
+        !nullableText(turn.promptId) ||
+        typeof turn.prompt !== 'string' ||
+        typeof turn.summary !== 'string'
+      )
+        return turn;
+      const { startedAt, promptId, prompt, summary } = turn;
+      return { ...turn, link: linked ? turnLink(id, { startedAt, promptId, prompt, summary }) : null };
+    }),
+  };
+}
+
 export async function runSessions(command: 'sessions' | 'session' | 'filter', args: string[]): Promise<string> {
   let window: string | undefined;
   let sessionId: string | undefined;
   let turns = 5;
   let turnsSeen = false;
   let unread = false;
+  let at: number | null = null;
   let jsonSeen = false;
   let cursor: string | undefined;
   let limit: number | undefined;
@@ -261,6 +303,11 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
       if (!window || window.startsWith('--')) throw new Error('--window requires a window identifier.');
     } else if (arg === '--unread' && command === 'session' && !unread) {
       unread = true;
+    } else if (arg === '--at' && command === 'session' && at === null) {
+      const raw = args[++index];
+      if (!raw || raw.startsWith('--'))
+        throw new Error('--at requires epoch milliseconds or an ISO time with an offset or Z.');
+      at = windowTime(/^[0-9]+$/.test(raw) ? Number(raw) : raw, '--at');
     } else if (arg === '--turns' && command === 'session' && !turnsSeen) {
       const raw = args[++index];
       if (!raw || !/^[0-9]+$/.test(raw)) throw new Error('Turns must be between 1 and 20.');
@@ -284,26 +331,36 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
       sessionId = arg;
     } else throw new Error(`Unknown or repeated argument: ${arg}`);
   }
-  if (unread) {
+  if (unread || at !== null) {
+    if (at !== null && (turnsSeen || unread)) throw new Error('Use --at without --turns or --unread.');
     if (turnsSeen) throw new Error('Use --unread without --turns.');
     const token = process.env.ARC_SESSION_NONCE;
     const launchWindow = process.env.ARC_WINDOW;
     // Codex sets the thread of the session that runs this command.
     const threadId = process.env.CODEX_THREAD_ID;
-    if (!token || !launchWindow) throw new Error(SESSION_UNREAD_REFUSAL);
+    if (!token || !launchWindow)
+      throw new Error(at === null ? SESSION_UNREAD_REFUSAL : '--at is available only to an agent running in Arc.');
     if (window !== undefined && window !== launchWindow)
-      throw new Error('Unread responses are available only in the window that launched this session. Omit --window.');
+      throw new Error(
+        `${at === null ? 'Unread responses are' : '--at is'} available only in the window that launched this session. Omit --window.`,
+      );
     if (!/^[a-f0-9]{32}$/.test(token)) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
     const snapshot = (await requestWindow(
       'session-unread',
       { sessionId, token, ...(threadId ? { threadId } : {}) },
       launchWindow,
     )) as SessionUnreadSnapshot;
+    if (at !== null) {
+      const found = await readTurnAt(snapshot, at);
+      return jsonSeen ? JSON.stringify(found) : renderTurnAt(found);
+    }
     const result = await readUnread(snapshot);
     return jsonSeen ? JSON.stringify(result) : renderUnread(result);
   }
   if (command === 'session' && !sessionId)
-    throw new Error('Usage: arc session ID [--turns 1-20] or arc session [ID] --unread. Run arc session --help.');
+    throw new Error(
+      'Usage: arc session ID [--turns 1-20], arc session [ID] --unread, or arc session [ID] --at TIME. Run arc session --help.',
+    );
   if (command === 'filter') {
     if ((clear && query !== undefined) || (!clear && !query?.trim()))
       throw new Error('Usage: arc filter QUERY | arc filter --query QUERY | arc filter --clear [--window ID] [--json]');
@@ -322,6 +379,7 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
         ? { sessionId, turns }
         : { ...(cursor && { cursor }), ...(limit && { limit }), ...(query !== undefined && { query }) };
   const reply = await requestWindow(command, params, window);
-  if (jsonSeen || command === 'filter') return JSON.stringify(reply);
+  if (jsonSeen || command === 'filter')
+    return JSON.stringify(command === 'session' ? withTurnLinks(reply, window) : reply);
   return command === 'sessions' ? renderSessions(reply) : renderSession(reply);
 }

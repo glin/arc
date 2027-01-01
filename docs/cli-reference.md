@@ -87,9 +87,9 @@ The `subagentContext` object estimates how much text from subagents is in the cu
 
 Each bounded read qualifies the selected accepted source's current opening without advancing discovery. Valid growth remains readable. Unknown membership, competing sources, replacement, changed opening identity or working directory, and unavailable qualification refuse the read. A source change during qualification or parsing returns no turns. Notes identify the failed condition. Qualification reads at most 128 KiB of a Codex opening, so the read refuses a session whose opening record is longer.
 
-The default is five newest turns, with 1 through 20 permitted. Reads allow 512 KiB, including directory checks and Codex opening reads. A Claude directory check that [reads past its first 64 KiB](window-channel.md#accepted-catalog-reads) takes those further bytes outside that allowance. After such a check, the read takes the whole transcript when the transcript is at most 8 MiB and at most 448 KiB follow the record that names the directory. The allowance does not limit that read. Any other Claude read takes the last 448 KiB. Output stays below 48 KiB and names excluded turns. Oversized turns are excluded. Exceeding the window's full reply allowance fails explicitly.
+The default is five newest turns, with 1 through 20 permitted. Reads allow 512 KiB, including directory checks and Codex opening reads. A Claude directory check that [reads past its first 64 KiB](window-channel.md#accepted-catalog-reads) takes those further bytes outside that allowance. After such a check, the read takes the whole transcript when the transcript is at most 8 MiB and at most 448 KiB follow the record that names the directory. The allowance does not limit that read. Any other Claude read takes the last 448 KiB. The window's reply stays below 48 KiB and names excluded turns. Oversized turns are excluded. Exceeding the window's full reply allowance fails explicitly.
 
-`partial` identifies bounded history. `state` is `current`, `stale`, or `unparsed`. Stale reads contain no turns. Unparsed reads do not establish empty history. Turn fields include `promptId`, `startedAt`, `endedAt`, `prompt`, `summary`, `model`, `effort`, `finished`, `interrupted`, and `error`.
+`partial` identifies bounded history. `state` is `current`, `stale`, or `unparsed`. Stale reads contain no turns. Unparsed reads do not establish empty history. Turn fields include `promptId`, `startedAt`, `endedAt`, `prompt`, `summary`, `model`, `effort`, `finished`, `interrupted`, and `error`. The command adds `link`, a [turn link](#turn-links), to each turn after the window replies, so the limit of that reply does not count it.
 
 ### Unread responses
 
@@ -97,9 +97,27 @@ The default is five newest turns, with 1 through 20 permitted. Reads allow 512 K
 
 The command requires `ARC_WINDOW` and a launch token for a live agent session. It refuses a different `--window` before connecting and asks the caller to omit the option. A token without a live session in the launch window returns its own refusal. The command refuses use with `--turns`.
 
-Output starts with the turn and response counts. JSON supplies `turnCount`, `responseCount`, `sessionId`, and `turns`. Each turn supplies `startedAt` in epoch milliseconds, `status`, `prompt`, and `responses` in recorded order. The `prompt` field carries the opening shown on the card, which can be a delegated assignment. Turns sort by start time, using file order when times match. Scheduled and running turns stay out. Stopped, interrupted, and failed turns keep their status.
+Output starts with the turn and response counts. JSON supplies `turnCount`, `responseCount`, `sessionId`, and `turns`. Each turn supplies `startedAt` in epoch milliseconds, `promptId`, `status`, `prompt`, `responses` in recorded order, and `link`, a [turn link](#turn-links). `promptId` is `null` when the turn has none. The `prompt` field carries the opening shown on the card, which can be a delegated assignment. Turns sort by start time, using file order when times match. Scheduled and running turns stay out. Stopped, interrupted, and failed turns keep their status.
 
 Arc reads a Claude transcript or a plain or compressed Codex rollout through its size at open. A file that shrinks below its admitted size returns an error. An append during a plain read belongs to the next read. A compressed file that changes during the read or fails to decode returns an error. The command requires a runtime with a zstd decoder for compressed rollouts. It refuses decoded bodies above 512 MiB and individual records above 16 MiB after reduction. Reduction starts above 1 MiB for compressed records and above 16 MiB for plain records. Damaged records are skipped. The command returns an error if it cannot read or qualify the source. Successful output leaves read state unchanged.
+
+### The turn at a time
+
+`arc session [ID] --at TIME [--window ID] [--json]` reads the one turn that holds a time. `TIME` is epoch milliseconds or an ISO time with an offset or `Z`. Session selection, the launch token, the window, the file read, its limits, and the turn status follow [unread responses](#unread-responses). The command reads the whole file, so it also finds turns older than a bounded read reaches. It refuses use with `--turns` or `--unread`, and it leaves read state unchanged.
+
+When exactly one turn holds a prompt recorded at the time, the command returns that turn, and this comes first. That turn can start later than the prompt, when it took in an earlier prompt that got no reply, or its process can have ended before the prompt. Every other time belongs to the newest turn that started at or before it, until the later of the recorded end of its process and the end of the turn. A turn with no recorded process end holds those times until the next turn starts. No turn holds such a time when two turns share that newest start.
+
+JSON supplies `sessionId` and `turn`. The turn has the fields of an unread turn and `laterPrompts`, the prompts that arrived while it ran, oldest first. A turn with many of them keeps only the newest. Scheduled turns are included, and so is a running turn with the text recorded so far and the status `running`.
+
+`turn` is `null` when no turn holds the time, and `reason` says why. The session has no recorded turns, the time is before the first turn, the process of the turn before the time had ended, or two or more turns have the same start. The exit code is 0.
+
+### Turn links
+
+A turn link is a Markdown link with the destination `arc-session:<id>#<startedAt>.<promptId>`. `startedAt` is the start of the turn in epoch milliseconds. Both IDs are percent-encoded. A malformed part after `#` makes the whole link invalid, and the panel shows its label as plain text. A press opens the session.
+
+The label is the first line of the response as plain text, or else the first line of the prompt, or else `Turn`. A line of more than 80 characters is cut at the last space that leaves at most 80, or between characters when it has no space there.
+
+`link` is `null` when the turn has no prompt ID or no recorded start, or when an ID is not a valid link target. In `arc session ID`, it is also `null` unless `ARC_WINDOW` names the selected window.
 
 ## Collection
 

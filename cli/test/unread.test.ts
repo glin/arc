@@ -502,3 +502,218 @@ test('unread reports access denial and refuses requests outside the launch windo
   vi.mocked(files.open).mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
   await assert.rejects(output(), /Cannot open the session file \(EACCES\)/);
 });
+
+async function turnAt(time: string | number, ...args: string[]) {
+  return JSON.parse(await runSessions('session', ['--at', String(time), '--json', ...args])) as Awaited<
+    ReturnType<typeof import('../src/unread.ts').readTurnAt>
+  >;
+}
+
+const linkTo = (label: string, seconds: number, promptId: string) =>
+  `[${label}](arc-session:${sessionId}#${clock + seconds * 1000}.${promptId})`;
+
+const processEnd = (seconds: number) => ({ type: 'cost-state', startTime: clock, totalDuration: seconds * 1000 });
+
+const queuedPrompt = (seconds: number, prompt: string) => ({
+  type: 'attachment',
+  timestamp: at(seconds),
+  attachment: { type: 'queued_command', prompt, commandMode: 'prompt' },
+});
+
+test.each(['claude', 'codex'] as const)('%s --at returns the turn that holds a time', async (agent) => {
+  const { snapshot } = fixture(agent, (cwd) =>
+    agent === 'claude'
+      ? [
+          ...claudeTurn(cwd, 1, 3),
+          claudePrompt(cwd, 2, 10),
+          queuedPrompt(11, 'and this'),
+          claudeAnswer(2, 'so far', 12, ''),
+        ]
+      : [
+          codexOpening(cwd),
+          ...codexTurn(1, 3),
+          ...codexPrompt(2, 10),
+          event('user_message', 11, { message: 'and this' }),
+          codexAnswer('so far', 12),
+        ],
+  );
+  snapshot.since = clock + 60_000;
+  const request = vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  const first = {
+    sessionId,
+    turn: {
+      startedAt: clock + 3000,
+      promptId: 'prompt-1',
+      status: 'done',
+      prompt: 'prompt 1',
+      responses: ['answer 1'],
+      link: linkTo('answer 1', 3, 'prompt-1'),
+      laterPrompts: [],
+    },
+  };
+  // The start, the time between two turns in both forms, and the millisecond before the next start.
+  for (const time of [at(3), at(7), clock + 7000, '2026-09-04T14:00:07+02:00', clock + 9999])
+    assert.deepEqual(await turnAt(time), first, String(time));
+  for (const time of [at(10), clock + 3_600_000])
+    assert.deepEqual(await turnAt(time, sessionId), {
+      sessionId,
+      turn: {
+        startedAt: clock + 10_000,
+        promptId: 'prompt-2',
+        status: 'running',
+        prompt: 'prompt 2',
+        responses: ['so far'],
+        link: linkTo('so far', 10, 'prompt-2'),
+        laterPrompts: ['and this'],
+      },
+    });
+  const text = await runSessions('session', ['--at', at(11)]);
+  for (const fact of [
+    sessionId,
+    'Turn prompt-2 (running)',
+    at(10),
+    linkTo('so far', 10, 'prompt-2'),
+    'Prompt\nprompt 2',
+    'Later prompt 1\nand this',
+    'Response 1\nso far',
+  ])
+    assert.ok(text.includes(fact), fact);
+  assert.deepEqual(request.mock.calls[0], ['session-unread', { sessionId: undefined, token }, windowId]);
+  assert.deepEqual(request.mock.calls[5][1], { sessionId, token });
+
+  assert.deepEqual(await turnAt(at(2)), {
+    sessionId,
+    turn: null,
+    reason: 'This time is before the first recorded turn.',
+  });
+  snapshot.stoppedAt = clock + 15_000;
+  const stopped = await turnAt(at(15));
+  assert.equal(stopped.turn?.status, 'stopped');
+  const ended = 'The process of the turn before this time ended earlier, so no turn holds this time.';
+  assert.deepEqual(await turnAt(clock + 15_001), { sessionId, turn: null, reason: ended });
+  assert.equal(await runSessions('session', ['--at', at(20)]), `Session ${sessionId}\nNo turn. ${ended}`);
+});
+
+test('--at keeps an answer after the end of the process in its turn', async () => {
+  const { snapshot } = fixture('claude', (cwd) => [
+    claudePrompt(cwd, 1, 1),
+    claudeAnswer(1, 'first answer', 3),
+    processEnd(20),
+    {
+      type: 'user',
+      timestamp: at(100),
+      uuid: 'notice',
+      sessionId,
+      cwd,
+      origin: { kind: 'task-notification' },
+      message: { role: 'user', content: '<task-notification>done</task-notification>' },
+    },
+    claudeAnswer(2, 'second answer', 101),
+    claudePrompt(cwd, 3, 150),
+    claudeAnswer(3, 'third answer', 151),
+    processEnd(170),
+  ]);
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  for (const seconds of [3, 101]) {
+    const { turn } = await turnAt(at(seconds));
+    assert.equal(turn?.promptId, 'prompt-1', String(seconds));
+    assert.deepEqual(turn?.responses, ['first answer', 'second answer']);
+  }
+  assert.equal((await turnAt(at(170))).turn?.promptId, 'prompt-3');
+  for (const seconds of [120, 171]) {
+    const reply = await turnAt(at(seconds));
+    assert.equal(reply.turn, null, String(seconds));
+    assert.match(reply.reason!, /^The process of the turn before this time ended earlier/);
+  }
+});
+
+test('--at finds the turn that took in a prompt at the time of that prompt', async () => {
+  const { snapshot } = fixture('claude', (cwd) => [
+    ...claudeTurn(cwd, 1, 3),
+    claudePrompt(cwd, 2, 10),
+    queuedPrompt(12, 'and this'),
+    { ...queuedPrompt(13, 'without a time'), timestamp: undefined },
+    claudePrompt(cwd, 3, 20),
+    claudeAnswer(3, 'so far', 21, ''),
+    processEnd(30),
+    queuedPrompt(40, 'after the end'),
+  ]);
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  for (const seconds of [10, 12, 20, 40]) {
+    const { turn } = await turnAt(at(seconds));
+    assert.equal(turn?.startedAt, clock + 20_000, String(seconds));
+    assert.equal(turn?.prompt, 'prompt 2\n\nprompt 3');
+    assert.deepEqual(turn?.laterPrompts, ['and this', 'without a time', 'after the end']);
+  }
+  // Any other time follows the starts of the turns and the end of the process.
+  assert.equal((await turnAt(at(11))).turn?.promptId, 'prompt-1');
+  assert.equal((await turnAt(0)).turn, null);
+  for (const seconds of [39, 41]) assert.equal((await turnAt(at(seconds))).turn, null, String(seconds));
+});
+
+test('--at never chooses between two turns with one start time', async () => {
+  const { snapshot } = fixture('claude', (cwd) => [
+    ...claudeTurn(cwd, 1, 3),
+    ...claudeTurn(cwd, 2, 9),
+    ...claudeTurn(cwd, 3, 9),
+    ...claudeTurn(cwd, 4, 15),
+  ]);
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  for (const seconds of [9, 10]) {
+    const reply = await turnAt(at(seconds));
+    assert.equal(reply.turn, null, String(seconds));
+    assert.match(reply.reason!, /^Two or more turns started at the same time/);
+  }
+  assert.equal((await turnAt(at(8))).turn?.promptId, 'prompt-1');
+  assert.equal((await turnAt(at(15))).turn?.promptId, 'prompt-4');
+});
+
+test('--at reports a session without turns', async () => {
+  const { snapshot } = fixture('codex', (cwd) => [codexOpening(cwd)]);
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  assert.deepEqual(await turnAt(at(10)), { sessionId, turn: null, reason: 'The session has no recorded turns.' });
+});
+
+test('--at refuses a bad time, other reads, and callers outside the launch window before connecting', async () => {
+  const request = vi.spyOn(requests, 'requestWindow').mockRejectedValue(new Error('connected'));
+  for (const time of ['yesterday', '-5', '1.5', '2026-09-04T12:00:00', '2026-02-30T12:00:00Z'])
+    await assert.rejects(runSessions('session', ['--at', time]), /Invalid --at time/, time);
+  for (const args of [['--at'], ['--at', '--json']])
+    await assert.rejects(runSessions('session', args), /--at requires epoch milliseconds/);
+  for (const other of [['--unread'], ['--turns', '1']])
+    await assert.rejects(runSessions('session', ['--at', at(1), ...other]), /Use --at without --turns or --unread/);
+  await assert.rejects(runSessions('session', ['--at', at(1), '--at', at(2)]), /repeated argument: --at/);
+  await assert.rejects(
+    runSessions('session', ['--at', at(1), '--window', 'other-window']),
+    /^Error: --at .*Omit --window/,
+  );
+  vi.stubEnv('ARC_SESSION_NONCE', undefined);
+  await assert.rejects(runSessions('session', ['--at', at(1)]), /--at is available only to an agent running in Arc/);
+  assert.equal(request.mock.calls.length, 0);
+});
+
+test('unread turns carry a prompt ID and a link labeled with the first line of the response or prompt', async () => {
+  const words = 'word '.repeat(30).trim();
+  const family = '👨‍👩‍👧‍👦';
+  const cases = [
+    ['## Plan *ready*\n\nMore text.', 'prompt', 'Plan ready'],
+    ['\u200b', '\n  First **line**\nsecond', String.raw`First \*\*line\*\*`],
+    ['\u200b', '\u200b', 'Turn'],
+    ['tab\there', 'prompt', 'tab here'],
+    [words, 'prompt', 'word '.repeat(16).trim()],
+    [`${'x'.repeat(80)} tail`, 'prompt', 'x'.repeat(80)],
+    ['x'.repeat(81), 'prompt', 'x'.repeat(80)],
+    ['x'.repeat(75) + family + 'y', 'prompt', 'x'.repeat(75)],
+  ];
+  const { snapshot } = fixture('claude', (cwd) =>
+    cases.flatMap(([answer, prompt], index) => [
+      { ...claudePrompt(cwd, index + 1), message: { role: 'user', content: prompt } },
+      claudeAnswer(index + 1, answer),
+    ]),
+  );
+  vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+  assert.deepEqual(
+    (await output()).turns.map(({ promptId, link }) => [promptId, link]),
+    cases.map(([, , label], index) => [`prompt-${index + 1}`, linkTo(label, (index + 1) * 3, `prompt-${index + 1}`)]),
+  );
+});

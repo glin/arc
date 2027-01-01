@@ -787,7 +787,8 @@ export function summarizeRequests(
   return result;
 }
 
-function windowTime(value: string | number | undefined, name: string): number | null {
+// Reads epoch milliseconds from a number, or an ISO time with an offset or `Z` from a string.
+export function windowTime(value: string | number | undefined, name: string): number | null {
   if (value === undefined) return null;
   if (typeof value === 'string') {
     const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2}):(\d{2}))$/.exec(value);

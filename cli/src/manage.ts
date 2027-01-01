@@ -12,7 +12,6 @@ import {
 import type { SetupListing } from '../../extension/src/view/launcher.ts';
 import * as fs from 'node:fs';
 import { requestWindow, requesterIdentity } from '../../extension/src/sessionrequests.ts';
-import { ARC_IDENTITY } from '../../extension/src/domain/identity.ts';
 import { formatNamedSessionLink } from '../../extension/src/domain/session-link.ts';
 import { cleanName } from '../../extension/src/domain/text.ts';
 import { NAME_STATES_WITHOUT_NAME, SESSION_NAME_LIMIT, sessionRenameTitle } from '../../extension/src/sessionrename.ts';
@@ -25,6 +24,7 @@ import {
   type RemoteControlReply,
   type SessionWriteParams,
 } from '../../extension/src/sessionwrites.ts';
+import { selectsInvokingWindow } from './links.ts';
 import type { IdleCompactReply } from '../../extension/src/idlecompact.ts';
 import type { KeepaliveResult } from '../../extension/src/keepalive.ts';
 import { remoteControlRequest } from '../../extension/src/domain/composer-editing.ts';
@@ -63,9 +63,7 @@ function startLink(
   name: string | undefined,
   window: string | undefined,
 ): string | null {
-  const invoking = process.env[`${ARC_IDENTITY.environmentPrefix}WINDOW`];
-  const selected = window === undefined ? invoking : window;
-  if (!invoking || selected !== invoking || name === undefined || sessionRenameTitle(name) === null) return null;
+  if (!selectsInvokingWindow(window) || name === undefined || sessionRenameTitle(name) === null) return null;
   const state = metadata?.name;
   if (state && (NAME_STATES_WITHOUT_NAME.some((blocked) => blocked === state.state) || state.error)) return null;
   return formatNamedSessionLink(name, sessionId);

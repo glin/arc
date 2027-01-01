@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { requestSpans, spanHolding } from '../../extension/src/agentspend.ts';
 import { createCodexSessionReducer, openingRecordOf } from '../../extension/src/codex.ts';
 import {
   COMPRESSED_BODY_BYTES,
@@ -9,7 +10,7 @@ import {
   streamCompressedRollout,
 } from '../../extension/src/compressedrollouts.ts';
 import { isTurnCardRead, turnKey } from '../../extension/src/domain/read.ts';
-import { statusOf, turnDelegationText } from '../../extension/src/domain/turn-status.ts';
+import { statusOf, turnDelegationText, type TurnStatus } from '../../extension/src/domain/turn-status.ts';
 import {
   ForwardRecoveryLimit,
   frameRecovery,
@@ -31,12 +32,34 @@ import {
   type Turn,
 } from '../../extension/src/transcript.ts';
 import { newestPerSession } from '../../extension/src/turnread.ts';
+import { turnLink } from './links.ts';
 
-interface UnreadTurn {
-  startedAt: number;
-  status: Exclude<ReturnType<typeof statusOf>, 'running'>;
-  prompt: string;
-  responses: string[];
+interface RecordedTurn {
+  turn: Turn;
+  status: TurnStatus;
+}
+
+// What the command returns for a turn.
+function reportOf(sessionId: string, { turn, status }: RecordedTurn) {
+  const { startedAt } = turn;
+  const responses = responsesOf(turn);
+  // A running Codex turn can hold an answer before it has a summary.
+  const summary = turn.summary || responses.at(-1) || '';
+  const promptId = turn.promptId || null;
+  const prompt = turn.prompt || turnDelegationText(turn);
+  return {
+    startedAt,
+    promptId,
+    status,
+    prompt,
+    responses,
+    link: turnLink(sessionId, { startedAt, promptId, prompt, summary }),
+  };
+}
+
+// The recorded times of the prompts that the turn holds. A prompt without a recorded time has the time zero.
+function promptTimesOf({ startedAt, promptParts = [], laterPrompts }: Turn): number[] {
+  return [startedAt, ...[...promptParts, ...laterPrompts].map((ask) => ask.at)].filter((time) => time > 0);
 }
 
 function responsesOf(turn: Turn): string[] {
@@ -48,7 +71,11 @@ function responsesOf(turn: Turn): string[] {
   return responses;
 }
 
-export async function readUnread(snapshot: SessionUnreadSnapshot) {
+// Reads every turn of the session file that the window admitted, in file order. `sameRevision` is false when the file
+// changed after the window replied.
+async function readRecordedTurns(
+  snapshot: SessionUnreadSnapshot,
+): Promise<{ turns: RecordedTurn[]; sameRevision: boolean }> {
   const { source, roots } = snapshot;
   const { file, sessionId } = source;
   // The window admitted this session. The command checks that its recorded folder still lies in the window's roots.
@@ -162,53 +189,78 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
     if (control.fragmentBytes) consume(Buffer.from('\n'));
     if (!qualified || !reducer) throw new Error('The session opening is unavailable. Retry the command.');
     const parsed = reducer.finish(offset).turns;
-    const key = (startedAt: number) => turnKey({ sessionId, startedAt });
-    const read = new Set(snapshot.read.map(key));
-    const readTo = new Map<string, number>();
-    if (snapshot.readTo !== undefined) readTo.set(sessionId, snapshot.readTo);
-    const agentRead = new Map<string, string>();
     const sameRevision = exactFileRevision(opened, stat) === snapshot.revision;
-    if (sameRevision) for (const [startedAt, promptId] of snapshot.agentRead) agentRead.set(key(startedAt), promptId);
-    const turns: UnreadTurn[] = [];
     const now = Date.now();
     const newest = newestPerSession(parsed).get(sessionId);
     const stoppedAt = sameRevision ? snapshot.stoppedAt : undefined;
-    for (const turn of parsed) {
-      const latest = turn.startedAt === newest;
-      const status = statusOf(
-        latest && stoppedAt !== undefined && stoppedAt >= turn.startedAt
-          ? { ...turn, processEndedAt: turn.processEndedAt ?? stoppedAt }
-          : turn,
-        latest,
-        now,
-      );
-      const { startedAt, promptId, origin } = turn;
-      if (
-        status === 'running' ||
-        isTurnCardRead(
-          { sessionId, startedAt, promptId, origin, key: key(startedAt) },
-          read,
-          readTo,
-          snapshot.since,
-          agentRead,
-        )
-      )
-        continue;
-      turns.push({
-        startedAt,
-        status,
-        prompt: turn.prompt || turnDelegationText(turn),
-        responses: responsesOf(turn),
-      });
-    }
-    turns.sort((a, b) => a.startedAt - b.startedAt);
-    return {
-      turnCount: turns.length,
-      responseCount: turns.reduce((count, turn) => count + turn.responses.length, 0),
-      sessionId,
-      turns,
-    };
+    const turns = parsed.map((recorded) => {
+      const latest = recorded.startedAt === newest;
+      const turn =
+        latest && stoppedAt !== undefined && stoppedAt >= recorded.startedAt
+          ? { ...recorded, processEndedAt: recorded.processEndedAt ?? stoppedAt }
+          : recorded;
+      return { turn, status: statusOf(turn, latest, now) };
+    });
+    return { turns, sameRevision };
   } finally {
     await handle.close();
   }
+}
+
+export async function readUnread(snapshot: SessionUnreadSnapshot) {
+  const { sessionId } = snapshot.source;
+  const recorded = await readRecordedTurns(snapshot);
+  const key = (startedAt: number) => turnKey({ sessionId, startedAt });
+  const read = new Set(snapshot.read.map(key));
+  const readTo = new Map<string, number>();
+  if (snapshot.readTo !== undefined) readTo.set(sessionId, snapshot.readTo);
+  const agentRead = new Map<string, string>();
+  if (recorded.sameRevision)
+    for (const [startedAt, promptId] of snapshot.agentRead) agentRead.set(key(startedAt), promptId);
+  const turns = recorded.turns
+    .filter(({ turn: { startedAt, promptId, origin }, status }) => {
+      const identity = { sessionId, startedAt, promptId, origin, key: key(startedAt) };
+      return status !== 'running' && !isTurnCardRead(identity, read, readTo, snapshot.since, agentRead);
+    })
+    .map((one) => reportOf(sessionId, one))
+    .sort((a, b) => a.startedAt - b.startedAt);
+  return {
+    turnCount: turns.length,
+    responseCount: turns.reduce((count, turn) => count + turn.responses.length, 0),
+    sessionId,
+    turns,
+  };
+}
+
+// Returns the turn that holds a recorded time. The time of a prompt finds the turn that holds the prompt. That turn can
+// start after the prompt, and its process can end before the prompt. Any other time follows the rule that places a child
+// request in its parent turn, except that a turn lasts at least until its last record.
+export async function readTurnAt(snapshot: SessionUnreadSnapshot, at: number) {
+  const { sessionId } = snapshot.source;
+  const { turns } = await readRecordedTurns(snapshot);
+  const spans = requestSpans(
+    turns.map((recorded) => ({
+      startedAt: recorded.turn.startedAt,
+      processEndedAt: recorded.turn.processEndedAt && Math.max(recorded.turn.processEndedAt, recorded.turn.endedAt),
+      recorded,
+    })),
+  );
+  const owners = spans.filter(({ turn: { recorded } }) => promptTimesOf(recorded.turn).includes(at));
+  const held = owners.length === 1 ? owners[0] : spanHolding(spans, at);
+  if (held) {
+    const { recorded } = held.turn;
+    return {
+      sessionId,
+      turn: { ...reportOf(sessionId, recorded), laterPrompts: recorded.turn.laterPrompts.map((ask) => ask.text) },
+    };
+  }
+  const [newest, earlier] = spans.filter((span) => span.start <= at).reverse();
+  const reason = !spans.length
+    ? 'The session has no recorded turns.'
+    : !newest
+      ? 'This time is before the first recorded turn.'
+      : newest.start === earlier?.start
+        ? 'Two or more turns started at the same time. Arc cannot tell which one holds this time.'
+        : 'The process of the turn before this time ended earlier, so no turn holds this time.';
+  return { sessionId, turn: null, reason };
 }

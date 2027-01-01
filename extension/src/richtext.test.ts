@@ -1,7 +1,13 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert';
 import * as path from 'path';
-import { formatNamedSessionLink, formatSessionLabel, formatSessionLink, parseSessionLink } from './domain/session-link';
+import {
+  formatNamedSessionLink,
+  formatNamedTurnLink,
+  formatSessionLabel,
+  formatSessionLink,
+  parseSessionLink,
+} from './domain/session-link';
 import { citationScanner, nativeCitationPath } from './domain/file-citation';
 import { marked } from 'marked';
 
@@ -454,6 +460,55 @@ test('session link formatters encode every character the reporting contract name
   assert.equal(formatNamedSessionLink('Name', 'id-1'), '[Name](arc-session:id-1)');
   assert.equal(formatNamedSessionLink('Name', 'bad/id'), null);
   assert.equal(formatNamedSessionLink('two\nlines', 'id-1'), null);
+});
+
+test('turn links carry the start time and prompt ID, and a malformed part after # makes the link invalid', () => {
+  const startedAt = 1788868803000;
+  for (const [session, promptId] of [
+    ['7390194c-8fea-4b6d-80be-e7e8c7684426', 'prompt-1'],
+    ['a(b)', 'c.d(e)*%2f'],
+    ['é', '日本'],
+  ]) {
+    const link = formatNamedTurnLink('Name', session, { startedAt, promptId })!;
+    const href = link.slice('[Name]('.length, -1);
+    assert.deepEqual(parseSessionLink(href), { kind: 'session', session, turn: { startedAt, promptId } });
+    assert.match(renderRichMarkdown(link), /data-link="arc-session:/);
+  }
+  assert.equal(
+    formatNamedTurnLink('A [b]', 'id-1', { startedAt, promptId: "p.(1)'" }),
+    String.raw`[A \[b\]](arc-session:id-1#1788868803000.p.%281%29%27)`,
+  );
+  for (const [session, turn] of [
+    ['bad/id', { startedAt, promptId: 'p' }],
+    ['id-1', { startedAt, promptId: '' }],
+    ['id-1', { startedAt, promptId: 'a#b' }],
+    ['id-1', { startedAt: 0, promptId: 'p' }],
+    ['id-1', { startedAt: 1.5, promptId: 'p' }],
+  ] as const)
+    assert.equal(formatNamedTurnLink('Name', session, turn), null);
+  for (const part of [
+    '',
+    'p',
+    '.p',
+    '12',
+    '12.',
+    '0.p',
+    '012.p',
+    '-1.p',
+    '1e3.p',
+    '99999999999999999999.p',
+    '12.p#',
+    '12.p#3.q',
+    '12.%23',
+    '12.%zz',
+    '12.a/b',
+    '12.a b',
+    ' 12.p',
+  ]) {
+    assert.deepEqual(parseSessionLink('arc-session:id#' + part), { kind: 'invalid' }, part);
+  }
+  assert.deepEqual(parseSessionLink('arc-session:#12.p'), { kind: 'invalid' });
+  assert.deepEqual(parseSessionLink('arc-session:id%2312.p'), { kind: 'invalid' });
 });
 
 test('named session links decode once, reject malformed destinations, and keep exports inert', () => {

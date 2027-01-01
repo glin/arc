@@ -162,7 +162,7 @@ Report a known session with a named Markdown link:
 [name](arc-session:<id>)
 ```
 
-`arc start` returns this link as `link` in an accepted result. [Start output](cli-reference.md#session-writes) defines when its value is `null`. Links open only inside the live extension panel that contains the invoking session. The [skill's reporting rules](../cli/skills/arc-sessions/links.md) define identity sources, label escaping, destination encoding, scope, and plain-text fallbacks.
+`arc start` returns this link as `link` in an accepted result. [Start output](cli-reference.md#session-writes) defines when its value is `null`. `arc session ID --json` returns a `link` for each turn, which [names that turn](cli-reference.md#turn-links). Links open only inside the live extension panel that contains the invoking session. The [skill's reporting rules](../cli/skills/arc-sessions/links.md) define identity sources, label escaping, destination encoding, scope, and plain-text fallbacks.
 
 The response link complements the Dispatched link. Its receipt, attribution, and delegated cost accounting remain part of that relationship. [Response links](panel-navigation.md#response-link-and-citation-contracts) own resolution and navigation.
 

@@ -237,7 +237,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/rail-sort.ts` | Browser-safe session list sort values, normalization, and display names | no |
 | `domain/resume.ts` | Browser-safe terminal resume command for each supported agent, and the session identities that may not become one | no |
 | `domain/identity.ts` | Browser-safe product, extension, storage, package, and scheme identifiers, re-exported by `identity.ts` | no |
-| `domain/session-link.ts` | Browser-safe response session link parsing and formatting, native context masks, exact target resolution, and pending target admission | no |
+| `domain/session-link.ts` | Browser-safe parsing and formatting of response links to a session or to one of its turns, native context masks, exact target resolution, and pending target admission | no |
 | `domain/session-query.ts` | Compares query contexts and decides what each context post carries. Owns browser-safe session-query grammar, quoting, caret tokens, native session identity alternatives, catalog-backed prefix resolution, and capability requirements. Owns metadata-only listing predicates and terms for cost, cache expiry, status, and caller-answered cache. Defines the panel agent-run fact for pinned and labelled sessions, and matching. | no |
 | `domain/session-setups.ts` | Browser-safe pinned setup records, value checks, and recent setup limits | no |
 | `domain/export-model.ts` | Browser-safe captured session contracts | no |
@@ -280,6 +280,8 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 
 ## CLI components
 
-[`cli/src/unread.ts`](../cli/src/unread.ts) qualifies the source from the window, streams it through the session reducers, and projects unread turn openings and responses.
+[`cli/src/unread.ts`](../cli/src/unread.ts) qualifies the source from the window, streams it through the session reducers, and projects the unread turns or the turn that holds a time.
+
+[`cli/src/links.ts`](../cli/src/links.ts) makes the Markdown link to a turn with its label, and checks that the selected window is the one that holds the calling session.
 
 [`cli/src/manage.ts`](../cli/src/manage.ts) validates session write arguments and formats session rename results.

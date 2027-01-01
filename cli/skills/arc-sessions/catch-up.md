@@ -61,4 +61,12 @@ Read-ArcRange 0 16384 SESSION_ID
 
 Keep the same session selection. Use the previous range's end as the next start. Continue until you reach the closing JSON and account for both counts. Repeat the first range at the end because each range reads the current marks again. Start again if either count changed.
 
+## Find all unread turns
+
+1. [List the sessions](SKILL.md#list-sessions) in the `ARC_WINDOW` window with `--query "-is:agentrun -is:archived"`, because most rows can be agent runs. The query leaves out a session while its kind is unknown. If the last page's `coverage` is not `complete`, list once more. If it stays so, report that unread turns can be missing. Do not filter by `attention`, because an `idle` or `running` session can hold an older unread turn.
+2. Run `arc session SESSION_ID --unread --json` for each row with a complete, nonnull `id` and `ambiguous: false`.
+3. Report each unread turn with its link as [Link one turn](links.md#link-one-turn) says. Name every row without a usable ID, and every session that you could not read with its error.
+
+## Read state
+
 Catch-up leaves read state unchanged. Use `arc read` or `arc filter` only when the reader asks for that action.
