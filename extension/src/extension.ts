@@ -8,7 +8,12 @@ import { MEASUREMENT_ENVIRONMENT } from './identity';
 import { askIdleDefaults } from './agenthost';
 import { hostedPanelLink } from './hostedpanel';
 import { ClaudeContextReads, ClaudeContextSource, SavedClaudeContext } from './claudecontext';
-import { unavailableDefaults, type AppliedDefaults, type ServiceTierEvidence } from './view/model-picks';
+import {
+  unavailableDefaults,
+  unlistedClaudeId,
+  type AppliedDefaults,
+  type ServiceTierEvidence,
+} from './view/model-picks';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -1155,9 +1160,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const selected = sessionSettings(settingBook(), session).permissionMode;
     return storedAskValue(agent, selected, stored(ASK_MODE_KEY)[agent]);
   }
-  // The fresh list checks a session's effort and any model pick other than a full Claude model ID. For Claude it adds
-  // a name that a reading of the session's folder resolved. Null keeps the choice without a check. That is the answer
-  // while no fresh list exists, and for an unlisted alias until Claude has said what it resolves to.
+  // The fresh list checks a session's effort except on resume for an unlisted full Claude model ID. It checks any model
+  // pick other than a full Claude model ID. For Claude it adds a name that a reading of the session's folder resolved.
+  // Null keeps the choice without a check. That is the answer while no fresh list exists, and for an unlisted alias
+  // until Claude has said what it resolves to.
   const sessionModelList = (agent: string, cwd: string | null, model: string): ModelList | null => {
     const list = models.get(agent);
     if (!list || agent !== 'claude') return list;
@@ -1171,13 +1177,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     return pickedModel(stored(MODEL_KEY)[agent] ?? '', models.get(agent));
   };
-  const effortFor = (agent: string, session?: string, cwd: string | null = null): string => {
+  const effortFor = (agent: string, session?: string, cwd: string | null = null, launch?: 'resume'): string => {
     if (!session) {
       return pickedEffort(stored(EFFORT_KEY)[agent] ?? '', models.get(agent), modelFor(agent));
     }
-    const selected = sessionSettings(settingBook(), session);
-    const model = selected.effortModel || selected.selectedModel;
-    return pickedEffort(selected.selectedEffort, sessionModelList(agent, cwd, model), model);
+    const { selectedModel, selectedEffort, effortModel } = sessionSettings(settingBook(), session);
+    const model = effortModel || selectedModel;
+    const list = sessionModelList(agent, cwd, model);
+    if (launch === 'resume' && agent === 'claude') {
+      const selectedList = model === selectedModel ? list : sessionModelList(agent, cwd, selectedModel);
+      if (selectedList && unlistedClaudeId(selectedList.models, selectedModel)) return selectedEffort;
+    }
+    return pickedEffort(selectedEffort, list, model);
   };
 
   // Publish next-turn session settings separately from the per-agent model catalogs.
@@ -3040,7 +3051,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       const mode = askModeFor(which, session);
       const model = modelFor(which, session, cwd);
-      const effort = effortFor(which, session, cwd);
+      const effort = effortFor(which, session, cwd, 'resume');
       return which === 'claude'
         ? claudePlan(launch, {
             cwd,
@@ -3049,7 +3060,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             policy: policies.read(session),
             ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
             agentRun: panel.isAgentRunLaunch?.(session) ?? false,
-            ...launchSpeed(claudeSpeedState(session, cwd), model),
+            ...launchSpeed(claudeSpeedState(session, cwd), model, 'resume'),
             effort,
           })
         : codexPlan(launch, {
@@ -3097,7 +3108,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       () => {
         const mode = askModeFor(which, session);
         const model = modelFor(which, session, cwd);
-        const effort = effortFor(which, session, cwd);
+        const effort = effortFor(which, session, cwd, 'resume');
         return which === 'claude'
           ? claudePlan(launch, {
               cwd,
@@ -3105,7 +3116,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               policy: policies.read(session),
               ...(mode ? { permissionMode: claudeAskMode(mode) } : {}),
               agentRun: panel.isAgentRunLaunch?.(session) ?? false,
-              ...launchSpeed(claudeSpeedState(session, cwd), model),
+              ...launchSpeed(claudeSpeedState(session, cwd), model, 'resume'),
               effort,
             })
           : codexPlan(launch, {

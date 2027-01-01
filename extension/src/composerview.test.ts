@@ -10575,6 +10575,11 @@ test("Arc's /fast row replaces the one Claude publishes, only where Fast can cha
   const own = ['Turn Fast on or off for the next turn'];
   assert.deepEqual(rows({ selectedModel: 'claude-opus-5' }), own);
   assert.deepEqual(rows({ selectedModel: 'claude-unlisted', childFast: true, fastMode: true }), own);
+  assert.deepEqual(
+    rows({ selectedModel: 'claude-unlisted', fastModel: 'claude-unlisted', fastMode: true }),
+    own,
+    'saved Fast on an unlisted model lost its /fast row',
+  );
   assert.deepEqual(rows({ selectedModel: 'opus' }), []);
   assert.deepEqual(rows({ selectedModel: 'claude-opus-5' }, false), []);
 });
@@ -11289,6 +11294,11 @@ test('the speed menu lists what the next model offers and never hides the speed 
   assert.deepEqual(speeds(claude('claude-opus-5')), ['Standard chosen', 'Fast']);
   assert.deepEqual(speeds(claude('claude-opus-5', { fastMode: true })), ['Standard', 'Fast chosen']);
   assert.deepEqual(speeds(claude('claude-opus-4-8')), ['Standard chosen'], 'the section left with the model');
+  assert.deepEqual(
+    speeds(claude('claude-unlisted', { fastModel: 'claude-unlisted', fastMode: true })),
+    ['Standard', 'Fast chosen'],
+    'saved Fast on an unlisted model was not selected',
+  );
 });
 
 test('a model row carries the efforts and speeds that its pick leaves', () => {

@@ -2,6 +2,7 @@ import { readingName, windowedChoice, type ModelChoice } from '../domain/model-c
 import type { CodexAutoCompact } from '../domain/context-detail';
 import {
   friendlyModel,
+  fullClaudeId,
   modelWindowOf,
   namesDeploymentOf,
   sameModelIdentity,
@@ -116,6 +117,12 @@ export function chosenModel(models: readonly ModelChoice[], model: string | unde
     resolved[0] ??
     windowedChoice(models, model)
   );
+}
+
+// After ready readings, only the exact catalog value, the exact resolved model, or the value without its window matches.
+// A dated or Bedrock spelling of a listed model counts as unlisted when none of those match.
+export function unlistedClaudeId(models: readonly ModelChoice[], model: string): boolean {
+  return fullClaudeId(model) && chosenModel(models, model) === null;
 }
 
 // The catalog row whose speeds answer a Fast request, for a running session and for one without a process. A dated model

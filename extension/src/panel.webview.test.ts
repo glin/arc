@@ -2772,7 +2772,7 @@ import {
   type SessionState,
 } from './agenthost';
 import { StoppedTurnStore } from './stoppedturns';
-import { unavailableDefaults } from './view/model-picks';
+import { unavailableDefaults, unlistedClaudeId } from './view/model-picks';
 import { WorkspaceCachePartition, normalizedWorkspaceIdentity, FOLDERLESS_OWNER_FILE } from './store.ts';
 import {
   coversBox,
@@ -19740,6 +19740,7 @@ function sessionLaunchPlans(
     sessionLaunchModel,
     pickedModel,
     pickedEffort,
+    unlistedClaudeId,
     claudePlan,
     launchSpeed,
     launchFor: () => ({ command: 'claude', leadingArgs: [], env: {} }),
@@ -19771,41 +19772,126 @@ function sessionLaunchPlans(
   )(...Object.values(scope));
 }
 
-test('a saved Claude model ID still runs after a restart when the fresh list omits it', async () => {
+test.each([
+  { choice: 'model ID', effort: '', fastMode: undefined, suffix: undefined },
+  { choice: 'effort', effort: 'high', fastMode: undefined, suffix: 'high' },
+  { choice: 'Fast', effort: '', fastMode: true, suffix: 'Fast' },
+])('a saved Claude $choice reaches the launch after a restart when the fresh list omits the model', async (setup) => {
   const cwd = path.resolve('Model-Restart');
   const session = 'saved-session';
   const selected = 'claude-fable-5-2';
   const fallback = 'claude-fable-5-1';
-  const picked = modelChange('claude', selected, '', null, true, 1000).settings;
-  const book = withSessionSettings({}, session, { ...sessionSettings({}, session), ...picked });
-  const defaultRow = { value: 'default', resolvedModel: fallback, label: 'Fable 5.1', description: '', efforts: [] };
-  const selectedRow = { ...defaultRow, value: selected, resolvedModel: selected, label: 'Fable 5.2' };
-  const resume = (picks: SessionSettingBook, models: (typeof defaultRow)[]) => {
+  const defaultRow = {
+    value: 'default',
+    resolvedModel: fallback,
+    label: 'Fable 5.1',
+    description: '',
+    efforts: [],
+    fastMode: false,
+  };
+  const selectedRow = {
+    ...defaultRow,
+    value: selected,
+    resolvedModel: selected,
+    label: 'Fable 5.2',
+    efforts: [{ value: 'high', label: 'high', description: '' }],
+    fastMode: true,
+  };
+  const picked = modelChange(
+    'claude',
+    selected,
+    setup.effort,
+    { models: [defaultRow, selectedRow], readAt: 1000 },
+    true,
+    1000,
+  ).settings;
+  const book = withSessionSettings({}, session, {
+    ...sessionSettings({}, session),
+    ...picked,
+    ...(setup.fastMode && { fastMode: true, fastModel: selected, fastPickedAt: 1000 }),
+  });
+  const resume = async (picks: SessionSettingBook, models: (typeof selectedRow)[], resolvedModel?: string) => {
     const { provider } = fullIdHost(cwd);
     provider.picks = picks;
     provider.models.claude = models;
+    if (resolvedModel) provider.setAppliedDefaults('claude', cwd, selected, { ...SAVED_HAIKU, model: resolvedModel });
     const plans = sessionLaunchPlans(
       provider,
       () => ({ models, readAt: 2000 }),
       () => provider.picks,
     );
-    const { args } = plans.existingSessionPlan('claude', session, cwd)();
-    const flagAt = args.indexOf('--model');
-    const model = flagAt === -1 ? null : args[flagAt + 1];
+    const plan: AgentPlan = plans.existingSessionPlan('claude', session, cwd)();
+    const argument = (flag: string) => (plan.args.includes(flag) ? plan.args[plan.args.indexOf(flag) + 1] : null);
+    const model = argument('--model');
     provider.childModel = () => ({ model: model ?? fallback, attachment: null });
     const state = provider.stateForRow({ id: session, label: 'Saved session', agentKey: 'claude' });
-    const modelControl = composerView(state)?.picks.find((pick) => pick.control === 'model')?.label;
-    return { model, modelControl };
+    const control = composerView(state)?.picks.find((pick) => pick.control === 'model');
+    let fastMode: boolean | undefined;
+    const driver = plan.driver(
+      (line) => {
+        const { request_id, request } = JSON.parse(line);
+        if (request.subtype === 'apply_flag_settings') fastMode = request.settings.fastMode;
+        const response = { subtype: 'success', request_id, response: {} };
+        queueMicrotask(() => driver.receive(JSON.stringify({ type: 'control_response', response })));
+      },
+      () => {},
+    );
+    await driver.open();
+    driver.close('done');
+    return { model, effort: argument('--effort'), fastMode, label: control?.label, suffix: control?.suffix };
   };
-  const expected = { model: selected, modelControl: 'Fable 5.2' };
-  assert.deepEqual(resume(book, [defaultRow, selectedRow]), expected, 'the listed model changed');
+  const expected = {
+    model: selected,
+    effort: setup.effort || null,
+    fastMode: setup.fastMode,
+    label: 'Fable 5.2',
+    suffix: setup.suffix,
+  };
+  assert.deepEqual(await resume(book, [defaultRow, selectedRow]), expected, 'the listed Claude setup changed');
 
   const saved = memoryState();
   const key = STORED_STATE_KEYS.sessionSettings;
   await saved.update(key, book);
   const restored = saved.get(key) as SessionSettingBook;
-  assert.deepEqual(resume(restored, [defaultRow]), expected, 'the fresh list changed the saved model after restart');
-  assert.equal(sessionSettings(restored, session).selectedModel, selected);
+  assert.deepEqual(
+    await resume(restored, [defaultRow]),
+    expected,
+    `the fresh list changed the saved Claude ${setup.choice} after restart`,
+  );
+  assert.deepEqual(sessionSettings(restored, session), sessionSettings(book, session));
+
+  if (setup.effort) {
+    const otherRow = {
+      ...defaultRow,
+      value: fallback,
+      efforts: [{ value: 'medium', label: 'medium', description: '' }],
+    };
+    const afterRefusal = withSessionSettings(restored, session, {
+      ...sessionSettings(restored, session),
+      effortModel: fallback,
+    });
+    const launch = await resume(afterRefusal, [defaultRow, otherRow]);
+    assert.equal(launch.model, selected);
+    assert.equal(launch.effort, setup.effort, 'a refused model change dropped the saved effort after restart');
+  }
+
+  const unsupported = { ...selectedRow, efforts: [], fastMode: false };
+  for (const launch of [
+    await resume(restored, [defaultRow, unsupported]),
+    await resume(restored, [defaultRow], fallback),
+  ]) {
+    assert.equal(launch.model, selected);
+    assert.equal(launch.effort, null, 'the catalog disallows the saved effort');
+    assert.equal(launch.fastMode, setup.fastMode === true ? false : undefined, 'the catalog disallows Fast');
+  }
+  if (setup.fastMode) {
+    const moved = withSessionSettings(restored, session, {
+      ...sessionSettings(restored, session),
+      fastModel: fallback,
+    });
+    const launch = await resume(moved, [defaultRow]);
+    assert.deepEqual([launch.model, launch.fastMode, launch.suffix], [selected, false, undefined]);
+  }
 });
 
 test('a session saved with a resolved alias launches and resumes with that alias and its effort', async () => {
@@ -19899,7 +19985,7 @@ test('a session saved with a resolved alias launches and resumes with that alias
       selectedModel: retired,
       effortModel: retired,
     });
-    assert.deepEqual(resume(), [retired, null], `a launch dropped the saved ID ${retired}`);
+    assert.deepEqual(resume(), [retired, 'high'], `a launch dropped the saved ID or effort for ${retired}`);
   }
 });
 
@@ -59173,6 +59259,41 @@ test('a press on a speed selects that speed, and a refusal shows its reason and 
   } finally {
     Object.assign(vscode.window, { showInformationMessage: original });
   }
+});
+
+test('a press on Standard turns off saved Fast on an unlisted Claude model after a restart', async () => {
+  const { provider, session } = typedRenameProvider('claude');
+  const selectedModel = 'claude-fable-5-2';
+  provider.models.claude = [{ value: 'claude-fable-5-1', label: 'Fable 5.1', description: '', efforts: [] }];
+  provider.picks = withSessionSettings({}, session, {
+    ...sessionSettings({}, session),
+    selectedModel,
+    fastMode: true,
+    fastModel: selectedModel,
+  });
+  provider.onFastToggle = (
+    _session: string,
+    _cwd: string | null,
+    _model: unknown,
+    _agent: string,
+    target: 'standard',
+  ) =>
+    toggleClaudeFast({
+      state: () => provider.stateFor(session),
+      target,
+      check: async () => assert.fail('Standard does not require an account check'),
+      commit: async (fields) => {
+        provider.picks = withSessionSettings(provider.picks, session, {
+          ...sessionSettings(provider.picks, session),
+          ...fields,
+        });
+      },
+      apply: async () => {},
+      retire: async () => {},
+      changed: '',
+    });
+  await runHandler(provider, 'pick', { session, control: 'speed', value: 'standard', model: '' });
+  assert.equal(sessionSettings(provider.picks, session).fastMode, false, 'pressing Standard left Fast saved');
 });
 
 // A draft whose panel state follows its profile, on two models with different efforts and speeds.

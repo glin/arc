@@ -20,6 +20,7 @@ import {
   recordedChoice,
   chosenModel,
   fastModelChoice,
+  unlistedClaudeId,
   type DefaultContext,
 } from './view/model-picks';
 export { chosenModel, fastModelChoice } from './view/model-picks';
@@ -846,7 +847,7 @@ async function saveThenApply<T extends ServiceTier | 'fast' | 'standard'>(
   return { outcome: 'changed', tier };
 }
 
-export type SpeedState = Pick<ComposerState, 'agent' | 'models' | 'settings' | 'defaults'>;
+export type SpeedState = Pick<ComposerState, 'agent' | 'models' | 'settings' | 'defaults' | 'profile'>;
 
 export interface ClaudeFastToggleSteps {
   // The session's or draft's current state. Null means that it changed and the command no longer has a target.
@@ -871,7 +872,7 @@ export async function toggleClaudeFast(steps: ClaudeFastToggleSteps): Promise<Fa
   const state = steps.state();
   if (!state) return refused(steps.changed);
   const { target } = steps;
-  const wanted = target ?? (selectedTier(state) === 'fast' ? 'standard' : 'fast');
+  const wanted = target ?? (nextSelectedTier(state) === 'fast' ? 'standard' : 'fast');
   const fastModel = wanted === 'standard' ? null : nextFastModel(state);
   const fastMode = fastModel !== null;
   if (fastModel !== null) {
@@ -951,14 +952,19 @@ export function claudeFastModel(models: readonly ModelChoice[], model: string): 
 
 // A pending model uses its saved speed for the next turn. Otherwise a live Claude process uses the speed it last accepted.
 // Without a live process the next launch decides. Undefined means that the reader chose no speed.
-export function selectedTier(state: SpeedState): ServiceTier | 'fast' | 'standard' | undefined {
+export function selectedTier(state: SpeedState, launch?: 'resume'): ServiceTier | 'fast' | 'standard' | undefined {
   const { settings, models } = state;
   if (state.agent !== 'claude') return settings.serviceTier;
   const childFast = settings.pendingModel ? undefined : settings.childFast;
-  const fast = childFast ?? launchFastMode(state);
+  const fast = childFast ?? launchFastMode(state, launch);
   if (!fast) return fast === undefined ? undefined : 'standard';
   const model = childFast ? runningClaudeModel(state) : '';
   return model && !canRunFast(models, model) ? 'standard' : 'fast';
+}
+
+// A recorded session without a process uses its resume speed. A draft uses its catalog check.
+export function nextSelectedTier(state: SpeedState) {
+  return selectedTier(state, state.profile ? undefined : 'resume');
 }
 
 // Whether Claude can bill this model as fast. A model with unknown support can.
@@ -1036,8 +1042,12 @@ export function draftSpeedAfter(
 // The model and speed that a new Claude process receives. `model` is the picked model, or empty to omit one. A launch that
 // sends Fast names the model that the reader chose it on, because Claude's default or an alias can change after Arc last
 // read it. That name takes the window of the model it replaces.
-export function launchSpeed(state: SpeedState, model: string): { model: string; fastMode: boolean | undefined } {
-  const fastMode = launchFastMode(state);
+export function launchSpeed(
+  state: SpeedState,
+  model: string,
+  launch?: 'resume',
+): { model: string; fastMode: boolean | undefined } {
+  const fastMode = launchFastMode(state, launch);
   const { selectedModel, fastModel } = state.settings;
   if (!fastMode || !fastModel) return { model, fastMode };
   const replaced = selectedModel || state.defaults?.base?.model || '';
@@ -1046,12 +1056,14 @@ export function launchSpeed(state: SpeedState, model: string): { model: string; 
   return { model: `${fastModel.replace(WINDOW_SUFFIX, '')}${window}`, fastMode };
 }
 
-// Undefined sends no speed. It judges the model of the launch, not the model of a process that is ending, and allows Fast
-// only for the model that the reader chose it on.
-function launchFastMode(state: SpeedState): boolean | undefined {
-  const { fastMode, fastModel } = state.settings;
+// Undefined sends no speed. It judges the model of the launch even while the previous process is ending.
+// A resume can use a saved full ID without a catalog row. Fast applies only to the model the reader chose it on.
+function launchFastMode(state: SpeedState, launch?: 'resume'): boolean | undefined {
+  const { fastMode, fastModel, selectedModel } = state.settings;
   if (!fastMode) return fastMode;
-  const model = launchClaudeModel(state);
+  const model =
+    launchClaudeModel(state) ??
+    (launch === 'resume' && unlistedClaudeId(state.models, selectedModel) ? selectedModel : null);
   return model !== null && sameModelIdentity(model, fastModel) && canRunFast(state.models, model);
 }
 
@@ -2805,7 +2817,7 @@ function rebuildCovers(rebuild: EffortCacheRebuild | null | undefined, model: st
 export function prospectiveNextTurn(state: ComposerState): ProspectiveNextTurn | null {
   const recorded = state.nextTurn;
   if (!recorded) return null;
-  const tier = selectedTier(state);
+  const tier = nextSelectedTier(state);
   // Claude keeps a separate cache for each speed. A recorded tier that already runs at the selected speed keeps its price.
   const speedChanged =
     state.agent === 'claude' && tier !== undefined && tier !== recordedTier(state.agent, recorded.serviceTier);
@@ -3143,7 +3155,7 @@ function settingsSpeed(state: ComposerState): SpeedChoice | null {
 
 // The speed of the next turn as far as Arc knows: the selection, the last recorded speed, then the agent's settings.
 function nextSpeed(state: ComposerState): SpeedChoice {
-  const tier = selectedTier(state);
+  const tier = nextSelectedTier(state);
   if (tier !== undefined) return SPEED_CHOICES.find((one) => one === tier || CODEX_SPEEDS[one] === tier) ?? 'standard';
   const { confirmedSpeed, confirmedProvider, confirmedServiceTier } = state.settings;
   const recorded = modelPending(state)
@@ -3432,7 +3444,7 @@ function modelPick(state: ComposerState, name: string, labels: ModelLabels, menu
   const waiting = !menu.items.length && !efforts.items.length && !speeds.items.length;
   // Describe a recorded model only when the label uses confirmed state.
   const read = readConfirmed && (running !== null || recorded !== '');
-  const tier = selectedTier(state);
+  const tier = nextSelectedTier(state);
   const provider = state.nextTurn
     ? state.nextTurn.provider
     : (state.settings.confirmedProvider ?? (state.agent === 'codex' ? 'openai' : null));
@@ -4960,7 +4972,7 @@ function sentEffort(state: ComposerState, identity: string, row: ModelChoice | n
   const claude = state.agent === 'claude';
   let effort: string;
   if (selectedEffort) {
-    // A loaded catalog without the model withholds the effort from the agent.
+    // The live card omits the selected effort when a loaded catalog has no row for the model.
     effort = row || !state.models.length ? selectedEffort : '';
   } else if (!confirmedModel) {
     // An earlier answer ran at an effort that the newest turn does not record.
@@ -5339,7 +5351,7 @@ function draftProfilePicks(state: ComposerState, profile: SessionProfile, menuOf
       : { detail, ...(hintDetail !== undefined && { hintDetail }), disabled: menu.items.length === 0 };
   // Distinguish a resolved model with no effort setting from an unresolved effort default.
   const applied = defaultsForModel(state.models, profile.model, expected);
-  const tier = selectedTier(state);
+  const tier = nextSelectedTier(state);
   const draftSpeed = tier === undefined ? null : speedName(profile.agent === 'codex' ? 'openai' : null, tier);
   const speedNote = tier === undefined ? '' : `${draftSpeed} selected for the next turn.`;
   const settings = settingsSpeed(state);
@@ -6386,7 +6398,7 @@ export function availableCommands(commands: readonly ComposerPromptEntry[], agen
 // The local row offers `/fast` when the next turn's model offers Fast, or when the session's current speed is Fast.
 // A returned speed describes an earlier turn, so only the accepted selection or a qualified reading counts as current.
 function fastCommandOffered(state: ComposerState): boolean {
-  if (state.agent === 'claude') return selectedTier(state) === 'fast' || nextFastModel(state) !== null;
+  if (state.agent === 'claude') return nextSelectedTier(state) === 'fast' || nextFastModel(state) !== null;
   if (state.agent !== 'codex') return false;
   const selected = state.settings.serviceTier;
   if (selected === 'priority') return true;

@@ -479,7 +479,7 @@ import {
   effortModelOf,
   effortRefusal,
   isSpeedChoice,
-  selectedTier,
+  nextSelectedTier,
   type SpeedChoice,
   toggleFastSelection,
   toggleClaudeFast,
@@ -8687,7 +8687,7 @@ export class PanelProvider implements vscode.Disposable {
   public draftSpeedState(draft: NewSessionDraft, adopted?: SpeedSelection): SpeedState {
     const speed = this.newDrafts[draft.draftId] ?? (adopted?.fastMode === undefined ? draft : adopted);
     const settings = carrySpeed({ ...sessionSettings({}, ''), selectedModel: draft.profile.model }, speed);
-    return this.claudeSpeedState(draft.draftId, settings, draft.cwd);
+    return { ...this.claudeSpeedState(draft.draftId, settings, draft.cwd), profile: draft.profile };
   }
 
   // The model that the session's own Claude child recorded, when the reader picked none after it. Codex sends its
@@ -14450,7 +14450,7 @@ export class PanelProvider implements vscode.Disposable {
     if (!isSpeedChoice(speed) || (state.profile && draftStarted(this.live[session] ?? []))) return;
     // A speed or model change that still runs can end on another speed, so only a settled selection makes this press
     // repeat it.
-    const selected = selectedTier(state);
+    const selected = nextSelectedTier(state);
     const settled = !this.fastToggles?.has(session) && !this.settlingPicks?.has(session);
     if (settled && (selected === speed || selected === CODEX_SPEEDS[speed])) return;
     const result = await this.countedFastToggle(state, speed);
