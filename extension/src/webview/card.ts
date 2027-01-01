@@ -6,7 +6,6 @@ import {
   arrivalSpoken,
   arrivalTitle,
   cardPartId,
-  CARD_GLYPHS,
   cardPrint,
   commitGroupLabel,
   repositoryWorkFigures,
@@ -25,7 +24,7 @@ import {
   restoreDisclosures,
   type DisclosureSnapshot,
 } from './summary.ts';
-import { bookmarkIcon, foldMark } from './icons.ts';
+import { bookmarkIcon, foldMark, statusMark } from './icons.ts';
 import { BOOKMARK_WORDS } from '../view/bookmarks.ts';
 import type { CardBookmarks } from './bookmarks.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
@@ -1080,15 +1079,15 @@ function ActivityStep({
             ? ''
             : row.kind === 'reasoning'
               ? '\u2026'
-              : CARD_GLYPHS[
+              : statusMark(
                   row.status === 'done'
                     ? 'done'
                     : row.status === 'failed'
                       ? 'failed'
                       : row.status === 'interrupted'
                         ? 'interrupted'
-                        : 'running'
-                ],
+                        : 'running',
+                ),
         ),
         h('span', { class: 'actverb' }, row.line),
         row.code ? h(Fragment, {}, [' ', h('code', { class: 'actcode' }, row.code)]) : null,
@@ -1709,9 +1708,9 @@ function ActivitySection({
                   empty
                     ? ''
                     : row.status === 'running'
-                      ? CARD_GLYPHS.running
+                      ? statusMark('running')
                       : row.status === 'interrupted'
-                        ? CARD_GLYPHS.interrupted
+                        ? statusMark('interrupted')
                         : foldMark(open),
                 ),
                 h('span', { class: 'actverb' }, [
@@ -2189,7 +2188,7 @@ function Card({
     onOverflow,
   };
   const compaction = card.kind === 'compaction';
-  const glyph = CARD_GLYPHS[compaction ? 'compaction' : (card.status as keyof typeof CARD_GLYPHS)] || '\u25CB';
+  const glyph = statusMark(compaction ? 'compaction' : card.status);
 
   useLayoutEffect(() => options.read?.subscribe(repaint), []);
   useLayoutEffect(() => options.bookmarks?.subscribe(repaint), []);
@@ -2325,7 +2324,7 @@ function Card({
   };
   const doing = card.doing
     ? [
-        h('span', { class: 'actglyph', 'aria-hidden': 'true' }, CARD_GLYPHS.running),
+        h('span', { class: 'actglyph', 'aria-hidden': 'true' }, statusMark('running')),
         h('span', { class: 'actverb' }, card.doing),
         card.doingCode ? h(Fragment, {}, [' ', h('code', { class: 'actcode' }, card.doingCode)]) : null,
         card.doingSince

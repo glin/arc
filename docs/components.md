@@ -50,7 +50,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/development-state.ts` | Development reload choice, browser-state preference, and render-driven scroll restoration | no |
 | `webview/development.ts` | Vite browser entry that patches CSS and reloads one panel lifetime for component updates | no |
 | `webview/main.ts` | Packaged browser entry | no |
-| `webview/icons.ts` | The panel's chevrons, the shared fold mark, the Stop icon, the grip, the globe, the bookmark marks, and the close mark | no |
+| `webview/icons.ts` | The panel's chevrons, the shared fold mark, the Stop icon, the grip, the globe, the bookmark marks, the close mark, and the status marks with the running dot | no |
 | `webview/link-icons.ts` | Page-lifetime file icon requests for link hints, with the host's answers kept by path until the theme changes | no |
 | `webview/native-menu.ts` | Shared three-dot artwork, and native context-menu dispatch for session, turn, and saved-view headings, and Shift+F10 on a Mac for session list cards and turn headings | no |
 | `webview/navigation.ts` | Timeline-scoped roving key and focus listeners, shared supplementary movement decisions, membership of the timeline walk, mouse history navigation, and back-to-top behavior | no |
@@ -244,7 +244,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `domain/text.ts` | Browser-safe line shortening and shared normalization for every typed name | no |
 | `domain/views.ts` | Browser-safe saved-view record, name rules, label-derived name suggestions, ceilings, cost- and cache-expiry-query acceptance, live status-view acceptance, and normalization | no |
 | `view/card-menu.ts` | Browser-safe turn-menu sections and context projections | no |
-| `view/card-presentation.ts` | Browser-safe status glyphs, card identity, context-band class projection, the repository-work label the commits chip draws and the figures the Commits heading draws, the commit-sha comparison, and the grouping of commit rows by branch within a repository that the popover heading and the panel both read | no |
+| `view/card-presentation.ts` | Browser-safe text characters for status marks, card identity, context-band class projection, the repository-work label the commits chip draws and the figures the Commits heading draws, the commit-sha comparison, and the grouping of commit rows by branch within a repository that the popover heading and the panel both read | no |
 | `view/card-words.ts` | Browser-safe card and control wording, including prompt box visibility and height names, shared by typed panel owners | no |
 | `view/comment-size.ts` | Browser-safe width limits, line counts, and side choice for the comment box and the comment list | no |
 | `view/comments.ts` | Browser-safe comment contracts, names, grouping, and quote anchor matching | no |

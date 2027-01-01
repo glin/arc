@@ -53,7 +53,7 @@ import {
   type RenderMessage,
 } from './protocol.ts';
 import { commentsFor } from '../view/comments.ts';
-import { CARD_GLYPHS, contextClass } from '../view/card-presentation.ts';
+import { contextClass } from '../view/card-presentation.ts';
 import { sameSessionQueryContext, type SessionQueryContext } from '../domain/session-query.ts';
 import { PROMPT_ASSET_LIMITS } from '../domain/prompt-assets.ts';
 import { CARD_ACTIONS } from '../view/card-words.ts';
@@ -296,7 +296,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const initialRailDensity = sessionState.initialRail.density;
   // Clear and close controls use a multiplication sign. Each button supplies its own accessible name.
   const CROSS = String.fromCharCode(215);
-  const GLYPH = CARD_GLYPHS;
   const ACTIONS = CARD_ACTIONS;
   const navigation = createNavigation({
     document,
@@ -950,7 +949,6 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   const queueLiveRenderer = createQueueLiveRenderer({
     document,
     list,
-    glyphs: GLYPH,
     comments: commentsRenderer,
     replaceLive(session, live) {
       const composer = usageState && usageState.composer;

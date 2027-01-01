@@ -4,6 +4,7 @@
 import { opensBeside } from '../domain/keys.ts';
 import { Fragment, h, render, type ComponentChild, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { statusMark } from './icons.ts';
 import {
   ARRIVAL_WORD,
   arrivalSpoken,
@@ -469,8 +470,9 @@ const EFFORT_WORDS = ' reasoning effort';
 const UNAVAILABLE_SESSION = ', session unavailable';
 const FINISHED = 'finished';
 
-function agentGlyph(agent: AgentRowView): string {
-  return CARD_GLYPHS[agent.state === 'open' ? 'running' : agent.state];
+// The text of a row's mark. The dot of a running or open row is an icon, which adds no text to a quote.
+function agentGlyph({ state }: AgentRowView): string {
+  return state === 'running' || state === 'open' ? '' : CARD_GLYPHS[state];
 }
 
 function agentElapsed(agent: AgentRowView, now: number): string | null {
@@ -609,7 +611,11 @@ export function AgentRow({
       ...(rowStop ? { tabIndex: 0 } : {}),
     },
     [
-      h('span', { class: 'glyph', 'aria-hidden': 'true' }, agentGlyph(agent)),
+      h(
+        'span',
+        { class: 'glyph', 'aria-hidden': 'true' },
+        statusMark(agent.state === 'open' ? 'running' : agent.state),
+      ),
       ' ',
       h(
         'span',

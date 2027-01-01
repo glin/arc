@@ -67,7 +67,6 @@ async function pageFor(t: TestContext): Promise<{ page: Page; close(): Promise<v
     import { createSearchRenderer } from './search.ts';
     import { createStatDetailRenderer } from './stat-detail.ts';
     import { createTimelineRenderer } from './timeline-renderer.ts';
-    import { CARD_GLYPHS } from '../view/card-presentation.ts';
     window.__posted = [];
     const list = document.getElementById('list');
     const retained = list.querySelector('.controls');
@@ -125,7 +124,7 @@ async function pageFor(t: TestContext): Promise<{ page: Page; close(): Promise<v
       sendToHost(message) { window.__posted.push(message); },
     });
     const queue = createQueueLiveRenderer({
-      document, list, glyphs: CARD_GLYPHS, comments,
+      document, list, comments,
       replaceLive(session, live) {
         if (!composer || composer.sessionId !== session) return null;
         composer = { ...composer, live };

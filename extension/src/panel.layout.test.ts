@@ -149,6 +149,17 @@ const SUBAGENT_ROWS = `((root) => {
     range.selectNodeContents(el);
     return [...range.getClientRects()].filter((rect) => rect.width > 2 && rect.height > 2);
   };
+  // The running dot is an icon with no text of its own, so a letter in its place shows the line it sits on.
+  const markLineOf = (mark) => {
+    const dot = mark.querySelector('.runningdot');
+    if (!dot) return lineRects(mark)[0];
+    const letter = document.createElement('span');
+    letter.textContent = 'x';
+    dot.replaceWith(letter);
+    const line = letter.getBoundingClientRect();
+    letter.replaceWith(dot);
+    return line;
+  };
   // One line holds every run of text that overlaps it, however tall each run is. Two sizes on
   // one line start at two heights, so a run's top is no test of which line it belongs to.
   const textLines = (el) => {
@@ -182,7 +193,7 @@ const SUBAGENT_ROWS = `((root) => {
     const modelRunBox = modelRun ? modelRun.getBoundingClientRect() : null;
     const mark = row.querySelector('.glyph');
     const markBox = mark.getBoundingClientRect();
-    const markLine = lineRects(mark)[0];
+    const markLine = markLineOf(mark);
     const word = row.querySelector('.agentstate');
     const state = row.getAttribute('data-state');
     const size = Number.parseFloat(getComputedStyle(row).fontSize);
@@ -201,7 +212,7 @@ const SUBAGENT_ROWS = `((root) => {
       detail: row.getAttribute('data-hint-detail'),
       title: row.getAttribute('title'),
       label: row.getAttribute('aria-label'),
-      mark: mark.textContent,
+      mark: mark.querySelector('.runningdot') ? 'dot' : mark.textContent,
       state,
       word: word ? word.textContent : null,
       ticks: row.querySelector('[data-running-since]') !== null,
@@ -794,11 +805,11 @@ test(
         [
           ['DIV', '\u2713', ['Review child opus-5 high', '$0.31 2 commits 3 files +18 −4 48k tokens']],
           ['DIV', '\u2715', ['Broken child opus-5', 'failed']],
-          ['DIV', '\u25CF', ['Busy child opus-5', 'running 21m']],
-          ['DIV', '\u25CF', ['Quiet child haiku-4-5', 'running']],
+          ['DIV', 'dot', ['Busy child opus-5', 'running 21m']],
+          ['DIV', 'dot', ['Quiet child haiku-4-5', 'running']],
           ['DIV', '\u25A0', ['Cut child opus-5', 'interrupted']],
           ['DIV', '\u2298', ['Left child opus-5', 'stopped']],
-          ['DIV', '\u25CF', ['Open child opus-5', 'running']],
+          ['DIV', 'dot', ['Open child opus-5', 'running']],
           [
             'DIV',
             DONE_MARK,

@@ -22,6 +22,8 @@ The [`bookmark`](https://github.com/microsoft/vscode-codicons/blob/main/src/icon
 
 The [`close`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/close.svg) artwork comes from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
 
+The running dot is the [`circle-filled`](https://github.com/microsoft/vscode-codicons/blob/main/src/icons/circle-filled.svg) artwork from Microsoft Codicons by Microsoft Corporation under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with its shape unchanged.
+
 ## Stop icon
 
 The Stop button draws `ic_fluent_stop_16_filled` from [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons), with its shape unchanged, under the MIT license:

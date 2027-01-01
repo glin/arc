@@ -1343,6 +1343,15 @@ button.head:hover .durationfact {
   width: 1em;
   text-align: center;
 }
+/* The running dot, beside marks that are text characters. The circle fills 10 parts in 12 of the box, which makes it
+   0.74em wide, close to the check and the X. The offset puts its middle 0.35em above the baseline, level with them. */
+.runningdot {
+  width: 0.888em;
+  height: 0.888em;
+  vertical-align: -0.094em;
+  overflow: visible;
+  pointer-events: none;
+}
 .done .glyph {
   color: var(--ok);
 }

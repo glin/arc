@@ -1,10 +1,11 @@
 import { sameCommitSha } from '../domain/commit-sha.ts';
 
+// The status marks that are text characters. `statusMark` in `webview/icons.ts` draws every status mark, and draws the
+// running one as an icon.
 export const CARD_GLYPHS = {
   done: '\u2713',
   failed: '\u2715',
   interrupted: '\u25A0',
-  running: '\u25CF',
   stopped: '\u2298',
   compaction: '\u25CC',
 } as const;

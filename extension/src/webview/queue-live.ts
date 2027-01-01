@@ -1,4 +1,4 @@
-import { foldMark } from './icons.ts';
+import { foldMark, statusMark } from './icons.ts';
 import { h, render, type ComponentChild, type ComponentChildren } from 'preact';
 import type { CommentRenderer } from './comments.ts';
 import { inlineText } from './inline-text.ts';
@@ -8,7 +8,6 @@ import type { ComposerLive, ComposerView, PanelToHost, QueuedPrompt } from './pr
 interface QueueLiveOptions {
   document: Document;
   list: HTMLElement;
-  glyphs: Record<string, string>;
   comments: CommentRenderer;
   replaceLive(session: string, live: ComposerLive[]): ComposerView | null;
   sendToHost(message: PanelToHost): void;
@@ -42,7 +41,6 @@ function QueueCard(props: {
   view: ComposerView;
   item: QueuedPrompt;
   open: boolean;
-  glyphs: Record<string, string>;
   toggle(id: string): void;
   edit(item: QueuedPrompt): void;
   drop(item: QueuedPrompt): void;
@@ -115,7 +113,7 @@ function QueueCard(props: {
     },
     [
       h('div', { class: 'head statichead', 'aria-label': item.headName }, [
-        h('span', { class: 'glyph' }, props.glyphs.running),
+        h('span', { class: 'glyph' }, statusMark('running')),
         h(
           'span',
           { class: 'when', title: item.absolute, 'data-at': item.at ? String(item.at) : undefined },
@@ -135,7 +133,7 @@ function QueueCard(props: {
           })
         : null,
       h('div', { class: 'doing' }, [
-        h('span', { class: 'actglyph', 'aria-hidden': 'true' }, props.glyphs.running),
+        h('span', { class: 'actglyph', 'aria-hidden': 'true' }, statusMark('running')),
         h('span', { class: 'actverb' }, item.status),
         actions,
       ]),
@@ -149,11 +147,10 @@ export function LiveCard(props: {
   live: ComposerLive;
   open: boolean;
   toggle(): void;
-  glyphs: Record<string, string>;
   sendToHost(message: PanelToHost): void;
 }) {
   const { live } = props;
-  const glyph = props.glyphs[live.tone === 'unknown' ? 'compaction' : live.tone];
+  const glyph = statusMark(live.tone === 'unknown' ? 'compaction' : live.tone);
   const terminalCompaction = live.kind === 'compact' && (live.tone === 'interrupted' || live.tone === 'unknown');
   const bodyId = `live-response:${encodeURIComponent(liveIdentity(props.session, live))}`;
   const heading = [
@@ -450,7 +447,6 @@ export function createQueueLiveRenderer(options: QueueLiveOptions): QueueLiveRen
               view: accepted!,
               item,
               open: queueOpen.has(item.id),
-              glyphs: options.glyphs,
               sendToHost: options.sendToHost,
               toggle(id: string) {
                 if (queueOpen.has(id)) {
@@ -488,7 +484,6 @@ export function createQueueLiveRenderer(options: QueueLiveOptions): QueueLiveRen
                 }
                 draw();
               },
-              glyphs: options.glyphs,
               sendToHost: options.sendToHost,
             }),
           ),

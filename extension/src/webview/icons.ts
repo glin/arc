@@ -2,9 +2,10 @@
     Fluent System Icons, MIT License, Copyright (c) 2020 Microsoft Corporation,
     https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE */
 import { h } from 'preact';
+import { CARD_GLYPHS } from '../view/card-presentation.ts';
 
-// The panel's chevrons, its Stop icon, its grip, its globe, its close mark and its bookmark, with each shape as its icon set draws it. `extension/icons/README.md` credits
-// both sets.
+// The panel's chevrons, its Stop icon, its grip, its globe, its close mark, its bookmark and its running dot, with each shape as its icon set draws it.
+// `extension/icons/README.md` credits both sets.
 
 // The VS Code codicons `chevron-down`, `chevron-up` and `chevron-right`.
 export const CHEVRONS = {
@@ -38,6 +39,10 @@ const BOOKMARK_FILLED =
 const CLOSE =
   'M13.85 13.1502C14.05 13.3502 14.05 13.6602 13.85 13.8602C13.75 13.9602 13.62 14.0102 13.5 14.0102C13.38 14.0102 13.24 13.9602 13.15 13.8602L8 8.71023L2.85 13.8602C2.75 13.9602 2.62 14.0102 2.5 14.0102C2.38 14.0102 2.24 13.9602 2.15 13.8602C1.95 13.6602 1.95 13.3502 2.15 13.1502L7.3 8.00023L2.15 2.85023C1.95 2.65023 1.95 2.34023 2.15 2.14023C2.35 1.94023 2.66 1.94023 2.86 2.14023L8.01 7.29023L13.16 2.14023C13.36 1.94023 13.67 1.94023 13.87 2.14023C14.07 2.34023 14.07 2.65023 13.87 2.85023L8.72 8.00023L13.87 13.1502H13.85Z';
 
+// The VS Code codicon `circle-filled`.
+const CIRCLE_FILLED =
+  'M8 4C8.36719 4 8.72135 4.04818 9.0625 4.14453C9.40365 4.23828 9.72135 4.3724 10.0156 4.54688C10.3125 4.72135 10.582 4.93099 10.8242 5.17578C11.069 5.41797 11.2786 5.6875 11.4531 5.98438C11.6276 6.27865 11.7617 6.59635 11.8555 6.9375C11.9518 7.27865 12 7.63281 12 8C12 8.36719 11.9518 8.72135 11.8555 9.0625C11.7617 9.40365 11.6276 9.72266 11.4531 10.0195C11.2786 10.3138 11.069 10.5833 10.8242 10.8281C10.582 11.0703 10.3125 11.2786 10.0156 11.4531C9.72135 11.6276 9.40365 11.763 9.0625 11.8594C8.72135 11.9531 8.36719 12 8 12C7.63281 12 7.27865 11.9531 6.9375 11.8594C6.59635 11.763 6.27734 11.6276 5.98047 11.4531C5.6862 11.2786 5.41667 11.0703 5.17188 10.8281C4.92969 10.5833 4.72135 10.3138 4.54688 10.0195C4.3724 9.72266 4.23698 9.40365 4.14062 9.0625C4.04688 8.72135 4 8.36719 4 8C4 7.63281 4.04688 7.27865 4.14062 6.9375C4.23698 6.59635 4.3724 6.27865 4.54688 5.98438C4.72135 5.6875 4.92969 5.41797 5.17188 5.17578C5.41667 4.93099 5.6862 4.72135 5.98047 4.54688C6.27734 4.3724 6.59635 4.23828 6.9375 4.14453C7.27865 4.04818 7.63281 4 8 4Z';
+
 const BOX = { viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' };
 
 export function chevronIcon(direction: keyof typeof CHEVRONS) {
@@ -52,6 +57,21 @@ export function menuCaretIcon() {
 // The mark before the words of a fold: right while closed, down while open.
 export function foldMark(open: boolean) {
   return h('svg', { class: 'foldmark', ...BOX }, h('path', { d: CHEVRONS[open ? 'down' : 'right'] }));
+}
+
+// The mark of a status, on a card heading, an activity row, a subagent row and a live card.
+//
+// The running dot is an icon because the system's fonts set the size and shape of a text character. The character
+// U+25CF is wider than the check and the X in the macOS fonts and much smaller in the Windows ones. The icon is the same
+// size on every system. The other marks stay text characters: the VS Code check and X are thinner than the text beside
+// them, and that set has no heavier version. `docs/ui-design.md` states the rule.
+//
+// The view box cuts the empty space around the circle and keeps a margin, because Chromium clips an `svg` at whole
+// pixels and would cut the edge off a circle that fills its box. `.runningdot` in `panel.css` sets the size.
+export function statusMark(status: string) {
+  return status === 'running'
+    ? h('svg', { class: 'runningdot', ...BOX, viewBox: '3.2 3.2 9.6 9.6' }, h('path', { d: CIRCLE_FILLED }))
+    : CARD_GLYPHS[status as keyof typeof CARD_GLYPHS] || '\u25CB';
 }
 
 const NS = 'http://www.w3.org/2000/svg';
