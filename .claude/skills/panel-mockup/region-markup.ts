@@ -118,7 +118,8 @@ async function main(): Promise<void> {
     console.error('No Edge, Chrome or bundled Chromium on this machine, so nothing was read.');
     process.exit(1);
   }
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-region-markup-'));
+  // The screenshot code refuses a path with a symbolic link, and the macOS temporary folder is behind one.
+  const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'arc-region-markup-'));
   try {
     // The same page the pictures are taken on: the fixture's clock, the payload the webview
     // receives, and the cards the reader has already read.
