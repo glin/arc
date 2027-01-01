@@ -485,9 +485,10 @@ const definitions: readonly Command[] = [
     section: 'Reading',
     route: 'sessions',
     help: {
-      summary: 'Read recent turns, unread responses, or the turn at a time without marking them read.',
+      summary:
+        'Read recent turns, unread responses, the turn at a time, or the turn of a link without marking them read.',
       synopsis:
-        'arc session ID [--turns 1-20] [--window ID] [--json]\narc session [ID] --unread [--window ID] [--json]\narc session [ID] --at TIME [--window ID] [--json]',
+        "arc session ID [--turns 1-20] [--window ID] [--json]\narc session [ID] --unread [--window ID] [--json]\narc session [ID] --at TIME [--window ID] [--json]\narc session 'TURN_LINK' [--window ID] [--json]",
       flags: [
         ['--turns 1-20', 'Read this many newest turns. Default: 5.'],
         ['--unread', 'Read all unread responses from a session in Arc. Omit ID for the current session.'],
@@ -499,17 +500,18 @@ const definitions: readonly Command[] = [
         readJsonFlag,
       ],
       output: [
-        'Text shows delivered prompts and responses. Without --unread or --at, text also shows current questions, and JSON includes question IDs, text, options, and availability.',
+        'Text shows delivered prompts and responses. Without --unread, --at, or a turn link, text also shows current questions, and JSON includes question IDs, text, options, and availability.',
         'An eligible owning requester receives observation for send. Eligible current replies include readObservation for delivered completed turns. Stale reads return no turns.',
         'Unread output starts with turn and response counts and lists turns from oldest to newest.',
         'In JSON, each turn has link, a finished Markdown link to the turn, or null. Copy it as it is.',
-        '--at returns turn. When no turn holds the time, turn is null and reason says why.',
+        '--at and a turn link return turn. When no turn matches, turn is null and reason says why.',
+        'TURN_LINK is the part of a turn link in parentheses, arc-session:ID#START.PROMPT_ID, or the whole Markdown link. Put the part in parentheses in single quotes, or in double quotes at a cmd prompt.',
       ],
       refusals: [
         'A named session must have a unique ID in the window scope. File paths do not select a source.',
-        'For --unread and --at, omit --window or use the value of ARC_WINDOW.',
-        '--unread and --at require an agent running in Arc.',
-        'Use only one of --turns, --unread, and --at.',
+        'For --unread, --at, and a turn link, omit --window or use the value of ARC_WINDOW.',
+        '--unread, --at, and a turn link require an agent running in Arc.',
+        'Use only one of --turns, --unread, --at, and a turn link.',
         windowRefusal,
       ],
       example: 'arc session SESSION_ID --turns 5 --window WINDOW_ID --json',

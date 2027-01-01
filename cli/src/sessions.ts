@@ -9,8 +9,9 @@ import {
 } from '../../extension/src/sessionrequests.ts';
 import type { SessionPage, SessionTurn } from '../../extension/src/sessionreads.ts';
 import { windowTime } from '../../extension/src/sessioncost.ts';
-import { selectsInvokingWindow, turnLink } from './links.ts';
-import { readTurnAt, readUnread } from './unread.ts';
+import { turnLink } from '../../extension/src/turnlink.ts';
+import { pastedTurnLink, selectsInvokingWindow } from './links.ts';
+import { readLinkedTurn, readTurnAt, readUnread } from './unread.ts';
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -240,7 +241,7 @@ function renderUnread(reply: Awaited<ReturnType<typeof readUnread>>): string {
   return lines.join('\n');
 }
 
-function renderTurnAt(reply: Awaited<ReturnType<typeof readTurnAt>>): string {
+function renderOneTurn(reply: Awaited<ReturnType<typeof readTurnAt | typeof readLinkedTurn>>): string {
   const { turn } = reply;
   const lines = [`Session ${metadata(reply.sessionId)}`];
   if (!turn) return [...lines, `No turn. ${reply.reason}`].join('\n');
@@ -286,6 +287,7 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
   let turnsSeen = false;
   let unread = false;
   let at: number | null = null;
+  let pasted: ReturnType<typeof pastedTurnLink> = null;
   let jsonSeen = false;
   let cursor: string | undefined;
   let limit: number | undefined;
@@ -328,21 +330,25 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
     } else if (!arg.startsWith('--') && command === 'filter' && query === undefined) {
       query = arg;
     } else if (!arg.startsWith('-') && command === 'session' && sessionId === undefined) {
-      sessionId = arg;
+      pasted = pastedTurnLink(arg);
+      sessionId = pasted?.session ?? arg;
     } else throw new Error(`Unknown or repeated argument: ${arg}`);
   }
-  if (unread || at !== null) {
+  if (unread || at !== null || pasted) {
+    if (pasted && (at !== null || unread || turnsSeen))
+      throw new Error('Use a turn link without --at, --unread, or --turns.');
     if (at !== null && (turnsSeen || unread)) throw new Error('Use --at without --turns or --unread.');
     if (turnsSeen) throw new Error('Use --unread without --turns.');
     const token = process.env.ARC_SESSION_NONCE;
     const launchWindow = process.env.ARC_WINDOW;
     // Codex sets the thread of the session that runs this command.
     const threadId = process.env.CODEX_THREAD_ID;
+    const oneTurn = pasted ? 'Reading a turn link is' : at !== null ? '--at is' : null;
     if (!token || !launchWindow)
-      throw new Error(at === null ? SESSION_UNREAD_REFUSAL : '--at is available only to an agent running in Arc.');
+      throw new Error(oneTurn ? `${oneTurn} available only to an agent running in Arc.` : SESSION_UNREAD_REFUSAL);
     if (window !== undefined && window !== launchWindow)
       throw new Error(
-        `${at === null ? 'Unread responses are' : '--at is'} available only in the window that launched this session. Omit --window.`,
+        `${oneTurn ?? 'Unread responses are'} available only in the window that launched this session. Omit --window.`,
       );
     if (!/^[a-f0-9]{32}$/.test(token)) throw new Error(SESSION_UNREAD_CALLER_UNAVAILABLE);
     const snapshot = (await requestWindow(
@@ -350,16 +356,16 @@ export async function runSessions(command: 'sessions' | 'session' | 'filter', ar
       { sessionId, token, ...(threadId ? { threadId } : {}) },
       launchWindow,
     )) as SessionUnreadSnapshot;
-    if (at !== null) {
-      const found = await readTurnAt(snapshot, at);
-      return jsonSeen ? JSON.stringify(found) : renderTurnAt(found);
+    if (pasted || at !== null) {
+      const found = pasted ? await readLinkedTurn(snapshot, pasted.turn) : await readTurnAt(snapshot, at!);
+      return jsonSeen ? JSON.stringify(found) : renderOneTurn(found);
     }
     const result = await readUnread(snapshot);
     return jsonSeen ? JSON.stringify(result) : renderUnread(result);
   }
   if (command === 'session' && !sessionId)
     throw new Error(
-      'Usage: arc session ID [--turns 1-20], arc session [ID] --unread, or arc session [ID] --at TIME. Run arc session --help.',
+      'Usage: arc session ID [--turns 1-20], arc session [ID] --unread, arc session [ID] --at TIME, or arc session TURN_LINK. Run arc session --help.',
     );
   if (command === 'filter') {
     if ((clear && query !== undefined) || (!clear && !query?.trim()))

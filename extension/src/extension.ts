@@ -431,6 +431,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Copy the turn's rendered Markdown through the panel, without reading screen text.
   reg('arc.copyTurnSummary', (arg) => copyTurnSummary(panel, arg));
   reg('arc.copyCompactionSummary', (arg) => copyTurnSummary(panel, arg));
+  reg('arc.copyTurnLink', (arg) => copyTurnLink(panel, arg));
   reg('arc.commentOnTurn', (arg) => commentOnTurn(panel, arg));
   // Open the panel's label editor for the session named by the context menu.
   reg('arc.labelSession', (arg) => labelSession(panel, arg));
@@ -3621,6 +3622,15 @@ function copyTurnSummary(panel: PanelProvider, arg: unknown): void {
     return;
   }
   void panel.copySummary(key);
+}
+
+function copyTurnLink(panel: PanelProvider, arg: unknown): void {
+  const key = turnKeyFrom(arg);
+  const promptId = (arg as { arcTurnLink?: unknown } | undefined)?.arcTurnLink;
+  if (!key || typeof promptId !== 'string' || !promptId) {
+    return;
+  }
+  void panel.copyTurnLink(key, promptId);
 }
 
 // Open the comment editor for the named turn. The webview reads the selection and menu location.

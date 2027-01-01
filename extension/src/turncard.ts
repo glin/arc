@@ -840,6 +840,7 @@ export function turnMenuContext(
 // Fields exposed to the editor's native menu conditions.
 // `webviewSection` controls read and copy actions.
 // `arcTurn` permits comments. `arcComments` permits copying existing comments.
+// `arcTurnLink` permits copying the link to the turn and holds its prompt ID.
 // `session` and `key` identify the turn without parsing the key.
 export type TurnMenuContext = SharedTurnMenuContext;
 

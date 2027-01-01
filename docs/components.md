@@ -131,6 +131,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `turncomments.ts` | Normalizes, stores, and emits comments, then re-exports shared comment rules | no |
 | `turnbookmarks.ts` | Normalizes the saved bookmarks and applies one change | no |
 | `bookmarkreadahead.ts` | The pointed row of a bookmark list, the read of its turn before the press, and the page that a jump takes from it | no |
+| `turnlink.ts` | Makes the Markdown link to a turn with its label, for Copy Turn Link and the command line | no |
 | `turnread.ts` | Owns unread counts, completed identity mapping admission, the fingerprint of a retained byte range, and current records for each session, then re-exports shared read rules | no |
 | `turnrail.ts` | Host session rows and ordering, the session that started each dispatched or subagent row, and re-exports of shared session list projections | no |
 | `turnsearch.ts` | Host turn-content search and snippets using full scoped catalog identity resolution and re-exports shared session-query rules and projections | no |
@@ -281,8 +282,8 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 
 ## CLI components
 
-[`cli/src/unread.ts`](../cli/src/unread.ts) qualifies the source from the window, streams it through the session reducers, and projects the unread turns or the turn that holds a time.
+[`cli/src/unread.ts`](../cli/src/unread.ts) qualifies the source from the window, streams it through the session reducers, and projects the unread turns, the turn that holds a time, or the turn that a link names.
 
-[`cli/src/links.ts`](../cli/src/links.ts) makes the Markdown link to a turn with its label, and checks that the selected window is the one that holds the calling session.
+[`cli/src/links.ts`](../cli/src/links.ts) reads the session and the turn from a pasted turn link, and checks that the selected window is the one that holds the calling session.
 
 [`cli/src/manage.ts`](../cli/src/manage.ts) validates session write arguments and formats session rename results.

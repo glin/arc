@@ -117,7 +117,21 @@ A turn link is a Markdown link with the destination `arc-session:<id>#<startedAt
 
 The label is the first line of the response as plain text, or else the first line of the prompt, or else `Turn`. A line of more than 80 characters is cut at the last space that leaves at most 80, or between characters when it has no space there.
 
-`link` is `null` when the turn has no prompt ID or no recorded start, or when an ID is not a valid link target. In `arc session ID`, it is also `null` unless `ARC_WINDOW` names the selected window.
+`link` is `null` when the turn has no prompt ID or no recorded start, or when an ID is not a valid link target. In `arc session ID`, it is also `null` unless `ARC_WINDOW` names the selected window. [Copy Turn Link](panel-navigation.md#copy-a-turn-link) in the panel copies a link with the same destination. When a Codex turn has a recorded answer but an empty `summary`, Copy Turn Link can take the label from the answer, and `arc session ID` takes it from the prompt, so the labels can differ. Such a turn can be running or ended.
+
+### The turn of a link
+
+`arc session 'TURN_LINK' [--window ID] [--json]` reads the one turn that a turn link names. `TURN_LINK` is the destination of the link, which is the part in parentheses, or the whole Markdown link. The start time and the prompt ID must both match. Session selection, the launch token, the window, the file read, its limits, and the output follow [the turn at a time](#the-turn-at-a-time). When no turn matches, `turn` is `null` and `reason` says why. A Claude prompt without an answer can become part of the next turn, and then its link finds no turn while `--at START` finds the turn that took it in. The command refuses use with `--at`, `--unread`, or `--turns`, and it refuses an `arc-session:` link that names no turn.
+
+Put the destination in single quotes in POSIX shells and PowerShell, because both expand `$` inside double quotes. At a `cmd` prompt, put it in double quotes. This is the command for POSIX shells and PowerShell:
+
+```bash
+arc session 'arc-session:SESSION_ID#START.PROMPT_ID' --json
+```
+
+Arc percent-encodes every character that would end single quotes. Arc never writes a quote, `$`, a backtick, or white space in a destination, so do not run the command with one that holds any of them.
+
+The label of a whole Markdown link can hold characters that a shell changes or that end the quotes. In POSIX shells, put a whole link in single quotes, and pass the destination alone when the label holds a single quote. In PowerShell and `cmd`, always pass the destination alone.
 
 ## Collection
 

@@ -232,6 +232,10 @@
         "title": "Copy Response"
       },
       {
+        "command": "arc.copyTurnLink",
+        "title": "Copy Turn Link"
+      },
+      {
         "command": "arc.copyCompactionSummary",
         "title": "Copy Summary"
       },
@@ -483,6 +487,11 @@
           "group": "2_copy@1"
         },
         {
+          "command": "arc.copyTurnLink",
+          "when": "arcTurnLink && webviewSection != 'arcLink' && webviewSection != 'arcTableLink' && webviewSection != 'arcFile'",
+          "group": "2_copy@2"
+        },
+        {
           "command": "arc.copyCompactionSummary",
           "when": "webviewSection == 'arcCompactionSummary'",
           "group": "2_copy@1"
@@ -721,6 +730,10 @@
         },
         {
           "command": "arc.copyTurnSummary",
+          "when": "false"
+        },
+        {
+          "command": "arc.copyTurnLink",
           "when": "false"
         },
         {

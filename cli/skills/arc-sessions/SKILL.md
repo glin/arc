@@ -1,6 +1,6 @@
 ---
 name: arc-sessions
-description: 'Use when asked to manage Arc sessions, including unread responses, "catch me up since I last read", finding or linking a turn, agent dispatch or messages, renames, labels, pins, archives, filters, costs, compaction, or work transfer. Includes standalone launches. No automatic supervision.'
+description: 'Use when asked to manage Arc sessions, including unread responses, "catch me up since I last read", a pasted `arc-session:` link, finding or linking a turn, agent dispatch or messages, renames, labels, pins, archives, filters, costs, compaction, or work transfer. Includes standalone launches. No automatic supervision.'
 ---
 
 # Arc sessions
@@ -72,7 +72,7 @@ Archive this session only at the reader's request, as your last tool call. Follo
 ## Reference files
 
 - Read [catch-up.md](catch-up.md) for unread responses, all unread turns across sessions, or catch-up since the reader last read.
-- Read [links.md](links.md#link-one-turn) to link one turn or to find a turn from its words.
+- Read [links.md](links.md) to read a pasted turn link, link one turn, or find a turn from its words.
 - Read [read.md](read.md) before marking sessions read.
 - Read [collect.md](collect.md) before collecting scoped data for a report.
 - Read [compaction.md](compaction.md) before requesting compaction of this session, including same-session continuation.

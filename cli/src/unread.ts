@@ -10,6 +10,7 @@ import {
   streamCompressedRollout,
 } from '../../extension/src/compressedrollouts.ts';
 import { isTurnCardRead, turnKey } from '../../extension/src/domain/read.ts';
+import type { LinkedTurn } from '../../extension/src/domain/session-link.ts';
 import { statusOf, turnDelegationText, type TurnStatus } from '../../extension/src/domain/turn-status.ts';
 import {
   ForwardRecoveryLimit,
@@ -31,8 +32,8 @@ import {
   revisionOf,
   type Turn,
 } from '../../extension/src/transcript.ts';
+import { recordedTurnLink } from '../../extension/src/turnlink.ts';
 import { newestPerSession } from '../../extension/src/turnread.ts';
-import { turnLink } from './links.ts';
 
 interface RecordedTurn {
   turn: Turn;
@@ -40,22 +41,26 @@ interface RecordedTurn {
 }
 
 // What the command returns for a turn.
-function reportOf(sessionId: string, { turn, status }: RecordedTurn) {
-  const { startedAt } = turn;
-  const responses = responsesOf(turn);
-  // A running Codex turn can hold an answer before it has a summary.
-  const summary = turn.summary || responses.at(-1) || '';
-  const promptId = turn.promptId || null;
-  const prompt = turn.prompt || turnDelegationText(turn);
+function reportOf({ turn, status }: RecordedTurn) {
   return {
-    startedAt,
-    promptId,
+    startedAt: turn.startedAt,
+    promptId: turn.promptId || null,
     status,
-    prompt,
-    responses,
-    link: turnLink(sessionId, { startedAt, promptId, prompt, summary }),
+    prompt: turn.prompt || turnDelegationText(turn),
+    responses: responsesOf(turn),
+    link: recordedTurnLink(turn),
   };
 }
+
+// What the command returns when it reads one turn.
+function oneTurn(sessionId: string, recorded: RecordedTurn) {
+  return {
+    sessionId,
+    turn: { ...reportOf(recorded), laterPrompts: recorded.turn.laterPrompts.map((ask) => ask.text) },
+  };
+}
+
+const NO_TURNS = 'The session has no recorded turns.';
 
 // The recorded times of the prompts that the turn holds. A prompt without a recorded time has the time zero.
 function promptTimesOf({ startedAt, promptParts = [], laterPrompts }: Turn): number[] {
@@ -222,7 +227,7 @@ export async function readUnread(snapshot: SessionUnreadSnapshot) {
       const identity = { sessionId, startedAt, promptId, origin, key: key(startedAt) };
       return status !== 'running' && !isTurnCardRead(identity, read, readTo, snapshot.since, agentRead);
     })
-    .map((one) => reportOf(sessionId, one))
+    .map(reportOf)
     .sort((a, b) => a.startedAt - b.startedAt);
   return {
     turnCount: turns.length,
@@ -247,20 +252,24 @@ export async function readTurnAt(snapshot: SessionUnreadSnapshot, at: number) {
   );
   const owners = spans.filter(({ turn: { recorded } }) => promptTimesOf(recorded.turn).includes(at));
   const held = owners.length === 1 ? owners[0] : spanHolding(spans, at);
-  if (held) {
-    const { recorded } = held.turn;
-    return {
-      sessionId,
-      turn: { ...reportOf(sessionId, recorded), laterPrompts: recorded.turn.laterPrompts.map((ask) => ask.text) },
-    };
-  }
+  if (held) return oneTurn(sessionId, held.turn.recorded);
   const [newest, earlier] = spans.filter((span) => span.start <= at).reverse();
   const reason = !spans.length
-    ? 'The session has no recorded turns.'
+    ? NO_TURNS
     : !newest
       ? 'This time is before the first recorded turn.'
       : newest.start === earlier?.start
         ? 'Two or more turns started at the same time. Arc cannot tell which one holds this time.'
         : 'The process of the turn before this time ended earlier, so no turn holds this time.';
+  return { sessionId, turn: null, reason };
+}
+
+// Returns the turn that a turn link names. Both its start time and its prompt ID must match.
+export async function readLinkedTurn(snapshot: SessionUnreadSnapshot, { startedAt, promptId }: LinkedTurn) {
+  const { sessionId } = snapshot.source;
+  const { turns } = await readRecordedTurns(snapshot);
+  const linked = turns.find(({ turn }) => turn.startedAt === startedAt && turn.promptId === promptId);
+  if (linked) return oneTurn(sessionId, linked);
+  const reason = turns.length ? 'No recorded turn has the start time and the prompt ID of this link.' : NO_TURNS;
   return { sessionId, turn: null, reason };
 }

@@ -1,4 +1,5 @@
 import { canMarkRead } from '../domain/read.ts';
+import { formatTurnLink } from '../domain/session-link.ts';
 import { hasResponseText } from './response-texts.ts';
 
 export const TURN_MENU_SECTIONS = {
@@ -21,6 +22,8 @@ export interface TurnMenuContext {
   key: string;
   session: string;
   arcTurn?: true;
+  // The prompt ID of a turn that can have a link.
+  arcTurnLink?: string;
   arcComments?: true;
   arcSelection?: true;
   sessionLabeled?: true;
@@ -53,6 +56,8 @@ export function turnMenuContext(
     replies?: readonly unknown[];
     key: string;
     sessionId: string;
+    startedAt?: number;
+    promptId?: string;
   },
   isRead: boolean,
   where: TurnMenuNode,
@@ -65,6 +70,8 @@ export function turnMenuContext(
   const context: TurnMenuContext = { key: card.key, session: card.sessionId };
   if (comment) {
     context.arcTurn = true;
+    const { sessionId, startedAt, promptId } = card;
+    if (promptId && startedAt && formatTurnLink(sessionId, { startedAt, promptId })) context.arcTurnLink = promptId;
   }
   if (hasComments) {
     context.arcComments = true;

@@ -10236,6 +10236,22 @@ test('a card carries sessionLabeled only while its session has a label, on every
   });
 });
 
+test('every turn card that can have a link carries its prompt ID for the menu, and no other card does', () => {
+  const linked = (card: Parameters<typeof turnMenuContext>[0], isRead = false) =>
+    (['head', 'body'] as const).map((where) => turnMenuContext(card, isRead, where, false)?.arcTurnLink);
+  const running = { finished: false, endedAt: NOW - 60_000 };
+  for (const of of [{ summary: 'Done.' }, { summary: '' }]) {
+    const finished = toCard(turn({ ...of, promptId: 'p1' }), false, NOW);
+    assert.deepEqual(linked(finished), ['p1', 'p1']);
+    assert.deepEqual(linked(finished, true), ['p1', 'p1']);
+    assert.deepEqual(linked(toCard(turn({ ...of, ...running, promptId: 'p1' }), true, NOW)), ['p1', 'p1']);
+  }
+  // A missing start time is recorded as zero, and a link cannot hold white space in an ID.
+  for (const of of [{ promptId: '' }, { promptId: 'p 1' }, { promptId: 'p1', startedAt: 0 }])
+    assert.deepEqual(linked(toCard(turn(of), false, NOW)), [undefined, undefined], JSON.stringify(of));
+  assert.deepEqual(linked(toCompactionCard(compaction(), NOW)), [undefined, undefined]);
+});
+
 test('a card carries its status as a word, for the head row hover', () => {
   // The card supplies a status word for its heading tooltip.
 

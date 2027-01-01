@@ -453,6 +453,7 @@ import {
   type SessionContextDetail,
   type SessionCostTotal,
 } from './turncard';
+import { recordedTurnLink } from './turnlink';
 import { transcriptReadCacheKey } from './turnread';
 import { AgentUsage, usageBar, agentsWithNewTurns, TurnMark } from './usageview';
 import type { UsageRefresh } from './view/usage';
@@ -14811,6 +14812,16 @@ export class PanelProvider implements vscode.Disposable {
     // `timelineLayout` gives an unknown value the default that the panel draws.
     const { response } = timelineLayout({ response: readSetting('timeline.response') });
     await this.copyText(responseMarkdown(card, response));
+  }
+
+  // Copy the Markdown link to the turn of a card. `promptId` is the one on the drawn card. Another turn under the same
+  // key copies nothing.
+  public async copyTurnLink(key: string, promptId: string): Promise<void> {
+    const turn = this.turnsByKey.get(key);
+    if (!turn || turn.promptId !== promptId) {
+      return;
+    }
+    await this.copyText(recordedTurnLink(turn) ?? '');
   }
 
   // Reset panel preferences after confirmation. Clear host state before instructing browsers to save their reset copies.

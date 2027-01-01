@@ -89,6 +89,10 @@ Offer only the applicable toggle direction. Heading `sessionRead` uses explicit 
 
 Read, pin, and archive actions update shared extension state and the affected surfaces together. Every menu action needs a keyboard route.
 
+### Copy a turn link
+
+Copy Turn Link is directly below Copy Response. It copies the finished Markdown [turn link](cli-reference.md#turn-links), so a reader can name the turn in a prompt. Every turn that can have a link offers it, including a running turn and a turn without a response. A turn without a prompt ID or a recorded start time does not. Compaction cards, file rows, rendered links, and saved pages do not offer it. When the turn on the card is no longer the loaded one, it copies nothing.
+
 ### New sessions from existing work
 
 Ordinary turn and response summary file links offer Send to a New Session with the Same Labels before Send to a New Session. Selected response text offers the same entries. Both create editable drafts, keep the source turn for [From another session](#named-session-links), and inherit the source setup and recorded working directory. Only the first snapshots every source label from extension state. Without selected text, a line offers neither selected-text action.

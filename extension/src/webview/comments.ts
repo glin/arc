@@ -44,6 +44,7 @@ export interface CommentCard {
   statusWord: string;
   headline: string;
   startedAt: number;
+  promptId?: string;
   summary?: string;
   replies?: readonly unknown[];
   marks?: Array<{ word: string }>;

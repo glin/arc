@@ -2071,6 +2071,7 @@ test('response session anchor masks suppress inherited turn, selection, comment 
       session: 'source',
       key: 'source:1',
       arcTurn: true,
+      arcTurnLink: 'prompt',
       arcComments: true,
       arcCopyLink: true,
       arcSelection,
@@ -11921,6 +11922,31 @@ test('no clipboard message of the panel sends rendered html', () => {
   }
 });
 
+// A host that draws turn cards, without a session list or saved state.
+function cardDrawer() {
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    live: {},
+    turnsByKey: new Map(),
+    dispatchedCostsForTurn: () => [],
+    cardCacheExpiryWarning: () => null,
+    withActivity: (one: unknown) => one,
+  });
+  const drawn = (of: Parameters<typeof turn>[0]) =>
+    provider.renderTurnCard(
+      turn(of),
+      of?.finished === false,
+      'Source session',
+      5,
+      [],
+      new Set(),
+      new Map(),
+      new Map(),
+      () => ({}),
+      () => ({}),
+    );
+  return { provider, drawn };
+}
+
 test('Copy Response copies the markdown of the texts that the Response setting draws, in their order', async () => {
   const said = (text: string, at: number, toReader = false) => ({
     sourceId: text,
@@ -11966,28 +11992,8 @@ test('Copy Response copies the markdown of the texts that the Response setting d
     ],
     ['a message alone', { finished: false, summary: '', updates: [said('Working', 2)] }, ['', '', '']],
   ];
-  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
-    live: {},
-    turnsByKey: new Map(),
-    dispatchedCostsForTurn: () => [],
-    cardCacheExpiryWarning: () => null,
-    withActivity: (one: unknown) => one,
-  });
-  const cards = turns.map(([name, of, copied]) => {
-    const card = provider.renderTurnCard(
-      turn({ sessionId: name, ...of }),
-      of?.finished === false,
-      'Source session',
-      5,
-      [],
-      new Set(),
-      new Map(),
-      new Map(),
-      () => ({}),
-      () => ({}),
-    );
-    return { name, card, copied };
-  });
+  const { provider, drawn } = cardDrawer();
+  const cards = turns.map(([name, of, copied]) => ({ name, card: drawn({ sessionId: name, ...of }), copied }));
   const summary = 'What *carried* over\n';
   const compacted = provider.renderCompactionCard(compaction({ summary }), 'Source session', 5);
   cards.push({ name: 'a compaction', card: compacted, copied: [summary, summary, summary] });
@@ -12026,6 +12032,51 @@ test('Copy Response copies the markdown of the texts that the Response setting d
     assert.deepEqual(writes, []);
   } finally {
     Object.assign(vscode.workspace, { getConfiguration });
+    Object.assign(vscode.env, { clipboard });
+    Object.assign(vscode.window, { setStatusBarMessage });
+  }
+});
+
+test('Copy Turn Link copies the finished link of exactly the turn on the card', async () => {
+  const { provider, drawn } = cardDrawer();
+  const startedAt = 1_700_000_000_000;
+  const answers = [{ text: 'So far', at: startedAt + 1, stepsBefore: 0 }];
+  // Each row gives the label of the copied link, or null when the menu does not offer one.
+  const turns: [string, Parameters<typeof turn>[0], string | null][] = [
+    ['a response', { summary: '## Use `a[0]` \\ **now** \u2705\n\nMore.' }, String.raw`Use a\[0\] \\ now ✅`],
+    ['a long response', { summary: 'word '.repeat(30) }, 'word '.repeat(16).trim()],
+    ['a prompt alone', { summary: '', prompt: '\nFix [this](x)\nplease' }, String.raw`Fix \[this\]\(x\)`],
+    ['no text', { summary: '', prompt: '' }, 'Turn'],
+    ['a running turn', { finished: false, summary: '', prompt: 'Start' }, 'Start'],
+    ['an open Codex turn with an answer', { agent: 'codex', finished: false, summary: '', answers }, 'So far'],
+    ['no prompt ID', { promptId: '' }, null],
+    ['no start time', { startedAt: 0 }, null],
+  ];
+  const { clipboard } = vscode.env;
+  const { setStatusBarMessage } = vscode.window;
+  const writes: string[] = [];
+  Object.assign(vscode.env, { clipboard: { writeText: async (text: string) => void writes.push(text) } });
+  Object.assign(vscode.window, { setStatusBarMessage: () => ({ dispose() {} }) });
+  try {
+    for (const [index, [name, of, label]] of turns.entries()) {
+      const sessionId = `session-${index}`;
+      const card = drawn({ sessionId, startedAt, promptId: `p-${index}`, answers: [], ...of });
+      for (const where of ['head', 'body'] as const) {
+        const context = { ...turnMenuContext(card, false, where, false)! };
+        const copies = menuGroups(manifestMenu(manifest), context).find((group) => group[0].group.startsWith('2_copy'));
+        const commands = copies?.map((entry) => entry.command) ?? [];
+        assert.equal(commands.includes('arc.copyTurnLink'), label !== null, `${name}, ${where}`);
+        if (commands.length > 1) assert.deepEqual(commands, ['arc.copyTurnSummary', 'arc.copyTurnLink'], name);
+      }
+      writes.length = 0;
+      await provider.copyTurnLink(card.key, card.promptId);
+      const link = `[${label}](arc-session:${sessionId}#${startedAt}.p-${index})`;
+      assert.deepEqual(writes, label === null ? [] : [link], name);
+      await provider.copyTurnLink(card.key, 'another prompt');
+      await provider.copyTurnLink('a card that is gone', card.promptId);
+      assert.equal(writes.length, label === null ? 0 : 1, name);
+    }
+  } finally {
     Object.assign(vscode.env, { clipboard });
     Object.assign(vscode.window, { setStatusBarMessage });
   }
@@ -29683,6 +29734,7 @@ test('the card menu offers the read state and the copy, and none of it in the pa
   assert.equal(titles.get('arc.markTurnRead'), 'Mark as Read');
   assert.equal(titles.get('arc.markTurnUnread'), 'Mark as Unread');
   assert.equal(titles.get('arc.copyTurnSummary'), 'Copy Response');
+  assert.equal(titles.get('arc.copyTurnLink'), 'Copy Turn Link');
   assert.equal(titles.get('arc.copyCompactionSummary'), 'Copy Summary');
   assert.equal(titles.get('arc.commentOnTurn'), 'Add Comment');
 
@@ -29736,6 +29788,7 @@ test('the card menu offers the read state and the copy, and none of it in the pa
     'arc.markTurnRead',
     'arc.markTurnUnread',
     'arc.copyTurnSummary',
+    'arc.copyTurnLink',
     'arc.copyCompactionSummary',
     'arc.commentOnTurn',
   ]) {

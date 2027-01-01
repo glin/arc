@@ -692,6 +692,69 @@ test('--at refuses a bad time, other reads, and callers outside the launch windo
   assert.equal(request.mock.calls.length, 0);
 });
 
+test.each(['claude', 'codex'] as const)(
+  'a pasted turn link returns exactly the %s turn that it names',
+  async (agent) => {
+    const { snapshot } = fixture(agent, (cwd) =>
+      agent === 'claude'
+        ? [...claudeTurn(cwd, 1, 3), ...claudeTurn(cwd, 2, 9), ...claudeTurn(cwd, 3, 9)]
+        : [codexOpening(cwd), ...codexTurn(1, 3), ...codexTurn(2, 9)],
+    );
+    snapshot.since = clock + 60_000;
+    const request = vi.spyOn(requests, 'requestWindow').mockResolvedValue(snapshot);
+    const destination = (seconds: number, promptId: string) => linkTo('', seconds, promptId).slice(3, -1);
+    const label = String.raw`Use a\[0\]\(b\) \\ \]\(x\) ✅`;
+    const first = { sessionId, turn: (await turnAt(at(3))).turn };
+    for (const pasted of [
+      destination(3, 'prompt-1'),
+      linkTo(label, 3, 'prompt-1'),
+      ` ${linkTo('', 3, 'prompt-1')}\n`,
+    ]) {
+      assert.deepEqual(JSON.parse(await runSessions('session', [pasted, '--json'])), first, pasted);
+      assert.deepEqual(request.mock.lastCall, ['session-unread', { sessionId, token }, windowId]);
+    }
+    // Two Claude turns share this start, and the prompt ID tells them apart.
+    for (const number of agent === 'claude' ? [2, 3] : [2]) {
+      const text = await runSessions('session', [destination(9, `prompt-${number}`)]);
+      assert.ok(text.includes(`Turn prompt-${number} (done)`), text);
+      assert.ok(text.includes(`Response 1\nanswer ${number}`), text);
+    }
+    const reason = 'No recorded turn has the start time and the prompt ID of this link.';
+    for (const [seconds, promptId] of [
+      [3, 'prompt-2'],
+      [4, 'prompt-1'],
+      [3, 'PROMPT-1'],
+    ] as const)
+      assert.deepEqual(JSON.parse(await runSessions('session', ['--json', destination(seconds, promptId)])), {
+        sessionId,
+        turn: null,
+        reason,
+      });
+  },
+);
+
+test('a turn link refuses other reads, a link without a turn, and callers outside the launch window', async () => {
+  const request = vi.spyOn(requests, 'requestWindow').mockRejectedValue(new Error('connected'));
+  const link = linkTo('Plan', 3, 'prompt-1');
+  for (const other of [['--unread'], ['--turns', '1'], ['--at', at(3)]])
+    await assert.rejects(
+      runSessions('session', [link, ...other]),
+      /^Error: Use a turn link without --at, --unread, or --turns\.$/,
+    );
+  for (const target of [sessionId, `${sessionId}#0.prompt-1`, `${sessionId}#3`])
+    for (const pasted of [`arc-session:${target}`, `[Plan](arc-session:${target})`])
+      await assert.rejects(runSessions('session', [pasted]), /^Error: This link does not name a turn\./, pasted);
+  await assert.rejects(runSessions('session', [link, '--window', 'other-window']), /turn link .*Omit --window/);
+  vi.stubEnv('ARC_SESSION_NONCE', undefined);
+  await assert.rejects(runSessions('session', [link]), /turn link is available only to an agent running in Arc/);
+  assert.equal(request.mock.calls.length, 0);
+  // Any other text stays a session ID.
+  for (const other of ['[Plan](https://example.com)', `${link} and ${linkTo('Review', 9, 'prompt-2')}`]) {
+    await assert.rejects(runSessions('session', [other]), /connected/, other);
+    assert.deepEqual(request.mock.lastCall, ['session', { sessionId: other, turns: 5 }, undefined]);
+  }
+});
+
 test('unread turns carry a prompt ID and a link labeled with the first line of the response or prompt', async () => {
   const words = 'word '.repeat(30).trim();
   const family = '👨‍👩‍👧‍👦';

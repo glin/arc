@@ -74,13 +74,19 @@ export function formatNamedSessionLink(name: string, session: string): string | 
   return label === null || target === null ? null : `[${label}](${target})`;
 }
 
-export function formatNamedTurnLink(name: string, session: string, turn: LinkedTurn): string | null {
-  const label = formatSessionLabel(name);
+// The destination of a link to a turn, or null when the turn cannot have a link.
+export function formatTurnLink(session: string, turn: LinkedTurn): string | null {
   const target = formatSessionLink(session);
   const promptId = encodeTarget(turn.promptId);
-  return label === null || target === null || promptId === null || !validStart(turn.startedAt)
+  return target === null || promptId === null || !validStart(turn.startedAt)
     ? null
-    : `[${label}](${target}#${turn.startedAt}.${promptId})`;
+    : `${target}#${turn.startedAt}.${promptId}`;
+}
+
+export function formatNamedTurnLink(name: string, session: string, turn: LinkedTurn): string | null {
+  const label = formatSessionLabel(name);
+  const target = formatTurnLink(session, turn);
+  return label === null || target === null ? null : `[${label}](${target})`;
 }
 
 // The accessible name of a link that `parseSessionLink` accepts, or of one that it refuses. `label` is plain text.
