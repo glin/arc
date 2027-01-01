@@ -15,6 +15,7 @@ import {
   CodexSessionParserState,
   codexSessionLineMayAffectRead,
   codexTurnStartsIn,
+  type CodexOpenStart,
   createCodexSessionReducer,
   createCodexUsageLineReducer,
   emptyCodexUsageReducerState,
@@ -1247,13 +1248,15 @@ export function readCodexHistoryTargetAsync(
   readOptions: CodexReadOptions = {},
 ): Promise<SemanticHistoryTargetResult<CodexBackwardState>> {
   const meta = options.opening ? options.opening() : readCodexSessionMeta(file);
+  const held: CodexOpenStart = { at: null, readerCompaction: false };
   const source: HistoryTargetSource = {
     recordTime: (record) => recordTimestamp(record.text),
-    countStarts: (records) =>
-      codexTurnStartsIn(
-        records.map((record) => record.text),
-        meta?.agentPath ?? null,
-      ).length,
+    countStarts: (records) => {
+      // The start that waits for visible work was counted with the slice before. Its turn can still end without any.
+      const counted = held.at === null ? 0 : 1;
+      const texts = records.map((record) => record.text);
+      return codexTurnStartsIn(texts, meta?.agentPath ?? null, held).length - counted;
+    },
     nearBytes: TARGET_NEAR_BYTES,
   };
   return readSemanticHistoryTargetAsync(

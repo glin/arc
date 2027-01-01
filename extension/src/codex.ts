@@ -6633,11 +6633,21 @@ function codexBoundaryState(lines: readonly string[], agentPath: string | null):
   return visitCodexBoundaryLines({ didSomething: false, interrupted: false, completed: false, agentPath }, lines);
 }
 
-export function codexTurnStartsIn(lines: string[], agentPath: string | null): number[] {
+// The start that waits for visible work where the lines end.
+export interface CodexOpenStart {
+  at: number | null;
+  readerCompaction: boolean;
+}
+
+// With `held`, the lines go on where the lines of the last call with it ended.
+export function codexTurnStartsIn(
+  lines: string[],
+  agentPath: string | null,
+  held: CodexOpenStart = { at: null, readerCompaction: false },
+): number[] {
   const starts: number[] = [];
   // Hold the start until visible work arrives. Keep an unclosed start at the window's end.
-  let open: number | null = null;
-  let readerCompaction = false;
+  let { at: open, readerCompaction } = held;
   for (const line of lines) {
     if (line.length < 20 || !carriesRecord(line)) {
       continue;
@@ -6671,6 +6681,8 @@ export function codexTurnStartsIn(lines: string[], agentPath: string | null): nu
   if (open !== null) {
     starts.push(open);
   }
+  held.at = open;
+  held.readerCompaction = readerCompaction;
   return starts;
 }
 

@@ -306,12 +306,13 @@ export interface SemanticHistoryOptions {
   heldRevision?: (revision: FileRevision) => void;
 }
 
-// Which turn a page starts with. It gets the newest turns that the scan can return, where the oldest of them starts, and
-// the parse that they come from. The answer is an index into those turns.
+// Which turn a page starts with. It gets the newest turns that the scan can return, where the oldest of them starts, the
+// parse that they come from, and the older complete turns of that parse. The answer is an index into the newest turns.
 type PageStartChoice<State> = (
   newest: SemanticParse<State>['turns'],
   start: number,
   parsed: SemanticParse<State>,
+  older: SemanticParse<State>['turns'],
 ) => number;
 
 export const CONTENT_ANCHOR_BYTES = 4096;
@@ -1180,7 +1181,9 @@ function* scanSemanticHistoryPage<State>(
     }
     const startOf = (entries: typeof complete) =>
       atBeginning && entries.length === complete.length ? 0 : (entries[0]?.start ?? semanticEnd);
-    const selected = choosePageStart ? newest.slice(choosePageStart(newest, startOf(newest), parsed)) : newest;
+    const selected = choosePageStart
+      ? newest.slice(choosePageStart(newest, startOf(newest), parsed, complete.slice(0, -targetTurns)))
+      : newest;
     const pageStart = startOf(selected);
     const selectedRanges = new Set(selected.map(({ start, end }) => `${start}:${end}`));
     const turns = selected.map(({ turn }) => turn);
@@ -1289,8 +1292,7 @@ export async function readSemanticHistoryPageAsync<State>(
   return next.value;
 }
 
-// The most older turns that a target read returns, and the complete later turns that it needs in a window below the
-// settle budget.
+// The most older turns that a target read returns, and the complete later turns that it needs.
 const TARGET_OLDER_TURNS = 10;
 const TARGET_LATER_TURNS = 10;
 
@@ -1303,12 +1305,14 @@ export interface HistoryTarget {
 }
 
 // Why a target read returns no page. `near`: the target lies close before the loaded turns, or inside them. `limit`: the
-// byte limit holds too few complete turns after the target. `ambiguous`: several turns share the start. `absent`: the page
-// holds no turn with that start, or the one turn with that start has another prompt.
+// byte limit holds too few complete turns after the target, or too few counted starts for them. `ambiguous`: several
+// turns share the start. `absent`: the page holds no turn with that start, or the one turn with that start has another
+// prompt.
 export type HistoryTargetMiss = 'near' | 'limit' | 'ambiguous' | 'absent';
 
-// What settles a target. `turns`: the read holds 10 complete later turns. `end`: the read reached the end of the file at
-// the revision that the search started from. A later revision can hold more records that change the target.
+// What settles a target. `turns`: the parsed page holds at least 11 complete later turns, because the end of the window
+// can cut the newest one. `end`: the read reached the end of the file at the revision that the search started from. A
+// later revision can hold more records that change the target.
 export type HistoryTargetSettledBy = 'turns' | 'end';
 
 export type SemanticHistoryTargetResult<State = unknown> =
@@ -1324,8 +1328,6 @@ export interface HistoryTargetLimits {
   // The window after the target grows in slices of `windowSliceBytes`, up to `windowBytes`.
   windowSliceBytes: number;
   windowBytes: number;
-  // From this size on, a window needs one complete later turn.
-  settleBytes: number;
   // The page holds as many older turns as fit in this size, at the mean turn size of the window.
   pageBytes: number;
   // A target less than this many bytes before `loadedFrom` is `near`.
@@ -1342,13 +1344,8 @@ const TARGET_LIMITS: Omit<HistoryTargetLimits, 'nearBytes'> = {
   searchSliceBytes: 256 * 1024,
   windowSliceBytes: 256 * 1024,
   windowBytes: 128 * 1024 * 1024,
-  settleBytes: 16 * 1024 * 1024,
   pageBytes: 16 * 1024 * 1024,
 };
-
-// The complete later turns that a window of this size needs.
-const laterTurnsNeeded = (windowBytes: number, limits: HistoryTargetLimits) =>
-  windowBytes < limits.settleBytes ? TARGET_LATER_TURNS : 1;
 
 // The most older turns that a page returns after a window of this size with this count of turn starts.
 const olderTurnsWanted = (windowBytes: number, starts: number, limits: HistoryTargetLimits) =>
@@ -1357,7 +1354,8 @@ const olderTurnsWanted = (windowBytes: number, starts: number, limits: HistoryTa
 export interface HistoryTargetSource {
   // The time of one record, or null when the record has none or its time does not order the file.
   recordTime(record: BufferedHistoryRecord): number | null;
-  // About how many turns start in these records.
+  // How much these records add to the count of about how many turns start in the window. The calls go through the window
+  // in order, so a source can take back a start that it counted before.
   countStarts(records: readonly BufferedHistoryRecord[]): number;
   nearBytes: number;
 }
@@ -1502,10 +1500,7 @@ function targetWindows(search: TargetSearch, from: number): () => Generator<void
   return function* () {
     const least = requested * 2;
     // The target, its complete later turns, the closed turn that the end of the window can cut, and the open turn.
-    const short = () =>
-      requested < least ||
-      starts < laterTurnsNeeded(reader.recordStart() - from, limits) + 3 ||
-      reader.recordStart() === previousEnd;
+    const short = () => requested < least || starts < TARGET_LATER_TURNS + 3 || reader.recordStart() === previousEnd;
     while (!reader.done() && requested < limits.windowBytes && short()) {
       if (search.signal?.aborted) return 'cancelled';
       const length = Math.min(limits.windowSliceBytes, limits.windowBytes - requested);
@@ -1571,6 +1566,9 @@ function* scanSemanticHistoryTarget<State>(
   while (true) {
     if (typeof window === 'string') return ended(window);
     const { end, starts, full } = window;
+    // The target and the turn that the end of the window can cut make two more starts than this. A Claude count can miss
+    // a start, because it reads each slice alone, so a window one start short still gets its page read.
+    if (full && end < size && starts <= TARGET_LATER_TURNS) return miss('limit');
     // The anchor starts at the read position, or earlier when fewer bytes follow it.
     const anchorStart = Math.min(end, Math.max(0, size - CONTENT_ANCHOR_BYTES));
     if (!read(anchorStart, Math.min(CONTENT_ANCHOR_BYTES, size - anchorStart))) return ended('stale');
@@ -1586,16 +1584,18 @@ function* scanSemanticHistoryTarget<State>(
     };
     // The page holds its turns without their ranges, so keep the ranges of the parse that the page comes from.
     let parsed!: SemanticParse<State>;
-    let newestStart = 0;
+    let short = false;
     let shared!: SemanticParse<State>['turns'];
     let matches!: SemanticParse<State>['turns'];
     // The scan can hold more older turns than the page returns, because an open turn counts as a start and a repeated read
     // asks for twice the turns. The scan itself starts the page at the oldest turn that this read returns, so that its
     // cursor starts at the older edge of the page.
-    const choosePageStart: PageStartChoice<State> = (newest, start, parse) => {
+    const choosePageStart: PageStartChoice<State> = (newest, start, parse, older) => {
+      const atTarget = ({ turn }: (typeof newest)[number]) => turn.startedAt === target.startedAt;
       parsed = parse;
-      newestStart = start;
-      shared = newest.filter(({ turn }) => turn.startedAt === target.startedAt);
+      // The early range of a later Codex turn can start before a target that only the older turns hold.
+      short = start > offset || older.some(atTarget);
+      shared = newest.filter(atTarget);
       // An empty prompt ID, in the target or in a turn, means that there is none.
       matches =
         target.promptId && shared.some(({ turn }) => turn.promptId)
@@ -1617,7 +1617,7 @@ function* scanSemanticHistoryTarget<State>(
     recoveryBytes += result.page.recoveryBytes ?? 0;
     const { page } = result;
     // The count was too low, so the page can lack the target.
-    if (newestStart > offset) {
+    if (short) {
       leastTurns = targetTurns * 2;
       continue;
     }
@@ -1627,7 +1627,7 @@ function* scanSemanticHistoryTarget<State>(
     // Without a turn at the time, the turn that starts at `offset` is a later one.
     const later = reached ? turns.slice(turns.indexOf(reached) + 1) : turns.filter(({ start }) => start >= offset);
     // The end of the window can cut the newest turn, and an open turn can still be withdrawn.
-    if (later.length <= laterTurnsNeeded(end - offset, limits) && end < size) {
+    if (later.length <= TARGET_LATER_TURNS && end < size) {
       if (full) return miss('limit');
       window = yield* nextWindow();
       // The same end gives the same page.
