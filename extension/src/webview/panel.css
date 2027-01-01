@@ -5932,18 +5932,41 @@ button.sbread:hover {
   height: 1em;
   vertical-align: -0.15em;
 }
-/* The Settings dialog borrows the View menu's head, sections and option pills. */
+/* The Settings dialog borrows the View menu's head, sections and option pills. It holds fewer rows than that
+   menu, so it gives them more room. The width keeps the three Response pills on one line. */
 #layoutpop {
-  width: min(23em, calc(100vw - 12px));
+  width: min(25em, calc(100vw - 12px));
   max-height: calc(100vh - 12px);
-  padding-bottom: 0.333em;
+}
+#layoutpop .launchhead {
+  padding: 10px 12px 3px;
+}
+#layoutpop .railfiltersection {
+  padding: 8px 0 10px;
+}
+#layoutpop .railfiltersectionname {
+  padding: 0 12px 5px;
+}
+#layoutpop .railfiltermatch {
+  padding: 2px 12px;
 }
 /* A second named row in one section stands clear of the pills above it. */
 #layoutpop .railfiltermatch + .railfiltersectionname {
-  padding-top: 6px;
+  padding-top: 10px;
+}
+/* The Timeline layout settings are one group, so no line separates them. */
+#layoutpop .layoutsection:has(+ .layoutsection) {
+  padding-bottom: 4px;
+  border-bottom: 0;
+}
+#layoutpop .layoutsection + .layoutsection {
+  padding-top: 4px;
 }
 #layoutpop .railfiltersection:last-child {
   border-bottom: 0;
+}
+#layoutpop .railfilterchoice {
+  padding: 8px 12px;
 }
 #railfilterpop .launchhead {
   position: sticky;

@@ -111,7 +111,7 @@ function LayoutSection(props: {
   const explanations = TIMELINE_LAYOUT_WORDS.explanations[setting] as Record<string, string>;
   return h(
     'div',
-    { class: 'railfiltersection' },
+    { class: 'railfiltersection layoutsection' },
     pillGroup(
       setting,
       'layout',
