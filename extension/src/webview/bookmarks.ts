@@ -1,12 +1,20 @@
-// The bookmarks of the reader: the state of each card's button, the figure of the session heading with its list, and
-// the jump to a bookmarked turn.
+// The bookmarks of the reader: the state of each card's button, and the figure of the session heading with its list,
+// whose rows start a jump to their turn.
 
 import { turnKey } from '../domain/read.ts';
-import { BOOKMARK_WORDS, bookmarkCount, type TurnBookmark, type TurnRevealOutcome } from '../view/bookmarks.ts';
+import { BOOKMARK_WORDS, bookmarkCount, type TurnBookmark } from '../view/bookmarks.ts';
 import { formatClock, formatDay, formatWhen } from '../view/time.ts';
-import type { PanelCard, PanelToHost } from './protocol.ts';
+import type { PanelCard } from './protocol.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
 import type { SessionStat } from './timeline-renderer.ts';
+import {
+  createTurnJumps,
+  samePrompt,
+  type JumpEnd,
+  type TurnJump,
+  type TurnJumpOptions,
+  type TurnJumps,
+} from './turnjump.ts';
 
 type TurnCard = Pick<PanelCard, 'key' | 'sessionId' | 'startedAt' | 'promptId' | 'headline' | 'prompt'>;
 
@@ -16,22 +24,17 @@ export interface CardBookmarks {
   subscribe(changed: () => void): () => void;
 }
 
-export interface Bookmarks extends CardBookmarks {
+export interface Bookmarks extends CardBookmarks, Pick<TurnJumps, 'answered'> {
   adopt(held: readonly TurnBookmark[]): void;
   figure(sessionId: string): SessionStat | null;
   // The timeline drew its cards.
   drawn(): void;
-  answered(answer: { session: string; request: string; outcome: TurnRevealOutcome }): void;
 }
 
-interface BookmarkOptions {
-  sendToHost(message: PanelToHost): void;
+interface BookmarkOptions extends TurnJumpOptions {
   // The popover that shows the list. A jump stops when it closes.
   list: Pick<StatDetailRenderer, 'element' | 'dismiss'>;
   cards(): readonly PanelCard[];
-  goTo(key: string): void;
-  // The card as the page shows it, which a waiting draw can keep older than `cards`.
-  drawnCard(key: string): Pick<TurnCard, 'promptId'> | undefined;
   // A draw waits for the reader to finish a comment or a selection.
   waiting(): boolean;
   redrawFigure(): void;
@@ -59,16 +62,14 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
   let print = '[]';
   let byTurn = new Map<string, TurnBookmark>();
   let bySession = new Map<string, TurnBookmark[]>();
-  // Another prompt at the same start is another turn.
   const names = (bookmark: TurnBookmark | undefined, card: Pick<TurnCard, 'promptId'>): bookmark is TurnBookmark =>
-    !!bookmark && !(bookmark.promptId && card.promptId && bookmark.promptId !== card.promptId);
+    !!bookmark && samePrompt(bookmark, card);
   const listeners = new Set<() => void>();
-  // Each page counts its own requests, and the host serves every page.
-  const page = Math.random().toString(36).slice(2);
-  let requests = 0;
-  // The running jump. `loaded` runs from the answer of the host to the draw that brings the card.
-  let jump: { bookmark: TurnBookmark; key: string; request: string; loaded?: ReturnType<typeof setTimeout> } | null =
-    null;
+  const jumps = createTurnJumps(options);
+  // The running jump that a row started.
+  let jump: TurnJump | null = null;
+  // Runs from the answer of the host to the draw that brings the card.
+  let drawDeadline: ReturnType<typeof setTimeout> | undefined;
   // The headline last sent for a card, so a refused change is not sent on every draw.
   const renamed = new Map<string, string>();
   let failure: { key: string; words: string } | null = null;
@@ -86,16 +87,15 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
     const { element } = options.list;
     return !element.hidden && element.classList.contains('chippop-bookmarks');
   };
-  const end = (words?: string) => {
-    if (!jump) return;
-    clearTimeout(jump.loaded);
-    failure = words ? { key: jump.key, words } : null;
-    jump = null;
-    redraw();
-  };
-  const stop = () => {
-    if (jump && !jump.loaded) options.sendToHost({ type: 'stopReveal', request: jump.request });
-    end();
+  const ended = (how: JumpEnd) => {
+    if (jump) {
+      clearTimeout(drawDeadline);
+      failure = how === 'landed' || how === 'stopped' ? null : { key: turnKey(jump.turn), words: BOOKMARK_WORDS[how] };
+      jump = null;
+      redraw();
+    }
+    // The list returns focus to the figure as it closes, and the card takes the focus after that.
+    if (how === 'landed') options.list.dismiss();
   };
   // The host hears each change of the row that the pointer or the focus reached last, once. The Remove bookmark button
   // belongs to its row.
@@ -118,7 +118,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
   // failure.
   new MutationObserver(() => {
     if (listOpen()) return;
-    stop();
+    jump?.end('stopped');
     if (pointed) {
       pointed = null;
       options.sendToHost({ type: 'pointBookmark', turn: null });
@@ -129,19 +129,8 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
     }
   }).observe(options.list.element, { attributes: true, attributeFilter: ['hidden', 'class'] });
 
-  const land = (bookmark: TurnBookmark): boolean => {
-    const key = turnKey(bookmark);
-    const card = options.drawnCard(key);
-    if (!card || !names(bookmark, card)) return false;
-    end();
-    // The list returns focus to the figure as it closes, and the card takes the focus after that.
-    options.list.dismiss();
-    options.goTo(key);
-    return true;
-  };
   const awaitDraw = () => {
-    if (!jump) return;
-    jump.loaded = setTimeout(() => (options.waiting() ? awaitDraw() : end(BOOKMARK_WORDS.failed)), DRAW_DEADLINE_MS);
+    drawDeadline = setTimeout(() => (options.waiting() ? awaitDraw() : jump?.end('failed')), DRAW_DEADLINE_MS);
   };
   // The bookmark as saved names its turn, so a turn that Arc cannot find or load can still lose it.
   const remove = (bookmark: TurnBookmark) => {
@@ -151,7 +140,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       change: { op: 'remove', sessionId, startedAt, ...(promptId ? { promptId } : {}), headline },
     });
     // The reply of the running jump can come before the list without this bookmark.
-    if (jump?.key === turnKey(bookmark)) stop();
+    if (jump && turnKey(jump.turn) === turnKey(bookmark)) jump.end('stopped');
   };
   // The session of the open list, and the session whose list or figure holds the focus.
   const viewed = (): { listed?: string; focused?: string } => {
@@ -170,16 +159,10 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
   };
   const press = (key: string) => {
     const bookmark = byTurn.get(key);
-    if (!bookmark || jump || land(bookmark)) return;
+    if (!bookmark || jump) return;
+    jump = jumps.start(bookmark, { loaded: awaitDraw, ended });
+    if (!jump) return;
     failure = null;
-    jump = { bookmark, key, request: `${page}:${++requests}` };
-    options.sendToHost({
-      type: 'revealTurn',
-      session: bookmark.sessionId,
-      startedAt: bookmark.startedAt,
-      ...(bookmark.promptId ? { promptId: bookmark.promptId } : {}),
-      request: jump.request,
-    });
     redraw();
   };
 
@@ -215,7 +198,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       }
       for (const own of bySession.values()) own.sort((a, b) => b.startedAt - a.startedAt);
       for (const changed of listeners) changed();
-      if (jump && !names(byTurn.get(jump.key), jump.bookmark)) stop();
+      if (jump && !names(byTurn.get(turnKey(jump.turn)), jump.turn)) jump.end('stopped');
       if (failure && !byTurn.has(failure.key)) failure = null;
       redraw();
       // The figure leaves with the last bookmark of its session, and takes the list with it.
@@ -226,6 +209,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       const own = bySession.get(session);
       if (!own) return null;
       const label = bookmarkCount(own.length);
+      const sought = jump && turnKey(jump.turn);
       return {
         kind: 'bookmarks',
         metric: 'bookmarks',
@@ -239,8 +223,7 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
             const key = turnKey(bookmark);
             const headline = bookmark.headline || BOOKMARK_WORDS.untitled;
             const when = formatWhen(bookmark.startedAt);
-            const status =
-              jump?.key === key ? BOOKMARK_WORDS.finding : failure?.key === key ? failure.words : undefined;
+            const status = sought === key ? BOOKMARK_WORDS.finding : failure?.key === key ? failure.words : undefined;
             return {
               when: dateOf(bookmark.startedAt),
               label: headline,
@@ -266,9 +249,9 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
       };
     },
     drawn() {
-      // The caller restores the place of the reader after this call, so the jump moves the page after that.
+      jumps.drawn();
+      // A landing moves the page before the host hears the headlines.
       queueMicrotask(() => {
-        if (jump) land(jump.bookmark);
         for (const card of options.cards()) {
           const saved = byTurn.get(card.key);
           if (!names(saved, card) || card.live || card.unsettled) continue;
@@ -290,10 +273,6 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
         }
       });
     },
-    answered({ request, outcome }) {
-      if (jump?.request !== request || jump.loaded) return;
-      if (outcome !== 'loaded') end(BOOKMARK_WORDS[outcome]);
-      else if (!land(jump.bookmark)) awaitDraw();
-    },
+    answered: jumps.answered,
   };
 }
