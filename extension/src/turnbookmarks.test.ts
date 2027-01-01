@@ -85,6 +85,7 @@ test('a jump waits past its deadline while the reader holds the draw, and says s
       classList: { contains: () => true },
       querySelector: () => null,
       contains: () => false,
+      addEventListener() {},
       ownerDocument: { createElement: () => status, body: { append() {} }, activeElement: null },
     } as unknown as HTMLElement;
     const went: string[] = [];

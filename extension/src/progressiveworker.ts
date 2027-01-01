@@ -721,7 +721,7 @@ export type ProgressiveValue =
       recoveryBytes?: number;
       partial?: number;
       skippedRecords?: number;
-      // Present on the page of a target only. True when the read held 10 complete later turns, or the end of a file that
+      // Present on the page of a target only. True when the read held 11 complete later turns, or the end of a file that
       // did not grow, and the decode of a compressed rollout dropped no record. When false, the cost, the model,
       // and the states of tools and subagents of the target are not final.
       settled?: boolean;
@@ -948,6 +948,9 @@ export class ProgressiveWorker {
     }
   >();
   private keepaliveIdleStop?: () => void;
+  // The controller of the running spare read.
+  private spare?: AbortController;
+  private freeWaiter?: () => void;
 
   get awaitingCancelReply(): boolean {
     return this.cancelReplies.size > 0;
@@ -958,6 +961,7 @@ export class ProgressiveWorker {
     {
       generation: number;
       kind: ProgressiveRequest['kind'];
+      signal: AbortSignal;
       started: number;
       // When the host began to post the request, on the clock of `unmeasuredNow`.
       posted?: number;
@@ -1217,6 +1221,60 @@ export class ProgressiveWorker {
   }
 
   run(
+    request: ProgressiveRequest,
+    generation: number,
+    signal: AbortSignal,
+    progress?: (value: ProgressiveResult) => void,
+  ): Promise<ProgressiveResult | null> {
+    const result = this.admit(request, generation, signal, progress);
+    if (this.spare && this.spare.signal !== signal) this.spare.abort();
+    const wake = () => this.wakeFreeWaiter();
+    result.then(wake, wake);
+    return result;
+  }
+
+  // Run a read that the next request of any kind ends. Its end leaves the worker running with its caches. The caller
+  // checks `free` first.
+  runSpare(
+    request: ProgressiveRequest,
+    generation: number,
+    controller: AbortController,
+  ): Promise<ProgressiveResult | null> {
+    this.spare = controller;
+    return this.run(request, generation, controller.signal).finally(() => {
+      if (this.spare === controller) this.spare = undefined;
+    });
+  }
+
+  // Make the running spare read an ordinary request.
+  keepSpare(): void {
+    this.spare = undefined;
+  }
+
+  // True when the worker has no request at all, so a spare read can start.
+  get free(): boolean {
+    return this.idle && !this.pending.size;
+  }
+
+  // Call `start` once, after a request or the wait for a cancel reply ends and leaves the worker free. A later call
+  // replaces the earlier one.
+  whenFree(start: () => void): void {
+    this.freeWaiter = start;
+  }
+
+  // Call the waiter of `whenFree` when the worker is free.
+  wakeFreeWaiter(): void {
+    if (!this.freeWaiter) return;
+    // The caller of the ended request can send its next one first.
+    setImmediate(() => {
+      if (!this.free) return;
+      const start = this.freeWaiter;
+      this.freeWaiter = undefined;
+      start?.();
+    });
+  }
+
+  private admit(
     request: ProgressiveRequest,
     generation: number,
     signal: AbortSignal,
@@ -1557,8 +1615,9 @@ export class ProgressiveWorker {
         this.worker?.postMessage({ cancel: id });
         // A cancelled discovery request leaves the worker running, so its discovery state carries into the next request. An
         // expired worktree list leaves it running too, so the session reader keeps what it holds. A pending worktree list
-        // keeps no worker running, and the stop settles it as a failed read.
+        // keeps no worker running, and the stop settles it as a failed read. A spare read leaves it running as well.
         if (
+          signal !== this.spare?.signal &&
           !this.holdsWorker() &&
           !this.discoveryWaiter &&
           request.kind !== 'claude-children' &&
@@ -1577,6 +1636,7 @@ export class ProgressiveWorker {
       this.pending.set(id, {
         generation,
         kind: request.kind,
+        signal,
         started: performance.now(),
         ...(referenceSeed ? { referenceSeed: true as const } : {}),
         ...(request.kind === 'window' ? { window: { agent: request.input.session.agent, entered: null } } : {}),
@@ -1705,6 +1765,7 @@ export class ProgressiveWorker {
       if (this.cancelReplies.size) return;
       held.start();
     }
+    this.wakeFreeWaiter();
   }
 
   private settleHeldRequests(error?: Error): void {
@@ -1755,14 +1816,15 @@ export class ProgressiveWorker {
     }
   }
 
-  // True when a request other than a worktree list of the repository scope waits for the worker.
+  // True when a request other than a worktree list of the repository scope or a spare read waits for the worker.
   private holdsWorker(): boolean {
-    for (const held of this.pending.values()) if (held.kind !== 'worktree-list') return true;
+    for (const held of this.pending.values())
+      if (held.kind !== 'worktree-list' && held.signal !== this.spare?.signal) return true;
     for (const held of this.heldRequests) if (held.kind !== 'worktree-list') return true;
     return false;
   }
 
-  // True when no cancel reply, discovery work, or request other than a worktree list remains.
+  // True when no cancel reply, discovery work, or request other than a worktree list or a spare read remains.
   get idle(): boolean {
     return !this.awaitingCancelReply && !this.holdsWorker() && !this.discoveryWaiter && !this.discoveryActive;
   }

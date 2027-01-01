@@ -90,6 +90,7 @@ export const EXPORT_HOST_POLICY = {
   loadOlder: 'local',
   revealTurn: 'blocked',
   stopReveal: 'blocked',
+  pointBookmark: 'blocked',
   bookmark: 'blocked',
   openLink: 'blocked',
   openDirectory: 'blocked',

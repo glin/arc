@@ -8581,6 +8581,42 @@ test('the button of a list row removes its bookmark, and the focus stays in the 
         const node = document.activeElement!;
         return node === document.body ? 'body' : (node.getAttribute('aria-label') ?? node.className);
       });
+    // The host hears of each new row under the pointer or the focus once, and of the end of a list that had one.
+    const pointed = async (...rows: (number | null)[]) => {
+      await page.waitForFunction(
+        (count) => (window as any).__posted.filter(({ type }: any) => type === 'pointBookmark').length >= count,
+        rows.length,
+      );
+      assert.deepEqual(
+        (await sentOf(page, 'pointBookmark')).map(({ turn }) => turn),
+        rows.map((row) =>
+          row === null ? null : { session: 's1', startedAt: saved[row]!.startedAt, promptId: saved[row]!.promptId },
+        ),
+      );
+    };
+    await figure.click();
+    await names.nth(1).hover();
+    await removes.nth(1).hover();
+    await names.nth(1).hover();
+    await pointed(1);
+    await page.mouse.move(0, 0);
+    await page.keyboard.press('Escape');
+    await pointed(1, null);
+    await figure.press('Enter');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('ArrowDown');
+    await pointed(1, null, 0, 1);
+    // The first Escape closes the hint of the button.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await pointed(1, null, 0, 1, null);
+    // A list that closes without a row under the pointer or the focus sends nothing.
+    await figure.click();
+    await removes.first().waitFor();
+    await page.mouse.move(0, 0);
+    await page.keyboard.press('Escape');
+    await removes.first().waitFor({ state: 'hidden' });
+    await pointed(1, null, 0, 1, null);
     // A press pins the list. The button shows on the row under the pointer alone.
     await figure.click();
     await removes.first().waitFor();

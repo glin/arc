@@ -235,6 +235,7 @@ import {
   agentSpendDependencyKey,
   applyClaudeCompletionsToPages,
   childSpendVersion,
+  claudeAgentSpendVersion,
   claudeChildFile,
   claudeChildFileFor,
   claudeSubagentMetaReader,
@@ -277,6 +278,7 @@ import {
   staleMetas,
   createCodexUsageLineReducer,
 } from './codex';
+import { BookmarkReadAhead, type TargetAnswer } from './bookmarkreadahead';
 import { AgentSpendRef, spendFileVersion, type AgentSpend, type RequestSpan, turnsBeforeGap } from './agentspend';
 import { RepositoryCommits, nodeGitRunner, sameRepositoryRoot, type CommitTarget, type GitRunner } from './gitcommits';
 import { CommitRepositories } from './commitrepositories';
@@ -660,7 +662,7 @@ import {
   type AgentReadSource,
   type ReaderReadEvent,
 } from './domain/read.ts';
-import type { HistoryTarget, HistoryTargetMiss } from './history';
+import type { HistoryTarget } from './history';
 import type { TurnRevealOutcome } from './view/bookmarks';
 import { applyBookmark } from './turnbookmarks';
 import { SessionReadObservations, runSessionRead, requesterOf } from './sessionwrites.ts';
@@ -2560,6 +2562,8 @@ export class PanelProvider implements vscode.Disposable {
     next?: { far?: number };
   } | null = null;
   private historyGeneration = 0;
+  // The turn of the bookmark row that a reader points at, read before the press.
+  private readonly bookmarkReads = this.createBookmarkReads();
   // The navigation trail shared by this provider's hosts. A window reload starts a new trail.
   private trail: Trail = emptyTrail();
   // Account usage and permission readings supplied by `extension.ts`. Rendering computes each reading's age.
@@ -5537,6 +5541,7 @@ export class PanelProvider implements vscode.Disposable {
     // Abort the page read before its result updates a disposed provider.
     this.historyRequest?.controller.abort();
     this.historyRequest = null;
+    this.bookmarkReads?.drop();
     this.history.clear();
     if (this.replyPost) {
       clearTimeout(this.replyPost);
@@ -7005,6 +7010,7 @@ export class PanelProvider implements vscode.Disposable {
         this.publishWindowState();
         if (!host.visible()) {
           this.keepStoppedCards();
+          this.bookmarkReads?.check();
           this.performanceCounters?.abandonSelection?.(host, 'panel-hidden');
           const hidden = this.readerPages?.get(host)?.documentId;
           if (hidden) this.usageMetrics?.stopFocus(hidden);
@@ -7057,6 +7063,7 @@ export class PanelProvider implements vscode.Disposable {
         this.rowSenders?.get(host)?.reset('unready');
         this.rowSenders?.delete(host);
         this.hosts = this.hosts.filter((open) => open !== host);
+        this.bookmarkReads?.check();
         if (!this.hosts.length) {
           this.heldRailPayloads?.clear();
           this.heldSessionRows?.clear();
@@ -16763,6 +16770,8 @@ export class PanelProvider implements vscode.Disposable {
         else if (!this.dispatchDiscoveryPending && this.discoveryComplete === undefined)
           this.loadingLine.release('no complete reply');
       }
+      // The end of a page read, a jump or an opening pass brings a refresh, and that refresh can send no request.
+      this.progressiveWorker?.wakeFreeWaiter?.();
       if (!selectedOnly && noBasis && (refreshReason === 'poll' || refreshReason?.startsWith('poll:')))
         this.performanceCounters.recordWork(`poll:noBasis:${noBasis}`);
       // A refresh that ends before its enrichment pass leaves no turn starts that it carried. An entry that holds the turn
@@ -25097,19 +25106,20 @@ export class PanelProvider implements vscode.Disposable {
       if (already) return already;
       if (held().atBeginning) return 'absent';
       this.refreshFrom('history', true, true, null, true, true);
-      const window = this.cache.get(source.file);
-      const loadedFrom = loadedHistoryStart(
-        this.history.get(sessionId),
-        window && !isCompressedRollout(source.file)
-          ? { size: window.revision.size, readBytes: window.read.readBytes }
-          : null,
-      );
-      const answer = await this.readHistoryTarget(
-        source,
-        { startedAt: target.startedAt, promptId: target.promptId, loadedFrom },
-        controller.signal,
-      );
+      const read = () =>
+        this.readHistoryTarget(
+          source,
+          { startedAt: target.startedAt, promptId: target.promptId, loadedFrom: this.loadedFrom(source) },
+          controller.signal,
+        );
+      const taken = this.bookmarkReads.take(target, () => this.targetReadState(source), controller.signal);
+      let answer = await (taken ?? read());
       if (this.historyRequest !== own) return 'failed';
+      // A read ahead that failed leaves the turn to the jump. One that was stopped ends the jump.
+      if (taken && answer.kind === 'failed' && !answer.stopped) {
+        answer = await read();
+        if (this.historyRequest !== own) return 'failed';
+      }
       if (answer.kind === 'miss' && answer.reason !== 'near' && answer.reason !== 'limit') return answer.reason;
       if (answer.kind === 'failed') return 'failed';
       if (answer.kind === 'page' && answer.settled) {
@@ -25184,16 +25194,23 @@ export class PanelProvider implements vscode.Disposable {
     this.refreshFrom('history', true, true, null, true, true);
   }
 
+  // The byte where the loaded turns of a session start, or undefined when no read names one.
+  private loadedFrom(session: SessionFile): number | undefined {
+    const window = this.cache.get(session.file);
+    return loadedHistoryStart(
+      this.history.get(session.sessionId),
+      window && !isCompressedRollout(session.file)
+        ? { size: window.revision.size, readBytes: window.read.readBytes }
+        : null,
+    );
+  }
+
   // Read the page that ends with a target turn, without the turns after it.
   private async readHistoryTarget(
     session: SessionFile,
     target: HistoryTarget,
     signal: AbortSignal,
-  ): Promise<
-    | { kind: 'page'; page: Extract<HistoryPageOutcome<HistoryCursor>, { kind: 'page' }>; settled: boolean }
-    | { kind: 'miss'; reason: HistoryTargetMiss }
-    | { kind: 'failed' }
-  > {
+  ): Promise<TargetAnswer<HistoryCursor>> {
     const generation = this.historyGeneration;
     if (isCompressedRollout(session.file)) this.compressedBodyFile = session.file;
     const result = await this.progressiveWorker.run(
@@ -25201,10 +25218,69 @@ export class PanelProvider implements vscode.Disposable {
       generation,
       signal,
     );
-    if (!result || signal.aborted || !this.acceptsHistoryPage(session, result)) return { kind: 'failed' };
-    if (result.value.kind === 'target-miss') return { kind: 'miss', reason: result.value.reason };
-    if (result.value.kind !== 'page' || result.value.page.kind !== 'page') return { kind: 'failed' };
-    return { kind: 'page', page: result.value.page, settled: result.value.settled === true };
+    return this.targetAnswer(session, signal.aborted ? null : result);
+  }
+
+  private targetAnswer(session: SessionFile, result: ProgressiveResult | null): TargetAnswer<HistoryCursor> {
+    if (!result) return { kind: 'failed', stopped: true };
+    if (!this.acceptsHistoryPage(session, result)) return { kind: 'failed' };
+    const { value } = result;
+    if (value.kind === 'target-miss') return { kind: 'miss', reason: value.reason };
+    if (value.kind !== 'page' || value.page.kind !== 'page') return { kind: 'failed' };
+    return { kind: 'page', page: value.page, settled: value.settled === true };
+  }
+
+  // What the answer depends on outside the target: the file, the start of the loaded turns, the workspace folders, and
+  // the child sessions with the versions of their files. It leaves out the clock and the tool call that the metadata file
+  // of a Claude subagent names.
+  private targetReadState(session: SessionFile): string {
+    const { session: _session, ...input } = this.progressiveInput(session);
+    const metas = claudeSubagentMetaReader();
+    const claudeFiles = [...(input.claudeChildren ?? []), ...(input.claudeChildReferences ?? [])].flatMap(
+      ({ file }) => file ?? [],
+    );
+    return JSON.stringify([
+      session.file,
+      this.revisionOf(session),
+      this.loadedFrom(session) ?? null,
+      input,
+      session.agent === 'claude' ? claudeAgentSpendVersion(session.file, session.childTranscript === true, metas) : '',
+      input.children.map(({ file }) => spendFileVersion(file)),
+      [...new Set(claudeFiles)].map((file) => childSpendVersion('claude', file, metas)),
+    ]);
+  }
+
+  private createBookmarkReads(): BookmarkReadAhead<PanelHost, HistoryCursor> {
+    return new BookmarkReadAhead<PanelHost, HistoryCursor>({
+      worker: this.progressiveWorker,
+      wanted: (panel, { session, startedAt, promptId }) =>
+        this.hosts.includes(panel) &&
+        panel.visible() &&
+        (this.hostSessions.get(panel) ?? this.showing) === session &&
+        this.saved.bookmarks.some(
+          (held) => held.sessionId === session && held.startedAt === startedAt && held.promptId === promptId,
+        ),
+      busy: () => this.historyRequest !== null || this.codexPriming !== null,
+      plan: ({ session: sessionId, startedAt, promptId }) => {
+        const session = this.allSessions(true).find((candidate) => candidate.sessionId === sessionId);
+        const window = session && this.cache.get(session.file);
+        // All compressed reads share one decoded body, so a read ahead could take the body of another read.
+        if (!window || isCompressedRollout(session.file)) return null;
+        const history = this.history.get(sessionId);
+        const turns = [...window.read.turns, ...(history?.pages ?? []).flatMap((page) => page.turns)];
+        if (history?.atBeginning || loadedTurn(turns, { key: turnKey({ sessionId, startedAt }), promptId }))
+          return null;
+        const revision = this.revisionOf(session);
+        const target = { startedAt, promptId, loadedFrom: this.loadedFrom(session) };
+        return {
+          request: { kind: 'page', input: this.progressiveInput(session), cursor: null, target },
+          state: this.targetReadState(session),
+          // The jump that takes this read starts a new generation of the history.
+          accept: (result) => this.targetAnswer(session, result && { ...result, generation: this.historyGeneration }),
+          unchanged: () => sameProgressiveRevision(this.revisionOf(session), revision),
+        };
+      },
+    });
   }
 
   // A page answer counts at the revision that it read, or after the file of a plain source only grew.
@@ -25511,6 +25587,7 @@ export class PanelProvider implements vscode.Disposable {
       this.historyRequest.controller.abort();
       this.historyRequest = null;
     }
+    this.bookmarkReads?.check();
     for (const sessionId of selectedSessions) {
       const held = this.history.get(sessionId);
       if (held) {
@@ -26635,6 +26712,8 @@ export class PanelProvider implements vscode.Disposable {
         readerRead: (msg) => this.readerRead({ ...msg.operation, namespace: 'browser' }, host),
         ready: () => {
           this.performanceCounters?.abandonSelection?.(host, 'document-replaced');
+          // The list of a loaded page is closed.
+          this.bookmarkReads?.point(host, null);
           // A loaded page holds no session rows and no query context.
           this.queryContextSent?.delete(host);
           const sender = this.rowSenders?.get(host);
@@ -27148,10 +27227,12 @@ export class PanelProvider implements vscode.Disposable {
           void this.sendToHost(host, { type: 'turnReveal', session: msg.session, request: msg.request, outcome });
         },
         stopReveal: (msg) => this.stopBookmarkJump(msg.request),
+        pointBookmark: (msg) => this.bookmarkReads.point(host, msg.turn),
         // Apply one bookmark change to the saved list and send the whole list to every panel.
         bookmark: (msg) => {
           const turn = this.turnsByKey.get(turnKey(msg.change));
           this.saved.bookmarks = applyBookmark(this.saved.bookmarks, msg.change, turn?.promptId, Date.now());
+          this.bookmarkReads.check();
           void this.persistHostState().catch(() => {});
           void this.post({ type: 'bookmarks', bookmarks: this.saved.bookmarks });
         },

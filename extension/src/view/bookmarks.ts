@@ -9,6 +9,13 @@ export interface TurnBookmark {
   at: number;
 }
 
+// The bookmark of the row that the pointer or the keyboard focus reached last, in the open list.
+export interface PointedBookmark {
+  session: string;
+  startedAt: number;
+  promptId?: string;
+}
+
 // `headline` renames a bookmark that exists and never sets one, so a late rename cannot bring a removed bookmark back.
 export type BookmarkChange = {
   op: 'set' | 'remove' | 'headline';

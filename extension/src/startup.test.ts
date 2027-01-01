@@ -54,6 +54,8 @@ import {
 // @module-tag subprocess
 import { sessionStatsFromFacts } from './turncard';
 import { LIVE_PRESS_LIMIT_MS, runningKey, sessionRunning, type LivePress } from './composerview';
+import { BookmarkReadAhead } from './bookmarkreadahead';
+import { applyBookmark } from './turnbookmarks';
 import { compatibleDiscovery, discoveryCompatibility } from './progressiveworker';
 import { claudeDispatchTranscript } from './turnfixtures';
 import { forgetClaudeRepeatedMaps } from './clauderepeated';
@@ -418,6 +420,7 @@ import {
   agentSpendDependencyKey,
   applyClaudeCompletionsToPages,
   childSpendVersion,
+  claudeAgentSpendVersion,
   claudeChildFileFor,
   claudeSubagentMetaReader,
   normalizeFsPath,
@@ -7598,6 +7601,7 @@ function harness(pendingRefresh = false, registerRefreshHandler = true, extraMet
     'stopUnseenPolling',
     'sendToHost',
     'abandonCatalogRefresh',
+    'checkForOrphanTab',
     'runPendingRefresh',
     'setRefreshUsageHandler',
     'requestInitialCatalogRefresh',
@@ -7951,6 +7955,7 @@ function completeDiscoveryHarness(
     'refineDispatchedSpend',
     'runPendingRefresh',
     'abandonCatalogRefresh',
+    'checkForOrphanTab',
     'drainInitialCatalogRefresh',
     'cancelProjectSpendHydration',
     'scheduleProjectSpendHydration',
@@ -8850,6 +8855,10 @@ function selectedWindowHarness(
     'withoutFarCursor',
     'admitFarPage',
     'loadedHistoryStart',
+    'BookmarkReadAhead',
+    'parsePanelToHost',
+    'dispatchPanelToHost',
+    'applyBookmark',
     'loadedTurn',
     'dispatchedRowReferences',
     'startSessionHistory',
@@ -8876,6 +8885,7 @@ function selectedWindowHarness(
     'visitPlace',
     'agentSpendDependencyKey',
     'childSpendVersion',
+    'claudeAgentSpendVersion',
     'claudeSubagentMetaReader',
     'codexAgentSpendVersion',
     'codexSpendIndex',
@@ -8927,6 +8937,10 @@ function selectedWindowHarness(
     withoutFarCursor,
     admitFarPage,
     loadedHistoryStart,
+    BookmarkReadAhead,
+    parsePanelToHost,
+    dispatchPanelToHost,
+    applyBookmark,
     loadedTurn,
     dispatchedRowReferences,
     startSessionHistory,
@@ -8953,6 +8967,7 @@ function selectedWindowHarness(
     visitPlace,
     agentSpendDependencyKey,
     childSpendVersion,
+    claudeAgentSpendVersion,
     claudeSubagentMetaReader,
     codexAgentSpendVersion,
     codexSpendIndex,
@@ -14277,7 +14292,7 @@ function olderFooterFixture(refreshWindow = false, methods: string[] = []) {
 }
 
 // One session whose tail holds a turn at 100. The worker answers a target request and each page request in turn.
-function bookmarkJumpFixture() {
+function bookmarkJumpFixture(methods: string[] = []) {
   const fixture = olderFooterFixture(false, [
     'loadBookmarkedTurn',
     'readHistoryTarget',
@@ -14286,8 +14301,16 @@ function bookmarkJumpFixture() {
     'stopBookmarkJump',
     'farControl',
     'trimOlderHistory',
+    'loadedFrom',
+    'targetAnswer',
+    'targetReadState',
+    'createBookmarkReads',
+    ...methods,
   ]);
   const { provider, session } = fixture;
+  provider.codexPriming = null;
+  provider.saved = { bookmarks: [] };
+  provider.bookmarkReads = provider.createBookmarkReads();
   const at = (startedAt: number, promptId?: string) =>
     turn({
       agent: 'codex',
@@ -14610,6 +14633,449 @@ test('a jump that the reader left counts as no page read, so a session that is w
     loadedTurns: 1,
   });
   assert.equal(control, null);
+});
+
+// A panel whose bookmark list holds the turns 5 and 20, over the production worker class. Its thread answers nothing, so
+// the test sends each answer. `reads` names the target of each page request, and null for another request.
+function readAheadFixture(t: { onTestFinished(run: () => void): void }) {
+  // The worker starts a waiting read in an immediate, which `idle` runs.
+  vi.useFakeTimers({ toFake: ['setImmediate', 'clearImmediate'] });
+  const fixture = bookmarkJumpFixture(['attach', 'onMessage', 'refresh']);
+  const { provider, session, at } = fixture;
+  const worker: any = new ProgressiveWorker("require('node:worker_threads').parentPort.on('message', () => {})");
+  t.onTestFinished(() => {
+    worker.stop();
+    vi.useRealTimers();
+  });
+  Object.assign(provider, {
+    hosts: [],
+    readyHosts: new Set(),
+    turnsByKey: new Map(),
+    progressiveWorker: worker,
+    performanceCounters: {
+      refreshBegan: () => () => {},
+      recordRefresh() {},
+      recordWork() {},
+      registerPanel() {},
+      releasePanel() {},
+    },
+    panelVisibility: createPanelVisibility(),
+  });
+  provider.bookmarkReads = provider.createBookmarkReads();
+  for (const unused of [
+    'notePanelStart',
+    'allowThemeFiles',
+    'healthPanel',
+    'shell',
+    'publishWindowState',
+    'keepStoppedCards',
+    'sendToHost',
+    'stopPolling',
+    'abandonCatalogRefresh',
+    'checkForOrphanTab',
+    'releaseQueuedEditOffer',
+    'closeBrowserStagingForHost',
+    'drainCompressedRows',
+    'post',
+  ])
+    provider[unused] = () => ({});
+  provider.persistHostState = async () => {};
+  // No panel counts as visible to a refresh, so it ends without a request.
+  provider.anyVisible = () => false;
+  provider.refreshFrom = (_reason: string, ...[force, reuse, , afterRender, selectedOnly]: any[]) =>
+    void provider.refresh(force, reuse, afterRender, selectedOnly);
+  const show = (shown = session.sessionId) => {
+    const panel = host();
+    provider.attach(panel);
+    provider.readyHosts.add(panel);
+    provider.hostSessions.set(panel, shown);
+    return panel;
+  };
+  const panel = show();
+  const bookmark = (startedAt: number, promptId?: string) => ({
+    sessionId: session.sessionId,
+    startedAt,
+    ...(promptId ? { promptId } : {}),
+    headline: 'Done',
+    at: 1,
+  });
+  provider.saved = { bookmarks: [bookmark(5), bookmark(20)] };
+  const reads: (number | null)[] = [];
+  const run = worker.run.bind(worker);
+  worker.run = (request: any, ...rest: unknown[]) => {
+    reads.push(request.target?.startedAt ?? null);
+    return run(request, ...rest);
+  };
+  const open = () => [...worker.pending.keys()] as number[];
+  const reply = (value: ProgressiveResult['value'], revision = provider.revisionOf(session)) => {
+    const id = open().at(-1)!;
+    const { generation } = worker.pending.get(id);
+    worker.worker.emit('message', { id, result: { generation, revision, value } });
+  };
+  const page = (startedAt: number, settled = true) => ({
+    kind: 'page' as const,
+    page: orderedPage([at(startedAt - 1), at(startedAt)], startedAt, startedAt + 10),
+    settled,
+    recoveryBytes: 0,
+  });
+  const point = (startedAt: number | null, from = panel) =>
+    provider.onMessage(
+      { type: 'pointBookmark', turn: startedAt === null ? null : { session: session.sessionId, startedAt } },
+      from,
+    );
+  const idle = () => vi.runAllTimersAsync();
+  const hold = async (startedAt: number) => {
+    point(startedAt);
+    reply(page(startedAt));
+    await idle();
+    assert.deepEqual(open(), []);
+  };
+  const empty = (name: string) => {
+    const { pointed, running, held } = provider.bookmarkReads;
+    assert.deepEqual([pointed, running, held, open()], [null, null, null, []], name);
+  };
+  const other = (signal = new AbortController().signal) =>
+    worker.run({ kind: 'page', input: provider.progressiveInput(session), cursor: null }, 0, signal);
+  // Another request starts, ends and leaves the worker free.
+  const interrupt = async () => {
+    const running = other();
+    reply({ kind: 'page', page: { kind: 'stale' }, recoveryBytes: 0 });
+    await running;
+    await idle();
+  };
+  return {
+    ...fixture,
+    worker,
+    panel,
+    show,
+    bookmark,
+    reads,
+    open,
+    reply,
+    page,
+    point,
+    idle,
+    hold,
+    empty,
+    other,
+    interrupt,
+  };
+}
+
+test('a jump to a turn that was read ahead asks the worker for nothing and shows what an ordinary jump shows', async (t) => {
+  const plain = readAheadFixture(t);
+  const ordinary = plain.jump(20);
+  plain.reply(plain.page(20));
+  assert.equal(await ordinary, 'loaded');
+  const ahead = readAheadFixture(t);
+  await ahead.hold(20);
+  assert.equal(ahead.provider.historyRequest, null, 'the read ahead shows a loading status');
+  assert.deepEqual(ahead.starts(), [], 'the read ahead loaded turns');
+  assert.equal(await ahead.jump(20), 'loaded');
+  assert.deepEqual([plain.reads, ahead.reads], [[20], [20]]);
+  assert.deepEqual(ahead.starts(), plain.starts());
+  const shown = ({ provider, session, current }: typeof ahead) => [
+    current().pages,
+    current().requests,
+    provider.farControl(session.sessionId, 3),
+  ];
+  assert.deepEqual(shown(ahead), shown(plain));
+  assert.equal(ahead.provider.bookmarkReads.held, null, 'the taken answer stayed');
+});
+
+test('a jump during the read of its turn waits for that read, which other requests no longer end', async (t) => {
+  const { point, jump, other, open, reply, page, worker, reads, starts, provider } = readAheadFixture(t);
+  point(20);
+  const jumped = jump(20);
+  const [read] = open();
+  const ended = new AbortController();
+  const running = other(ended.signal);
+  assert.equal(open().length, 2, 'the other request ended the read of the jump');
+  ended.abort();
+  assert.equal(await running, null);
+  assert.deepEqual(open(), [read]);
+  reply(page(20));
+  assert.equal(await jumped, 'loaded');
+  assert.deepEqual(
+    [reads, starts()],
+    [
+      [20, null],
+      [19, 20],
+    ],
+  );
+  // The reader can stop such a jump as any other.
+  point(5);
+  const stopped = jump(5);
+  provider.stopBookmarkJump('r');
+  assert.equal(await stopped, 'failed');
+  assert.deepEqual(open(), []);
+  assert.equal(worker.currentThreadId, null);
+  // A read that fails leaves the turn to the jump, which sends one request of its own. A stopped jump sends none.
+  const failed = { kind: 'page', page: { kind: 'failed' }, recoveryBytes: 0 } as const;
+  const failing = readAheadFixture(t);
+  failing.point(20);
+  const retried = failing.jump(20);
+  failing.reply(failed);
+  await failing.idle();
+  assert.deepEqual([failing.reads, failing.open().length], [[20, 20], 1]);
+  failing.reply(failed);
+  assert.equal(await retried, 'failed');
+  assert.deepEqual(failing.reads, [20, 20]);
+  const left = readAheadFixture(t);
+  left.point(20);
+  const ending = left.jump(20);
+  left.reply(failed);
+  left.provider.stopBookmarkJump('r');
+  assert.equal(await ending, 'failed');
+  assert.deepEqual(left.reads, [20], 'a jump that the reader stopped sent a request');
+  // The last visible panel stops the worker when it closes.
+  const closed = readAheadFixture(t);
+  closed.point(20);
+  const unseen = closed.jump(20);
+  closed.panel.dispose();
+  await closed.idle();
+  assert.deepEqual([closed.reads, closed.open()], [[20], []], 'a closed panel started the worker again');
+  assert.equal(await unseen, 'failed');
+});
+
+test('a jump to another turn and a refresh end the read ahead, and the worker thread survives', async (t) => {
+  const { point, jump, other, open, reply, page, worker, reads, idle, starts } = readAheadFixture(t);
+  point(20);
+  const thread = worker.currentThreadId;
+  const refresh = other();
+  assert.equal(open().length, 1, 'the read ahead ran beside the refresh');
+  await idle();
+  assert.deepEqual(reads, [20, null], 'the read ahead started again before the worker was free');
+  reply({ kind: 'page', page: { kind: 'stale' }, recoveryBytes: 0 });
+  await refresh;
+  await idle();
+  assert.deepEqual(reads, [20, null, 20]);
+  const jumped = jump(5);
+  assert.equal(open().length, 1, 'the read ahead ran beside the jump');
+  reply(page(5));
+  assert.equal(await jumped, 'loaded');
+  assert.deepEqual([worker.currentThreadId, starts()], [thread, [4, 5]]);
+  await idle();
+  // A worktree list holds no worker of its own, so the end of the read ahead alone must leave the thread.
+  assert.deepEqual(reads, [20, null, 20, 5, 20]);
+  void worker.listWorktrees('/', []);
+  assert.equal(worker.currentThreadId, thread, 'a worktree list lost the worker');
+});
+
+test('each dependency of a held answer makes the jump read again when it alone changes, and a taken read counts as any jump', async (t) => {
+  const child = path.join(tempDir('read-ahead-child-'), 'child.jsonl');
+  fs.writeFileSync(child, 'a');
+  type Fixture = ReturnType<typeof readAheadFixture>;
+  const input = (fixture: Fixture, change: object) => {
+    const own = fixture.provider.progressiveInput;
+    fixture.provider.progressiveInput = (session: unknown) => ({ ...own(session), ...change });
+  };
+  const changes: Record<string, (fixture: Fixture) => unknown> = {
+    device: ({ session }) => session.dev++,
+    inode: ({ session }) => session.ino++,
+    size: ({ session }) => session.size++,
+    'modification time': ({ session }) => session.mtimeMs++,
+    'start of the loaded turns': ({ provider, session }) => (provider.cache.get(session.file).read.readBytes = 100),
+    'child rows': (fixture) => input(fixture, { children: [{ file: child }, { file: `${child}.other` }] }),
+    'child file': () => fs.appendFileSync(child, 'b'),
+    'workspace folders': (fixture) => input(fixture, { folders: ['/other'] }),
+    bookmark: ({ provider, bookmark }) => {
+      provider.saved.bookmarks = [bookmark(20, 'p2')];
+    },
+  };
+  for (const [name, change] of Object.entries<(fixture: Fixture) => unknown>({ nothing: () => {}, ...changes })) {
+    const fixture = readAheadFixture(t);
+    input(fixture, { children: [{ file: child }] });
+    fixture.provider.cache.get(fixture.session.file).read.readBytes = 200;
+    await fixture.hold(20);
+    change(fixture);
+    const jumped = fixture.jump(20, name === 'bookmark' ? 'p2' : undefined);
+    assert.equal(fixture.reads.length, name === 'nothing' ? 1 : 2, name);
+    if (name !== 'bookmark') assert.equal(fixture.provider.bookmarkReads.held, null, `${name}: the page stayed`);
+    fixture.provider.stopBookmarkJump('r');
+    await jumped;
+  }
+  const taken: [name: string, change: (fixture: Fixture) => unknown, reads: number[]][] = [
+    ['size', changes.size, [20]],
+    ['child file', changes['child file'], [20]],
+    ['inode', changes.inode, [20, 20]],
+  ];
+  for (const [name, change, reads] of taken) {
+    const fixture = readAheadFixture(t);
+    input(fixture, { children: [{ file: child }] });
+    const before = fixture.provider.revisionOf(fixture.session);
+    fixture.point(20);
+    const jumped = fixture.jump(20);
+    change(fixture);
+    fixture.reply(fixture.page(20), before);
+    await fixture.idle();
+    assert.deepEqual(fixture.reads, reads, name);
+    if (reads.length > 1) fixture.reply(fixture.page(20));
+    assert.equal(await jumped, 'loaded', name);
+  }
+});
+
+test('a closed list, another or a hidden panel, a removed bookmark and a changed file leave nothing of a read ahead', async (t) => {
+  type Fixture = ReturnType<typeof readAheadFixture>;
+  const ends: Record<string, (fixture: Fixture) => void> = {
+    'closed list': ({ point }) => point(null),
+    // The end of the last visible panel stops the worker, so another one stays.
+    'closed panel': ({ provider, show, panel }) => {
+      show();
+      provider.anyVisible = () => true;
+      panel.dispose();
+    },
+    'hidden panel': ({ panel }) => panel.changeVisibility(false),
+    'removed bookmark': ({ provider, panel, session }) =>
+      provider.onMessage(
+        { type: 'bookmark', change: { op: 'remove', sessionId: session.sessionId, startedAt: 20, headline: '' } },
+        panel,
+      ),
+    'other session': ({ provider, panel, session }) => {
+      provider.hostSessions.set(panel, 'other');
+      provider.trimOlderHistory([{ ...session, sessionId: 'other' }]);
+    },
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const running = readAheadFixture(t);
+    running.point(20);
+    const thread = running.worker.currentThreadId;
+    end(running);
+    await running.idle();
+    running.empty(name);
+    assert.equal(running.worker.currentThreadId, thread, 'the worker lost its caches');
+    const held = readAheadFixture(t);
+    await held.hold(20);
+    end(held);
+    await held.idle();
+    held.empty(name);
+  }
+  const changed = readAheadFixture(t);
+  await changed.hold(20);
+  changed.provider.trimOlderHistory([changed.session]);
+  assert.ok(changed.provider.bookmarkReads.held, 'a refresh of the same file dropped the page');
+  changed.session.size++;
+  changed.provider.trimOlderHistory([changed.session]);
+  assert.equal(changed.provider.bookmarkReads.held, null, 'the page of an older revision stayed');
+  // The newest panel has the row. A panel whose row does not count changes nothing, and neither does the closed list of
+  // the older panel.
+  const two = readAheadFixture(t);
+  await two.hold(20);
+  two.point(5, two.show('other'));
+  assert.deepEqual(two.reads, [20]);
+  assert.equal(await two.jump(20), 'loaded');
+  assert.deepEqual(two.reads, [20], 'a refused row dropped the page of another panel');
+  const newest = readAheadFixture(t);
+  await newest.hold(20);
+  newest.point(5, newest.show());
+  await newest.idle();
+  assert.deepEqual([newest.reads, newest.open().length], [[20, 5], 1]);
+  newest.point(null);
+  const kept = newest.jump(5);
+  newest.reply(newest.page(5));
+  assert.equal(await kept, 'loaded');
+  assert.deepEqual(newest.reads, [20, 5], 'the closed list of the older panel ended the read');
+});
+
+test('another session that fills the budget does not cost the page that was read ahead, and loses nothing', async (t) => {
+  const { provider, session, hold, jump, reads } = readAheadFixture(t);
+  provider.cache.set('other.jsonl', { bytes: 16 * 1024 * 1024 });
+  await hold(20);
+  provider.trimOlderHistory([session]);
+  assert.equal(await jump(20), 'loaded');
+  assert.deepEqual([reads, provider.cache.has('other.jsonl')], [[20], true]);
+});
+
+test('a stay on a row finishes at most one read and starts at most three, and a moved pointer ends no read', async (t) => {
+  const answers: Record<string, (fixture: ReturnType<typeof readAheadFixture>) => void> = {
+    near: ({ reply }) => reply({ kind: 'target-miss', reason: 'near', recoveryBytes: 0 }),
+    failed: ({ reply }) => reply({ kind: 'page', page: { kind: 'failed' }, recoveryBytes: 0 }),
+    'not settled': ({ reply, page }) => reply(page(20, false)),
+    'changed file': ({ reply, page, session }) => {
+      session.size++;
+      reply(page(20));
+    },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    const fixture = readAheadFixture(t);
+    fixture.point(20);
+    answer(fixture);
+    await fixture.idle();
+    await fixture.interrupt();
+    assert.deepEqual(fixture.reads, [20, null], name);
+    assert.equal(fixture.provider.bookmarkReads.held, null, name);
+  }
+  const ended = readAheadFixture(t);
+  const stay = async (startedAt: number) => {
+    ended.reads.length = 0;
+    ended.point(startedAt);
+    for (let request = 0; request < 5; request++) await ended.interrupt();
+    return ended.reads.filter((read) => read !== null);
+  };
+  assert.deepEqual(await stay(20), [20, 20, 20]);
+  assert.deepEqual(await stay(5), [5, 5, 5]);
+  assert.deepEqual(await stay(20), [20, 20, 20], 'a new stay did not count from zero');
+  const moved = readAheadFixture(t);
+  moved.point(20);
+  moved.point(5);
+  moved.point(20);
+  moved.point(5);
+  assert.deepEqual(moved.reads, [20]);
+  moved.reply(moved.page(20));
+  await moved.idle();
+  assert.deepEqual(moved.reads, [20, 5]);
+  moved.reply(moved.page(5));
+  await moved.idle();
+  assert.equal(await moved.jump(5), 'loaded');
+  assert.deepEqual(moved.reads, [20, 5]);
+});
+
+test('a read ahead skips loaded turns and compressed rollouts, and waits while older turns load', async (t) => {
+  const { point, reads, provider, session, bookmark, reply, idle } = readAheadFixture(t);
+  provider.saved.bookmarks.push(bookmark(100));
+  point(100);
+  const loading = provider.loadOlderHistory(session.sessionId);
+  point(20);
+  await idle();
+  assert.deepEqual(reads, [null]);
+  reply({ kind: 'page', page: { kind: 'failed' }, recoveryBytes: 0 });
+  await loading;
+  await idle();
+  assert.deepEqual(reads, [null, 20]);
+  const compressed = readAheadFixture(t);
+  const drawn = compressed.provider.cache.get(compressed.session.file);
+  compressed.session.file = 'selected.jsonl.zst';
+  compressed.provider.cache.set(compressed.session.file, drawn);
+  compressed.point(20);
+  assert.deepEqual(compressed.reads, []);
+});
+
+test('a read ahead that waits starts after a jump that sent no request and after the reply to a cancel', async (t) => {
+  const jump = readAheadFixture(t);
+  jump.provider.historyRequest = {
+    sessionId: jump.session.sessionId,
+    controller: new AbortController(),
+    reveal: 'r',
+  };
+  jump.point(20);
+  await jump.idle();
+  assert.deepEqual(jump.reads, []);
+  jump.provider.stopBookmarkJump('r');
+  await jump.idle();
+  assert.deepEqual(jump.reads, [20]);
+  const cancel = readAheadFixture(t);
+  const ended = new AbortController();
+  const running = cancel.other(ended.signal);
+  const [id] = cancel.open();
+  cancel.worker.timing = { firstScanOpen: () => true };
+  cancel.point(20);
+  ended.abort();
+  await running;
+  await cancel.idle();
+  assert.deepEqual(cancel.reads, [null], 'the read started before the reply');
+  cancel.worker.worker.emit('message', { cancelled: id });
+  await cancel.idle();
+  assert.deepEqual(cancel.reads, [null, 20]);
 });
 
 test('a failed far read keeps its turns and its cursor, and a refused cursor keeps only the turns', async () => {
@@ -38646,6 +39112,7 @@ function railPanelLifecycleHarness(): any {
     'closeBrowserStagingForHost',
     'stopPolling',
     'abandonCatalogRefresh',
+    'checkForOrphanTab',
   ])
     provider[name] = lifecycle[name].bind(provider);
   provider.performanceCounters.registerPanel = () => {};

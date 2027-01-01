@@ -97,11 +97,32 @@ export function createBookmarks(options: BookmarkOptions): Bookmarks {
     if (jump && !jump.loaded) options.sendToHost({ type: 'stopReveal', request: jump.request });
     end();
   };
+  // The host hears each change of the row that the pointer or the focus reached last, once. The Remove bookmark button
+  // belongs to its row.
+  let pointed: string | null = null;
+  const point = ({ target }: Event) => {
+    if (!listOpen()) return;
+    const row = (target as Element).closest('.chippopitem')?.querySelector<HTMLElement>('[data-row]')?.dataset.row;
+    const bookmark = byTurn.get(row ?? '');
+    if (!row || !bookmark || row === pointed) return;
+    pointed = row;
+    const { sessionId, startedAt, promptId } = bookmark;
+    options.sendToHost({
+      type: 'pointBookmark',
+      turn: { session: sessionId, startedAt, ...(promptId ? { promptId } : {}) },
+    });
+  };
+  options.list.element.addEventListener('pointerover', point);
+  options.list.element.addEventListener('focusin', point);
   // The list closes when the session of its figure leaves the page. A closed list ends its jump and forgets the last
   // failure.
   new MutationObserver(() => {
     if (listOpen()) return;
     stop();
+    if (pointed) {
+      pointed = null;
+      options.sendToHost({ type: 'pointBookmark', turn: null });
+    }
     if (failure) {
       failure = null;
       redraw();

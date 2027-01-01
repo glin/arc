@@ -74,6 +74,7 @@ export const DEMO_HOST_POLICY = {
   loadOlder: 'noop',
   revealTurn: 'noop',
   stopReveal: 'noop',
+  pointBookmark: 'noop',
   bookmark: 'noop',
   openLink: 'noop',
   openDirectory: 'noop',

@@ -40,6 +40,7 @@ import type { TurnComment } from '../view/comments.ts';
 import {
   TURN_REVEAL_OUTCOMES,
   type BookmarkChange,
+  type PointedBookmark,
   type TurnBookmark,
   type TurnRevealOutcome,
 } from '../view/bookmarks.ts';
@@ -579,6 +580,8 @@ export type PanelToHost =
   // Load the bookmarked turn. `stopReveal` ends the same request.
   | { type: 'revealTurn'; session: string; startedAt: number; promptId?: string; request: string }
   | { type: 'stopReveal'; request: string }
+  // The row of the bookmark list that the pointer or the focus reached last, or null once the list closed.
+  | { type: 'pointBookmark'; turn: PointedBookmark | null }
   | { type: 'bookmark'; change: BookmarkChange }
   | { type: 'openLink'; href: string; beside: boolean }
   | { type: 'openDirectory'; path: string }
@@ -1700,6 +1703,20 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
         : null;
     case 'stopReveal':
       return isString(m.request) ? { type: 'stopReveal', request: m.request } : null;
+    case 'pointBookmark': {
+      if (m.turn === null) return { type: 'pointBookmark', turn: null };
+      const turn = record(m.turn);
+      return turn && isString(turn.session) && Number.isFinite(turn.startedAt)
+        ? {
+            type: 'pointBookmark',
+            turn: {
+              session: turn.session,
+              startedAt: turn.startedAt as number,
+              ...(isString(turn.promptId) ? { promptId: turn.promptId } : {}),
+            },
+          }
+        : null;
+    }
     case 'bookmark': {
       const change = record(m.change);
       return change &&
@@ -2036,6 +2053,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.revealTurn(message);
     case 'stopReveal':
       return handlers.stopReveal(message);
+    case 'pointBookmark':
+      return handlers.pointBookmark(message);
     case 'bookmark':
       return handlers.bookmark(message);
     case 'openDirectory':
