@@ -7456,6 +7456,30 @@ function typedPromptOf(
   return asked && !INTERRUPTED.test(asked.text) ? asked : null;
 }
 
+// A record whose first content block is a tool result. Only fields with plain values come before its message.
+const TOOL_RESULT_HEAD =
+  /^\{(?:"\w+":(?:"(?:[^"\\]|\\.)*"|true|false|null|\d+),)*"message":\{"role":"user","content":\[\{(?:"tool_use_id":"[^"\\]*",)?"type":"tool_result"/;
+const TOOL_RESULT_HEAD_CHARS = 2048;
+
+// Whether the session reducer can open a turn at this line. Each turn takes a typed prompt or a loop wake of its own. The
+// card of prompts queued around a withdrawn command takes the place of that command, so a queued prompt opens none. The
+// answer is also true for an opener that later records withdraw or join to the next turn.
+// The head of a tool result names it, so its body is not parsed.
+export function claudeLineOpensTurn(line: string, childTranscript = false): boolean {
+  if (
+    !line.includes('"type":"user"') ||
+    line.includes('"type":"assistant"') ||
+    TOOL_RESULT_HEAD.test(line.slice(0, TOOL_RESULT_HEAD_CHARS))
+  )
+    return false;
+  try {
+    const o = JSON.parse(line) as Record<string, unknown>;
+    return isClaudeLoopWake(o, childTranscript) || isTypedPrompt(o, childTranscript);
+  } catch {
+    return false;
+  }
+}
+
 // Which kind of work a tool call is, for the turn's tool mix.
 export const TOOL_KIND: Readonly<Record<string, keyof ToolCounts>> = {
   Edit: 'edits',

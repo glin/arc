@@ -1199,7 +1199,12 @@ import { BACKGROUND_COMMAND_CAP_MS, liveBackgroundCommands, sessionRunningSince,
 import { sessionReadStatus } from './sessionreads.ts';
 import { resumeCommand } from './domain/resume.ts';
 import type { ClaudeHistoryCursor } from './claudehistory.ts';
-import { readClaudeHistoryPage, readClaudeHistoryPageAsync, readClaudeSessionIncremental } from './claudehistory.ts';
+import {
+  claudeAdapter,
+  readClaudeHistoryPage,
+  readClaudeHistoryPageAsync,
+  readClaudeSessionIncremental,
+} from './claudehistory.ts';
 import { readForwardSession, readSemanticHistoryPage, readSemanticHistoryPageAsync } from './history.ts';
 
 // A high surrogate without a following low surrogate indicates a character split during truncation.
@@ -3671,6 +3676,182 @@ test('a full Claude semantic page targets twenty complete turns', () => {
   assert.equal(result.kind, 'page');
   assert.equal(result.page?.turns.length, 20);
   assert.ok(result.page?.nextOlderCursor);
+});
+
+// An adapter whose parses are counted.
+function countedParses(adapter: ReturnType<typeof claudeAdapter>) {
+  const counted = {
+    parses: 0,
+    adapter: {
+      ...adapter,
+      parse: (...args: Parameters<typeof adapter.parse>) => {
+        counted.parses++;
+        return adapter.parse(...args);
+      },
+    },
+  };
+  return counted;
+}
+
+const openerAnswer = (second: number) => [
+  ...Array.from({ length: 4 }, () => editResult('/repo/a.ts', second, 40, 1)),
+  assistantAnswer('Done.', second),
+];
+const localAnswer = (parentUuid: string, second: number) => ({
+  type: 'system',
+  subtype: 'local_command',
+  timestamp: at(second),
+  parentUuid,
+  content: '<local-command-stdout>Total cost: $1</local-command-stdout>',
+});
+const loopWake = (second: number) =>
+  userPrompt('Check the build.', second, { isMeta: true, wakeupSource: 'loop_wakeup', uuid: `wake-${second}` });
+const manualBoundary = (second: number) => ({
+  type: 'system',
+  subtype: 'compact_boundary',
+  timestamp: at(second),
+  compactMetadata: { trigger: 'manual', preTokens: 1000, postTokens: 100 },
+});
+
+// Each row holds the records of one or two turns that one kind of record opens.
+test.each<[string, number, (second: number) => object[], { childTranscript?: boolean }?]>([
+  ['typed prompts', 1, (second) => [userPrompt('Trace the path.', second), ...openerAnswer(second)]],
+  ['prompts without words', 1, (second) => [attachmentPrompt([IMAGE_BLOCK], second), ...openerAnswer(second)]],
+  ['commands', 1, (second) => [typedCommand('/land', 'now', second), ...openerAnswer(second)]],
+  ['loop wakes', 1, (second) => [loopWake(second), ...openerAnswer(second)]],
+  [
+    'unanswered prompts before loop wakes',
+    2,
+    (second) => [userPrompt('Trace the path.', second), loopWake(second + 1), ...openerAnswer(second + 1)],
+  ],
+  [
+    'prompts of a child transcript',
+    1,
+    (second) => [userPrompt('Trace the path.', second, { isSidechain: true }), ...openerAnswer(second)],
+    { childTranscript: true },
+  ],
+  [
+    'prompts queued after an answered command',
+    1,
+    (second) => [
+      { ...typedCommand('/cost', '', second), uuid: `cost-${second}` },
+      localAnswer(`cost-${second}`, second + 1),
+      typedMidTurn('Trace the path.', second + 2),
+      ...openerAnswer(second + 3),
+    ],
+  ],
+  [
+    'prompts queued before an answered command',
+    1,
+    (second) => [
+      { ...typedCommand('/cost', '', second), uuid: `cost-${second}` },
+      typedMidTurn('Trace the path.', second + 1),
+      localAnswer(`cost-${second}`, second + 2),
+      ...openerAnswer(second + 3),
+    ],
+  ],
+  [
+    'unanswered prompts before an answered command with a queued prompt',
+    2,
+    (second) => [
+      userPrompt('Name the file.', second),
+      { ...typedCommand('/cost', '', second + 1), uuid: `cost-${second}` },
+      localAnswer(`cost-${second}`, second + 2),
+      typedMidTurn('Trace the path.', second + 3),
+      ...openerAnswer(second + 4),
+    ],
+  ],
+  [
+    'compaction commands that model work continues',
+    1,
+    (second) => [
+      userPrompt('/compact', second, { uuid: `compact-${second}` }),
+      manualBoundary(second + 1),
+      ...openerAnswer(second + 2),
+    ],
+  ],
+])('a Claude session of %s gives the same pages when the scan counts openers', (_name, cards, recordsAt, opts = {}) => {
+  const file = writeTranscript(Array.from({ length: 48 / cards }, (_, index) => recordsAt(index * 10)).flat());
+  const whole = readSession(file, 'sess', { ...opts, tailBytes: fs.statSync(file).size, maxTurns: 1000 });
+  assert.equal(whole.turns.length, 48);
+  const adapter = { ...claudeAdapter('sess', opts), leadBytes: 8 * 1024 };
+  assert.ok(adapter.opensTurn);
+  const openers = countedParses(adapter);
+  const every = countedParses({ ...adapter, opensTurn: undefined });
+  const turns: Turn[] = [];
+  let cursor: ClaudeHistoryCursor | null = null;
+  let firstRead = 0;
+  do {
+    const ranges: Array<[number, number]> = [];
+    const everyRanges: Array<[number, number]> = [];
+    const pageOf = (counted: typeof openers, read: typeof ranges) =>
+      readSemanticHistoryPage(file, 'sess', counted.adapter, cursor, {
+        chunkBytes: 2048,
+        targetTurns: 6,
+        readRange: recordingRangeReader(read),
+      });
+    const result: ReturnType<typeof readClaudeHistoryPage> = pageOf(openers, ranges);
+    assert.deepEqual(result, pageOf(every, everyRanges));
+    assert.deepEqual(ranges, everyRanges);
+    assert.ok(result.kind === 'page');
+    firstRead ||= result.page.revision.size - (result.page.nextOlderCursor?.end ?? 0);
+    turns.unshift(...result.page.turns);
+    cursor = result.page.nextOlderCursor;
+  } while (cursor);
+  assert.deepEqual(
+    turns.map((turn) => turn.startedAt),
+    whole.turns.map((turn) => turn.startedAt),
+  );
+  assert.ok(firstRead < fs.statSync(file).size / 2, `the first page read ${firstRead} bytes`);
+  assert.ok(openers.parses < every.parses, `${openers.parses} parses instead of ${every.parses}`);
+});
+
+test('only an opening record counts as a Claude turn start', () => {
+  const opens = (record: object, childTranscript = false) => {
+    const text = JSON.stringify(record);
+    return claudeAdapter('sess', { childTranscript }).opensTurn?.({ text, start: 0, end: text.length });
+  };
+  const { message, ...fields } = toolResult('tu1', 0);
+  for (const record of [
+    toolResult('tu1', 0),
+    editResult('/repo/a.ts', 0, 1, 1),
+    { cwd: 'C:\\repo', ...fields, message },
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Note' }, ...message.content] } },
+    userPrompt('[Request interrupted by user]'),
+    userPrompt('<local-command-stdout>Done</local-command-stdout>'),
+    userPrompt('The session continues.', 0, { isCompactSummary: true }),
+    userPrompt('Base directory for this skill: /repo', 0, { isMeta: true }),
+    userPrompt('<task-id>a</task-id>', 0, { origin: { kind: 'task-notification' } }),
+    userPrompt('Trace the path.', 0, { isSidechain: true }),
+    typedMidTurn('Trace the path.', 0),
+    assistantAnswer('Done.', 0),
+  ]) {
+    assert.equal(opens(record), false, JSON.stringify(record));
+  }
+  assert.equal(opens(userPrompt('Trace the path.', 0, { isSidechain: true }), true), true);
+  assert.equal(opens(userPrompt('What does {"type":"tool_result"} mean?')), true);
+  assert.equal(opens({ ...userPrompt('Trace the path.'), timestamp: undefined }), true);
+});
+
+test('a full Claude page with many tool results parses its records at most three times', () => {
+  const file = writeTranscript(
+    Array.from({ length: 64 }, (_, index) => [
+      userPrompt(`prompt ${index}`, index * 20),
+      ...Array.from({ length: 12 }, (_value, call) => [
+        assistantTool('Edit', index * 20 + call, `edit-${index}-${call}`, { file_path: '/repo/a.ts' }),
+        editResult('/repo/a.ts', index * 20 + call, 40, 1),
+      ]).flat(),
+      assistantAnswer(`answer ${index}`, index * 20 + 15),
+    ]).flat(),
+  );
+  const counted = countedParses({ ...claudeAdapter('sess', {}), leadBytes: 128 * 1024 });
+  const result = readSemanticHistoryPage(file, 'sess', counted.adapter, null, {
+    chunkBytes: 16 * 1024,
+    targetTurns: 20,
+  });
+  assert.equal(result.page?.turns.length, 20);
+  assert.ok(result.page?.nextOlderCursor);
+  assert.ok(counted.parses <= 3, `${counted.parses} parses`);
 });
 
 test('three Claude history pages own disjoint ranges and stable turns', () => {

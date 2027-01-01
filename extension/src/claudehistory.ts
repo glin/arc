@@ -4,6 +4,7 @@ import {
   COMPACT_META_WINDOW_MS,
   ClaudeSessionParserState,
   ReadOptions,
+  claudeLineOpensTurn,
   claudeSessionReadAccepts,
   claudeRetainedLine,
   RecordedTitleSource,
@@ -412,7 +413,7 @@ export async function readClaudeSessionIncrementalAsync(
   return { ...result, recoveryBytes: slice.readBytes, recoveryPending: slice.kind === 'pending' };
 }
 
-function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdapter<ClaudeBackwardState> {
+export function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdapter<ClaudeBackwardState> {
   return {
     source: 'claude',
     leadBytes: PAGE_LEAD_BYTES,
@@ -437,6 +438,7 @@ function claudeAdapter(sessionId: string, opts: ReadOptions): SemanticSourceAdap
       };
     },
     accepts: (record) => claudeSessionReadAccepts(record.text),
+    opensTurn: (record) => claudeLineOpensTurn(record.text, opts.childTranscript === true),
     retain: claudeRetainedLine,
     parse: (input, backward, pageEnd) => {
       const captured = opts.captureRepeated
