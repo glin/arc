@@ -14579,6 +14579,7 @@ test('a turn link says when its turn is not in the session, and when another tur
   await turnAt('two');
   // A session that just started is not listed, and holds no recorded turn.
   provider.catalog = { sessions: [session] };
+  provider.awaitingSessionRecords = { other: {} };
   await press('new');
   const notified = messages.filter((text) => text !== FINDING);
   assert.deepEqual(notified, [
@@ -14602,6 +14603,43 @@ test('a turn link says when its turn is not in the session, and when another tur
   near.walk(orderedPage([near.found(near.session.sessionId, 'one'), near.found(near.session.sessionId, 'two')], 0, 90));
   await near.press('two', undefined, near.session.sessionId, 'two');
   assert.deepEqual(near.answers, ['first two ambiguous']);
+});
+
+test('a draft goes to the turn where it began without a known prompt, also when its source left the list', async () => {
+  const { provider, session, first, windows, messages, answers, requests } = turnLinkFixture();
+  provider.awaitingSessionRecords = {};
+  const press = (request: string): Promise<void> =>
+    provider.openTurnLink({ session: 'other', startedAt: 5, request }, first);
+  const link = press('a');
+  await vi.waitFor(() => assert.equal(windows.length, 1));
+  windows[0].answer();
+  await link;
+  assert.deepEqual([requests, answers, messages], [[5], ['first a loaded'], [FINDING]]);
+  await press('b');
+  assert.deepEqual([requests, answers.at(-1)], [[5], 'first b loaded'], 'a loaded turn was read again');
+  provider.show(session.sessionId, first);
+  provider.catalog = { sessions: [session] };
+  await press('gone');
+  assert.deepEqual([answers.at(-1), messages.at(-1)], ['first gone failed', BOOKMARK_WORDS.failed]);
+});
+
+test('a press of a draft without a session list only opens the session, and its page hears one answer', async () => {
+  for (const shown of ['session', 'other']) {
+    const { provider, first, windows, messages, answers, requests, press } = turnLinkFixture();
+    const selected: unknown[] = [];
+    provider.onSelectionChanged = (session: unknown) => selected.push(session);
+    provider.awaitingSessionRecords = {};
+    provider.hostSessions.set(first, shown);
+    Object.defineProperty(provider, 'authoritativeCatalog', { value: null });
+    await press('a');
+    assert.deepEqual([provider.hostSessions.get(first), selected], ['other', ['other']], shown);
+    assert.deepEqual([answers, messages, windows, requests], [['first a failed'], [], [], []], shown);
+    assert.equal(provider.turnLink, null);
+    // A session that just started has no recorded turn, with or without the list.
+    provider.awaitingSessionRecords = { other: {} };
+    await press('new');
+    assert.deepEqual([answers.at(-1), messages], ['first new absent', [BOOKMARK_WORDS.absent]], shown);
+  }
 });
 
 test('a turn link says that its turn did not load when the window read ends without a window or a failure', async () => {

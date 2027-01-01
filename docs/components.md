@@ -57,7 +57,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/page-style.ts` | Page-lifetime owner for dynamic icon-font rules | no |
 | `webview/comments.ts` | Page-lifetime comment state, selection and editor surfaces with their placement, movement, and width, annotations, popovers, native turn-menu contexts, and comment interaction deferral | no |
 | `webview/bookmarks.ts` | State of each card's bookmark button, the bookmark figure of the session heading with its list, headline updates, the row that the pointer or the focus reached last, and the words and the draw deadline of a jump that a row started | no |
-| `webview/turnjump.ts` | The one running jump of the page to a turn: its request to the host, its stop, the acts of the reader that end a jump from a link, the match of the drawn card, and the landing | no |
+| `webview/turnjump.ts` | The one running jump of the page to a turn: its request to the host, its stop, the acts of the reader that end a jump from a link or a draft, the match of the drawn card, and the landing | no |
 | `webview/projectspend.ts` | Preact renderer and page-lifetime state owner for both Project cost faces, its dialog focus and dismissal, measured placement, selection deferral, indexing status timing, and update age | no |
 | `webview/queue-live.ts` | Preact owner for queued submissions and live cards, including keyed ordering, queue and live disclosures, scoped actions, and selected-live draw debt | no |
 | `webview/requests.ts` | Preact owner for agent requests, request-local answers and disclosure state, announcements, focus continuation, and nested scroll identity | no |

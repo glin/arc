@@ -2229,6 +2229,30 @@ test('a press on a turn link hears one answer, and a stop, a bookmark jump or a 
     Object.assign(vscode.window, original);
   }
 });
+
+test('the button of a draft goes to its turn past a clear route, and without a turn it only opens the session', async () => {
+  const page = { webview: {} };
+  const opened: unknown[] = [];
+  const provider: any = Object.assign(Object.create(PanelProvider.prototype), {
+    healthPanel: () => ({ id: 1 }),
+    hosts: [page],
+    readyHosts: new Set([page]),
+    // Without the session list of this scope, a link reports that sessions are loading. The button of a draft does not
+    // need that list.
+    repositoryScope: { snapshot: () => ({ ready: false, roots: [] }) },
+    folders: () => [],
+    sessionAliases: new Map([['draft:old', { actual: 'source', expiresAt: Infinity }]]),
+    hostSessions: new Map([[page, 'draft:new']]),
+    clearRoutes: new Map([['source', { successor: 'successor', hosts: new Map([[page, null]]) }]]),
+    show: (session: string) => opened.push(session),
+    openTurnLink: async (target: unknown) => opened.push(target),
+  });
+  await provider.onMessage({ type: 'showSession', session: 'draft:old' }, page);
+  const turn = { startedAt: 5, promptId: 'p', request: 'r' };
+  await provider.onMessage({ type: 'showSession', session: 'draft:old', turn }, page);
+  assert.deepEqual(opened, ['successor', { session: 'source', ...turn }]);
+  assert.equal(provider.clearRoutes.size, 0);
+});
 import type { Compaction, Turn, TurnOutcome } from './transcript';
 import { outcomeWithWiderChildren } from './turnrail';
 import { sessionLabelOf } from './sessionnames';
@@ -18080,7 +18104,7 @@ test('turn handoff commands validate context and preserve labels only when reque
     const sent: Array<{ host: object; message: unknown }> = [];
     const posted: unknown[] = [];
     const host = {
-      turnsByKey: new Map([['source:1', { sessionId: 'source' }]]),
+      turnsByKey: new Map<string, { sessionId: string; promptId?: string }>([['source:1', { sessionId: 'source' }]]),
       saved: {
         readerParents: {} as Record<string, string>,
         labels: { source: ['one', 'two', 'three'] },
@@ -18365,7 +18389,9 @@ test('turn handoff commands validate context and preserve labels only when reque
   );
 
   const selectedPlain = makeHost();
+  selectedPlain.host.turnsByKey.set('source:1', { sessionId: 'source', promptId: 'p' });
   selected.call(selectedPlain.host, 'selected words', 'source', 'source:1', false);
+  assert.deepEqual(selectedPlain.created[0].origin, { sessionId: 'source', turnKey: 'source:1', promptId: 'p' });
   assert.deepEqual(selectedPlain.created[0].labels, [], 'the plain selected-text action copied source labels');
   assert.deepEqual(
     labelsOf(selectedPlain.host.saved.labels, 'source'),

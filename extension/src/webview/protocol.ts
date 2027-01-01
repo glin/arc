@@ -554,13 +554,14 @@ export type PanelToHost =
   | { type: 'armSessionMenu'; session: string }
   | { type: 'armComposer' }
   | { type: 'showReaderParent'; session: string }
-  // `turn` is the turn that a link names. The host answers it with one `turnReveal`, and `stopReveal` ends it.
+  // `turn` is the turn that a link names or that a draft began from. A link always has the prompt ID. The host answers
+  // the turn with one `turnReveal`, and `stopReveal` ends it.
   | {
       type: 'showSession';
       session: string;
       parent?: true;
       responseLink?: true;
-      turn?: LinkedTurn & { request: string };
+      turn?: Pick<LinkedTurn, 'startedAt'> & Partial<LinkedTurn> & { request: string };
     }
   // `refresh` marks a post that follows a host change to the labels, not a reader opening the editor.
   | { type: 'labelEditor'; session: string; refresh?: true }
@@ -1611,19 +1612,26 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
       return isString(m.session) && m.session.length > 0 ? { type: 'showReaderParent', session: m.session } : null;
     case 'showSession': {
       const turn = m.turn && typeof m.turn === 'object' ? (m.turn as Record<string, unknown>) : null;
-      const linked =
-        turn && Number.isFinite(turn.startedAt) && isString(turn.promptId) && isString(turn.request)
-          ? { startedAt: turn.startedAt as number, promptId: turn.promptId, request: turn.request }
+      const named =
+        turn &&
+        Number.isFinite(turn.startedAt) &&
+        (isString(turn.promptId) || (turn.promptId === undefined && m.responseLink !== true)) &&
+        isString(turn.request)
+          ? {
+              startedAt: turn.startedAt as number,
+              ...(isString(turn.promptId) ? { promptId: turn.promptId } : {}),
+              request: turn.request,
+            }
           : null;
       return isString(m.session) &&
         (m.responseLink === undefined || m.responseLink === true) &&
-        (m.turn === undefined || (linked && m.responseLink === true))
+        (m.turn === undefined || named)
         ? {
             type: 'showSession',
             session: m.session,
             ...(m.parent === true ? { parent: true as const } : {}),
             ...(m.responseLink === true ? { responseLink: true as const } : {}),
-            ...(linked ? { turn: linked } : {}),
+            ...(named ? { turn: named } : {}),
           }
         : null;
     }

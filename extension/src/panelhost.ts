@@ -2560,8 +2560,9 @@ export class PanelProvider implements vscode.Disposable {
     next?: { far?: number };
   } | null = null;
   private historyGeneration = 0;
-  // The last press on a link to a turn, until its answer. A later jump of any panel ends it. `windowRead` takes the end
-  // of the wait for the window of the session, and only its first call counts.
+  // The last press on a link to a turn, or on the button of a draft that began from one, until its answer. A later jump
+  // in its panel ends it. One in another panel ends it only when that jump asks the host. `windowRead` takes the end of
+  // the wait for the window of the session, and only its first call counts.
   private turnLink: {
     host: PanelHost;
     sessionId: string;
@@ -9211,7 +9212,10 @@ export class PanelProvider implements vscode.Disposable {
       this.hostPreviousSessions?.set(owner, this.hostSessions.get(owner) ?? this.showing ?? id);
       this.hostSessions.set(owner, id);
     }
-    const origin = key === null ? null : { sessionId: session, turnKey: key };
+    const origin =
+      key === null
+        ? null
+        : { sessionId: session, turnKey: key, ...(turn?.promptId ? { promptId: turn.promptId } : {}) };
     this.createDraft(id, cwd, source.sessionId, Date.now(), profile, origin, text, readerParent);
     void this.writeDrafts();
     if (labels.length) {
@@ -24992,7 +24996,8 @@ export class PanelProvider implements vscode.Disposable {
   // Load the turn that a bookmark or a link names, in place of a running request for older turns. A far turn loads alone with its
   // page. A near turn, and a turn that later records can still change, load through the pages in order. The answer says
   // whether the turn is loaded now. No answer drops a loaded page. For a link, only a turn with the prompt ID of the link
-  // counts, and the status bar names the read.
+  // counts, and the status bar names the read. A draft can have begun from a turn without a known prompt ID, and then the
+  // start time alone names the turn.
   private async loadBookmarkedTurn(
     target: {
       session: string;
@@ -25006,7 +25011,7 @@ export class PanelProvider implements vscode.Disposable {
     const wanted = {
       key: turnKey({ sessionId, startedAt: target.startedAt }),
       promptId: target.promptId,
-      exact: link,
+      exact: link && !!target.promptId,
     };
     const foundIn = (source: SessionFile, history = this.history.get(sessionId)) =>
       loadedTurn(
@@ -25159,12 +25164,13 @@ export class PanelProvider implements vscode.Disposable {
     }
   }
 
-  // Open the session of a link to a turn and load the turn. The read waits for the window of the session, because a page
-  // of older turns joins that window. The page hears one answer for each press. A notification says why the turn did not
-  // come, unless something later ended the press, the panel shows another session, or the panel draws the read failure of
-  // the session.
+  // Open the session of a link to a turn, or of the turn where a draft began, and load the turn. The read waits for the
+  // window of the session, because a page of older turns joins that window. The page hears one answer for each press.
+  // A notification says why the turn did not come, if nothing ended the press, the panel shows the session, and it does
+  // not draw the read failure of the session. While there is no session list, only a press for a session that just
+  // started gets one. Any other press then only opens the session.
   private async openTurnLink(
-    target: { session: string; startedAt: number; promptId: string; request: string },
+    target: { session: string; startedAt: number; promptId?: string; request: string },
     host: PanelHost,
     arrivedAt?: number,
   ): Promise<void> {
@@ -25175,15 +25181,17 @@ export class PanelProvider implements vscode.Disposable {
     const own = { host, sessionId, request, windowRead };
     this.turnLink = own;
     const source = this.authoritativeCatalog?.find((candidate) => candidate.sessionId === sessionId);
+    const unlisted = this.authoritativeCatalog === null && !this.awaitingSessionRecords[sessionId];
     const work = this.selectionWorks.get(sessionId);
     const reading = !!work && !work.controller.signal.aborted;
     const held = !!source && this.cache.has(source.file) && !this.selectionFailureOf(source);
     const shown = () => (this.hostSessions.get(host) ?? this.showing) === sessionId;
-    if (!shown() || (source && !reading && !held)) this.show(sessionId, host, arrivedAt);
+    if (unlisted || !shown() || (source && !reading && !held)) this.show(sessionId, host, arrivedAt);
     else if (reading ? work.ready : held) windowRead(true);
     let outcome: TurnRevealOutcome | null = null;
-    // A session that is not listed yet has no recorded turn.
-    if (!source) outcome = 'absent';
+    // A session that just started has no recorded turn. The source of a draft can have left the list.
+    if (unlisted) outcome = null;
+    else if (!source) outcome = this.awaitingSessionRecords[sessionId] ? 'absent' : 'failed';
     else if (!(await window)) outcome = this.drawnSelectionFailure(source) ? null : 'failed';
     else if (this.turnLink === own) outcome = await this.loadBookmarkedTurn(target, true);
     if (this.turnLink === own) {
@@ -26650,7 +26658,8 @@ export class PanelProvider implements vscode.Disposable {
         ? {
             ...parsed,
             session:
-              parsed.type === 'showReaderParent' || (parsed.type === 'showSession' && parsed.responseLink === true)
+              parsed.type === 'showReaderParent' ||
+              (parsed.type === 'showSession' && (parsed.responseLink === true || parsed.turn))
                 ? resolveSessionAlias(this.sessionAliases, parsed.session)
                 : this.panelSession(parsed.session, host),
           }
@@ -27139,17 +27148,19 @@ export class PanelProvider implements vscode.Disposable {
               }
               return;
             }
+          }
+          if (msg.responseLink === true || msg.turn) {
             const route = this.clearRoutes?.get(msg.session);
             if (route) {
               route.hosts.delete(host);
               if (!route.hosts.size) this.clearRoutes.delete(msg.session);
             }
-            if (msg.turn) {
-              // The selection of a shown session can stay as it is, and then no draw ends this action.
-              if ((this.hostSessions.get(host) ?? this.showing) === msg.session) outcome = 'returned';
-              void this.openTurnLink({ session: msg.session, ...msg.turn }, host, selectionArrivedAt);
-              return;
-            }
+          }
+          if (msg.turn) {
+            // The selection of a shown session can stay as it is, and then no draw ends this action.
+            if ((this.hostSessions.get(host) ?? this.showing) === msg.session) outcome = 'returned';
+            void this.openTurnLink({ session: msg.session, ...msg.turn }, host, selectionArrivedAt);
+            return;
           }
           this.show(msg.session || null, host, selectionArrivedAt);
         },

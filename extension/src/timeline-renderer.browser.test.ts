@@ -8349,7 +8349,7 @@ test('a press bookmarks a card without opening it, and the figure lists the turn
   }
 });
 
-test('a press on a turn link of another session goes to the card, and a key before the draw keeps the page', async (t) => {
+test('a press on a turn link or the button of a draft goes to the card, and a key before the draw keeps the page', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {
     t.skip('Edge or Chrome is required');
@@ -8427,6 +8427,36 @@ test('a press on a turn link of another session goes to the card, and a key befo
       return top >= 0 && top < window.innerHeight && node.ownerDocument.scrollingElement!.scrollHeight > 800;
     });
     assert.equal(placed, true, 'the draw of the session moved the page away from the card');
+    // The button of a draft leaves with its prompt box while it has the focus, before the card of its turn comes.
+    const origin = {
+      sessionId: 's2',
+      turnKey: target.key,
+      turn: { startedAt: target.startedAt, promptId: 'p2' },
+      label: 'From another session',
+      name: 'Show the session where this draft began',
+    };
+    const composer = from.usage.composer!;
+    const draft = { ...composer, sessionId: 'draft:new', draft: 'Look at this.', origin } as typeof composer;
+    await post(page, {
+      ...from,
+      showing: 'draft:new',
+      cards: [],
+      usage: { ...from.usage, composer: draft },
+    } as Payload);
+    await page.evaluate('window.__posted.length = 0');
+    const button = page.getByRole('button', { name: origin.name, exact: true });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    const [message] = await sentOf(page, 'showSession');
+    const { request } = message.turn;
+    assert.deepEqual(message, { type: 'showSession', session: 's2', turn: { ...origin.turn, request } });
+    const source = { ...to, usage: { ...to.usage, composer: { ...composer, sessionId: 's2' } } } as Payload;
+    await post(page, { ...source, cards: cards.slice(0, 2) });
+    await button.waitFor({ state: 'detached' });
+    await answer(request);
+    await post(page, source);
+    await page.waitForFunction((key) => document.activeElement?.closest('article')?.dataset.key === key, target.key);
+    assert.deepEqual(await sentOf(page, 'stopReveal'), []);
   } finally {
     await browser.close();
   }

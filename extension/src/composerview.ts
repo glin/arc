@@ -1570,11 +1570,23 @@ export interface AskCard {
 export interface DraftOrigin {
   sessionId: string;
   turnKey: string;
+  // Absent when the host knew no prompt ID of the turn.
+  promptId?: string;
 }
 
-export interface ComposerOrigin extends DraftOrigin {
+export interface ComposerOrigin extends Pick<DraftOrigin, 'sessionId' | 'turnKey'> {
+  // The turn that a press goes to. Absent when the key names no start time, and a press then only opens the session.
+  turn?: { startedAt: number; promptId?: string };
   label: string;
   name: string;
+}
+
+function originTurn({ sessionId, turnKey, promptId }: DraftOrigin): ComposerOrigin['turn'] {
+  const startedAt = turnKey.startsWith(`${sessionId}:`) ? Number(turnKey.slice(sessionId.length + 1)) : 0;
+  // Arc records a missing start time as zero.
+  return Number.isSafeInteger(startedAt) && startedAt > 0
+    ? { startedAt, ...(promptId ? { promptId } : {}) }
+    : undefined;
 }
 
 // Compaction commands for supported agents. An unlisted agent has no compaction control.
@@ -5430,6 +5442,7 @@ export function composerView(
     picks.push(servers);
   }
   const commands = sessionCommands(state);
+  const turn = state.origin ? originTurn(state.origin) : undefined;
   return {
     agent: state.agent,
     sessionId: state.sessionId,
@@ -5440,6 +5453,7 @@ export function composerView(
       ? {
           sessionId: state.origin.sessionId,
           turnKey: state.origin.turnKey,
+          ...(turn ? { turn } : {}),
           label: 'From another session',
           name: 'Show the session where this draft began',
         }

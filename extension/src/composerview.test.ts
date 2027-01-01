@@ -6596,9 +6596,14 @@ test('the composer draws a source link as metadata rather than prompt text', () 
   assert.deepEqual(view.origin, {
     sessionId: 'source',
     turnKey: 'source:4',
+    turn: { startedAt: 4 },
     label: 'From another session',
     name: 'Show the session where this draft began',
   });
+  const turnOf = (turnKey: string, promptId?: string) =>
+    drawn({ origin: { sessionId: 'a:b', turnKey, ...(promptId ? { promptId } : {}) } }).origin?.turn;
+  assert.deepEqual(turnOf('a:b:4', 'p'), { startedAt: 4, promptId: 'p' });
+  for (const unnamed of ['a:b:0', 'a:b:', 'a:b:x', 'a:4', 'b']) assert.equal(turnOf(unnamed, 'p'), undefined, unnamed);
   assert.equal(view.draft, 'Start fresh');
   assert.doesNotMatch(view.draft, /source|source:4/);
 });

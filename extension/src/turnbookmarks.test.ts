@@ -215,6 +215,22 @@ test('a turn link lands once the host answered and the card with its prompt is d
   assert.deepEqual([went.at(-1), stopped], ['s3:5', []]);
 });
 
+test('a draft that began from a turn without a known prompt goes to the card with its start time', async () => {
+  const { jumps, went, stopped, answer, draw } = linkFixture('draft');
+  const press = (request: string) =>
+    jumps.follow({ type: 'showSession', session: 's2', turn: { startedAt: 5, request } });
+  press('a');
+  await draw('s2', { promptId: 'p' });
+  assert.deepEqual(went, [], 'a card of an unchecked file opened');
+  answer('a');
+  assert.deepEqual(went, ['s2:5']);
+  await draw('draft');
+  press('b');
+  answer('b');
+  await draw('s2', {});
+  assert.deepEqual([went, stopped], [['s2:5', 's2:5'], []]);
+});
+
 test('an act of the reader, another session or a later jump ends a turn link before and after its answer', async () => {
   type Fixture = ReturnType<typeof linkFixture>;
   const ends: [string, (fixture: Fixture) => unknown, string?][] = [

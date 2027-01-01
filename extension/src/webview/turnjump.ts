@@ -1,5 +1,5 @@
 // The jump of the page to one turn: the request to the host, its stop, and the move to the card once it is drawn.
-// A row of the bookmark list or a link to a turn starts one.
+// A row of the bookmark list, a link to a turn, or the button of a draft that began from a turn starts one.
 
 import { turnKey } from '../domain/read.ts';
 import type { TurnBookmark, TurnRevealOutcome } from '../view/bookmarks.ts';
@@ -37,9 +37,10 @@ export interface TurnJumps {
   // Ends the running jump. Then goes to a drawn card at once and returns null, after the owner heard `landed`. For
   // another turn it asks the host and returns the jump that now runs.
   start(turn: JumpTarget, owner: JumpOwner): TurnJump | null;
-  // Ends the running jump and follows the press on a link, whose message the caller sends after this call. The jump lands
-  // only on a card with the prompt ID of the link, after the host answered that the file holds the turn. The next act of
-  // the reader ends it. The host shows each failure, so nobody else hears of it.
+  // Ends the running jump and follows the press on a link or on the button of a draft, whose message the caller sends
+  // after this call. The jump lands only after the host answered that the file holds the turn, and only on a card with
+  // the prompt ID of the message. A message without one takes the card with the start time. The next act of the reader
+  // ends the jump. The host decides whether to tell the reader of a failure.
   follow(link: Extract<PanelToHost, { type: 'showSession' }>): void;
   // The reader pressed something, typed, or left the panel.
   acted(): void;
@@ -69,7 +70,7 @@ export function createTurnJumps(options: TurnJumpOptions): TurnJumps {
   interface Jump {
     turn: JumpTarget;
     request: string;
-    // Absent for a link.
+    // Absent for a jump that `follow` started.
     owner?: JumpOwner;
     loaded: boolean;
     // The page showed the session of the turn at the press, or drew it since.
@@ -90,7 +91,9 @@ export function createTurnJumps(options: TurnJumpOptions): TurnJumps {
   const land = ({ turn, owner, loaded }: Pick<Jump, 'turn' | 'owner' | 'loaded'>): boolean => {
     const key = turnKey(turn);
     const card = options.drawnCard(key);
-    if (!card || !(owner ? samePrompt(turn, card) : loaded && card.promptId === turn.promptId)) return false;
+    if (!card || !(owner || loaded) || !samePrompt(turn, card)) return false;
+    // A card without a prompt ID can be another turn than the one that the message names.
+    if (!owner && turn.promptId && !card.promptId) return false;
     running = null;
     owner?.ended('landed');
     options.goTo(key);

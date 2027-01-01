@@ -24,6 +24,7 @@ import type { QueueLiveRenderer } from './queue-live.ts';
 import type { RailRenderer } from './rail.ts';
 import type { RequestRenderer } from './requests.ts';
 import type { StatDetailRenderer } from './stat-detail.ts';
+import { jumpRequest } from './turnjump.ts';
 
 interface ComposerPresentationOptions {
   document: Document;
@@ -151,7 +152,8 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   const originNode = (origin: ComposerOrigin): HTMLElement => {
     const node = el('button', 'corigin', origin.label);
     actionable(node, origin.name, `origin:${origin.turnKey}`, () => {
-      options.sendToHost({ type: 'showSession', session: origin.sessionId });
+      const turn = origin.turn && { ...origin.turn, request: jumpRequest() };
+      options.sendToHost({ type: 'showSession', session: origin.sessionId, ...(turn ? { turn } : {}) });
     });
     return node;
   };
