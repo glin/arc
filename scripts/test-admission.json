@@ -45,8 +45,8 @@
     "matricesSha256": "ae9e11065963025e1b1247b08de5fc96bad133e72d2215c443293f47d881a122"
   },
   "extension/src/claudeplugin.test.ts": {
-    "reason": "Bundled command installation must validate real Node executables and preserve owned launchers through partial filesystem failures. An empty Claude plugin list must distinguish a valid registry at the read limit from a larger one.",
-    "cases": 91,
+    "reason": "Bundled command installation must validate real Node executables and preserve owned launchers through partial filesystem failures. An empty Claude plugin list must distinguish a valid registry at the read limit from a larger one. One added case replaces the version output of Node and starts no process.",
+    "cases": 92,
     "matricesSha256": "340d3d1b9a54b450eb75fd1c08db61b357217a98ba59a003f51632ef9d902664"
   },
   "extension/src/clauderepeated.test.ts": {
@@ -350,9 +350,9 @@
     "matricesSha256": "1501c6e1a0f2520cf58072b2569470fcef2c822e297935eb9d827042ccfad45b"
   },
   "scripts/test-lanes.test.js": {
-    "reason": "Public commands must report independent failures, block lanes with missing compilers, preserve cancellation, and reject stale or incomplete landing evidence. Direct cases guard category and admission drift. Machine load cases admit lanes by load class, serialize each heavy lane in arrival order, wait for per-lane free memory, and cap Vitest workers. One added case reads the three package manifests and starts no process. A type check must exit with a failure on a platform without a tsrs executable. One Node process covers it. One added case reads the tests workflow and the budget file and starts no process. Two added cases start one short Node process for each lane to check that a platform run fails when a package runs no tagged test. One added case reads the workflow and test files and starts no process. One added case reads the tests workflow and checks that its integration shards select every lane, and starts no process.",
-    "cases": 54,
-    "matricesSha256": "4314b6ae40bf9cc5361e5bf1efd90249c8d46bcc2d4b80d85f0758bb5985a922"
+    "reason": "Public commands must report independent failures, block lanes with missing compilers, preserve cancellation, and reject stale or incomplete landing evidence. Direct cases guard category and admission drift. Machine load cases admit lanes by load class, serialize each heavy lane in arrival order, wait for per-lane free memory, and cap Vitest workers. One added case reads the three package manifests and starts no process. A type check must exit with a failure on a platform without a tsrs executable. One Node process covers it. One added case reads the tests workflow and the budget file and starts no process. Two added cases start one short Node process for each lane to check that a platform run fails when a package runs no tagged test. One added case reads the workflow and test files and starts no process. One added case reads the tests workflow and checks that its integration shards select every lane, and starts no process. One added case reads the package manifests, the CLI build script, the CLI README and the tests workflow, and starts no process.",
+    "cases": 55,
+    "matricesSha256": "d823add70ee77d3320af26c4cdafd7214d4c2f4e30c462914ba858f2770da1bd"
   },
   "scripts/tool-scope.test.js": {
     "reason": "Real tool commands must respect repository scope and reject external configuration or stale packaged content. Three added cases run the commit hook to check the environment that Oxlint receives, missing package dependencies, and tool versions. The version case runs for borrowed tools and for linked tools. One added case compares the files of the TypeScript projects with the files of lint. It starts Git twice, tsrs once for each tsconfig.json, and Oxlint once to list files. One added case runs Oxlint once over small files to check that the platform tag rule reports each form of platform condition.",

@@ -2530,6 +2530,25 @@ test('a type check on a platform without a tsrs executable fails', { tags: ['sub
   }
 });
 
+test('the CLI requires the oldest Node version that runs its tests', () => {
+  const read = (file) => fs.readFileSync(path.join(repositoryRoot, file), 'utf8');
+  // The `node` job runs the CLI tests on the oldest version.
+  const job = read('.github/workflows/tests.yml')
+    .split(/^ {2}(?=[\w-]+:$)/m)
+    .find((block) => block.startsWith('node:'));
+  const oldest = +/^ {10}node-version: (\d+)$/m.exec(job)[1];
+  const manifest = JSON.parse(read('cli/package.json'));
+  assert.equal(manifest.engines.node, `>=${oldest}`);
+  assert.match(read('cli/build.mjs'), new RegExp(`^ {2}target: 'node${oldest}',$`, 'm'));
+  assert.match(read('cli/README.md'), new RegExp(`The installed command requires Node\\.js ${oldest} or later\\.`));
+  assert.match(read('extension/src/bundledtools.ts'), new RegExp(`^const COMMANDS_NODE_MAJOR = ${oldest};$`, 'm'));
+  // Types newer than the oldest version allow calls that it lacks.
+  for (const directory of ['', 'extension', 'cli']) {
+    const types = JSON.parse(read(path.join(directory, 'package.json'))).devDependencies['@types/node'];
+    assert.ok(+/^\^?(\d+)\./.exec(types)[1] <= oldest, `${directory || 'root'}: @types/node ${types}`);
+  }
+});
+
 test('the packages pin one exact tsrs version', () => {
   const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'));
   const versions = ['', 'extension', 'cli'].map(

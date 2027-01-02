@@ -14,7 +14,7 @@ Arc is a VS Code extension for running many Claude Code and Codex agents in para
 
 ## Install
 
-Requires Node.js 22+ and npm. On Windows, use Git Bash. Install [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli/), or both.
+Requires Node.js 22.12+ and npm. On Windows, use Git Bash. Install [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli/), or both.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/glin/arc/main/install.sh | bash

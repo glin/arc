@@ -7,7 +7,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "description": "Claude Code status line and session cost reports for Claude Code and Codex.",
   "repository": {

@@ -9,7 +9,7 @@ Agents can use Arc from the command line to:
 
 ## Install
 
-The Arc extension includes `arc` for sessions it starts and new integrated terminals. For other terminals, [build and install the standalone package](#build-from-source). The installed command requires Node.js 18 or later.
+The Arc extension includes `arc` for sessions it starts and new integrated terminals. For other terminals, [build and install the standalone package](#build-from-source). The installed command requires Node.js 22 or later.
 
 ## Session skill
 
@@ -136,7 +136,7 @@ The [CLI guide](https://github.com/glin/arc/blob/main/docs/cli.md) covers exampl
 
 ## Build from source
 
-Source builds require Node.js 20.19+ (20.x) or 22.12+. From an [Arc repository](https://github.com/glin/arc) checkout, run:
+Source builds require Node.js 22.12 or later. From an [Arc repository](https://github.com/glin/arc) checkout, run:
 
 ```sh
 npm --prefix extension install

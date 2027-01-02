@@ -20,7 +20,7 @@ await esbuild.build({
   bundle: true,
   format: 'cjs',
   platform: 'node',
-  target: 'node18',
+  target: 'node22',
   define: {
     ARC_BUILD_COMMIT: JSON.stringify(identity.sourceCommit ?? 'unknown'),
     ARC_BUILD_DIRTY: JSON.stringify(identity.dirty),

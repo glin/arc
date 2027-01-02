@@ -827,7 +827,7 @@ export class BundledTools {
   }
 
   async installCommands(runtime: string, signal: AbortSignal): Promise<string> {
-    const node = probeToolRuntime(runtime);
+    const node = probeToolRuntime(runtime, undefined, undefined, COMMANDS_NODE_MAJOR);
     return this.owned(async () => {
       this.stage();
       this.stamp();
@@ -987,8 +987,17 @@ export class BundledTools {
   }
 }
 
+// The `arc` commands run the CLI bundle. `scripts/test-lanes.test.js` keeps this equal to the CLI's minimum version.
+const COMMANDS_NODE_MAJOR = 22;
+
 // `starts` times the whole `node --version` run under the caller that it names, because the run blocks its thread.
-export function probeToolRuntime(runtime: string, environment?: NodeJS.ProcessEnv, starts?: ProcessStartSite): string {
+// Hooks run on Node 18, the default minimum.
+export function probeToolRuntime(
+  runtime: string,
+  environment?: NodeJS.ProcessEnv,
+  starts?: ProcessStartSite,
+  minimum = 18,
+): string {
   if (!path.isAbsolute(runtime) || !fs.existsSync(runtime) || !fs.statSync(runtime).isFile())
     throw new Error('Arc setup needs an absolute Node.js executable.');
   const env = environment ?? {
@@ -1011,8 +1020,8 @@ export function probeToolRuntime(runtime: string, environment?: NodeJS.ProcessEn
     starts?.recorder.processStartEnded(starts.caller, began);
   }
   const match = /^v(\d+)\.\d+\.\d+\s*$/.exec(output);
-  if (!match || Number(match[1]) < 18)
-    throw new Error('Arc setup needs Node.js 18 or later. Install Node.js, restart the editor, then retry.');
+  if (!match || Number(match[1]) < minimum)
+    throw new Error(`Arc setup needs Node.js ${minimum} or later. Install Node.js, restart the editor, then retry.`);
   return fs.realpathSync.native(runtime);
 }
 
@@ -1105,5 +1114,5 @@ export function resolveToolRuntime(
       return qualify(candidate, exactEnvironment ? env : undefined);
     }
   }
-  throw new Error('Arc setup needs Node.js 18 or later on PATH. Install Node.js, restart the editor, then retry.');
+  throw new Error('Arc setup needs Node.js 22 or later on PATH. Install Node.js, restart the editor, then retry.');
 }

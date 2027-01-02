@@ -3,6 +3,7 @@ import {
   BundledTools,
   RELEASE_RETENTION,
   ReleaseCollector,
+  probeToolRuntime,
   releaseContentId,
   resolveToolRuntime,
   scheduleReleaseCollection,
@@ -1177,6 +1178,20 @@ test(
     assert.equal(a.tools.registration(a.f.target.home)?.complete, false);
   },
 );
+
+test('command installation refuses a Node version that hooks accept', { tags: ['subprocess'] }, async () => {
+  const a = bundledFixture();
+  const spy = vi.spyOn(childProcessBuiltin, 'execFileSync').mockReturnValue('v20.20.0\n');
+  syncBuiltinESMExports();
+  try {
+    assert.equal(probeToolRuntime(process.execPath), fs.realpathSync.native(process.execPath));
+    await assert.rejects(a.tools.installCommands(process.execPath, a.f.signal), /needs Node\.js 22 or later/);
+    assert.equal(fs.existsSync(path.join(a.tools.root, 'bin')), false);
+  } finally {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
 
 test(
   'bundled installed identity mismatch remains incomplete and preserves independent CLI selection',
