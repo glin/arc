@@ -567,10 +567,10 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     document,
     hoverOpenDelayMs: FIGURE_HOVER_DELAY_MS,
     quietHint: (target) => hints.press(target),
-    // Anchors in the prompt box are no figures of a session heading or turn card, so they open at once. The layer that
+    // The next turn price and the skill marks in the prompt box open at once. The comments figure waits. The layer that
     // holds a skill mark is drawn over the prompt field with `pointer-events: none`, so the check after a delay cannot
     // find the mark.
-    hoverOpensAtOnce: (anchor) => !!anchor.closest('#composer'),
+    hoverOpensAtOnce: (anchor) => !!anchor.closest('#composer') && !anchor.classList.contains('cchip'),
     events: { document: onDocument, window: onWindow },
     placeFloat(host, anchor, bottomLimit) {
       if (anchor.closest('.cnextturn')) {

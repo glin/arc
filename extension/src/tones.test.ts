@@ -805,6 +805,7 @@ const SUBAGENT_ROW_TONES: Record<AgentState, { glyph: string; agentstate?: strin
 
 // Additional colour rules permitted around subagent rows.
 const SUBAGENT_ROW_OTHER_COLOURS = [
+  '.commentturnwhen { color: var(--idle) }',
   '#prompt { color: var(--vscode-input-foreground, var(--vscode-foreground)) }',
   '.actrow.done .actglyph { color: var(--ok) }',
   '.actrow.run.done .actglyph { color: var(--idle) }',

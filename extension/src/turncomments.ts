@@ -151,13 +151,10 @@ export function applyComment(held: readonly TurnComment[], op: unknown): TurnCom
   return normalizeComments(next);
 }
 
-export function emitComments(comments: readonly TurnComment[], sessionId: string, now: number = Date.now()): string {
-  const mine = commentsFor(comments, sessionId).sort((one, other) => one.at - other.at);
-  if (!mine.length) {
-    return '';
-  }
+// Group comments by turn in the order a prompt carries them: turns newest first by `turnAt`, comments oldest first by `at`.
+export function commentTurns(comments: readonly TurnComment[]): TurnComment[][] {
   const byTurn = new Map<string, TurnComment[]>();
-  for (const comment of mine) {
+  for (const comment of [...comments].sort((one, other) => one.at - other.at)) {
     const held = byTurn.get(comment.turnKey);
     if (held) {
       held.push(comment);
@@ -165,9 +162,12 @@ export function emitComments(comments: readonly TurnComment[], sessionId: string
       byTurn.set(comment.turnKey, [comment]);
     }
   }
-  const groups = [...byTurn.values()].sort((one, other) => other[0].turnAt - one[0].turnAt);
+  return [...byTurn.values()].sort((one, other) => other[0].turnAt - one[0].turnAt);
+}
+
+export function emitComments(comments: readonly TurnComment[], sessionId: string, now: number = Date.now()): string {
   const blocks: string[] = [];
-  for (const group of groups) {
+  for (const group of commentTurns(commentsFor(comments, sessionId))) {
     blocks.push(...turnBlock(group, now));
   }
   return blocks.join('\n\n');
@@ -198,10 +198,15 @@ export function looksLikeComments(text: string): boolean {
   return TURN_HEADING.test(text.slice(0, opening));
 }
 
-function turnBlock(group: readonly TurnComment[], now: number): string[] {
+// The headline and time that stand for one turn's group, from its newest comment.
+export function turnHead(group: readonly TurnComment[], now: number): { headline: string; when: string } {
   const newest = group[group.length - 1];
-  const when = formatWhen(newest.turnAt, now);
-  const blocks = [newest.headline ? `**${newest.headline}** (${when})` : `**${when}**`];
+  return { headline: newest.headline, when: formatWhen(newest.turnAt, now) };
+}
+
+function turnBlock(group: readonly TurnComment[], now: number): string[] {
+  const { headline, when } = turnHead(group, now);
+  const blocks = [headline ? `**${headline}** (${when})` : `**${when}**`];
   for (const comment of group) {
     const quoted = asQuote(comment.quote);
     if (quoted) {

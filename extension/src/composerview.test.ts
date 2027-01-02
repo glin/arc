@@ -32,6 +32,7 @@ import { marked } from 'marked';
 import { launcherCustomRequest, setupListing } from './view/launcher';
 import { normalizePinnedSetups, pinValues } from './domain/session-setups';
 
+import { COMMENT_CUT } from './view/comments.ts';
 import assert from 'node:assert';
 import { modelLabels } from './turnformat';
 import * as fs from 'node:fs';
@@ -102,7 +103,6 @@ import {
   queueSuccessorFailed,
   queueAfterClearRecovery,
   queueAfterAcceptedRecovery,
-  ATTACHED_DETAIL_ROWS,
   takesMidTurnPrompt,
   turnEndCompletesEveryPrompt,
   runningKey,
@@ -3513,22 +3513,61 @@ test('a session with nothing on it draws no chip at all', () => {
   assert.equal(drawn({ comments: [comment({ sessionId: 'session-2' })] }).annotations, null);
 });
 
-test('the chip hover names what is attached, and stops naming them before it runs long', () => {
-  const many = Array.from({ length: ATTACHED_DETAIL_ROWS + 3 }, (_, n) =>
-    comment({ id: `c${n}`, note: `Note number ${n} about the change.` }),
+test('the comments figure lists newest turns first, oldest comments first, as the prompt carries them', () => {
+  // Stored order differs from both orders.
+  const comments = [
+    comment({ id: 'old-late', turnAt: 1_000, at: 40, note: 'Third.' }),
+    comment({ id: 'new', turnKey: 'session-1:2000', turnAt: 2_000, at: 50, note: 'First.', headline: 'Later turn' }),
+    comment({ id: 'old-early', turnAt: 1_000, at: 10, note: 'Second.' }),
+  ];
+  const turns = drawn({ comments }).annotations?.turns ?? [];
+  assert.deepEqual(
+    turns.map((turn) => [turn.turnKey, turn.name, turn.comments.map((row) => row.id)]),
+    [
+      ['session-1:2000', 'Later turn', ['new']],
+      ['session-1:1000', 'Rewrote the reader', ['old-early', 'old-late']],
+    ],
   );
-  const chip = drawn({ comments: many }).annotations;
-  assert.equal(chip?.count, ATTACHED_DETAIL_ROWS + 3);
-  const lines = chip?.detail.split('\n') ?? [];
-  // The tooltip limits individual comments and counts the remaining entries.
+  const sent = promptToSend(composerState({ draft: '', comments }));
+  assert.deepEqual(sent.match(/First\.|Second\.|Third\./g), ['First.', 'Second.', 'Third.']);
+  assert.ok(sent.includes(`**Later turn** (${turns[0].when})`), 'the head and the prompt name different times');
+});
 
-  assert.equal(lines.length, ATTACHED_DETAIL_ROWS + 1);
-  assert.ok(lines[0].includes('Note number 0'), 'the hover does not say what is attached');
-  assert.equal(lines[ATTACHED_DETAIL_ROWS], 'and 3 more');
-  // A tooltip that lists every comment omits the remainder count.
-  const few = drawn({ comments: many.slice(0, 2) }).annotations;
-  assert.equal(few?.detail.split('\n').length, 2);
-  assert.ok(!/more/.test(few?.detail ?? ''), 'a hover that named everything still claims there is more');
+test('the comments figure lists every comment it counts, whole', () => {
+  const note = `${'A long first line. '.repeat(20)}\nA second line.`;
+  const many = Array.from({ length: 12 }, (_, n) => comment({ id: `c${n}`, note, at: n }));
+  const held = queued('wait', { commentIds: ['c0', 'c1'] });
+  const chip = drawn({ comments: many, queued: [held] }).annotations;
+  const rows = chip?.turns.flatMap((turn) => turn.comments) ?? [];
+  assert.equal(chip?.count, 10);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    many.slice(2).map((one) => one.id),
+  );
+  assert.equal(rows[0].text, note);
+});
+
+test('a turn without a headline and a comment without a quote show no empty part', () => {
+  const [turn] = drawn({ comments: [comment({ headline: '', quote: ' \n ' })] }).annotations?.turns ?? [];
+  assert.equal(turn.name, 'Turn without text');
+  assert.equal(turn.headline, '');
+  assert.deepEqual([turn.comments[0].quote, turn.comments[0].code], ['', false]);
+});
+
+test('a quote that is one fenced block loses its fence lines and keeps its code lines', () => {
+  const quoted = (quote: string) => {
+    const row = drawn({ comments: [comment({ quote })] }).annotations?.turns[0].comments[0];
+    return [row?.quote, row?.code];
+  };
+  assert.deepEqual(quoted('```ts\nconst a = 1;\n  return a;\n```'), ['const a = 1;\n  return a;', true]);
+  assert.deepEqual(quoted(`\`\`\`\nconst a = 1;${COMMENT_CUT}`), [`const a = 1;${COMMENT_CUT}`, true]);
+  const two = '```\na\n```\nwords\n```\nb\n```';
+  assert.deepEqual(quoted(two), [two, false]);
+  // A fence line with a language word cannot close the block, so it is a line of code.
+  assert.deepEqual(quoted('```md\n```ts\nconst a = 1;\n```'), ['```ts\nconst a = 1;', true]);
+  const closed = '```\na\n```  \n```ts\nb\n```';
+  assert.deepEqual(quoted(closed), [closed, false]);
+  assert.deepEqual(quoted('Words with `code`.'), ['Words with `code`.', false]);
 });
 
 test('a queued prompt keeps the same name across a repaint', () => {

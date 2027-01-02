@@ -29513,6 +29513,8 @@ const FIGURE_SIZES = [
   '.casktab { font-size: var(--t-small) }',
   '#prompt { font: inherit }',
   '#prompt { font-size: 0.95em }',
+  '.cchip { font: inherit }',
+  '.cchip { font-size: var(--t-small) }',
   '.cfile { font-size: var(--t-small) }',
   '.ckind { font-size: 0.9em }',
   '.cfileremove { font: inherit }',
@@ -47080,7 +47082,7 @@ const BOX_USERS: Record<string, (h: Awaited<ReturnType<typeof unreadPrompts>>) =
   },
   'a comment': ({ provider }) => {
     const source = provider.stateFor;
-    provider.stateFor = () => ({ ...source(), comments: [{ id: 'c1', sessionId: 'source', note: 'why?' }] });
+    provider.stateFor = () => ({ ...source(), comments: [{ id: 'c1', sessionId: 'source', quote: '', note: 'why?' }] });
   },
   'a running /fast': ({ provider }) => (provider.fastToggles = new Map([['source', 1]])),
   'a running /rename': ({ provider }) => provider.typedRenames.set('source', 3),

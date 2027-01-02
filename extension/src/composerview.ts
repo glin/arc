@@ -140,7 +140,9 @@ import {
   canonicalPriceTier,
 } from './pricing';
 import { CACHE_SPAN_MINIMUM_SECONDS } from './view/time';
-import { looksLikeComments } from './turncomments';
+import { fencedCode, type CommentTurnView } from './view/comments.ts';
+import { BOOKMARK_WORDS } from './view/bookmarks.ts';
+import { commentTurns, looksLikeComments, turnHead } from './turncomments';
 // `transcript.ts` describes tool input for both turn cards and permission requests.
 // Re-export the shared description for request presentation.
 import { describeToolInput, firstLine } from './transcript';
@@ -1252,8 +1254,8 @@ export interface ComposerAnnotations {
   label: string;
   // The accessible name includes the count and how the prompt includes the comments.
   name: string;
-  // The figure's hint names the attached comments.
-  detail: string;
+  // The attached comments for the figure's popover, in the order the prompt carries them.
+  turns: CommentTurnView[];
   control: string;
 }
 
@@ -3944,34 +3946,45 @@ export function agentPromptToSend(state: ComposerState, now?: number): AgentProm
   return { text: promptToSend(state, now), assets: [...(state.assets ?? [])] };
 }
 
-// Maximum comments listed individually in the attachment detail. Summarize the remaining count on one line.
-export const ATTACHED_DETAIL_ROWS = 5;
-
 // Visible label for the attached comment count.
 function attachedLabel(count: number): string {
   return `${count} ${count === 1 ? 'comment' : 'comments'}`;
 }
 
 // Omit the comments chip when the active submission has no comments.
-function annotationChip(state: ComposerState): ComposerAnnotations | null {
+function annotationChip(state: ComposerState, now: number): ComposerAnnotations | null {
   const mine = commentsForActiveSubmission(state);
   if (!mine.length) {
     return null;
   }
   const label = attachedLabel(mine.length);
-  const lines = mine.slice(0, ATTACHED_DETAIL_ROWS).map((comment) => oneLine(comment.note));
-  if (mine.length > ATTACHED_DETAIL_ROWS) {
-    lines.push(`and ${mine.length - ATTACHED_DETAIL_ROWS} more`);
-  }
   const one = mine.length === 1;
   return {
     count: mine.length,
     label,
     // The accessible name explains that sending clears the attached comments from their turns.
     name: `${label} ${one ? 'goes' : 'go'} out with this prompt and ${one ? 'is' : 'are'} cleared from the turns afterwards`,
-    detail: lines.join('\n'),
+    turns: commentTurns(mine).map((group) => {
+      const head = turnHead(group, now);
+      return {
+        turnKey: group[0].turnKey,
+        name: head.headline || BOOKMARK_WORDS.untitled,
+        ...head,
+        comments: group.map(commentRow),
+      };
+    }),
     control: 'attachments',
   };
+}
+
+function commentRow(comment: TurnComment): CommentTurnView['comments'][number] {
+  // Blank lines around a quote and a quote of blank space are left out, as the prompt leaves them out.
+  const quote = comment.quote
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\s*\n/, '')
+    .trimEnd();
+  const code = fencedCode(quote);
+  return { id: comment.id, quote: code ?? quote, code: code !== null, text: comment.note };
 }
 
 function composerFile(
@@ -5497,7 +5510,7 @@ export function composerView(
     claudeSkills: state.claudeSkills,
     completionName: `Completions available for ${name}`,
     box: composerBox(state, name, commands.length > 0),
-    annotations: annotationChip(state),
+    annotations: annotationChip(state, now),
     files: composerFiles(state),
     notice: state.notice ?? null,
     filePendingName: 'Files are still being attached. Wait before sending this prompt.',

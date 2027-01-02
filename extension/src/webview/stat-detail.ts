@@ -7,6 +7,7 @@ import {
   type CacheHitDetail,
   type ContextReading,
 } from '../view/stat-detail.ts';
+import type { CommentTurnView } from '../view/comments.ts';
 import { ARRIVAL_WORD, NO_BREAK_SPACE } from '../view/card-presentation.ts';
 import type { DetailRows } from './card-rows.ts';
 import { drawContextDetail, drawContextHead, showIdleChoice, type ContextDetailView } from './context-detail.ts';
@@ -155,7 +156,10 @@ export interface StatDetailList {
     | 'agents'
     | 'dispatched'
     | 'commits'
-    | 'bookmarks';
+    | 'bookmarks'
+    | 'comments';
+  // The comments attached to the prompt, drawn by the `comments` layout. `name` names the dialog.
+  comments?: { name: string; turns: CommentTurnView[] };
   // Declare entry actions. Draw their buttons whenever the popover is shown.
   // Actions select the dialog role and disclosure attributes for the anchor.
   actions?: boolean;
@@ -233,6 +237,8 @@ export interface StatDetailRenderer {
   readonly element: HTMLElement;
   // Treat a nested instance as part of this popover for pointer, focus, and dismissal.
   attachNested(nested: StatDetailRenderer): void;
+  // Place an open comments popover again after its figure may have moved. It does nothing for any other popover.
+  placeComments(): void;
   // Pin the current popover without changing its anchor. Clear focus return to avoid targeting a hidden outer popover.
   pinCurrent(): void;
   // A press-only anchor opens its popover pinned on a press, and a hover or focus opens nothing.
@@ -895,6 +901,27 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       false,
     );
   };
+  // One section for each turn: a head that stays while its rows scroll, then each comment under the words it quotes.
+  // The words are the reader's and the agent's own, so they go in as text.
+  const drawComments = (turns: CommentTurnView[]) => {
+    for (const turn of turns) {
+      const section = el('div', 'commentturn');
+      const head = el('div', 'commentturnhead');
+      const name = el('span', 'commentturnname', turn.name);
+      if (turn.headline) name.title = turn.headline;
+      head.append(name, ' ', el('span', 'commentturnwhen', turn.when));
+      const list = el('ul', 'commentrows');
+      list.setAttribute('role', 'list');
+      for (const comment of turn.comments) {
+        const row = el('li', 'commentrow');
+        if (comment.quote) row.append(el('div', comment.code ? 'notequote commentcode' : 'notequote', comment.quote));
+        row.append(el('div', 'notetext', comment.text));
+        list.append(row);
+      }
+      section.append(head, list);
+      pop.appendChild(section);
+    }
+  };
   const drawInto = (value: ResolvedDetailValue, withActions: boolean) => {
     const { detail, detailList: listValue } = value;
     if (rowsHost) {
@@ -928,16 +955,22 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     // Record rows accept pointer input even when the popover is unpinned.
     pop.classList.toggle('chippop-rows', !!listValue?.rows);
     pop.classList.toggle('chippop-files', listValue?.rows?.kind === 'files');
+    // Every figure shares this box, so it goes back to the top before it stops showing comments.
+    if (pop.classList.contains('chippop-comments') && listValue?.layout !== 'comments') pop.scrollTop = 0;
     pop.classList.toggle('chippop-agents', listValue?.layout === 'agents' || listValue?.layout === 'dispatched');
     pop.classList.toggle('chippop-commits', listValue?.layout === 'commits');
     pop.classList.toggle('chippop-bookmarks', listValue?.layout === 'bookmarks');
+    pop.classList.toggle('chippop-comments', listValue?.layout === 'comments');
     drawnPrint = value.print;
     drawnActions = withActions;
     breakdownIds = [];
     // Declared actions or notes select the dialog role. Other lists use the tooltip role.
     const dialog = withActions || isDialogList(listValue);
     pop.setAttribute('role', dialog ? 'dialog' : 'tooltip');
-    if (dialog && listValue?.heading) {
+    if (listValue?.comments) {
+      pop.setAttribute('aria-label', listValue.comments.name);
+      pop.removeAttribute('aria-labelledby');
+    } else if (dialog && listValue?.heading) {
       // Include the heading label and its string value in the dialog's accessible name.
       const figure = typeof listValue.heading.value === 'string' ? listValue.heading.value : null;
       pop.setAttribute(
@@ -987,6 +1020,10 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
         drawCost(listValue.cost);
         (listValue.footer || []).forEach((line, at) => appendFoot(line, at, 'chippopfoot'));
         appendNotes(listValue.notes);
+        return;
+      }
+      if (listValue.comments) {
+        drawComments(listValue.comments.turns);
         return;
       }
       // Lead lines wear the name form, so a press or a first line keeps the regular weight.
@@ -1099,10 +1136,16 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     const place = row === undefined ? -1 : [...pop.querySelectorAll(`[data-${column}]`)].indexOf(held!);
     // Removing a focused row or action resets the scroll position, so a list of rows takes its own back.
     const scrolled = drawnPrint === null ? 0 : pop.scrollTop;
+    // The comments box takes the focus itself when it overflows, and a redraw drops the tabindex that holds it.
+    const boxed = held === pop && pop.classList.contains('chippop-comments');
     redrawing = true;
     try {
       drawInto(value, withActions);
-      if (scrolled && pop.matches('.chippop-files, .chippop-bookmarks')) pop.scrollTop = scrolled;
+      if (scrolled && pop.matches('.chippop-files, .chippop-bookmarks, .chippop-comments')) pop.scrollTop = scrolled;
+      if (boxed) {
+        pop.tabIndex = -1;
+        pop.focus({ preventScroll: true });
+      }
       if (focused) {
         const target = pop.querySelector<HTMLElement>(focused) ?? pop.querySelector<HTMLElement>('.context-now') ?? pop;
         if (target === pop) pop.tabIndex = -1;
@@ -1158,8 +1201,13 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     );
   };
   const place = (node: HTMLElement) => {
-    const bottom = view.innerHeight - FLOAT_EDGE;
-    if (costFigure(node)) {
+    let bottom = view.innerHeight - FLOAT_EDGE;
+    if (pop.classList.contains('chippop-comments')) {
+      // The comments popover opens above its figure, never over the prompt under it, and stops at the room there.
+      bottom = node.getBoundingClientRect().top;
+      const room = bottom - FLOAT_GAP - FLOAT_EDGE;
+      pop.style.maxHeight = `${Math.max(0, Math.min(room, 0.7 * view.innerHeight, 520))}px`;
+    } else if (costFigure(node)) {
       const rect = node.getBoundingClientRect();
       const room = Math.max(bottom - rect.bottom - FLOAT_GAP, rect.top - FLOAT_GAP - FLOAT_EDGE);
       pop.style.maxHeight = `${Math.max(room, Math.min(0.7 * view.innerHeight, 520))}px`;
@@ -1188,6 +1236,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       moreOpen = false;
     }
     anchor = node;
+    const opening = drawnPrint === null;
     // Draw available actions on hover as well as when pinned.
     const withActions = !!value.detailList?.actions;
     if (value.print !== drawnPrint || withActions !== drawnActions) {
@@ -1206,6 +1255,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
     }
     pop.hidden = false;
     place(node);
+    // The box keeps its scroll position while hidden, so a newly opened comments popover starts at its first comment.
+    if (opening && value.detailList?.comments) pop.scrollTop = 0;
   };
   const hide = (node: HTMLElement | null, force = false, refocus = false) => {
     cancelHoverOpen(node);
@@ -1235,6 +1286,8 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
       if (options.actionAnchor) prior.removeAttribute('aria-pressed');
       else prior.setAttribute('aria-pressed', 'false');
     }
+    // A hidden box takes no scroll position, so the comments give theirs up first.
+    if (pop.classList.contains('chippop-comments')) pop.scrollTop = 0;
     pop.hidden = true;
     options.onClose?.();
     pop.classList.remove('pinned');
@@ -1484,7 +1537,7 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
   // It can also wrap the total or the action of a file list.
   const onResize = () => {
     if (!anchor || pop.hidden) return;
-    if (costFigure(anchor)) place(anchor);
+    if (costFigure(anchor) || pop.classList.contains('chippop-comments')) place(anchor);
     else {
       measurePinned();
       markCover(anchor);
@@ -1705,6 +1758,9 @@ export function createStatDetailRenderer(options: StatDetailRendererOptions): St
 
   return {
     element: pop,
+    placeComments() {
+      if (anchor && !pop.hidden && pop.classList.contains('chippop-comments')) place(anchor);
+    },
     dismissWithin(within) {
       if (hoverOpen && within.contains(hoverOpen.node)) cancelHoverOpen();
       if (!anchor || !within.contains(anchor)) return false;

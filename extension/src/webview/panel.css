@@ -3003,7 +3003,7 @@ body.vscode-high-contrast-light :is(pre code, code:not(pre code) .cmark:not(.dul
   color: var(--idle);
   font-size: var(--t-small);
 }
-/* What one of the reader's own comments looks like in the list a mark opens. */
+/* What one of the reader's own comments looks like in the list a mark opens and in the popover of the comments figure. */
 .notequote {
   color: var(--idle);
   font-size: 0.83em;
@@ -3984,9 +3984,8 @@ details[open] > summary > .foldmark > .shut {
   outline-offset: -1px;
 }
 
-/* What rides out with the prompt: the comments the reader left on this session's turns.
-   Counted rather than listed, because the reader wrote them and needs to know they are still
-   attached, not to read them again. */
+/* What rides out with the prompt: the comments the reader left on this session's turns, and the comments a draft
+   carries from its source session. The figure counts them, and its popover lists them. */
 .cchips {
   display: flex;
   flex-wrap: wrap;
@@ -4003,7 +4002,8 @@ details[open] > summary > .foldmark > .shut {
   border-radius: 9px;
   background: var(--chipbg);
 }
-.cchip:hover {
+.cchip:hover,
+.cchip[aria-expanded='true'] {
   border-color: var(--vscode-focusBorder);
 }
 
@@ -4525,8 +4525,8 @@ summary:hover code:not(a code) {
 
    Stat details keep the line structure the extension sent instead of being flattened into
    the browser's narrow native title bubble. A detail that draws the turn's record takes the
-   pointer, so the reader crosses the gap from the chip onto a row. Every other detail ignores
-   the pointer until a press pins it, so the control under it stays pressable where the drawing
+   pointer, so the reader crosses the gap from the chip onto a row. The comments popover takes it, so the
+   reader can scroll it. Every other detail ignores the pointer until a press pins it, so the control under it stays pressable where the drawing
    lands over its own anchor. A detail with a Context head takes the pointer too, for the hovers on
    its head, unless the drawing covers its own anchor. A popover that the pointer is already on keeps taking it. A press pins any of them and lets the reader select its text.
 
@@ -4577,6 +4577,65 @@ summary:hover code:not(a code) {
 .chippop:has(> .popmainhead):not(.covers-anchor),
 .chippop.pinned {
   pointer-events: auto;
+}
+/* The comments attached to the prompt: a head for each turn, then each comment under the words it quotes. It is as wide
+   as its longest line within its limits, takes the pointer so the reader can scroll it, and holds no control. */
+.chippop.chippop-comments {
+  width: max-content;
+  min-width: min(16em, calc(100vw - 12px));
+  max-width: min(36em, calc(100vw - 12px));
+  padding: 0 12px 4px;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+.commentturn + .commentturn {
+  margin-top: 6px;
+}
+.commentturnhead {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0 6px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+}
+.commentturnname {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+}
+.commentturnwhen {
+  flex: none;
+  color: var(--idle);
+  font-variant-numeric: tabular-nums;
+}
+.commentrows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.commentrow {
+  padding: 7px 0 8px;
+}
+.commentrow + .commentrow {
+  border-top: 1px solid var(--edge);
+}
+.commentrow .notequote {
+  padding-left: 0.692em;
+  border-left: 2px solid var(--edge);
+}
+.commentrow .notequote + .notetext {
+  margin-top: 4px;
+}
+.commentrow .notequote.commentcode {
+  font-family: var(--vscode-editor-font-family);
 }
 /* The hint box has a layer of its own above every popover, so a hint whose control sits inside
    one never draws under it, whatever their order in the body. No other z-index in this sheet

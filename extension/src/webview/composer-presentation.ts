@@ -141,13 +141,34 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
   let resizePointerId: number | null = null;
   let cancelResize: (() => void) | null = null;
 
-  const chipsNode = (annotations: ComposerAnnotations): HTMLElement => {
-    const node = el('div', 'cchips');
-    const chip = el('span', 'cchip', annotations.label);
-    chip.title = annotations.detail;
+  // A redraw of the same session keeps the figure, so its open popover keeps its place and focus.
+  const drawChips = (slot: HTMLElement, annotations: ComposerAnnotations | null, sessionId: string) => {
+    if (!annotations) {
+      slot.replaceChildren();
+      return;
+    }
+    let chip = slot.querySelector<HTMLButtonElement>('.cchip');
+    if (chip?.dataset.session !== sessionId) {
+      chip = el('button', 'cchip');
+      chip.type = 'button';
+      chip.dataset.session = sessionId;
+      const node = el('div', 'cchips');
+      node.append(chip);
+      slot.replaceChildren(node);
+    }
+    chip.textContent = annotations.label;
     chip.setAttribute('aria-label', annotations.name);
-    node.append(chip);
-    return node;
+    statDetails.connect(
+      chip,
+      null,
+      {
+        layout: 'comments',
+        actions: true,
+        comments: { name: annotations.label, turns: annotations.turns },
+        entries: [],
+      },
+      true,
+    );
   };
   const originNode = (origin: ComposerOrigin): HTMLElement => {
     const node = el('button', 'corigin', origin.label);
@@ -438,6 +459,8 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
     if (style.getPropertyValue('--foot-height') !== foot) {
       style.setProperty('--foot-height', foot);
     }
+    // The comments figure moves with the parts of the prompt box around it.
+    statDetails.placeComments();
   };
   const place = () => {
     const wide = rail.visible();
@@ -624,14 +647,12 @@ export function createComposerPresentation(options: ComposerPresentationOptions)
       const inFoot = active && (composerBox.contains(active) || controls.contains(active));
       const held = inFoot ? active.dataset.control : null;
       for (const [name, slot] of Object.entries(composer.slots)) {
-        if (!['asks', 'picks', 'files', 'notice'].includes(name)) {
+        if (!['annotations', 'asks', 'picks', 'files', 'notice'].includes(name)) {
           slot.replaceChildren();
         }
       }
+      drawChips(composer.slots.annotations, view?.annotations ?? null, view?.sessionId ?? '');
       if (view) {
-        if (view.annotations) {
-          composer.slots.annotations.append(chipsNode(view.annotations));
-        }
         if (view.draftTag) {
           composer.slots.draftTag.append(draftTagNode(view.draftTag));
         }

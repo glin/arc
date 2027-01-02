@@ -5413,6 +5413,87 @@ test('the send chord inside a comment editor saves the comment and sends nothing
   }
 });
 
+test(
+  'an open comments popover keeps its scroll and focus through a redraw and leaves with its figure',
+  {
+    timeout: 60_000,
+  },
+  async (t) => {
+    const browser = await browserOrNone();
+    if (!browser) {
+      t.skip('no Edge, Chrome or bundled Chromium on this machine, so nothing was measured');
+      return;
+    }
+    try {
+      const page = await browser.newPage();
+      await page.setContent(themed(pageHtml(), 'dark'));
+      const payload = renderPayload();
+      const publish = async (count: number, running = false) => {
+        const comments = Array.from({ length: count }, (_, n) => ({
+          id: `c${n}`,
+          sessionId: 's1',
+          turnKey: 's1:1000',
+          part: 'summary' as const,
+          quote: 'the function it named',
+          note: `Comment ${n}\n${'another line\n'.repeat(6)}`,
+          headline: 'Rewrote the reader',
+          sessionTitle: 'A session',
+          turnAt: 1000,
+          at: 2000 + n,
+        }));
+        payload.usage = usageWith(payload, composerView({ ...COMPOSER, comments, running }, Date.now())!);
+        await post(page, payload);
+      };
+      await publish(8);
+      const figure = page.locator('.cchip');
+      await figure.focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('ArrowDown');
+      const popover = page.locator('#chippop');
+      await popover.evaluate((node) => (node.scrollTop = 120));
+      const held = () =>
+        popover.evaluate((node) => [node.scrollTop, node === document.activeElement, node.childElementCount > 0]);
+      assert.deepEqual(await held(), [120, true, true]);
+      // A change elsewhere in the prompt box draws its parts again.
+      await publish(8, true);
+      assert.deepEqual(await held(), [120, true, true]);
+      await publish(9, true);
+      await popover.getByText('Comment 8').waitFor({ state: 'attached' });
+      assert.deepEqual(await held(), [120, true, true]);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Enter');
+      assert.equal(await popover.evaluate((node) => node.scrollTop), 0);
+      // Another figure's popover in the same box starts at its own top, after Escape and on a direct move. The style
+      // makes both long enough to scroll, and keeps the comments box off the figure the pointer goes to.
+      await page.addStyleTag({
+        content: '.chippop { max-height: 20px !important } .chippop-comments { max-height: 140px !important }',
+      });
+      const other = page.locator('button.statdetail[data-metric="cost"]').first();
+      const otherTop = async (reach: 'focus' | 'hover') => {
+        await other[reach]();
+        await popover.and(page.locator(':not(.chippop-comments)')).waitFor();
+        return popover.evaluate((node) => node.scrollTop);
+      };
+      await popover.evaluate((node) => (node.scrollTop = 120));
+      await page.keyboard.press('Escape');
+      assert.equal(await otherTop('focus'), 0);
+      await page.keyboard.press('Escape');
+      await figure.focus();
+      await popover.getByText('Comment 8').waitFor();
+      await popover.evaluate((node) => (node.scrollTop = 120));
+      // The pointer moves to the other figure without closing the box first.
+      assert.equal(await otherTop('hover'), 0);
+      await page.mouse.move(0, 0);
+      await figure.focus();
+      await publish(0, true);
+      await popover.waitFor({ state: 'hidden' });
+      assert.equal(await figure.count(), 0);
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 test('the send chord sends the first comment of a session before the host answers', { timeout: 60_000 }, async (t) => {
   const browser = await browserOrNone();
   if (!browser) {

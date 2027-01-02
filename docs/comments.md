@@ -52,6 +52,10 @@ Switching sessions closes the departing session's comment box or comment list. O
 
 `sweepSource` and `drawnMarks` in `webview/comments.ts` own annotation invalidation. Arc waits to redraw marks while the reader uses the list. It keeps waiting while the reader selects card text. Escape, Save, Cancel, and Delete update marks before returning focus. A mark whose middle is at or below the cut of a bounded Activity message is hidden. It takes no focus or press, and screen readers skip it. `Show all` shows it again. `clipFocus` in `webview/card.ts` applies this rule each time it measures the message or Arc redraws the marks. Folding a message keeps its comments saved and in the comment count. When an open comment list's mark is hidden, by the cut or by a section or card that closes, the list closes and keeps its unsaved edits. Focus on the mark or in the list then follows the next rule. Focus returns to a visible mark on the same line, then the nearest visible mark, then the nearest visible control. Focus restoration never scrolls the panel.
 
+## The comments figure
+
+The figure above the Prompt box counts the comments that the next prompt carries. Its popover opens above it and lists each of them whole. It has one head for each turn, with the headline and time that the prompt gives that turn, in the order the prompt uses: turns newest first and comments oldest first. A turn without a headline reads `Turn without text`. A head takes up to two lines and stays at the top of the box while its comments scroll. Each comment stands under the words it quotes, with its line breaks. A quote that is one fenced code block shows in the editor font without its fence lines. The popover has no button. It redraws when its comments change and closes when the figure leaves.
+
 ## Sending comments
 
 `emitComments` groups unsent comments for the selected session and formats them as ordinary reader text beneath the prompt. Queue and draft claims keep stable comment ids. Prompt assembly creates temporary delivery copies when a reset moved the payload to a successor session.

@@ -117,8 +117,31 @@ function flattened(text: string): string {
 // The words inside the outer fence of a quote or block. A saved quote that is cut loses its closing fence.
 export function fencedWords(quote: string): string | null {
   const cut = quote.endsWith(COMMENT_CUT) ? quote.slice(0, -COMMENT_CUT.length) : quote;
-  const code = /^```[^`\n]*\n([\s\S]*?)(?:\n`{1,3})?$/.exec(cut)?.[1];
+  const code = FENCED.exec(cut)?.[1];
   return code === undefined ? null : flattened(code);
+}
+
+// The code of a quote that is one fenced block, with its lines kept and without the fence lines and language word.
+// A cut quote keeps its cut mark. A quote whose block closes before its end is not one block.
+export function fencedCode(quote: string): string | null {
+  const cut = quote.endsWith(COMMENT_CUT);
+  const code = FENCED.exec(cut ? quote.slice(0, -COMMENT_CUT.length) : quote)?.[1];
+  // Only a closing fence line, with nothing but blanks after its backticks, ends the block early.
+  if (code === undefined || /^ {0,3}`{3,}[ \t]*$/m.test(code)) return null;
+  return cut ? `${code}${COMMENT_CUT}` : code;
+}
+
+const FENCED = /^```[^`\n]*\n([\s\S]*?)(?:\n`{1,3})?$/;
+
+// The comments of one turn as the popover of the comments figure lists them.
+export interface CommentTurnView {
+  turnKey: string;
+  // The words of the turn's head: its headline, or the words for a turn without one.
+  name: string;
+  // The whole headline, for the hover on a name that the head cuts. Empty when the turn has none.
+  headline: string;
+  when: string;
+  comments: { id: string; quote: string; code: boolean; text: string }[];
 }
 
 function startsIn(block: string, next: string, quote: string): boolean {
