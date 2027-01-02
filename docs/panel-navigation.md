@@ -14,6 +14,14 @@ Mouse buttons four and five, the editor's Go Back and Go Forward chords, and the
 
 The webview cancels both mouse press and release events because workbench listeners do not receive them. Honor `workbench.editor.mouseBackForwardToNavigate`. Navigation presses also close open menus and pinned floats.
 
+## Reading position
+
+The timelines of all sessions scroll one page. When the page shows another session, it keeps the card and the visible rows where the reader left the earlier one. On the way back, the first draw that holds that card puts the same row at the same distance below the controls or session heading that cover the top of the window, also when new turns or replies arrived. When none of its rows is drawn any more, the top of the card returns to its own distance instead. A row or card that would then stand outside the view goes to the top of the view. The list, links, Back and Forward, drafts, and a selection by the host all follow this rule.
+
+A session opens at the top when the page has not shown it, when the reader left it at the top, or when its card is no longer drawn. Arc does not load older turns to find the card. A session also opens at the top when only search results, or live work without a recorded turn, were in view as the reader left it.
+
+A position waits while the newest turns of its session load. After that, a draw of other cards without that card drops it, and a draw without any card keeps it. A press, a key other than a modifier key alone, or a new turn of the wheel before the card also drops it. A turn link or **From another session** goes to its turn without showing the position first. When the reader leaves a session before it shows a card, its earlier position stays. Each panel page keeps its own positions until it closes or reloads.
+
 ## Bookmarks
 
 The bookmark button of a turn card sets or removes a bookmark without opening the card or marking it read. A read-only export, a live card and a compaction do not draw it. The icon is filled while the turn is bookmarked and an outline otherwise. A bookmark does not mark a card with the same start time and another prompt ID, and a bookmark set on that card replaces it. The saved panel state holds them, and every open panel shows the same list. Reset Panel State keeps them.

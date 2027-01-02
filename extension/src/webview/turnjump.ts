@@ -42,12 +42,16 @@ export interface TurnJumps {
   // the prompt ID of the message. A message without one takes the card with the start time. The next act of the reader
   // ends the jump. The host decides whether to tell the reader of a failure.
   follow(link: Extract<PanelToHost, { type: 'showSession' }>): void;
+  // Whether a jump from a link or a draft runs whose session the page has not shown. The ID of that session can differ
+  // from the one in the link.
+  leaving(): boolean;
   // The reader pressed something, typed, or left the panel.
   acted(): void;
-  // The reader pressed this `KeyboardEvent.key`. A modifier key alone is no act.
-  typed(key: string): void;
-  // The wheel turned at this event time. Events that go on from before a press are no new act.
-  wheeled(at: number): void;
+  // The reader pressed this `KeyboardEvent.key`. Returns whether it is an act, which a modifier key alone is not.
+  typed(key: string): boolean;
+  // The wheel turned at this event time. Returns whether it is a new act, which events that go on from before a press
+  // are not.
+  wheeled(at: number): boolean;
   // The timeline drew its cards.
   drawn(): void;
   answered(answer: { session: string; request: string; outcome: TurnRevealOutcome }): void;
@@ -122,13 +126,18 @@ export function createTurnJumps(options: TurnJumpOptions): TurnJumps {
       const reached = options.showing() === session;
       running = { turn: { sessionId: session, startedAt, promptId }, request, loaded: false, reached };
     },
+    leaving: () => !!running && !running.owner && !running.reached,
     acted,
     typed(key) {
-      if (!MODIFIER_KEYS.has(key)) acted();
+      const act = !MODIFIER_KEYS.has(key);
+      if (act) acted();
+      return act;
     },
     wheeled(at) {
-      if (at - lastWheel >= WHEEL_REST_MS) acted();
+      const act = at - lastWheel >= WHEEL_REST_MS;
+      if (act) acted();
       lastWheel = at;
+      return act;
     },
     drawn() {
       // The caller restores the place of the reader after this call, so the jump moves the page after that.

@@ -65,6 +65,8 @@ export interface TimelineView {
   transient?: { id: string; title?: string } | null;
   // The key of the card that follows turns that are not loaded. The footers then stand before it.
   gap?: string;
+  // The newest turns of the session still load, so its cards can lack some that come later.
+  loading?: boolean;
 }
 
 interface TimelineRendererOptions {
@@ -914,30 +916,44 @@ function sessionsOf(
   }));
 }
 
+// Each `top` is a window coordinate. In the place of a session it is the distance to the top of the uncovered area.
 interface ReadingAnchor {
   key: string;
   top: number;
   // The rows, their opened text and the response blocks that the reader sees, topmost first. None when the top of the
   // card shows.
-  rows: { node: HTMLElement; id?: string; top: number }[];
+  rows: ReadingRow[];
+}
+
+interface ReadingRow {
+  // Absent in the place of a session that the page no longer shows.
+  node?: HTMLElement;
+  // The row or the text that it opens, or the reply that holds the block. A lone response has none.
+  id?: string;
+  // The number of the reply in its turn, and of the block in the reply.
+  block?: { reply: number; index: number };
+  top: number;
 }
 
 // A row keeps its id when a draw rebuilds it, and so does the text that it opens.
-const placeId = (node: HTMLElement): string | undefined =>
-  node.matches('.actfull') ? node.id : node.matches('.actrow') ? node.dataset.row : undefined;
+const placeId = (node: HTMLElement): string | undefined => (node.matches('.actfull') ? node.id : node.dataset.row);
 
-// A reply moves from the top of the response to a bubble, which rebuilds its blocks. Finds the same block there, or the
-// whole reply when its bound cuts the block off.
-const movedBlock = (host: HTMLElement, block: HTMLElement): HTMLElement | undefined => {
-  const reply = block.parentElement;
-  const moved = Array.from(host.querySelectorAll<HTMLElement>('.said .summary')).find(
-    (text) => text.textContent === reply?.textContent,
-  );
-  const found = reply && (moved?.children[Array.from(reply.children).indexOf(block)] as HTMLElement | undefined);
-  const bubble = found?.closest<HTMLElement>('.said');
-  if (!found || !bubble) return undefined;
-  const cut = bubble.querySelector('.saidtext')!.getBoundingClientRect().bottom;
-  return found.getBoundingClientRect().top >= cut ? bubble : found;
+// A later reply moves the blocks of the newest one from the top of the response to a bubble. Finds the same block, or
+// the whole bubble when its bound cuts the block off. A reply whose id changed, or that had none, keeps its number.
+const drawnBlock = (
+  host: HTMLElement,
+  drawn: ReadonlyMap<string | undefined, HTMLElement>,
+  replies: CardView['replies'] = [],
+  { id, block }: ReadingRow,
+): HTMLElement | undefined => {
+  const known = replies.findIndex((reply) => reply.id === id);
+  const at = known < 0 ? block!.reply : known;
+  const blockOf = (reply: HTMLElement | null) => reply?.children[block!.index] as HTMLElement | undefined;
+  if (at >= replies.length - 1) return blockOf(host.querySelector('.sec > .summary'));
+  const bubble = drawn.get(replies[at].id);
+  const found = bubble && blockOf(bubble.querySelector('.saidtext > .summary'));
+  const cut = found?.closest('.saidtext')!.getBoundingClientRect().bottom;
+  return found && found.getBoundingClientRect().top < cut! ? found : bubble;
 };
 
 interface SelectionPoint {
@@ -980,6 +996,12 @@ function pointAt(document: Document, host: HTMLElement, offset: number): { node:
 
 export interface TimelineRenderer {
   settled(): boolean;
+  // The next draw shows this session. When the page showed another one, this keeps the place of the reader there and
+  // goes to the top. The first draw that holds the card of the place of this session then returns to it, unless a jump
+  // takes the reader to a turn.
+  enter(session: string | null, jumping: boolean): void;
+  // The reader pressed, typed or scrolled, which drops a place that no draw reached yet.
+  acted(): void;
   refreshLayout(): void;
   drawRowContext(session: string): void;
   // Opens or closes every shown turn of a drawn session, the way a Shift press on its turn head does.
@@ -1062,6 +1084,11 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   let sessionRows: ReadonlyMap<string, SessionRow> = new Map();
   let latest: TimelineView | null = null;
   let renderedShowing: string | null | undefined;
+  // Where the reader left each session, for the life of the page. A session whose loaded cards show has none.
+  const places = new Map<string | null | undefined, ReadingAnchor>();
+  let entered: string | null | undefined;
+  // The place of the entered session waits for a draw that holds its card.
+  let placeWaits = false;
   // Keep replacement views and card updates separately so Activity updates cannot discard pending search results.
   let pendingView: (() => void) | null = null;
   let pendingViewReplaces = false;
@@ -1130,19 +1157,37 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
   // card longer, so the top of the card alone does not hold the place of the reader.
   const visibleRows = (card: HTMLElement, seen: { top: number; bottom: number }): ReadingAnchor['rows'] => {
     const rows: ReadingAnchor['rows'] = [];
+    const replies = renderedCards.get(card.dataset.key!)?.replies;
+    const newest = { id: replies?.at(-1)?.id, reply: Math.max(0, (replies?.length ?? 0) - 1) };
     for (const node of card.querySelectorAll<HTMLElement>('.actrow, .actfull, .sec > .summary > *')) {
       const { top, bottom } = node.getBoundingClientRect();
       if (top >= seen.bottom) break;
-      if (bottom > seen.top) rows.push({ node, id: placeId(node), top });
+      if (bottom <= seen.top) continue;
+      if (node.matches('.actrow, .actfull')) rows.push({ node, id: placeId(node), top });
+      else {
+        const index = Array.from(node.parentElement!.children).indexOf(node);
+        rows.push({ node, id: newest.id, block: { reply: newest.reply, index }, top });
+      }
     }
     return rows;
   };
 
-  // Puts the topmost held row that still shows back in its place. A draw can rebuild a row under another run, close the
-  // run that holds it, or move the blocks of a response. The top of the card holds the place when no row is left.
-  const restorePlace = (anchor: ReadingAnchor | null) => {
+  // Puts a node this far below the top of the uncovered area. The session heading covers the top of the list once it
+  // sticks, which the first move can cause.
+  const moveTo = (page: Element, node: HTMLElement, top = 0) => {
+    for (let pass = 0; pass < 2; pass++) {
+      page.scrollTop += node.getBoundingClientRect().top - uncoveredBounds(window).top - top;
+    }
+  };
+
+  // Puts the topmost held row that still shows back in its place, and returns whether the card is drawn. A draw can
+  // rebuild a row under another run, close the run that holds it, or move the blocks of a response. The top of the card
+  // holds the place when no row is left. On a return to a session, a row or card that became too short to show there
+  // goes to the top of the view.
+  const restorePlace = (anchor: ReadingAnchor | null | undefined, returning = false): boolean => {
     const host = anchor && hosts.get(anchor.key);
-    if (!host || !options.document.scrollingElement) return;
+    const page = options.document.scrollingElement;
+    if (!host || !page) return false;
     // A text can have a whole row in the response and a brief one in Activity. The first one of an id is the whole one.
     const drawn = new Map(
       Array.from(host.querySelectorAll<HTMLElement>('.actrow, .actfull'), (row): [string | undefined, HTMLElement] => [
@@ -1150,15 +1195,45 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
         row,
       ]).reverse(),
     );
-    let moved = host.getBoundingClientRect().top - anchor.top;
-    for (const { node, id, top } of anchor.rows) {
-      const row = host.contains(node) ? node : id === undefined ? movedBlock(host, node) : drawn.get(id);
-      if (row?.getClientRects().length) {
-        moved = row.getBoundingClientRect().top - top;
+    const replies = renderedCards.get(anchor.key)?.replies;
+    let held: { node: HTMLElement; top: number } = { node: host, top: anchor.top };
+    for (const row of anchor.rows) {
+      const kept = row.node && host.contains(row.node) ? row.node : undefined;
+      const node = kept ?? (row.block ? drawnBlock(host, drawn, replies, row) : drawn.get(row.id));
+      if (node?.getClientRects().length) {
+        held = { node, top: row.top };
         break;
       }
     }
-    options.document.scrollingElement.scrollTop += moved;
+    if (!returning) {
+      page.scrollTop += held.node.getBoundingClientRect().top - held.top;
+      return true;
+    }
+    moveTo(page, held.node, held.top);
+    const seen = uncoveredBounds(window);
+    const { top, bottom } = held.node.getBoundingClientRect();
+    // The page can stop a fraction of a pixel off, which can cover a row that just showed.
+    if (bottom <= seen.top - 1 || top >= seen.bottom + 1) moveTo(page, held.node);
+    return true;
+  };
+
+  const acted = () => {
+    placeWaits = false;
+  };
+
+  const enter = (session: string | null, jumping: boolean) => {
+    const left = entered;
+    entered = session;
+    const page = options.document.scrollingElement;
+    if (left === undefined || left === session || !page) return;
+    const anchor = readingAnchor();
+    if (anchor) {
+      const cover = uncoveredBounds(window).top;
+      const rows = anchor.rows.map((row) => ({ ...row, node: undefined, top: row.top - cover }));
+      places.set(left, { ...anchor, top: anchor.top - cover, rows });
+    }
+    placeWaits = !jumping && places.has(session);
+    page.scrollTop = 0;
   };
 
   const heldSelection = (): HeldSelection | null => {
@@ -1302,7 +1377,13 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     gapNode.replaceChildren(...footers.filter(atGap));
     options.footersDrawn?.(footers);
 
-    restorePlace(anchor);
+    // A page that moved from the top while the place waited holds a newer place.
+    if (anchor) placeWaits = false;
+    const reached = restorePlace(placeWaits ? places.get(entered) : anchor, placeWaits);
+    if (nextCards.size && (reached || !placeWaits || !view.loading)) {
+      placeWaits = false;
+      places.delete(entered);
+    }
     restoreSelection(selection);
     const footerControls = heldFooterControl
       ? [gapNode, footer].flatMap((place) => Array.from(place.querySelectorAll<HTMLElement>('[data-control]')))
@@ -1509,12 +1590,13 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
       // The browser holds text behind a sticky heading in place, and holds nothing when the held row is rebuilt.
       const anchor = readingAnchor();
       publish(card, print);
+      renderedCards.set(card.key, card);
       restorePlace(anchor);
       renderedPrints.set(card.key, print);
     } else {
       options.cardRenderer.refreshClock(host, card);
+      renderedCards.set(card.key, card);
     }
-    renderedCards.set(card.key, card);
     deferredCards.delete(card.key);
     if (cardHasBody(prior) !== cardHasBody(card)) {
       headings.get(card.sessionId)?.forEach((redraw) => redraw(undefined, card));
@@ -1607,10 +1689,7 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
     if (!host || !head || !page) return;
     // The press of the head opens the card and marks it read.
     if (head.getAttribute('aria-expanded') === 'false') head.click();
-    // The session heading covers the top of the list once it sticks, which the first move can cause.
-    for (let pass = 0; pass < 2; pass++) {
-      page.scrollTop += host.getBoundingClientRect().top - uncoveredBounds(window).top;
-    }
+    moveTo(page, host);
     // A card without a body has a static heading.
     const stop = head.matches('button') ? head : host.querySelector<HTMLElement>('.cardheading > button');
     if (!stop) return;
@@ -1622,6 +1701,8 @@ export function createTimelineRenderer(options: TimelineRendererOptions): Timeli
 
   return {
     goTo,
+    enter,
+    acted,
     drawn: (key) => renderedCards.get(key),
     waiting: () => pendingView !== null,
     element: root,

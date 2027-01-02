@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert';
-import type { Page } from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 import { browserOrNone, SETTLED } from '../test/browser.ts';
 import { railMessage, type RailPayload } from '../test/rail.ts';
 import { CONSERVATIVE_CACHE_BOUNDARY_MS } from './pricing.ts';
@@ -1721,6 +1721,37 @@ test('a visible reading anchor and the active-item fallback survive list changes
       .locator(`[data-key=${JSON.stringify(anchorKey)}]`)
       .evaluate((node) => node.getBoundingClientRect().top);
     assert.ok(Math.abs(afterTop - beforeTop) < 1);
+
+    // The reader is far down an open run when a draw closes it, which leaves the whole card above the view.
+    const steps = Array.from({ length: 40 }, (_, n) => ({
+      kind: 'step',
+      id: `step:${n}`,
+      line: `Step ${n}`,
+      since: null,
+    }));
+    const withRun = (inFlight: boolean) => {
+      const run = {
+        kind: 'run',
+        id: 'run:1',
+        count: 40,
+        line: '40 tool calls',
+        label: '40 tool calls',
+        inFlight,
+        steps,
+      };
+      const cards = payload.cards.map((card, n) => (n === 6 ? { ...card, status: 'running', activity: [run] } : card));
+      return { ...payload, cards };
+    };
+    await page.evaluate(() => (document.body.style.paddingBottom = '100vh'));
+    await post(page, withRun(true));
+    await openCard(page, anchorKey);
+    await readLine(page, 'Step 35');
+    const readAt = await pageOffset(page);
+    await post(page, withRun(false));
+    assert.equal(await page.getByText('Step 35', { exact: true }).isVisible(), false);
+    const closedAt = await pageOffset(page);
+    assert.ok(Math.abs(closedAt - readAt) < 1, `the closed run moved the page from ${readAt} to ${closedAt}`);
+    await page.evaluate(() => (document.body.style.paddingBottom = ''));
 
     const removed = payload.cards[4];
     const expected = payload.cards[5];
@@ -7750,6 +7781,220 @@ test('a turn arriving beside the card the reader is reading draws at once', asyn
       selected,
       'the redraw dropped the selection it was told to keep',
     );
+  } finally {
+    await browser.close();
+  }
+});
+
+// Two sessions with long replies, and the payload that shows some cards of one. The draft makes the prompt box of the
+// first one higher.
+function longSessions() {
+  const payload = renderPayload() as Payload;
+  const cardsOf = (sessionId: string): Payload['cards'] =>
+    [1, 2, 3, 4, 5].map((hours) => ({
+      ...(toCard(
+        turn({
+          sessionId,
+          startedAt: NOW - hours * 3_600_000,
+          endedAt: NOW - hours * 3_600_000 + 60_000,
+          promptId: `p${hours}`,
+          summary: `Reply ${hours}`,
+          finished: true,
+        }),
+        false,
+        NOW,
+      ) as unknown as Payload['cards'][number]),
+      summaryHtml: Array.from({ length: 40 }, (_, line) => `<p>${sessionId} turn ${hours} line ${line}</p>`).join(''),
+    }));
+  const draft = Array.from({ length: 6 }, (_, line) => `Draft line ${line}`).join('\n');
+  const show = (showing: string, cards: Payload['cards'], loading = false) => ({
+    ...payload,
+    showing,
+    cards,
+    olderHistory: loading ? { kind: 'busy', label: 'Loading the newest turn.' } : null,
+    usage: {
+      ...payload.usage,
+      composer: {
+        ...payload.usage.composer!,
+        sessionId: showing,
+        live: [],
+        queue: [],
+        draft: showing === 's1' ? draft : '',
+      },
+    },
+  });
+  return { a: cardsOf('s1'), b: cardsOf('s2'), show };
+}
+
+const openCard = (page: Page, key: string) => page.locator(`article[data-key="${key}"] .head`).click();
+const pageOffset = (page: Page) => page.evaluate(() => document.scrollingElement!.scrollTop);
+const lineTop = (page: Page, text: string) =>
+  page.getByText(text, { exact: true }).evaluate((node) => node.getBoundingClientRect().top);
+// Scrolls until the line stands 150 px below the top of the window.
+const readLine = (page: Page, text: string) =>
+  page.getByText(text, { exact: true }).evaluate((node) => {
+    document.scrollingElement!.scrollTop += node.getBoundingClientRect().top - 150;
+  });
+
+test('each session opens at the place where the reader left it, and a new one at the top', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewportSize({ width: 900, height: 500 });
+    await page.setContent(themed(pageHtml()));
+    const { a, b, show } = longSessions();
+    await post(page, show('s1', a.slice(1)));
+    await openCard(page, a[2]!.key);
+    await readLine(page, 's1 turn 3 line 20');
+    const left = await lineTop(page, 's1 turn 3 line 20');
+    const offsets = [await pageOffset(page)];
+
+    await post(page, show('s2', b));
+    offsets.push(await pageOffset(page));
+    await openCard(page, b[4]!.key);
+    await readLine(page, 's2 turn 5 line 30');
+    offsets.push(await pageOffset(page));
+    const other = await lineTop(page, 's2 turn 5 line 30');
+
+    // While the other session showed, a turn arrived above the card, and the card grew above the line.
+    const prompt = Array.from({ length: 5 }, (_, line) => `Prompt line ${line}`).join('\n');
+    a[2] = { ...a[2]!, prompt };
+    await post(page, show('s1', a));
+    offsets.push(await pageOffset(page));
+    const seen = `the offsets were ${offsets.join(', ')}`;
+    assert.ok(Math.abs((await lineTop(page, 's1 turn 3 line 20')) - left) < 1, seen);
+    assert.equal(offsets[1], 0, seen);
+
+    await post(page, show('s2', b));
+    assert.ok(Math.abs((await lineTop(page, 's2 turn 5 line 30')) - other) < 1, 'the second session lost its place');
+    await page.evaluate(() => document.scrollingElement!.scrollTo(0, 0));
+    await post(page, show('s1', a));
+    await post(page, show('s2', b));
+    assert.equal(await pageOffset(page), 0, 'a session left at the top opened further down');
+
+    await post(page, show('s1', [a[0]!, a[1]!]));
+    assert.equal(await pageOffset(page), 0, 'a place whose card is gone moved the page');
+
+    // The end of the page leaves room for the prompt box, which is higher than in the other session.
+    await post(page, show('s1', a));
+    await openCard(page, a[4]!.key);
+    await page.evaluate(() => document.scrollingElement!.scrollTo(0, 1e6));
+    const end = await lineTop(page, 's1 turn 5 line 39');
+    await post(page, show('s2', b));
+    await post(page, show('s1', a));
+    const back = await lineTop(page, 's1 turn 5 line 39');
+    assert.ok(Math.abs(back - end) < 1, `the end of the page moved from ${end} to ${back}`);
+
+    // While another session shows, an opened block closes, and then the response loses the lines that the reader sees.
+    const [lines, turn2] = [b[1]!.summaryHtml!, `article[data-key="${b[1]!.key}"]`];
+    const folded = `<details><summary>The log</summary>${lines}</details><p>The end</p>`;
+    b[1] = { ...b[1]!, summaryHtml: folded };
+    await post(page, show('s2', b));
+    await openCard(page, b[1]!.key);
+    await page.getByText('The log', { exact: true }).click();
+    const seenAt = (node: Locator) =>
+      node.evaluate((element) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        const heading = document.querySelector('.sessionsection .sessionrow')!.getBoundingClientRect().bottom;
+        return Math.abs(top - heading) < 1 && bottom > heading;
+      });
+    await readLine(page, 's2 turn 2 line 30');
+    await post(page, show('s1', a));
+    await post(page, show('s2', b));
+    assert.ok(await seenAt(page.locator(`${turn2} details`)), 'the closed block is not at the top of the view');
+    await page.getByText('The log', { exact: true }).click();
+    await readLine(page, 's2 turn 2 line 30');
+    await post(page, show('s1', a));
+    b[1] = { ...b[1]!, summaryHtml: '' };
+    await post(page, show('s2', b));
+    assert.ok(await seenAt(page.locator(turn2)), 'the shorter card is not at the top of the view');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a session that loads in steps returns to its place, unless the reader or a jump moves first', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  try {
+    await page.setViewportSize({ width: 900, height: 500 });
+    await page.setContent(themed(pageHtml()));
+    const { a, b, show } = longSessions();
+    const line = 's1 turn 3 line 20';
+    await post(page, show('s1', a));
+    await openCard(page, a[4]!.key);
+    await openCard(page, a[2]!.key);
+    await readLine(page, line);
+    const left = await lineTop(page, line);
+    const loading = async () => {
+      await post(page, show('s2', b));
+      await post(page, show('s1', []));
+    };
+    const inPlace = async (message: string) => assert.ok(Math.abs((await lineTop(page, line)) - left) < 1, message);
+    await loading();
+    await page.keyboard.press('Shift');
+    await post(page, show('s1', a.slice(0, 2), true));
+    assert.equal(await pageOffset(page), 0, 'a draw without the card moved the page');
+    await post(page, show('s1', a));
+    await inPlace('the draw after the loading state did not return to the place');
+    // The press of the reader on another session leaves this one before it shows a card.
+    await loading();
+    await page.mouse.click(600, 200);
+    await loading();
+    await post(page, show('s1', a));
+    await inPlace('a session left while it loaded lost its place');
+    // The newest turns are there without the card, and older turns bring it later.
+    await loading();
+    await post(page, show('s1', a.slice(0, 2)));
+    await post(page, show('s1', a));
+    assert.equal(await pageOffset(page), 0, 'older turns moved the page to a dropped place');
+    await readLine(page, line);
+
+    const acts: [string, () => Promise<void>][] = [
+      ['key', () => page.keyboard.press('F2')],
+      ['press', () => page.mouse.click(600, 200)],
+      ['wheel', () => page.mouse.wheel(0, 1)],
+    ];
+    for (const [name, act] of acts) {
+      await loading();
+      await page.evaluate((type) => {
+        (window as any).__act = new Promise((done) => addEventListener(type, done, { once: true }));
+      }, { key: 'keydown', press: 'pointerdown', wheel: 'wheel' }[name]!);
+      await act();
+      await page.evaluate(() => (window as any).__act.then(() => undefined));
+      await page.evaluate(() => document.scrollingElement!.scrollTo(0, 0));
+      await post(page, show('s1', a));
+      assert.equal(await pageOffset(page), 0, `a ${name} before the cards did not drop the place`);
+      await readLine(page, line);
+    }
+
+    // The card of the place comes before the turn of a link.
+    const target = a[4]!;
+    await post(page, {
+      ...show('s2', b),
+      cards: [
+        { ...b[0]!, summaryHtml: renderRichMarkdown(`[That turn](arc-session:s1#${target.startedAt}.p5)`) },
+        b[1]!,
+      ],
+    });
+    await openCard(page, b[0]!.key);
+    await page.evaluate('window.__posted.length = 0');
+    await page.getByRole('link', { name: 'Go to turn: That turn', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    const [{ turn: asked }] = await sentOf(page, 'showSession');
+    await post(page, show('s1', a.slice(0, 4)));
+    assert.equal(await pageOffset(page), 0, 'the place showed before the turn of the link');
+    await post(page, { type: 'turnReveal', session: 's1', request: asked.request, outcome: 'loaded' });
+    await post(page, show('s1', a));
+    await page.waitForFunction((key) => document.activeElement?.closest('article')?.dataset.key === key, target.key);
   } finally {
     await browser.close();
   }

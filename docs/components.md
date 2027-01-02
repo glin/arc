@@ -81,7 +81,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `panelvisibility.ts` | Per-panel visibility revisions and lifetime cleanup | no |
 | `panelusage.ts` | Panel usage metrics: the counts, the message types it skips, one daily file for each window, repeated query checks across tabs, the query limit, the count key limit, focused time intervals and starting settings, setting changes and their values, prompt box choices, throttled writes, the retry of a failed write, and day-folder expiry | no |
 | `webview/state.ts` | Saved panel state shape, submitted-prompt identity and ordering, reconciliation, synchronous browser protection, local reset saves, and writes to the host memento | no |
-| `webview/timeline-renderer.ts` | Preact session sections and headings, bulk turn disclosure, heading actions and metadata, keyed cards, Activity publication, reading position, selection deferral, and focus recovery | no |
+| `webview/timeline-renderer.ts` | Preact session sections and headings, bulk turn disclosure, heading actions and metadata, keyed cards, Activity publication, the reading position of each session, selection deferral, and focus recovery | no |
 | `webview/tsconfig.json` | Browser TypeScript project with browser platform libraries | not TypeScript |
 | `panelbundle.ts` | Builds the compact browser program and stylesheet for the host build and page fixture | no |
 | `paneldevelopment.ts` | Validates the loopback development origin and component updates, then builds production or development panel HTML and CSP | no |

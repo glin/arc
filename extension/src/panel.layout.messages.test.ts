@@ -1466,10 +1466,10 @@ test('the text that the reader looks at keeps its place when a reply arrives', {
       await page.evaluate(SETTLED);
     };
     const update = (texts: string[]) => ({ type: 'activity', session: 's1', card: renderedCard(replied(texts)) });
-    const open = async (to: number, response: ResponseTexts) => {
+    const open = async (texts: string[], response: ResponseTexts) => {
       await page.goto('about:blank');
       await page.setContent(themed(pageHtml()));
-      await post(replyViews(replied(numbered(1, to)), response).first);
+      await post(replyViews(replied(texts), response).first);
       await page.locator('.turn .head').click();
       // Room under the card lets its last text scroll to any place.
       await page.evaluate(() => (document.body.style.paddingBottom = '100vh'));
@@ -1489,7 +1489,7 @@ test('the text that the reader looks at keeps its place when a reply arrives', {
     };
 
     // The reader is in the middle of an earlier reply that they opened when three more arrive.
-    await open(30, 'replies');
+    await open(numbered(1, 30), 'replies');
     await said.locator('button.more').click();
     let place = await look(passage(30));
     await post(update(numbered(1, 33)));
@@ -1504,7 +1504,7 @@ test('the text that the reader looks at keeps its place when a reply arrives', {
 
     // The reader is in the newest reply when it moves under the next one. A line above the cut keeps its place.
     for (const response of ['replies', 'latest'] as const) {
-      await open(28, response);
+      await open(numbered(1, 28), response);
       // The card holds the place of its own top while that top shows.
       await page.evaluate(() => scrollTo(0, 0));
       const heading = await top(page.locator('.turn .head'));
@@ -1516,7 +1516,7 @@ test('the text that the reader looks at keeps its place when a reply arrives', {
       await post(update(numbered(1, 29)));
       await inPlace(passage(3), place, `in the moved reply under ${response}`);
       // A line under the cut goes, so the start of its reply takes the place.
-      await open(28, response);
+      await open(numbered(1, 28), response);
       await look(passage(30));
       const first = await page.evaluate(() => {
         const lines = [...document.querySelectorAll('.turn .sec > .summary > *')];
@@ -1525,6 +1525,20 @@ test('the text that the reader looks at keeps its place when a reply arrives', {
       });
       await post(update(numbered(1, 29)));
       await inPlace(said, first, `when the line went under the cut under ${response}`);
+    }
+    // While another session shows, the next reply has the same text, or it is the first one that makes a list.
+    for (const [from, next] of [
+      [27, numbered(28, 28)],
+      [28, ['The next reply.']],
+    ] as const) {
+      const texts = numbered(from, 28);
+      await open(texts, 'replies');
+      const line = await top(passage(3));
+      await page.evaluate((by) => scrollBy(0, by), line - 120);
+      place = await top(passage(3));
+      await post(replyViews(replied(texts), 'replies').other);
+      await post(replyViews(replied([...texts, ...next]), 'replies').first);
+      await inPlace(said.getByText('Paragraph 3 of it.'), place, `in the moved reply after a switch, from ${from}`);
     }
     assert.deepEqual(failures, [], 'the panel threw while drawing the replies');
   } finally {

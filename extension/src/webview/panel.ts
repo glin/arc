@@ -445,6 +445,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
       finishTimelineRender();
       return;
     }
+    // The status of the newest turns names no session. The control of the older turns does.
+    const status = olderHistory?.newest ?? olderHistory;
     timelineRenderer.update(
       {
         cards: drawn,
@@ -452,6 +454,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
         transient: transient,
         showing: showing,
         gap: olderHistory?.gap,
+        loading: status?.kind === 'busy' && !status.session,
       },
       footers,
     );
@@ -652,9 +655,19 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
     drawnCard: (key) => timelineRenderer.drawn(key),
     showing: () => latest?.showing,
   });
-  onDocument('pointerdown', () => jumps.acted(), { capture: true });
-  onDocument('keydown', (event) => jumps.typed((event as KeyboardEvent).key), { capture: true });
-  onDocument('wheel', (event) => jumps.wheeled(event.timeStamp), { capture: true, passive: true });
+  const pressed = () => {
+    jumps.acted();
+    timelineRenderer.acted();
+  };
+  const typed = (event: Event) => {
+    if (jumps.typed((event as KeyboardEvent).key)) timelineRenderer.acted();
+  };
+  const wheeled = (event: Event) => {
+    if (jumps.wheeled(event.timeStamp)) timelineRenderer.acted();
+  };
+  onDocument('pointerdown', pressed, { capture: true });
+  onDocument('keydown', typed, { capture: true });
+  onDocument('wheel', wheeled, { capture: true, passive: true });
   onWindow('blur', () => jumps.acted());
   const bookmarks = createBookmarks({
     sendToHost: kernel.sendToHost,
@@ -1210,6 +1223,8 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
 
   function repaint() {
     if (!latest) return;
+    // The prompt box and the compact controls of the next session change the page, so the place is read before them.
+    timelineRenderer.enter(latest.showing, jumps.leaving());
     composerRenderer.prune(latest.sessions);
     // Adopt host-owned archive and pin state before rendering sessions.
     sessionState.adopt(latest.hidden ?? [], latest.pinnedTop ?? [], latest.showing, latest.sessionAdoptions);
