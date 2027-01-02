@@ -93,6 +93,7 @@ const MESSAGE_COUNTED: Record<PanelToHost['type'], boolean> = {
   revealTurn: false,
   stopReveal: false,
   pointBookmark: false,
+  pointTurnLink: false,
   bookmark: false,
   importPromptRecovery: false,
   acceptQueuedEdit: false,

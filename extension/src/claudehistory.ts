@@ -15,6 +15,7 @@ import {
   claudeTaskNotification,
   claudeProcessEndedAt,
   applyClaudeSessionTaskEvidence,
+  discoverClaudeNewestTurn,
   withClaudeFirstRequest,
   claudeModelEvidence,
   readPreviousLines,
@@ -27,6 +28,7 @@ import { BACKGROUND_SCAN_BYTES, BACKGROUND_SCAN_MILLISECONDS } from './parsersta
 import { sameModelIdentity } from './domain/model-identity';
 import { insideClaudeRepeated } from './clauderepeated';
 import {
+  CLAUDE_TARGET_NEAR_BYTES,
   ForwardParserCheckpoint,
   IncrementalSessionResult,
   SemanticHistoryOptions,
@@ -40,6 +42,7 @@ import {
   readSemanticHistoryPageAsync,
   readSemanticHistoryTargetAsync,
   recordTimestamp,
+  revisionFor,
   type HistoryTarget,
   type HistoryTargetSource,
   type SemanticHistoryTargetOptions,
@@ -253,8 +256,6 @@ const PAGE_LEAD_BYTES = 8 * 1024 * 1024;
 const CHILD_OWNER_TURNS = 400;
 // The record type whose time does not follow the order of the file.
 const UNORDERED_RECORD_TYPE = 'queue-operation';
-// A target less than this far before the loaded turns is left to pages in order.
-const TARGET_NEAR_BYTES = 32 * 1024 * 1024;
 
 function terminalChildEvidence(
   record: { text: string; start: number; end: number },
@@ -761,7 +762,42 @@ export function readClaudeHistoryPageAsync(
   });
 }
 
-// The page whose newest turn starts at the time of `target`.
+// The window requests of Claude sessions that run now.
+const claudeWindows = new Set<Promise<void>>();
+
+// Notes the start of such a request. The caller calls the answer at its end.
+export function startClaudeWindow(): () => void {
+  let settle!: () => void;
+  const ended = new Promise<void>((resolve) => (settle = resolve));
+  claudeWindows.add(ended);
+  return () => {
+    claudeWindows.delete(ended);
+    settle();
+  };
+}
+
+// An early read does a longer parse than this only after the press. One parse is one step without a pause, and a press or
+// another session waits for its end. It takes about 0.05 ms for each record and 3.5 ms for each MiB.
+const EARLY_PARSE = { records: 1000, bytes: 8 * 1024 * 1024 };
+
+// The options of an early read, which the host sends before a press. At each pause it waits for the window requests that
+// run then, and it does one step after them. `pressed` waits for the press or for the cancellation of the read.
+export function earlyReadOptions(pressed: () => Promise<void>): Pick<SemanticHistoryOptions, 'longParse' | 'pause'> {
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  return {
+    longParse: EARLY_PARSE,
+    pause: async (long) => {
+      await turn();
+      if (long) await pressed();
+      if (!claudeWindows.size) return;
+      await Promise.all(claudeWindows);
+      await turn();
+    },
+  };
+}
+
+// The page whose newest turn starts at the time of `target`. With `windowBytes`, the byte of the first record at that time,
+// and an estimate of where the window starts when that byte lies before the last `windowBytes`.
 export function readClaudeHistoryTargetAsync(
   file: string,
   sessionId: string,
@@ -779,7 +815,7 @@ export function readClaudeHistoryTargetAsync(
         records.map((record) => (repeated(record) ? '' : record.text)),
         readOptions.childTranscript === true,
       ).starts.length,
-    nearBytes: TARGET_NEAR_BYTES,
+    nearBytes: CLAUDE_TARGET_NEAR_BYTES,
   };
   return readSemanticHistoryTargetAsync(
     file,
@@ -788,8 +824,22 @@ export function readClaudeHistoryTargetAsync(
     source,
     target,
     options,
-  ).then((result) => {
+  ).then(async (result) => {
     if (result.page) withClaudeFirstRequest(file, result.page.compactions, readOptions.childTranscript === true);
-    return result;
+    if (result.kind !== 'miss' || !result.place || target.windowBytes === undefined) return result;
+    const revision = revisionFor(file);
+    if (!revision) return result;
+    const { start } = result.place;
+    const windowFrom = Math.max(0, revision.size - target.windowBytes);
+    if (start >= windowFrom) return { ...result, place: { start, windowFrom } };
+    const cursor = { revision, end: revision.size, fragment: Buffer.alloc(0) };
+    const newest = await discoverClaudeNewestTurn(file, cursor, {
+      signal: options.signal,
+      pause: options.pause,
+      chunkBytes: 256 * 1024,
+    });
+    return newest.kind === 'found'
+      ? { ...result, place: { start, windowFrom: revision.size - newest.readBytes } }
+      : result;
   });
 }

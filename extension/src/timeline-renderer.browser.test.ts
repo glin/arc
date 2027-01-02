@@ -8707,6 +8707,82 @@ test('a press on a turn link or the button of a draft goes to the card, and a ke
   }
 });
 
+test('the host hears of a turn link under the pointer or the focus once, and of its end by a move, a scroll or a draw', async (t) => {
+  const browser = await browserOrNone();
+  if (!browser) {
+    t.skip('Edge or Chrome is required');
+    return;
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.setViewportSize({ width: 900, height: 400 });
+    const { near } = bookmarkedPayload();
+    const payload = { ...near, bookmarks: [], olderHistory: null } as Payload;
+    const [first] = payload.cards;
+    const text = (links: string) =>
+      ({
+        ...payload,
+        cards: [
+          { ...first, summaryHtml: renderRichMarkdown(links) + '<p>A long reply.</p>'.repeat(80) },
+          ...payload.cards.slice(1),
+        ],
+      }) as Payload;
+    await openBookmarkPage(
+      page,
+      text('[One **bold**](arc-session:s2#5.p) [Two](arc-session:s3#6.q) [Plain](arc-session:s2)'),
+    );
+    await page.locator(`article[data-key="${first.key}"] .head`).click();
+    const one = { session: 's2', startedAt: 5, promptId: 'p' };
+    const two = { session: 's3', startedAt: 6, promptId: 'q' };
+    const heard: unknown[] = [];
+    const next = async (...turns: unknown[]) => {
+      heard.push(...turns);
+      await page.waitForFunction(
+        (count) => (window as any).__posted.filter(({ type }: any) => type === 'pointTurnLink').length >= count,
+        heard.length,
+      );
+      assert.deepEqual(
+        (await sentOf(page, 'pointTurnLink')).map(({ turn }) => turn),
+        heard,
+      );
+    };
+    const links = page.locator('a[data-link]');
+    await links.nth(0).hover({ position: { x: 2, y: 5 } });
+    await next(one);
+    await links.nth(0).locator('strong').hover();
+    await links.nth(1).hover();
+    await next(two);
+    await links.nth(2).hover();
+    await next(null);
+    await links.nth(1).focus();
+    await next(two);
+    // The pointer counts before the focus.
+    await links.nth(0).hover();
+    await next(one);
+    await links.nth(2).hover();
+    await next(two);
+    await links.nth(2).focus();
+    await next(null);
+    await links.nth(0).hover();
+    await next(one);
+    await page.evaluate(() => window.scrollBy(0, 300));
+    await next(null);
+    await page.evaluate(() => window.scrollBy(0, -300));
+    await next(one);
+    await post(page, text('No link.'));
+    await next(null);
+    await page.mouse.move(0, 0);
+    await post(page, text('[Two](arc-session:s3#6.q)'));
+    await links.nth(0).focus();
+    await next(two);
+    await post(page, text('No link.'));
+    await next(null);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a jump to a far turn waits in its row, then draws the gap and moves to the card', async (t) => {
   const browser = await browserOrNone();
   if (!browser) {

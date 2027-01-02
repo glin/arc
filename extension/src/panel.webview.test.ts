@@ -28787,7 +28787,11 @@ test('one older page is read at a time, for the session on screen alone', () => 
     /this\.progressiveWorker\.run\(\{[\s\S]*kind: 'page', input: this\.progressiveInput\(session\), cursor\b/,
     'older history bypasses the progressive worker',
   );
-  sourceMatch(reader, /this\.acceptsHistoryPage\(session, result\)/, 'a page result is accepted without a check');
+  sourceMatch(
+    memberFrom(panelHostSource, panelHostSource.indexOf('private historyPageOf(')),
+    /this\.acceptsHistoryPage\(session, result\)/,
+    'a page result is accepted without a check',
+  );
   const acceptAt = panelHostSource.indexOf('private acceptsHistoryPage(');
   assert.notEqual(acceptAt, -1, 'page results are checked some other way, so this guard is blind');
   sourceMatch(

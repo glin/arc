@@ -91,6 +91,7 @@ export const EXPORT_HOST_POLICY = {
   revealTurn: 'blocked',
   stopReveal: 'blocked',
   pointBookmark: 'blocked',
+  pointTurnLink: 'blocked',
   bookmark: 'blocked',
   openLink: 'blocked',
   openDirectory: 'blocked',

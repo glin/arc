@@ -26,7 +26,7 @@ import type {
   Turn,
   TurnStarts,
 } from './transcript';
-import type { HistoryTarget, HistoryTargetMiss } from './history';
+import type { HistoryTarget, HistoryTargetMiss, HistoryTargetPlace } from './history';
 import type { HistoryPage, HistoryPageOutcome } from './historypages';
 import { applyHiddenTurnFields, hiddenTurnFields, type HiddenTurnFields } from './parserstate';
 import type { GitRunner } from './gitcommits';
@@ -531,16 +531,25 @@ export type ProgressiveRequest =
       // True when the last page is the newest window, so no later turn follows its last turn.
       endsAtNewest?: boolean;
     }
-  // `targetTurns` is the most turns that the page returns. Absent asks for 20.
+  // `targetTurns` is the most turns that the page returns. Absent asks for 20. An `early` read of a Claude session waits at
+  // its pauses for the window requests of Claude sessions, and holds back a long parse until `pressSpare`.
   | {
       kind: 'page';
       input: ProgressiveInput;
       cursor: ProgressiveCursor | null;
       target?: undefined;
       targetTurns?: number;
+      early?: boolean;
     }
   // The page ends with the target turn.
-  | { kind: 'page'; input: ProgressiveInput; cursor: null; target?: HistoryTarget; targetTurns?: undefined };
+  | {
+      kind: 'page';
+      input: ProgressiveInput;
+      cursor: null;
+      target?: HistoryTarget;
+      targetTurns?: undefined;
+      early?: boolean;
+    };
 // A backfill batch as the host receives it.
 export type CompressedFactsBatch = import('./compressedstore').CompressedFactsPost & { backfillMs: number };
 
@@ -727,7 +736,7 @@ export type ProgressiveValue =
       settled?: boolean;
     }
   // A page request with a target that gives no page, and why.
-  | { kind: 'target-miss'; reason: HistoryTargetMiss; recoveryBytes: number }
+  | { kind: 'target-miss'; reason: HistoryTargetMiss; place?: HistoryTargetPlace; recoveryBytes: number }
   // A compressed rollout that does not decode or decodes past its cap. `unsupported` marks a Node.js without a decoder.
   | { kind: 'failed'; unsupported?: true }
   | { kind: 'retained'; pages: HistoryPage[] }
@@ -950,6 +959,8 @@ export class ProgressiveWorker {
   private keepaliveIdleStop?: () => void;
   // The controller of the running spare read.
   private spare?: AbortController;
+  // The last ended spare read, until the worker answers its cancel or ends.
+  private endingSpare?: number;
   private freeWaiter?: () => void;
 
   get awaitingCancelReply(): boolean {
@@ -1251,9 +1262,16 @@ export class ProgressiveWorker {
     this.spare = undefined;
   }
 
-  // True when the worker has no request at all, so a spare read can start.
+  // Tell the worker that a press needs the early read of `signal`, so a long parse of it can run.
+  pressSpare(signal: AbortSignal): void {
+    for (const [id, held] of this.pending) if (held.signal === signal) this.worker?.postMessage({ pressed: id });
+  }
+
+  // True when the worker has no request at all and answered the cancel of the last spare read, so a spare read can start.
+  // A step of an ended read holds the thread to its end, and reads that start in that time would line up before the next
+  // request.
   get free(): boolean {
-    return this.idle && !this.pending.size;
+    return this.idle && !this.pending.size && this.endingSpare === undefined;
   }
 
   // Call `start` once, after a request or the wait for a cancel reply ends and leaves the worker free. A later call
@@ -1394,6 +1412,10 @@ export class ProgressiveWorker {
             if (this.worker !== worker) return;
             if (typeof message.postedAt === 'number')
               this.timing?.workerWait('cancelled', message.postedAt, performance.timeOrigin + performance.now(), null);
+            if (message.cancelled === this.endingSpare) {
+              this.endingSpare = undefined;
+              this.wakeFreeWaiter();
+            }
             const reply = this.cancelReplies.get(message.cancelled);
             if (!reply) return;
             clearTimeout(reply.timer);
@@ -1612,12 +1634,15 @@ export class ProgressiveWorker {
         this.pending.delete(id);
         held.dispose();
         held.resolve(null);
+        const spare = signal === this.spare?.signal || signal.reason === 'spare';
+        if (spare && this.worker) this.endingSpare = id;
         this.worker?.postMessage({ cancel: id });
         // A cancelled discovery request leaves the worker running, so its discovery state carries into the next request. An
         // expired worktree list leaves it running too, so the session reader keeps what it holds. A pending worktree list
-        // keeps no worker running, and the stop settles it as a failed read. A spare read leaves it running as well.
+        // keeps no worker running, and the stop settles it as a failed read. A spare read leaves it running as well, and so
+        // does a kept one that ends with the reason `spare`.
         if (
-          signal !== this.spare?.signal &&
+          !spare &&
           !this.holdsWorker() &&
           !this.discoveryWaiter &&
           request.kind !== 'claude-children' &&
@@ -1775,6 +1800,10 @@ export class ProgressiveWorker {
 
   private clearCancelReplies(): void {
     this.keepaliveIdleStop = undefined;
+    if (this.endingSpare !== undefined) {
+      this.endingSpare = undefined;
+      this.wakeFreeWaiter();
+    }
     for (const reply of this.cancelReplies.values()) {
       clearTimeout(reply.timer);
       clearImmediate(reply.immediate);

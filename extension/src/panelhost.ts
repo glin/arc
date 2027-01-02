@@ -91,7 +91,12 @@ import {
   type SessionWriteParams,
   runRemoteControlToggle,
 } from './sessionwrites';
-import { resolveResponseSession, pendingResponseSessionAdmitted, parseSessionLink } from './domain/session-link';
+import {
+  resolveResponseSession,
+  pendingResponseSessionAdmitted,
+  parseSessionLink,
+  type ResponseSessionResolution,
+} from './domain/session-link';
 import { nativeCitationPath } from './domain/file-citation';
 import { externalOpenEligible, externalOpenPath } from './externalopen';
 import {
@@ -277,7 +282,7 @@ import {
   staleMetas,
   createCodexUsageLineReducer,
 } from './codex';
-import { BookmarkReadAhead, type TargetAnswer } from './bookmarkreadahead';
+import { BookmarkReadAhead, earlyAnswer, type EarlyRead, type TargetAnswer } from './bookmarkreadahead';
 import { AgentSpendRef, spendFileVersion, type AgentSpend, type RequestSpan, turnsBeforeGap } from './agentspend';
 import { RepositoryCommits, nodeGitRunner, sameRepositoryRoot, type CommitTarget, type GitRunner } from './gitcommits';
 import { CommitRepositories } from './commitrepositories';
@@ -2563,14 +2568,16 @@ export class PanelProvider implements vscode.Disposable {
   private historyGeneration = 0;
   // The last press on a link to a turn, or on the button of a draft that began from one, until its answer. A later jump
   // in its panel ends it. One in another panel ends it only when that jump asks the host. `windowRead` takes the end of
-  // the wait for the window of the session, and only its first call counts.
+  // the wait for the window of the session, and only its first call counts. `early` is the read of the turn that ran
+  // before the press.
   private turnLink: {
     host: PanelHost;
     sessionId: string;
     request: string;
     windowRead(ready: boolean): void;
+    early: EarlyRead<HistoryCursor> | null;
   } | null = null;
-  // The turn of the bookmark row that a reader points at, read before the press.
+  // The turn of the bookmark row or the link that a reader points at, read before the press.
   private readonly bookmarkReads = this.createBookmarkReads();
   // The navigation trail shared by this provider's hosts. A window reload starts a new trail.
   private trail: Trail = emptyTrail();
@@ -8445,6 +8452,18 @@ export class PanelProvider implements vscode.Disposable {
       unlistedDropped ||= unlisted;
     }
     return unlistedDropped;
+  }
+
+  // The session that a link names, among the sessions of the scope and the ones that just started.
+  private linkedSession(session: string, scope: { ready: boolean; roots: string[] }): ResponseSessionResolution {
+    const listed = scope.ready && this.authoritativeCatalogScope === JSON.stringify(scope.roots);
+    return resolveResponseSession(
+      session,
+      listed ? this.authoritativeCatalog : null,
+      scope.ready ? Object.values(this.awaitingSessionRecords) : [],
+      this.sessionScope(scope.roots),
+      (cwd) => isInside(cwd, scope.roots),
+    );
   }
 
   private panelSession(session: string, host?: PanelHost): string {
@@ -25008,7 +25027,7 @@ export class PanelProvider implements vscode.Disposable {
   // page. A near turn, and a turn that later records can still change, load through the pages in order. The answer says
   // whether the turn is loaded now. No answer drops a loaded page. For a link, only a turn with the prompt ID of the link
   // counts, and the status bar names the read. A draft can have begun from a turn without a known prompt ID, and then the
-  // start time alone names the turn.
+  // start time alone names the turn. `early` is the read that the press on a link took. A bookmark takes its own here.
   private async loadBookmarkedTurn(
     target: {
       session: string;
@@ -25017,6 +25036,7 @@ export class PanelProvider implements vscode.Disposable {
       request: string;
     },
     link = false,
+    early: EarlyRead<HistoryCursor> | null = null,
   ): Promise<TurnRevealOutcome> {
     const sessionId = target.session;
     const wanted = {
@@ -25102,11 +25122,22 @@ export class PanelProvider implements vscode.Disposable {
           { startedAt: target.startedAt, promptId: target.promptId, loadedFrom: this.loadedFrom(source) },
           controller.signal,
         );
-      const taken = this.bookmarkReads.take(target, () => this.targetReadState(source), controller.signal);
-      let answer = await (taken ?? read());
+      const taken = link ? early : this.bookmarkReads.take(target, () => this.targetReadState(source));
+      if (taken) controller.signal.addEventListener('abort', () => taken.controller.abort());
+      // The file or a child session of a link can have changed while the press waited for the window.
+      const ahead =
+        taken && (!link || taken.plan.state === this.targetReadState(source, null))
+          ? earlyAnswer(taken, this.loadedFrom(source))
+          : null;
+      if (ahead) taken?.press();
+      else taken?.end();
+      let firstPage = ahead ? taken?.page : undefined;
+      let answer = await (ahead ?? read());
       if (this.historyRequest !== own) return 'failed';
-      // A read ahead that failed leaves the turn to the jump. One that was stopped ends the jump.
-      if (taken && answer.kind === 'failed' && !answer.stopped) {
+      // A read ahead that failed leaves the turn to the jump. One that was stopped ends the jump to a bookmark. It does not
+      // end the jump of a link, because the stop of the link ends that.
+      if (ahead && answer.kind === 'failed' && (link || !answer.stopped)) {
+        firstPage = undefined;
         answer = await read();
         if (this.historyRequest !== own) return 'failed';
       }
@@ -25127,9 +25158,19 @@ export class PanelProvider implements vscode.Disposable {
       let restarts = 0;
       // A page held a turn that started before the target, so the next page is the last that can hold the target.
       let passed = false;
+      // The page that was read ahead has no cursor, so a history with one reads its own.
+      if (held().cursor !== null) {
+        taken?.end();
+        firstPage = undefined;
+      }
       while (true) {
         const before = held();
-        const outcome = await this.readOlderHistoryPage(source, before.cursor, controller.signal);
+        const first = await firstPage;
+        firstPage = undefined;
+        if (this.historyRequest !== own) return 'failed';
+        let outcome = this.historyPageOf(source, first && { ...first, generation }, controller.signal);
+        if (outcome.kind !== 'page')
+          outcome = await this.readOlderHistoryPage(source, before.cursor, controller.signal);
         if (this.historyRequest !== own) return 'failed';
         const drawn = this.cache.get(source.file);
         const current = joins(drawn);
@@ -25189,9 +25230,14 @@ export class PanelProvider implements vscode.Disposable {
     this.endTurnLink();
     let windowRead = (_ready: boolean) => {};
     const window = new Promise<boolean>((resolve) => (windowRead = resolve));
-    const own = { host, sessionId, request, windowRead };
-    this.turnLink = own;
     const source = this.authoritativeCatalog?.find((candidate) => candidate.sessionId === sessionId);
+    // The selection below sends requests, which would end a read that the press did not take.
+    const early = (source && this.bookmarkReads?.take(target, () => this.targetReadState(source, null))) ?? null;
+    this.performanceCounters?.recordWork?.(
+      `turnLinkRead:${early ? (early.finished ? 'finished' : 'running') : 'none'}`,
+    );
+    const own = { host, sessionId, request, windowRead, early };
+    this.turnLink = own;
     const unlisted = this.authoritativeCatalog === null && !this.awaitingSessionRecords[sessionId];
     const work = this.selectionWorks.get(sessionId);
     const reading = !!work && !work.controller.signal.aborted;
@@ -25204,7 +25250,8 @@ export class PanelProvider implements vscode.Disposable {
     if (unlisted) outcome = null;
     else if (!source) outcome = this.awaitingSessionRecords[sessionId] ? 'absent' : 'failed';
     else if (!(await window)) outcome = this.drawnSelectionFailure(source) ? null : 'failed';
-    else if (this.turnLink === own) outcome = await this.loadBookmarkedTurn(target, true);
+    else if (this.turnLink === own) outcome = await this.loadBookmarkedTurn(target, true, early);
+    early?.end();
     if (this.turnLink === own) {
       this.turnLink = null;
       if (outcome && outcome !== 'loaded' && shown())
@@ -25219,6 +25266,7 @@ export class PanelProvider implements vscode.Disposable {
     if (!link) return;
     this.turnLink = null;
     link.windowRead(false);
+    link.early?.end();
     this.stopBookmarkJump(link.request);
   }
 
@@ -25263,15 +25311,15 @@ export class PanelProvider implements vscode.Disposable {
     if (!result) return { kind: 'failed', stopped: true };
     if (!this.acceptsHistoryPage(session, result)) return { kind: 'failed' };
     const { value } = result;
-    if (value.kind === 'target-miss') return { kind: 'miss', reason: value.reason };
+    if (value.kind === 'target-miss') return { kind: 'miss', reason: value.reason, place: value.place };
     if (value.kind !== 'page' || value.page.kind !== 'page') return { kind: 'failed' };
     return { kind: 'page', page: value.page, settled: value.settled === true };
   }
 
   // What the answer depends on outside the target: the file, the start of the loaded turns, the workspace folders, and
   // the child sessions with the versions of their files. It leaves out the clock and the tool call that the metadata file
-  // of a Claude subagent names.
-  private targetReadState(session: SessionFile): string {
+  // of a Claude subagent names. Null leaves out the start of the loaded turns.
+  private targetReadState(session: SessionFile, loadedFrom = this.loadedFrom(session) ?? null): string {
     const { session: _session, ...input } = this.progressiveInput(session);
     const metas = claudeSubagentMetaReader();
     const claudeFiles = [...(input.claudeChildren ?? []), ...(input.claudeChildReferences ?? [])].flatMap(
@@ -25280,7 +25328,7 @@ export class PanelProvider implements vscode.Disposable {
     return JSON.stringify([
       session.file,
       this.revisionOf(session),
-      this.loadedFrom(session) ?? null,
+      loadedFrom,
       input,
       session.agent === 'claude' ? claudeAgentSpendVersion(session.file, session.childTranscript === true, metas) : '',
       input.children.map(({ file }) => spendFileVersion(file)),
@@ -25291,28 +25339,47 @@ export class PanelProvider implements vscode.Disposable {
   private createBookmarkReads(): BookmarkReadAhead<PanelHost, HistoryCursor> {
     return new BookmarkReadAhead<PanelHost, HistoryCursor>({
       worker: this.progressiveWorker,
-      wanted: (panel, { session, startedAt, promptId }) =>
+      wanted: (panel, { session, startedAt, promptId }, from) =>
         this.hosts.includes(panel) &&
         panel.visible() &&
-        (this.hostSessions.get(panel) ?? this.showing) === session &&
-        this.saved.bookmarks.some(
-          (held) => held.sessionId === session && held.startedAt === startedAt && held.promptId === promptId,
-        ),
+        (this.hostSessions.get(panel) ?? this.showing) === (from === undefined ? session : from) &&
+        (from === undefined
+          ? this.saved.bookmarks.some(
+              (held) => held.sessionId === session && held.startedAt === startedAt && held.promptId === promptId,
+            )
+          : !!this.authoritativeCatalog?.some((one) => one.sessionId === session && one.agent === 'claude')),
       busy: () => this.historyRequest !== null || this.codexPriming !== null,
-      plan: ({ session: sessionId, startedAt, promptId }) => {
-        const session = this.allSessions(true).find((candidate) => candidate.sessionId === sessionId);
-        const window = session && this.cache.get(session.file);
+      plan: ({ session: sessionId, startedAt, promptId }, link) => {
+        // `allSessions` publishes the window state, which a link under the pointer leaves alone.
+        const sessions = link ? (this.authoritativeCatalog ?? []) : this.allSessions(true);
+        const session = sessions.find((candidate) => candidate.sessionId === sessionId);
+        if (!session) return null;
+        const window = this.cache.get(session.file);
         // All compressed reads share one decoded body, so a read ahead could take the body of another read.
-        if (!window || isCompressedRollout(session.file)) return null;
+        if (!(window || link) || isCompressedRollout(session.file)) return null;
         const history = this.history.get(sessionId);
-        const turns = [...window.read.turns, ...(history?.pages ?? []).flatMap((page) => page.turns)];
-        if (history?.atBeginning || loadedTurn(turns, { key: turnKey({ sessionId, startedAt }), promptId }))
-          return null;
+        const turns = [...(window?.read.turns ?? []), ...(history?.pages ?? []).flatMap((page) => page.turns)];
+        const wanted = { key: turnKey({ sessionId, startedAt }), promptId, exact: link };
+        if (history?.atBeginning || loadedTurn(turns, wanted)) return null;
         const revision = this.revisionOf(session);
-        const target = { startedAt, promptId, loadedFrom: this.loadedFrom(session) };
+        const first = { kind: 'page', input: this.progressiveInput(session), cursor: null, early: true } as const;
+        // The target read of a bookmark parses before the press, because a press that waits for the parse is later.
+        const targetFrom = (loadedFrom: number | undefined) => ({
+          ...first,
+          early: link,
+          target: { startedAt, promptId, loadedFrom },
+        });
+        const windowBytes = TRANSCRIPT_TAIL_BYTES;
         return {
-          request: { kind: 'page', input: this.progressiveInput(session), cursor: null, target },
-          state: this.targetReadState(session),
+          ...(window
+            ? { request: targetFrom(this.loadedFrom(session)), loaded: this.loadedFrom(session) }
+            : {
+                request: { ...first, target: { startedAt, promptId, windowBytes } },
+                loaded: { size: revision.size, windowBytes, far: targetFrom },
+              }),
+          // One step of a Codex page can hold the worker for seconds.
+          page: session.agent === 'claude' && !history?.cursor ? first : undefined,
+          state: link ? this.targetReadState(session, null) : this.targetReadState(session),
           // The jump that takes this read starts a new generation of the history.
           accept: (result) => this.targetAnswer(session, result && { ...result, generation: this.historyGeneration }),
           unchanged: () => sameProgressiveRevision(this.revisionOf(session), revision),
@@ -25381,13 +25448,21 @@ export class PanelProvider implements vscode.Disposable {
       generation,
       signal,
     );
+    return this.historyPageOf(session, result, signal);
+  }
+
+  // The page of a result that counts for the file as it is now.
+  private historyPageOf(
+    session: SessionFile,
+    result: ProgressiveResult | null | undefined,
+    signal: AbortSignal,
+  ): HistoryPageOutcome<HistoryCursor> {
     if (
       !result ||
       signal.aborted ||
       !(
         // Different bytes at a stable anchor or different hashes of the same rollout prove a mismatch.
-        (result.generation === generation &&
-          generation === this.historyGeneration &&
+        (result.generation === this.historyGeneration &&
           result.value.kind === 'page' &&
           result.value.page.kind === 'stale' &&
           result.value.page.reason === 'content') ||
@@ -26753,8 +26828,9 @@ export class PanelProvider implements vscode.Disposable {
           this.performanceCounters?.abandonSelection?.(host, 'document-replaced');
           // A loaded page has no jump.
           if (this.turnLink?.host === host) this.endTurnLink();
-          // The list of a loaded page is closed.
+          // The list of a loaded page is closed, and no link of it has the pointer or the focus.
           this.bookmarkReads?.point(host, null);
+          this.bookmarkReads?.point(host, null, null);
           // A loaded page holds no session rows and no query context.
           this.queryContextSent?.delete(host);
           const sender = this.rowSenders?.get(host);
@@ -27131,18 +27207,7 @@ export class PanelProvider implements vscode.Disposable {
         },
         showSession: (msg) => {
           if (msg.responseLink === true) {
-            const scope = this.repositoryScope.snapshot(this.folders());
-            const catalog =
-              scope.ready && this.authoritativeCatalogScope === JSON.stringify(scope.roots)
-                ? this.authoritativeCatalog
-                : null;
-            const target = resolveResponseSession(
-              msg.session,
-              catalog,
-              scope.ready ? Object.values(this.awaitingSessionRecords) : [],
-              this.sessionScope(scope.roots),
-              (cwd) => isInside(cwd, scope.roots),
-            );
+            const target = this.linkedSession(msg.session, this.repositoryScope.snapshot(this.folders()));
             if (target.kind !== 'resolved') {
               outcome = 'rejected';
               const status =
@@ -27286,6 +27351,16 @@ export class PanelProvider implements vscode.Disposable {
           else this.stopBookmarkJump(msg.request);
         },
         pointBookmark: (msg) => this.bookmarkReads.point(host, msg.turn),
+        // The same session as for a press, under the scope of the last refresh. Nothing tells the reader of a refusal.
+        pointTurnLink: ({ turn }) => {
+          const session = turn && resolveSessionAlias(this.sessionAliases, turn.session);
+          const found = session && this.linkedSession(session, { ready: true, roots: this.repositoryScopeRoots });
+          this.bookmarkReads.point(
+            host,
+            found && found.kind === 'resolved' ? { ...turn, session } : null,
+            this.hostSessions.get(host) ?? this.showing,
+          );
+        },
         // Apply one bookmark change to the saved list and send the whole list to every panel.
         bookmark: (msg) => {
           const turn = this.turnsByKey.get(turnKey(msg.change));

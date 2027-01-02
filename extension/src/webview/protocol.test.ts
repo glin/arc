@@ -831,6 +831,11 @@ const PANEL: Array<{ raw: Record<string, unknown>; parsed: PanelToHost }> = [
   },
   { raw: { type: 'pointBookmark', turn: null }, parsed: { type: 'pointBookmark', turn: null } },
   {
+    raw: { type: 'pointTurnLink', turn: { session: 's1', startedAt: 5, promptId: 'p1' } },
+    parsed: { type: 'pointTurnLink', turn: { session: 's1', startedAt: 5, promptId: 'p1' } },
+  },
+  { raw: { type: 'pointTurnLink', turn: null }, parsed: { type: 'pointTurnLink', turn: null } },
+  {
     raw: { type: 'bookmark', change: { op: 'set', sessionId: 's1', startedAt: 5, headline: 'Done' } },
     parsed: { type: 'bookmark', change: { op: 'set', sessionId: 's1', startedAt: 5, headline: 'Done' } },
   },
@@ -1015,6 +1020,7 @@ function panelRecorder(seen: string[]): PanelToHostHandlers<void> {
     revealTurn: take('revealTurn'),
     stopReveal: take('stopReveal'),
     pointBookmark: take('pointBookmark'),
+    pointTurnLink: take('pointTurnLink'),
     bookmark: take('bookmark'),
     openLink: take('openLink'),
     openDirectory: take('openDirectory'),
@@ -1517,6 +1523,7 @@ test('a malformed message from the panel is refused', () => {
     { type: 'revealTurn', session: 's1', startedAt: 'x', request: 'r1' },
     { type: 'pointBookmark' },
     { type: 'pointBookmark', turn: { session: 's1', startedAt: 'x' } },
+    { type: 'pointTurnLink', turn: { session: 's1', startedAt: 5 } },
     { type: 'bookmark', change: { op: 'other', sessionId: 's1', startedAt: 5 } },
     { type: 'removeFile', session: 's1' },
     { type: 'stopTurn', session: 7 },

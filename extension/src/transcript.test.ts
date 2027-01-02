@@ -1202,9 +1202,12 @@ import { resumeCommand } from './domain/resume.ts';
 import type { ClaudeHistoryCursor } from './claudehistory.ts';
 import {
   claudeAdapter,
+  earlyReadOptions,
   readClaudeHistoryPage,
   readClaudeHistoryPageAsync,
+  readClaudeHistoryTargetAsync,
   readClaudeSessionIncremental,
+  startClaudeWindow,
 } from './claudehistory.ts';
 import { readForwardSession, readSemanticHistoryPage, readSemanticHistoryPageAsync } from './history.ts';
 
@@ -8146,6 +8149,50 @@ test('an older page canceled during its last pause returns no page', async () =>
   });
   assert.equal(pauses, 1, 'the page no longer finishes after one pause');
   assert.equal(result.kind, 'cancelled');
+});
+
+test('an early page waits at a pause for the window that runs then and does one step, and an ordinary page does not wait', async () => {
+  const file = writeTranscript(
+    [0, 1, 2, 3, 4, 5].flatMap((index) => [
+      userPrompt(`ask ${index}`, index * 2),
+      assistantAnswer(`Answer ${index}.`, index * 2 + 1),
+    ]),
+  );
+  const ranges: Array<[number, number]> = [];
+  const read = (options: object) =>
+    readClaudeHistoryPageAsync(file, 'sess', null, { targetTurns: 2, chunkBytes: 256, ...options });
+  const endFirst = startClaudeWindow();
+  const early = read({ ...earlyReadOptions(async () => {}), readRange: recordingRangeReader(ranges) });
+  assert.equal((await read({})).kind, 'page');
+  assert.equal(ranges.length, 1, 'the early page went on during the window');
+  const endSecond = startClaudeWindow();
+  endFirst();
+  await vi.waitFor(() => assert.equal(ranges.length, 2));
+  assert.equal((await read({})).kind, 'page');
+  assert.equal(ranges.length, 2, 'the early page did more than one step between two windows');
+  endSecond();
+  assert.equal((await early).kind, 'page');
+});
+
+test('the search for the newest turn inside the lookup of a turn pauses as the lookup does', async () => {
+  const file = writeTranscript([
+    userPrompt('older ask', 0),
+    assistantAnswer('Older work.', 1),
+    userPrompt('newest ask', 2),
+    assistantTool('Bash', 3, 'wide', { command: 'x'.repeat(600_000) }),
+  ]);
+  const { size } = fs.statSync(file);
+  const startedAt = Date.parse((userPrompt('older ask', 0) as { timestamp: string }).timestamp);
+  const pausesOf = async (windowBytes: number) => {
+    let pauses = 0;
+    const pause = async () => {
+      pauses += 1;
+    };
+    const result = await readClaudeHistoryTargetAsync(file, 'sess', { startedAt, windowBytes }, { pause });
+    assert.equal(result.kind, 'miss');
+    return pauses;
+  };
+  assert.ok((await pausesOf(1)) > (await pausesOf(size)), 'the search took another pause');
 });
 
 test('newest Claude turn discovery notices cancellation and file replacement', async () => {

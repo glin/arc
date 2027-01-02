@@ -28,7 +28,7 @@ import { createSearchRenderer } from './search.ts';
 import { createPanelSessionState } from './session-state.ts';
 import { createHistoryOwner } from './history-control.ts';
 import { createBookmarks } from './bookmarks.ts';
-import { createTurnJumps } from './turnjump.ts';
+import { createTurnJumps, reportPointedLink } from './turnjump.ts';
 import { createPageStyleOwner } from './page-style.ts';
 import { mountRetainedVisibility } from './retained-visibility.ts';
 import { createSessionLabelIndex } from '../view/rail.ts';
@@ -669,6 +669,7 @@ export function startPanel(kernel: PanelKernel): StartedPanel {
   onDocument('keydown', typed, { capture: true });
   onDocument('wheel', wheeled, { capture: true, passive: true });
   onWindow('blur', () => jumps.acted());
+  if (!kernel.readOnly) reportPointedLink({ sendToHost: kernel.sendToHost, document, onDocument });
   const bookmarks = createBookmarks({
     sendToHost: kernel.sendToHost,
     jumps,

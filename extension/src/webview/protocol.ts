@@ -591,6 +591,8 @@ export type PanelToHost =
   | { type: 'stopReveal'; request: string }
   // The row of the bookmark list that the pointer or the focus reached last, or null once the list closed.
   | { type: 'pointBookmark'; turn: PointedBookmark | null }
+  // The turn of the link that has the pointer, or else the keyboard focus, or null once neither is on one.
+  | { type: 'pointTurnLink'; turn: (LinkedTurn & { session: string }) | null }
   | { type: 'bookmark'; change: BookmarkChange }
   | { type: 'openLink'; href: string; beside: boolean }
   | { type: 'openDirectory'; path: string }
@@ -1742,6 +1744,16 @@ export function parsePanelToHost(raw: unknown): PanelToHost | null {
           }
         : null;
     }
+    case 'pointTurnLink': {
+      if (m.turn === null) return { type: 'pointTurnLink', turn: null };
+      const turn = record(m.turn);
+      return turn && isString(turn.session) && Number.isFinite(turn.startedAt) && isString(turn.promptId)
+        ? {
+            type: 'pointTurnLink',
+            turn: { session: turn.session, startedAt: turn.startedAt as number, promptId: turn.promptId },
+          }
+        : null;
+    }
     case 'bookmark': {
       const change = record(m.change);
       return change &&
@@ -2080,6 +2092,8 @@ export function dispatchPanelToHost<R>(message: PanelToHost, handlers: PanelToHo
       return handlers.stopReveal(message);
     case 'pointBookmark':
       return handlers.pointBookmark(message);
+    case 'pointTurnLink':
+      return handlers.pointTurnLink(message);
     case 'bookmark':
       return handlers.bookmark(message);
     case 'openDirectory':

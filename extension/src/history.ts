@@ -298,7 +298,9 @@ export interface SemanticHistoryOptions {
   // The revision of the source for each revision read. Absent reads `fstat` of the file.
   revision?: (file: string) => FileRevision | null;
   signal?: AbortSignal;
-  pause?: () => Promise<void>;
+  // `long` tells that the next step parses more held records or bytes than `longParse`. Without it no pause tells so.
+  pause?: (long?: boolean) => Promise<void>;
+  longParse?: { records: number; bytes: number };
   // Hears the revision that the reader of a plain page holds when the read returns its page.
   heldRevision?: (revision: FileRevision) => void;
 }
@@ -859,7 +861,7 @@ function* scanSemanticHistoryPage<State>(
   initial: SourceHistoryCursor<State> | null,
   options: SemanticHistoryOptions = {},
   choosePageStart?: PageStartChoice<State>,
-): Generator<void, SemanticHistoryResult<State>, void> {
+): Generator<true | void, SemanticHistoryResult<State>, void> {
   if (options.signal?.aborted) return { kind: 'cancelled', page: null, openRange: null };
   if (JSON.stringify(initial?.exportLimits) !== JSON.stringify(options.exportLimits)) initial = null;
   const revisionOfFile = options.revision ?? revisionFor;
@@ -1065,6 +1067,8 @@ function* scanSemanticHistoryPage<State>(
       parsedBytes = heldBytes;
       continue;
     }
+    const { longParse } = options;
+    if (parsed === null && longParse && (held.length > longParse.records || heldBytes > longParse.bytes)) yield true;
     parsed ??= adapter.parse(held, parseState, cursor.pageEnd);
     parsedBytes = heldBytes;
     if (parsed.deferOlderEvidence && !atBeginning) {
@@ -1268,7 +1272,7 @@ export async function readSemanticHistoryPageAsync<State>(
       return { kind: 'cancelled', page: null, openRange: null };
     }
     if (options.pause) {
-      await options.pause();
+      await options.pause(next.value === true);
     } else {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
@@ -1284,13 +1288,25 @@ export async function readSemanticHistoryPageAsync<State>(
 // The most older turns that a target read returns, and the complete later turns that it needs.
 const TARGET_OLDER_TURNS = 10;
 const TARGET_LATER_TURNS = 10;
+// A target of a Claude session less than this far before the loaded turns is left to pages in order.
+export const CLAUDE_TARGET_NEAR_BYTES = 32 * 1024 * 1024;
 
 // One turn by its start time. `promptId` selects among turns that share the start. `loadedFrom` is the byte where the
-// loaded turns of the caller start, in the text that the page reader reads.
+// loaded turns of the caller start, in the text that the page reader reads. With `windowBytes`, the least size of a window
+// read, the answer names the place of the target and no page is read.
 export interface HistoryTarget {
   startedAt: number;
   promptId?: string;
   loadedFrom?: number;
+  windowBytes?: number;
+}
+
+// Where a `near` target is in the file. `start` is the byte of the first record at or after its start time, and no turn is
+// matched. `windowFrom` answers `windowBytes`: an estimate by bytes of where a window that grows to the newest turn starts.
+// Such a window keeps a limited number of turns, so it can lack a turn after that byte. Absent when the search failed.
+export interface HistoryTargetPlace {
+  start: number;
+  windowFrom?: number;
 }
 
 // Why a target read returns no page. `near`: the target lies close before the loaded turns, or inside them. `limit`: the
@@ -1307,7 +1323,15 @@ export type HistoryTargetSettledBy = 'turns' | 'end';
 export type SemanticHistoryTargetResult<State = unknown> =
   | Exclude<SemanticHistoryResult<State>, { kind: 'page' }>
   | (Extract<SemanticHistoryResult<State>, { kind: 'page' }> & { settledBy: HistoryTargetSettledBy | null })
-  | { kind: 'miss'; reason: HistoryTargetMiss; recoveryBytes: number; page: null; openRange: null };
+  | {
+      kind: 'miss';
+      reason: HistoryTargetMiss;
+      // Present for `near` alone.
+      place?: HistoryTargetPlace;
+      recoveryBytes: number;
+      page: null;
+      openRange: null;
+    };
 
 export interface HistoryTargetLimits {
   // The time search halves its range down to `rangeBytes`. Its slices grow from `searchFirstBytes` to `searchSliceBytes`.
@@ -1513,7 +1537,7 @@ function* scanSemanticHistoryTarget<State>(
   source: HistoryTargetSource,
   target: HistoryTarget,
   options: SemanticHistoryTargetOptions,
-): Generator<void, SemanticHistoryTargetResult<State>, void> {
+): Generator<true | void, SemanticHistoryTargetResult<State>, void> {
   const ended = (kind: 'missing' | SearchEnd) => ({ kind, page: null, openRange: null });
   if (options.signal?.aborted) return ended('cancelled');
   const revisionOfFile = options.revision ?? revisionFor;
@@ -1548,7 +1572,11 @@ function* scanSemanticHistoryTarget<State>(
   const search: TargetSearch = { size, time: target.startedAt, source, limits, read, signal: options.signal };
   const offset = yield* findRecordAtTime(search);
   if (typeof offset === 'string') return ended(offset);
-  if (target.loadedFrom !== undefined && target.loadedFrom - offset < limits.nearBytes) return miss('near');
+  if (
+    target.windowBytes !== undefined ||
+    (target.loadedFrom !== undefined && target.loadedFrom - offset < limits.nearBytes)
+  )
+    return { ...miss('near'), place: { start: offset } };
   const nextWindow = targetWindows(search, offset);
   let window = yield* nextWindow();
   let leastTurns = 1;
@@ -1665,7 +1693,7 @@ export async function readSemanticHistoryTargetAsync<State>(
   const pause = options.pause ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
   let next = scan.next();
   while (!next.done) {
-    if (!options.signal?.aborted) await pause();
+    if (!options.signal?.aborted) await pause(next.value === true);
     if (options.signal?.aborted) return { kind: 'cancelled', page: null, openRange: null };
     next = scan.next();
   }

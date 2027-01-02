@@ -15681,6 +15681,7 @@ test('a page request with a target answers with that turn as the newest one, or 
       assert.equal(opens.length, 60);
       const timeOf = (line: string) => (JSON.parse(line) as { timestamp: string }).timestamp;
       const target = { startedAt: Date.parse(timeOf(lines[opens[30]])) };
+      const byteOf = (turn: number) => Buffer.byteLength(lines.slice(0, opens[turn]).join(''));
       const run = (name: string, text: string, request: { target?: HistoryTarget }) => {
         const file = path.join(directory, `${agent}-${name}.jsonl`);
         fs.writeFileSync(file, text);
@@ -15725,10 +15726,57 @@ test('a page request with a target answers with that turn as the newest one, or 
         const result = await run(reason, text, { target: wanted });
         assert.ok(result?.value.kind === 'target-miss', `${agent} ${reason}`);
         assert.equal(result.value.reason, reason);
+        assert.deepEqual(result.value.place, reason === 'near' ? { start: byteOf(30) } : undefined);
         assert.equal('settled' in result.value, false);
         assert.ok(result.value.recoveryBytes > 0, 'the search bytes are not reported');
       }
+      if (agent === 'codex') continue;
+      // A window grows to the byte before its newest turn. It does not grow when its least size holds the target.
+      const size = Buffer.byteLength(body);
+      for (const [windowBytes, windowFrom] of [
+        [1, byteOf(59) - 1],
+        [size - byteOf(30), byteOf(30)],
+      ]) {
+        const result = await run('place', body, { target: { ...target, windowBytes } });
+        assert.ok(result?.value.kind === 'target-miss');
+        assert.deepEqual(result.value.place, { start: byteOf(30), windowFrom });
+      }
     }
+  } finally {
+    try {
+      await stopWorker(worker);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test('an early page does a long parse only after its press and after the window, and holds back no other request', async () => {
+  const { directory, file, input } = grownPageFixture('panel-progressive-early-');
+  // The search for the newest turn of the window crosses this record in several steps.
+  const wide = { type: 'attachment', attachment: { type: 'made-up', content: 'x'.repeat(1_000_000) } };
+  fs.appendFileSync(file, JSON.stringify(wide) + '\n');
+  Object.assign(input.session, revisionOf(fs.statSync(file, { bigint: true })));
+  const everyParse = source.replace(/EARLY_PARSE = \{[^}]*\}/, 'EARLY_PARSE = { records: 0, bytes: 0 }');
+  assert.notEqual(everyParse, source, 'the bound of a long parse moved');
+  const worker = new ProgressiveWorker(everyParse);
+  try {
+    const page = { kind: 'page', input, cursor: null } as const;
+    const pointed = new AbortController().signal;
+    const ended: string[] = [];
+    const run = async (name: string, request: Parameters<ProgressiveWorker['run']>[0], signal = pointed) => {
+      const result = await within(worker.run(request, 1, signal), `${name} did not answer`);
+      ended.push(name);
+      return pagePrompts(result);
+    };
+    const early = run('early', { ...page, early: true });
+    const ordinary = await run('ordinary', page, new AbortController().signal);
+    await run('ordinary', page, new AbortController().signal);
+    const window = run('window', { kind: 'window', input }, new AbortController().signal);
+    worker.pressSpare(pointed);
+    assert.deepEqual(await early, ordinary);
+    await window;
+    assert.deepEqual(ended, ['ordinary', 'ordinary', 'window', 'early']);
   } finally {
     try {
       await stopWorker(worker);

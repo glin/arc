@@ -16,9 +16,11 @@ import { parentPort } from 'node:worker_threads';
 import { getHeapStatistics } from 'node:v8';
 import { closeReadWindow, openReadWindow } from './readmeter';
 import {
+  earlyReadOptions,
   readClaudeHistoryPageAsync,
   readClaudeHistoryTargetAsync,
   readClaudeSessionIncrementalAsync,
+  startClaudeWindow,
   type ClaudeForwardCheckpoint,
   type ClaudeHistoryCursor,
 } from './claudehistory';
@@ -1372,8 +1374,25 @@ function heapMB(): number {
 const compressedBackfills = new Map<string, CompressedBackfill>();
 const heldCompressedNames = new Map<string, readonly string[]>();
 
+// An early read that waits for its press uses no time of the worker, so it holds back no backfill.
 function readerWaits(): boolean {
-  return !!activeKinds.window || !!activeKinds.page;
+  return !!activeKinds.window || (activeKinds.page ?? 0) > unpressedReads;
+}
+
+// Ends the wait of an early read for its press, by the signal of its request.
+const presses = new WeakMap<AbortSignal, () => void>();
+// The early reads that wait for their press.
+let unpressedReads = 0;
+function earlyOptions(signal: AbortSignal): ReturnType<typeof earlyReadOptions> {
+  const pressed = new Promise<void>((resolve) => {
+    presses.set(signal, resolve);
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  return earlyReadOptions(async () => {
+    unpressedReads++;
+    await pressed;
+    unpressedReads--;
+  });
 }
 
 function backfillBusy(): boolean {
@@ -2887,9 +2906,10 @@ async function execute(
         }
       : {};
     const heldRevision = (revision: FileRevision) => pageHeldRevisions.set(signal, revision);
+    const claudeOptions = { signal, heldRevision, ...(request.early ? earlyOptions(signal) : {}) };
     const readTarget = (target: HistoryTarget) =>
       session.agent === 'claude'
-        ? readClaudeHistoryTargetAsync(session.file, session.sessionId, target, { signal, heldRevision }, options)
+        ? readClaudeHistoryTargetAsync(session.file, session.sessionId, target, claudeOptions, options)
         : readCodexHistoryTargetAsync(
             session.file,
             session.sessionId,
@@ -2905,7 +2925,7 @@ async function execute(
             session.file,
             session.sessionId,
             request.cursor as ClaudeHistoryCursor | null,
-            { signal, targetTurns: request.targetTurns ?? 20, heldRevision },
+            { ...claudeOptions, targetTurns: request.targetTurns ?? 20 },
             options,
           )
         : await readCodexHistoryPageAsync(
@@ -2916,7 +2936,12 @@ async function execute(
             options,
           ));
     if (result.kind === 'miss')
-      return { kind: 'target-miss', reason: result.reason, recoveryBytes: result.recoveryBytes };
+      return {
+        kind: 'target-miss',
+        reason: result.reason,
+        ...(result.place ? { place: result.place } : {}),
+        recoveryBytes: result.recoveryBytes,
+      };
     if (result.kind === 'page') bindCommitSources(result.page.turns, session.file, sourceStamp);
     const body = compressed?.source.body;
     // The end of a partial body is not the end of the rollout. A dropped record can change any turn.
@@ -3826,6 +3851,8 @@ async function handleMessage(message: {
     });
   }
   countKind(activeKinds, kind);
+  const { request: asked } = message;
+  const endWindow = asked.kind === 'window' && asked.input.session.agent === 'claude' ? startClaudeWindow() : null;
   let bodyEntered = false;
   try {
     const request = message.request;
@@ -4044,6 +4071,7 @@ async function handleMessage(message: {
     // asked for costs the next request one early reply.
     if (kind === 'claude-children') discoveryYield = false;
     if (bodyEntered) leaveBodyPath();
+    endWindow?.();
     requests.delete(message.id);
     windowReads.delete(message.id);
     if (activeKinds[kind]! > 1) activeKinds[kind]!--;
@@ -4087,11 +4115,17 @@ parentPort?.on(
     repeated?: { file: string; map: ClaudeRepeatedHeldMap };
     releaseBody?: string;
     releaseStores?: boolean;
+    pressed?: number;
     compressedDecodeAck?: number;
     yieldDiscovery?: boolean;
   }) => {
     if (message.yieldDiscovery) {
       discoveryYield = true;
+      return;
+    }
+    if (message.pressed !== undefined) {
+      const controller = requests.get(message.pressed);
+      if (controller) presses.get(controller.signal)?.();
       return;
     }
     if (message.compressedDecodeAck !== undefined) {

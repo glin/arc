@@ -57,7 +57,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `webview/page-style.ts` | Page-lifetime owner for dynamic icon-font rules | no |
 | `webview/comments.ts` | Page-lifetime comment state, selection and editor surfaces with their placement, movement, and width, annotations, popovers, native turn-menu contexts, and comment interaction deferral | no |
 | `webview/bookmarks.ts` | State of each card's bookmark button, the bookmark figure of the session heading with its list, headline updates, the row that the pointer or the focus reached last, and the words and the draw deadline of a jump that a row started | no |
-| `webview/turnjump.ts` | The one running jump of the page to a turn: its request to the host, its stop, the acts of the reader that end a jump from a link or a draft, the match of the drawn card, and the landing | no |
+| `webview/turnjump.ts` | The one running jump of the page to a turn: its request to the host, its stop, the acts of the reader that end a jump from a link or a draft, the match of the drawn card, and the landing. The report of the turn link under the pointer or the focus | no |
 | `webview/projectspend.ts` | Preact renderer and page-lifetime state owner for both Project cost faces, its dialog focus and dismissal, measured placement, selection deferral, indexing status timing, and update age | no |
 | `webview/queue-live.ts` | Preact owner for queued submissions and live cards, including keyed ordering, queue and live disclosures, scoped actions, and selected-live draw debt | no |
 | `webview/requests.ts` | Preact owner for agent requests, request-local answers and disclosure state, announcements, focus continuation, and nested scroll identity | no |
@@ -130,7 +130,7 @@ Paths are relative to `extension/src/`. [Architecture](architecture.md) owns pac
 | `turncard.ts` | Reduces a turn to the card the panel draws, places each compaction below the turn that holds or follows from it, merges each child's recorded files and commits into the card's own rows with the child's session, names each commit's repository and branch, and re-exports shared card-menu projections, turn status rules, and delegated prompt text | no |
 | `turncomments.ts` | Normalizes, stores, and emits comments, then re-exports shared comment rules | no |
 | `turnbookmarks.ts` | Normalizes the saved bookmarks and applies one change | no |
-| `bookmarkreadahead.ts` | The pointed row of a bookmark list, the read of its turn before the press, and the page that a jump takes from it | no |
+| `bookmarkreadahead.ts` | The pointed row of a bookmark list or the pointed turn link, the read of its turn before the press, the request that follows the place of a turn in a session without a window, the page that a jump takes from it, and the check that an early answer holds for the loaded turns | no |
 | `turnlink.ts` | Makes the Markdown link to a turn with its label, for Copy Turn Link and the command line | no |
 | `turnread.ts` | Owns unread counts, completed identity mapping admission, the fingerprint of a retained byte range, and current records for each session, then re-exports shared read rules | no |
 | `turnrail.ts` | Host session rows and ordering, the session that started each dispatched or subagent row, and re-exports of shared session list projections | no |

@@ -54,7 +54,8 @@ import {
 // @module-tag subprocess
 import { sessionStatsFromFacts } from './turncard';
 import { LIVE_PRESS_LIMIT_MS, runningKey, sessionRunning, type LivePress } from './composerview';
-import { BookmarkReadAhead } from './bookmarkreadahead';
+import { BookmarkReadAhead, earlyAnswer } from './bookmarkreadahead';
+import { resolveSessionAlias } from './composerview';
 import { applyBookmark } from './turnbookmarks';
 import { BOOKMARK_WORDS } from './view/bookmarks';
 import { compatibleDiscovery, discoveryCompatibility } from './progressiveworker';
@@ -7507,6 +7508,8 @@ function guardedHarness<T extends object>(provider: T): T {
 // The members that a named member calls, which a harness carries with it. Every member may time a host step.
 function withCompanionMethods(names: Iterable<string>): string[] {
   const out = [...names, 'hostStep', 'hostStepSince'];
+  if (out.includes('readOlderHistoryPage')) out.push('historyPageOf');
+  if (out.includes('onMessage')) out.push('linkedSession');
   if (out.includes('prepareMetadata')) out.push('metadataReadPhase', 'recordMetadataRead');
   if (out.includes('attach'))
     out.push('keepStoppedCards', 'checkForOrphanTab', 'orphanTabBlocked', 'holdsPanel', 'orphanTabDecision');
@@ -8862,6 +8865,10 @@ function selectedWindowHarness(
     'admitFarPage',
     'loadedHistoryStart',
     'BookmarkReadAhead',
+    'earlyAnswer',
+    'resolveSessionAlias',
+    'resolveResponseSession',
+    'isInside',
     'parsePanelToHost',
     'dispatchPanelToHost',
     'applyBookmark',
@@ -8946,6 +8953,10 @@ function selectedWindowHarness(
     admitFarPage,
     loadedHistoryStart,
     BookmarkReadAhead,
+    earlyAnswer,
+    resolveSessionAlias,
+    resolveResponseSession,
+    isInside,
     parsePanelToHost,
     dispatchPanelToHost,
     applyBookmark,
@@ -14924,11 +14935,12 @@ test('a jump that the reader left counts as no page read, so a session that is w
 
 // A panel whose bookmark list holds the turns 5 and 20, over the production worker class. Its thread answers nothing, so
 // the test sends each answer. `reads` names the target of each page request, and null for another request.
-function readAheadFixture(t: { onTestFinished(run: () => void): void }) {
+function readAheadFixture(t: { onTestFinished(run: () => void): void }, methods: string[] = []) {
   // The worker starts a waiting read in an immediate, which `idle` runs.
   vi.useFakeTimers({ toFake: ['setImmediate', 'clearImmediate'] });
-  const fixture = bookmarkJumpFixture(['attach', 'onMessage', 'refresh']);
+  const fixture = bookmarkJumpFixture(['attach', 'onMessage', 'refresh', ...methods]);
   const { provider, session, at } = fixture;
+  provider.cache.get(session.file).read.readBytes = 200;
   const worker: any = new ProgressiveWorker("require('node:worker_threads').parentPort.on('message', () => {})");
   t.onTestFinished(() => {
     worker.stop();
@@ -14988,10 +15000,30 @@ function readAheadFixture(t: { onTestFinished(run: () => void): void }) {
   });
   provider.saved = { bookmarks: [bookmark(5), bookmark(20)] };
   const reads: (number | null)[] = [];
+  // Whether each request waits for windows and for its press.
+  const early: unknown[] = [];
+  // The thread answers each cancel at once, and after `step` only when the returned function ends that step.
+  let cancels: number[] | null = null;
+  const cancelled = (id: number) => worker.worker?.emit('message', { cancelled: id });
+  const step = () => {
+    const held: number[] = (cancels = []);
+    return () => {
+      cancels = null;
+      held.forEach(cancelled);
+    };
+  };
   const run = worker.run.bind(worker);
   worker.run = (request: any, ...rest: unknown[]) => {
     reads.push(request.target?.startedAt ?? null);
-    return run(request, ...rest);
+    early.push(request.early);
+    const result = run(request, ...rest);
+    if (worker.worker)
+      worker.worker.postMessage = ({ cancel }: { cancel?: number }) => {
+        if (cancel === undefined) return;
+        if (cancels) cancels.push(cancel);
+        else cancelled(cancel);
+      };
+    return result;
   };
   const open = () => [...worker.pending.keys()] as number[];
   const reply = (value: ProgressiveResult['value'], revision = provider.revisionOf(session)) => {
@@ -15037,6 +15069,8 @@ function readAheadFixture(t: { onTestFinished(run: () => void): void }) {
     show,
     bookmark,
     reads,
+    early,
+    step,
     open,
     reply,
     page,
@@ -15048,6 +15082,470 @@ function readAheadFixture(t: { onTestFinished(run: () => void): void }) {
     interrupt,
   };
 }
+
+const MIB = 1024 * 1024;
+// The place of a turn in the 64 MiB session `other` of `pointedLinkFixture`, and where its window would start.
+const placed = (start: number, windowFrom = 64 * MIB - 1024) =>
+  ({ kind: 'target-miss', reason: 'near', place: { start, windowFrom }, recoveryBytes: 0 }) as const;
+const NEAR = placed(36 * MIB);
+
+// A panel on one Claude session, which links to the turn at 5 of `other`, a Claude session without a window. `sent` names
+// each request of the host, and `answer` replies to the newest one of its kind. A selection sends a `retained` request, as
+// a refresh can.
+function pointedLinkFixture(t: { onTestFinished(run: () => void): void }) {
+  const fixture = readAheadFixture(t, ['openTurnLink', 'show']);
+  const { provider, session, worker, panel, at, idle, empty } = fixture;
+  delete provider.completeSelectedWindow;
+  Object.assign(session, { agent: 'claude' });
+  const other: typeof session & { agent?: string } = {
+    ...session,
+    sessionId: 'other',
+    file: 'other.jsonl',
+    ino: 99,
+    size: 64 * MIB,
+  };
+  const sources = [session, other];
+  const sent: string[] = [];
+  const ids = new Map<string, number>();
+  const run = worker.run;
+  worker.run = (request: any, ...rest: unknown[]) => {
+    const what = request.kind !== 'page' ? request.kind : request.target ? 'target' : 'page';
+    const result = run(request, ...rest);
+    sent.push(what);
+    ids.set(what, worker.nextId);
+    return result;
+  };
+  const counted: string[] = [];
+  const selected: unknown[] = [];
+  Object.assign(provider, {
+    catalog: { sessions: sources },
+    allSessions: () => sources,
+    authoritativeCatalogScope: '[]',
+    repositoryScopeRoots: [],
+    sessionScope: () => () => true,
+    awaitingSessionRecords: {},
+    sessionAliases: new Map(),
+    selectionWorks: new Map(),
+    showing: session.sessionId,
+    anyVisible: () => true,
+    refreshFrom() {},
+    refreshAs: async () => {
+      void worker.run(
+        { kind: 'retained', input: provider.progressiveInput(session), pages: [] },
+        0,
+        new AbortController().signal,
+      );
+    },
+    onSelectionChanged: (id: unknown) => selected.push(id),
+  });
+  provider.performanceCounters.recordWork = (name: string) => counted.push(name);
+  const messages: string[] = [];
+  vi.spyOn(harnessEditor.window, 'setStatusBarMessage').mockImplementation((text) => {
+    messages.push(text);
+    return { dispose() {} };
+  });
+  vi.spyOn(harnessEditor.window, 'showInformationMessage').mockImplementation(async (text) => {
+    messages.push(text);
+    return undefined;
+  });
+  const outcomes: string[] = [];
+  provider.sendToHost = async (_host: object, message: any) => {
+    if (message.type === 'turnReveal') outcomes.push(message.outcome);
+  };
+  const turnAt5 = { ...at(5, 'p'), sessionId: 'other' };
+  const answer = async (what: string, value: object, revision = provider.revisionOf(other)) => {
+    const id = ids.get(what)!;
+    const { generation } = worker.pending.get(id);
+    worker.worker.emit('message', { id, result: { generation, revision, value } });
+    await idle();
+  };
+  const older = (start = 0, end = 90) => ({
+    kind: 'page',
+    page: orderedPage([turnAt5], start, end, null),
+    recoveryBytes: 0,
+  });
+  // The window of `other`, whose loaded turns start at this byte.
+  const windowFrom = (start: number, turns: Turn[] = []) => {
+    const { value } = windowResult(1, provider.revisionOf(other));
+    assert.ok(value.kind === 'window');
+    Object.assign(value.read, { readBytes: other.size - start, turns });
+    return value;
+  };
+  const point = (turn: object | null = { session: 'other', startedAt: 5, promptId: 'p' }) =>
+    provider.onMessage({ type: 'pointTurnLink', turn }, panel);
+  const press = (): Promise<void> =>
+    provider.openTurnLink({ session: 'other', startedAt: 5, promptId: 'p', request: 'a' }, panel);
+  const running = () => [...ids].flatMap(([what, id]) => (worker.pending.has(id) ? [what] : []));
+  const loaded = () => provider.history.get('other')?.pages;
+  return {
+    ...fixture,
+    other,
+    sources,
+    sent,
+    counted,
+    selected,
+    messages,
+    outcomes,
+    turnAt5,
+    answer,
+    older,
+    windowFrom,
+    point,
+    press,
+    running,
+    loaded,
+    empty,
+  };
+}
+
+test('a link under the pointer reads its turn without a trace, and its press asks for the window alone', async (t) => {
+  const plain = pointedLinkFixture(t);
+  const ordinary = plain.press();
+  await plain.answer('retained', { kind: 'failed' });
+  await plain.answer('window', plain.windowFrom(40 * MIB));
+  await plain.answer('target', NEAR);
+  await plain.answer('page', plain.older());
+  await ordinary;
+  assert.deepEqual(plain.sent.slice(0, 4), ['retained', 'window', 'target', 'page']);
+  const ahead = pointedLinkFixture(t);
+  const { provider, sent, messages, selected, answer, older, windowFrom, panel, session } = ahead;
+  ahead.point();
+  await answer('target', NEAR);
+  await answer('page', older());
+  assert.deepEqual(sent, ['target', 'page']);
+  assert.deepEqual(
+    [messages, selected, [...provider.cache.keys()], provider.history.size, provider.historyRequest],
+    [[], [], [session.file], 0, null],
+  );
+  assert.equal(provider.hostSessions.get(panel), session.sessionId);
+  const link = ahead.press();
+  await answer('retained', { kind: 'failed' });
+  await answer('window', windowFrom(40 * MIB));
+  await link;
+  assert.deepEqual(sent.slice(0, 4), ['target', 'page', 'retained', 'window']);
+  assert.ok(!sent.slice(4).some((what) => what === 'target' || what === 'page'), 'the press read the turn again');
+  assert.deepEqual([ahead.outcomes, messages], [plain.outcomes, plain.messages]);
+  assert.deepEqual(ahead.outcomes, ['loaded']);
+  assert.deepEqual(ahead.loaded(), plain.loaded());
+  assert.deepEqual([plain.counted, ahead.counted], [['turnLinkRead:none'], ['turnLinkRead:finished']]);
+});
+
+test('a press takes over the running lookup or page of its link, and sends its own when that one cannot count', async (t) => {
+  type Fixture = ReturnType<typeof pointedLinkFixture>;
+  const refresh = ({ answer }: Fixture) => answer('retained', { kind: 'failed' });
+  const shown = async (fixture: Fixture, start = 40 * MIB) => {
+    await refresh(fixture);
+    await fixture.answer('window', fixture.windowFrom(start));
+  };
+  const near = ({ answer }: Fixture) => answer('target', NEAR);
+  const page = ({ answer, older }: Fixture) => answer('page', older());
+  const far = ({ answer, older }: Fixture, end: number) => answer('target', { ...older(0, end), settled: true });
+  const place = (start: number, windowFrom?: number) => (f: Fixture) => f.answer('target', placed(start, windowFrom));
+  // What happens before the press, what happens after it, and the reads of the turn that were sent in all. The first one
+  // asks for the place of the turn.
+  const cases: [name: string, before: (f: Fixture) => unknown, after: (f: Fixture) => unknown, reads: string[]][] = [
+    ['lookup', () => {}, async (f) => (await near(f), await shown(f), await page(f)), ['target', 'page']],
+    [
+      'lookup that the window overtakes',
+      () => {},
+      async (f) => (await shown(f), await near(f), await page(f)),
+      ['target', 'target', 'page'],
+    ],
+    [
+      'page',
+      near,
+      async (f) => {
+        const press = vi.spyOn(f.worker, 'pressSpare');
+        await refresh(f);
+        assert.equal(press.mock.calls.length, 0, 'the parse of the page ran before the window');
+        await f.answer('window', f.windowFrom(40 * MIB));
+        assert.equal(press.mock.calls.length, 1);
+        await page(f);
+        assert.deepEqual(f.early.slice(0, 2), [true, true]);
+      },
+      ['target', 'page'],
+    ],
+    ['far turn', place(8 * MIB), async (f) => (await shown(f), await far(f, 9 * MIB)), ['target', 'target']],
+    [
+      'far turn that the loaded turns bring near',
+      place(9 * MIB),
+      async (f) => {
+        await shown(f);
+        assert.deepEqual(f.running(), ['page'], 'the press waited for the far read');
+        await page(f);
+      },
+      ['target', 'target', 'page'],
+    ],
+    [
+      'turn that is near for one start of the window alone',
+      place(20 * MIB, 50 * MIB),
+      async (f) => {
+        assert.deepEqual(f.running(), ['retained', 'window']);
+        await shown(f);
+        await page(f);
+      },
+      ['target', 'page'],
+    ],
+    [
+      'turn that starts after the estimated start of the window',
+      place(40 * MIB, 40 * MIB),
+      async (f) => {
+        await refresh(f);
+        await f.answer('window', f.windowFrom(40 * MIB, [f.turnAt5]));
+      },
+      ['target'],
+    ],
+    [
+      'changed file',
+      (f) => f.other.size++,
+      async (f) => {
+        assert.deepEqual(f.running(), ['retained', 'window'], 'the outdated read went on');
+        await shown(f);
+        await near(f);
+        await page(f);
+      },
+      ['target', 'target', 'page'],
+    ],
+    [
+      'file that grows during the window read',
+      async (f) => (await near(f), await page(f)),
+      async (f) => {
+        f.other.size += 10;
+        await shown(f);
+        await near(f);
+        await page(f);
+      },
+      ['target', 'page', 'target', 'page'],
+    ],
+    [
+      'page that does not come',
+      near,
+      async (f) => {
+        await shown(f);
+        f.worker.stop();
+        await f.idle();
+        await page(f);
+      },
+      ['target', 'page', 'page'],
+    ],
+    [
+      'history with a cursor',
+      async (f) => {
+        const { provider, other, turnAt5 } = f;
+        const revision = provider.revisionOf(other);
+        const { read } = f.windowFrom(40 * MIB);
+        const key = transcriptReadCacheKey(other, 40, 1024, []);
+        provider.cache.set(other.file, { revision, key, structuralKey: '', agentKey: '', read });
+        f.point();
+        await near(f);
+        const cursor = { ...pageCursor(30 * MIB), revision };
+        const earlier = orderedPage([{ ...turnAt5, startedAt: 50 }], 30 * MIB, 40 * MIB, cursor);
+        const held = historyAtWindow(startSessionHistory<any>(other, 1), revision);
+        provider.history.set('other', afterHistoryPage(held, earlier, read, 1).history);
+        provider.historyStructuralKeys.set('other', '');
+      },
+      async (f) => {
+        await refresh(f);
+        await page(f);
+      },
+      ['target', 'target', 'page', 'page'],
+    ],
+    [
+      'failed read',
+      () => {},
+      async (f) => {
+        await f.answer('target', { kind: 'page', page: { kind: 'failed' }, recoveryBytes: 0 });
+        await shown(f);
+        await near(f);
+        await page(f);
+      },
+      ['target', 'target', 'page'],
+    ],
+    [
+      'ended worker',
+      place(8 * MIB),
+      async (f) => {
+        await shown(f);
+        f.worker.stop();
+        await f.idle();
+        await near(f);
+        await page(f);
+      },
+      ['target', 'target', 'target', 'page'],
+    ],
+  ];
+  for (const [name, before, after, reads] of cases) {
+    const fixture = pointedLinkFixture(t);
+    fixture.point();
+    await before(fixture);
+    const link = fixture.press();
+    await after(fixture);
+    await link;
+    assert.deepEqual(
+      fixture.sent.filter((what) => what === 'target' || what === 'page'),
+      reads,
+      name,
+    );
+    assert.deepEqual(fixture.outcomes, ['loaded'], name);
+  }
+});
+
+test('each end of a press on a link ends the read that it took over and keeps the worker thread', async (t) => {
+  type Fixture = ReturnType<typeof pointedLinkFixture>;
+  const ends: Record<string, (fixture: Fixture) => unknown> = {
+    stop: ({ provider, panel }) => provider.onMessage({ type: 'stopReveal', request: 'a' }, panel),
+    'stop after the window': async ({ provider, panel, answer, windowFrom }) => {
+      await answer('window', windowFrom(40 * MIB));
+      await provider.onMessage({ type: 'stopReveal', request: 'a' }, panel);
+    },
+    'other session': async ({ provider, session, panel, answer, windowFrom }) => {
+      await answer('window', windowFrom(40 * MIB));
+      provider.show(session.sessionId, panel);
+    },
+    'no window': ({ answer }) => answer('window', { kind: 'failed' }),
+    'loaded turn': ({ answer, windowFrom, turnAt5 }) => answer('window', windowFrom(40 * MIB, [turnAt5])),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const fixture = pointedLinkFixture(t);
+    fixture.point();
+    await fixture.answer('target', placed(MIB));
+    const thread = fixture.worker.currentThreadId;
+    const link = fixture.press();
+    await fixture.answer('retained', { kind: 'failed' });
+    await end(fixture);
+    await link;
+    assert.ok(!fixture.running().includes('target'), `${name}: the read went on`);
+    assert.equal(fixture.sent.filter((what) => what === 'target').length, 2, name);
+    assert.equal(fixture.worker.currentThreadId, thread, `${name}: the worker lost its caches`);
+  }
+});
+
+test('the end of a stay on a link leaves nothing of its read, and a list that closes is no such end', async (t) => {
+  type Fixture = ReturnType<typeof pointedLinkFixture>;
+  const ends: Record<string, (fixture: Fixture) => unknown> = {
+    'left link': ({ point }) => point(null),
+    'unknown link': ({ point }) => point({ session: 'gone', startedAt: 5, promptId: 'p' }),
+    'hidden panel': ({ provider, panel }) => {
+      provider.anyVisible = () => false;
+      panel.changeVisibility(false);
+    },
+    'session that left the list': ({ provider, session }) => {
+      provider.catalog = { sessions: [session] };
+      provider.trimOlderHistory([session]);
+    },
+    'other session': ({ provider, panel, session }) => {
+      provider.hostSessions.set(panel, 'third');
+      provider.trimOlderHistory([session]);
+    },
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    for (const finished of [false, true]) {
+      const fixture = pointedLinkFixture(t);
+      fixture.point();
+      await fixture.answer('target', NEAR);
+      if (finished) await fixture.answer('page', fixture.older());
+      fixture.provider.onMessage({ type: 'pointBookmark', turn: null }, fixture.panel);
+      assert.ok(fixture.provider.bookmarkReads[finished ? 'held' : 'running'], 'the closed list ended the stay');
+      await end(fixture);
+      await fixture.idle();
+      fixture.empty(name);
+    }
+  }
+  const changed = pointedLinkFixture(t);
+  changed.point();
+  await changed.answer('target', NEAR);
+  await changed.answer('page', changed.older());
+  changed.other.size++;
+  changed.provider.trimOlderHistory([changed.session]);
+  assert.equal(changed.provider.bookmarkReads.held, null, 'the page of an older revision stayed');
+});
+
+test('a link reads only a turn that is not loaded, of the one listed Claude session that a press opens', async (t) => {
+  type Fixture = ReturnType<typeof pointedLinkFixture>;
+  const cases: [name: string, change: (fixture: Fixture) => unknown, sent: string[], session?: string][] = [
+    [
+      'earlier ID',
+      ({ provider }) => provider.sessionAliases.set('draft', { actual: 'other', expiresAt: Infinity }),
+      ['target'],
+      'draft',
+    ],
+    ['unknown', () => {}, [], 'gone'],
+    ['two sessions', ({ sources, other }) => sources.push({ ...other, agent: 'codex' } as never), []],
+    ['Codex', ({ other }) => (other.agent = 'codex'), []],
+    ['other scope', ({ provider }) => (provider.authoritativeCatalogScope = '["/other"]'), []],
+    [
+      'loaded turn',
+      ({ provider, other, windowFrom, turnAt5 }) =>
+        provider.cache.set(other.file, {
+          revision: provider.revisionOf(other),
+          read: windowFrom(0, [turnAt5]).read,
+        }),
+      [],
+    ],
+  ];
+  for (const [name, change, expected, session = 'other'] of cases) {
+    const fixture = pointedLinkFixture(t);
+    change(fixture);
+    fixture.point({ session, startedAt: 5, promptId: 'p' });
+    await fixture.idle();
+    assert.deepEqual([fixture.sent, fixture.messages], [expected, []], name);
+  }
+});
+
+test('a near bookmark of a Claude session is held with its page, and its page does not hold back the next row', async (t) => {
+  const near = readAheadFixture(t);
+  Object.assign(near.session, { agent: 'claude' });
+  near.point(20);
+  near.reply(NEAR);
+  await near.idle();
+  near.reply(near.page(20));
+  await near.idle();
+  assert.equal(await near.jump(20), 'loaded');
+  assert.deepEqual(
+    [near.reads, near.starts()],
+    [
+      [20, null],
+      [19, 20],
+    ],
+  );
+  // The target read of a bookmark parses before the press.
+  assert.deepEqual(near.early, [false, true]);
+  const moved = readAheadFixture(t);
+  Object.assign(moved.session, { agent: 'claude' });
+  moved.point(20);
+  moved.reply(NEAR);
+  await moved.idle();
+  const thread = moved.worker.currentThreadId;
+  moved.point(5);
+  await moved.idle();
+  assert.deepEqual([moved.reads, moved.open().length], [[20, null, 5], 1]);
+  assert.equal(moved.worker.currentThreadId, thread);
+});
+
+test('a pass over links sends one read while the worker is in a step, and then the read of the last link alone', async (t) => {
+  const { point, reads, step, idle, running, worker } = pointedLinkFixture(t);
+  const link = (startedAt: number) => point({ session: 'other', startedAt, promptId: 'p' });
+  link(1);
+  const end = step();
+  for (const startedAt of [2, 3, 4]) {
+    point(null);
+    link(startedAt);
+    await idle();
+  }
+  assert.deepEqual([reads, running()], [[1], []]);
+  end();
+  await idle();
+  assert.deepEqual([reads, running()], [[1, 4], ['target']]);
+  // A worker that ends in the step answers no cancel.
+  step();
+  point(null);
+  link(5);
+  await idle();
+  assert.deepEqual([reads, running()], [[1, 4], []]);
+  worker.stop();
+  await idle();
+  assert.deepEqual([reads, running()], [[1, 4, 5], ['target']]);
+});
 
 test('a closed panel ends its press on a turn link, and another panel leaves it', (t) => {
   const { provider, panel, show, session } = readAheadFixture(t);
@@ -15184,7 +15682,6 @@ test('each dependency of a held answer makes the jump read again when it alone c
   for (const [name, change] of Object.entries<(fixture: Fixture) => unknown>({ nothing: () => {}, ...changes })) {
     const fixture = readAheadFixture(t);
     input(fixture, { children: [{ file: child }] });
-    fixture.provider.cache.get(fixture.session.file).read.readBytes = 200;
     await fixture.hold(20);
     change(fixture);
     const jumped = fixture.jump(20, name === 'bookmark' ? 'p2' : undefined);
@@ -15364,14 +15861,14 @@ test('a read ahead that waits starts after a jump that sent no request and after
   const cancel = readAheadFixture(t);
   const ended = new AbortController();
   const running = cancel.other(ended.signal);
-  const [id] = cancel.open();
   cancel.worker.timing = { firstScanOpen: () => true };
   cancel.point(20);
+  const end = cancel.step();
   ended.abort();
   await running;
   await cancel.idle();
   assert.deepEqual(cancel.reads, [null], 'the read started before the reply');
-  cancel.worker.worker.emit('message', { cancelled: id });
+  end();
   await cancel.idle();
   assert.deepEqual(cancel.reads, [null, 20]);
 });

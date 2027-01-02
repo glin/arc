@@ -2,6 +2,7 @@
 // A row of the bookmark list, a link to a turn, or the button of a draft that began from a turn starts one.
 
 import { turnKey } from '../domain/read.ts';
+import { parseSessionLink } from '../domain/session-link.ts';
 import type { TurnBookmark, TurnRevealOutcome } from '../view/bookmarks.ts';
 import type { PanelCard, PanelToHost } from './protocol.ts';
 
@@ -64,6 +65,42 @@ export interface TurnJumpOptions {
   showing(): string | null | undefined;
   // The card as the page shows it, which a waiting draw can keep older than the cards that the host sent.
   drawnCard(key: string): Pick<PanelCard, 'promptId'> | undefined;
+}
+
+// Tells the host which link to a turn has the pointer, or else the keyboard focus, once for each change. The host reads
+// that turn before the press. The browser also reports a link that a scroll or a draw brings or takes away.
+export function reportPointedLink(options: {
+  sendToHost(message: PanelToHost): void;
+  document: Document;
+  onDocument(type: string, listener: (event: Event) => void, options?: AddEventListenerOptions): void;
+}): void {
+  const turnOf = (node: Element | null) => {
+    const link = parseSessionLink(node?.closest<HTMLElement>('a[data-link]')?.dataset.link ?? '');
+    return link.kind === 'session' && link.turn ? { session: link.session, ...link.turn } : null;
+  };
+  let hovered: Element | null = null;
+  let sent = 'null';
+  const check = () => {
+    const turn = turnOf(hovered) ?? turnOf(options.document.activeElement);
+    const next = JSON.stringify(turn);
+    if (next === sent) return;
+    sent = next;
+    options.sendToHost({ type: 'pointTurnLink', turn });
+  };
+  options.onDocument('pointerover', ({ target }) => {
+    hovered = target as Element;
+    check();
+  });
+  // Without a related target, the pointer left the page or the focus left every control.
+  options.onDocument('pointerout', (event) => {
+    if ((event as PointerEvent).relatedTarget) return;
+    hovered = null;
+    check();
+  });
+  options.onDocument('focusin', check);
+  options.onDocument('focusout', (event) => {
+    if (!(event as FocusEvent).relatedTarget) check();
+  });
 }
 
 // Another prompt at the same start is another turn.
