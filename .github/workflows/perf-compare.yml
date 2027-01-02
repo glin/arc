@@ -162,7 +162,7 @@ jobs:
           clock=$(date -u -d "@$now" +%Y-%m-%dT%H:00:00Z)
           shape=()
           if [ "$SCALE" = owner ]; then shape=(--shape scripts/panel-startup-measure/shape-owner.json); fi
-          npx tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE" --clock "$clock" "${shape[@]}"
+          npx --no-install tsx scripts/panel-startup-measure/generate.ts --output "$FIXTURE" --clock "$clock" "${shape[@]}"
       - name: Show free disk and memory
         id: resources
         shell: pwsh
@@ -220,7 +220,7 @@ jobs:
           if [ "$CANDIDATE_FIRST" = true ]; then
             order=(--candidate-first)
           fi
-          npx tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT" "${scale[@]}" "${refusal[@]}" "${order[@]}"
+          npx --no-install tsx scripts/panel-startup-measure/compare.ts --fixture "$FIXTURE/manifest.json" --baseline "$BASELINE" --candidate "$CANDIDATE" --repeat "$REPEAT" --soak "$IDLE_MINUTES" --output "$REPORT" "${scale[@]}" "${refusal[@]}" "${order[@]}"
       # Without `compare.md`, the summary takes `status.md` and the outcome of each setup step. `RUNNER_TEMP` names the
       # report directory, because a failed first step leaves `REPORT` unset.
       - name: Publish the comparison

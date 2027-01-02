@@ -507,6 +507,17 @@ test('GitHub workflows retain complete categories and pin each action', () => {
       ),
     );
   assert.deepEqual(unpinned, [], 'A tag can move to other code. Name the full commit SHA, then `# vX.Y.Z`.');
+  const unlocked = fs.readdirSync(directory).flatMap((file) =>
+    fs
+      .readFileSync(path.join(directory, file), 'utf8')
+      .split('\n')
+      .filter(
+        (line) =>
+          !/^\s*#/.test(line) && /\bnpx (?!--no-install )|\bnpm (?:\S+ )*(?:install|i|add|exec|x)(?=\s|$)/.test(line),
+      )
+      .map((line) => `${file}: ${line.trim()}`),
+  );
+  assert.deepEqual(unlocked, [], 'Use `npm ci` and `npx --no-install`, so a job runs only the locked versions.');
 });
 
 test('the integration shards of the GitHub node job select every lane, and split only the Vitest lanes', () => {

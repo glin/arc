@@ -18,9 +18,10 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: |
-          npm install
-          npm --prefix extension install
+          npm ci
+          npm --prefix extension ci
       - name: Build static demo
-        run: npx tsx extension/scripts/web-demo.ts .scratch-web-demo/site
+        working-directory: extension
+        run: npx --no-install tsx scripts/web-demo.ts ../.scratch-web-demo/site
       - name: Inspect static demo
         run: node .github/scripts/check-web-demo-site.mjs .scratch-web-demo/site
