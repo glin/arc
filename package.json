@@ -29,7 +29,7 @@
     "@types/node": "^20.19.43",
     "oxfmt": "0.83.0",
     "oxlint": "1.99.0",
-    "stylelint": "18.2.0",
+    "stylelint": "18.3.0",
     "stylelint-config-recommended": "19.1.0",
     "tsrs": "7.1.0",
     "vitest": "4.1.12"
